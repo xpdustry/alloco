@@ -45,6 +45,7 @@ import {
   built,
   type Decorate,
   REPOSITORY,
+  type Rewire,
   type Script,
   settled,
   VOLUMES,
@@ -1161,7 +1162,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           assert.strictEqual(failed.state, "failed");
           assert.strictEqual(failedStep(failed), "build.cleanup");
           const build = (yield* builds.get(admin, id)).value;
-          assert.strictEqual(build.error, "The engine refused the image: fixture");
+          assert.strictEqual(build.error, "The engine could not load the built image.");
           const remaining = yield* leftovers;
           assert.deepStrictEqual(remaining, CLEAN);
         }),
@@ -1170,12 +1171,12 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
     ),
   );
 
-  it.effect("never loads again an image a load before a crash already landed", () =>
+  it.effect("loads again an image whose tag the engine holds but never said it loaded", () =>
     Effect.gen(function* () {
       const loads = yield* Ref.make(0);
-      // The engine already holds the build's tag when the load step first looks: a load that
-      // landed before the node crashed, its step never settled.
-      const landedBefore: Decorate = (engine) =>
+      // The engine holds the build's tag when the load step first looks, as after a crash in a
+      // load the engine tagged and never finished unpacking.
+      const taggedBefore: Decorate = (engine) =>
         Effect.map(Ref.make(true), (first) => ({
           ...engine,
           loadImage: (tar) =>
@@ -1206,12 +1207,59 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
             assert.strictEqual(operation.state, "done");
             assert.strictEqual(build.state, "succeeded");
             const loaded = yield* Ref.get(loads);
-            assert.strictEqual(loaded, 0, "the step found the image loaded");
+            assert.strictEqual(loaded, 1, "the step loaded the archive itself");
             const left = yield* leftovers;
             assert.deepStrictEqual(left, CLEAN);
           }),
         undefined,
-        landedBefore,
+        taggedBefore,
+      );
+    }),
+  );
+
+  it.effect("never loads again an image the engine said it loaded before alloco restarted", () =>
+    Effect.gen(function* () {
+      const loads = yield* Ref.make(0);
+      const counted: Decorate = (engine) =>
+        Effect.map(dropsFirstInspect(engine), (dropping) => ({
+          ...dropping,
+          loadImage: (tar) =>
+            Effect.andThen(
+              Ref.update(loads, (n) => n + 1),
+              dropping.loadImage(tar),
+            ),
+        }));
+      // alloco dies right after the engine answers the load; on restart the step runs again.
+      const restartsLoad: Rewire = (steps) => {
+        const load = steps["build.load"];
+        if (load === undefined) return steps;
+        return {
+          ...steps,
+          "build.load": {
+            ...load,
+            run: (context, journaled) =>
+              load
+                .run(context, journaled)
+                .pipe(Effect.catchTags({ EngineOffline: () => load.run(context, journaled) })),
+          },
+        };
+      };
+      yield* world(
+        ({ admin, org }) =>
+          Effect.gen(function* () {
+            const project = yield* TestAccess.project(org, "web");
+            const { operation, build } = yield* buildOnce(admin, project);
+            assert.strictEqual(operation.state, "done");
+            assert.strictEqual(build.state, "succeeded");
+            const loaded = yield* Ref.get(loads);
+            assert.strictEqual(loaded, 1, "the rerun trusted the engine's answer");
+            const left = yield* leftovers;
+            assert.deepStrictEqual(left, CLEAN);
+          }),
+        undefined,
+        counted,
+        undefined,
+        restartsLoad,
       );
     }),
   );

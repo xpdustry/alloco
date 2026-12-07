@@ -45,8 +45,16 @@ const BUILD_STEPS = {
 
 const Build = Schema.Struct({ buildId: Ids.BuildId });
 const Limited = Schema.Struct({ buildId: Ids.BuildId, limits: System.BuildSettings });
-/** Persisted absolute deadline per load attempt so restarts do not reset the timeout. */
-const LoadDeadline = Schema.Struct({ attempt: Schema.Int, deadline: Schema.Int });
+/**
+ * Persisted absolute deadline per load attempt so restarts do not reset the timeout, and whether
+ * the engine answered a load: Docker tags an image before it unpacks it, so the tag alone does not
+ * prove a load finished.
+ */
+const LoadState = Schema.Struct({
+  attempt: Schema.Int,
+  deadline: Schema.Int,
+  loaded: Schema.Boolean,
+});
 
 export interface Options {
   /** Pinned alloco worker image the git fetch runs in. */
@@ -505,7 +513,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
 
   const loadDeadline = Effect.fn("BuildSteps.loadDeadline")(function* (
     context: Steps.StepContext,
-    checkpoint: Steps.Checkpoint<typeof LoadDeadline.Type>,
+    checkpoint: Steps.Checkpoint<typeof LoadState.Type>,
     timeoutMinutes: number,
   ) {
     const now = yield* Clock.currentTimeMillis;
@@ -513,12 +521,12 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     const saved = Option.filter(state, (state) => state.attempt === context.attempt);
     if (Option.isSome(saved)) return saved.value.deadline;
     const deadline = now + timeoutMinutes * 60_000;
-    yield* checkpoint.write({ attempt: context.attempt, deadline });
+    yield* checkpoint.write({ attempt: context.attempt, deadline, loaded: false });
     return deadline;
   });
 
   const load = Steps.define(Limited, {
-    state: LoadDeadline,
+    state: LoadState,
     run: Effect.fn("BuildSteps.load")(function* (context, input, checkpoint) {
       const found = yield* live(context, input.buildId);
       if (Option.isNone(found)) return;
@@ -530,18 +538,29 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         row,
         `Loading the image ran past its ${input.limits.timeoutMinutes}-minute limit.`,
       );
-      // A load that finished before a crash is not loaded again: Docker tags an image only whole.
-      const loadedBefore = yield* engine
-        .inspectImage(imageTag(row.id))
-        .pipe(Effect.asSome, Effect.catchTags({ EngineNotFound: () => Effect.succeedNone }));
-      if (Option.isSome(loadedBefore)) {
-        return yield* succeeded(context, row, loadedBefore.value.id, imageBytes);
+      // A load the engine answered before a crash is not loaded again; any other is, from scratch.
+      const saved = yield* checkpoint.read;
+      if (Option.exists(saved, (state) => state.loaded)) {
+        const loadedBefore = yield* engine
+          .inspectImage(imageTag(row.id))
+          .pipe(Effect.asSome, Effect.catchTags({ EngineNotFound: () => Effect.succeedNone }));
+        if (Option.isSome(loadedBefore)) {
+          return yield* succeeded(context, row, loadedBefore.value.id, imageBytes);
+        }
       }
       const now = yield* Clock.currentTimeMillis;
       const deadline = yield* loadDeadline(context, checkpoint, input.limits.timeoutMinutes);
       if (now >= deadline) return yield* timedOut;
       // Interrupting the load aborts the HTTP upload; Docker discards partial loads.
-      const refused = (detail: string) => Effect.succeed({ _tag: "refused", detail } as const);
+      // The engine's and the host's details name host paths: they are the operator's, not the tenant's.
+      const refused = (summary: string, detail: string) =>
+        Effect.as(Effect.logError(summary, detail).pipe(Effect.annotateLogs({ build: row.id })), {
+          _tag: "refused",
+          detail: summary,
+        } as const);
+      const unreadable = (detail: string) => refused("The built image could not be read.", detail);
+      const engineRefused = (detail: string) =>
+        refused("The engine could not load the built image.", detail);
       const loading = engine
         .loadImage(
           host.streamFile(disks.scratchOf(row.id), ARCHIVE, {
@@ -551,13 +570,11 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         .pipe(
           Effect.as({ _tag: "loaded" } as const),
           Effect.catchTags({
-            FileUnreadable: (error) =>
-              refused(`The built image could not be read: ${error.reason}.`),
-            SymlinkRefused: () =>
-              refused(`The built image could not be read: ${ARCHIVE} is a symlink.`),
-            HostFsError: (error) => refused(`The built image could not be read: ${error.detail}.`),
-            EngineBadRequest: (error) => refused(`The engine refused the image: ${error.detail}`),
-            EngineError: (error) => refused(`The engine refused the image: ${error.detail}`),
+            FileUnreadable: (error) => unreadable(error.reason),
+            SymlinkRefused: () => unreadable(`${ARCHIVE} is a symlink`),
+            HostFsError: (error) => unreadable(error.detail),
+            EngineBadRequest: (error) => engineRefused(error.detail),
+            EngineError: (error) => engineRefused(error.detail),
           }),
         );
       const ended = yield* Effect.raceFirst(
@@ -582,6 +599,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         case "loaded":
           break;
       }
+      yield* checkpoint.write({ attempt: context.attempt, deadline, loaded: true });
       const image = yield* engine.inspectImage(imageTag(row.id));
       yield* succeeded(context, row, image.id, imageBytes);
     }),

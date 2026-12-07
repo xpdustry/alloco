@@ -12,8 +12,10 @@ import type { CreateBody } from "#engine/Hardening.ts";
 import type { EngineShape } from "#engine/Objects.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
+import * as QuotaGuard from "#host/QuotaGuard.ts";
 import * as VolumeStartLocks from "#locks/VolumeStartLocks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
+import type * as Steps from "#ops/Steps.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as Secrets from "#store/Secrets.ts";
@@ -63,15 +65,27 @@ const nothing: Script = () => Effect.succeedNone;
 
 export type Decorate = (engine: EngineShape) => Effect.Effect<EngineShape>;
 
-const zone = (script: Script, decorate: Decorate, cancelPoll: Duration.Input | undefined) =>
+/** Rewires the build's step handlers, as a test stands in for a restart re-running one. */
+export type Rewire = (
+  steps: Readonly<Record<string, Steps.StepHandler>>,
+) => Readonly<Record<string, Steps.StepHandler>>;
+
+const zone = (
+  script: Script,
+  decorate: Decorate,
+  cancelPoll: Duration.Input | undefined,
+  rewire: Rewire,
+) =>
   Builds.layer.pipe(
     Layer.provideMerge(
       TestOps.operationRunner(
-        Effect.map(BuildSteps.BuildSteps, (steps) => ({ steps: steps.steps })),
+        Effect.map(BuildSteps.BuildSteps, (steps) => ({ steps: rewire(steps.steps) })),
       ),
     ),
     Layer.provideMerge(BuildSteps.layer({ workerImage: WORKER, cancelPoll })),
     Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES, usernsRemapOffset: 0 })),
+    Layer.provideMerge(QuotaGuard.settled(true)),
+    Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(Layer.merge(FakeBuildKit.layer, BuildLogs.layer)),
     Layer.provideMerge(Layer.mergeAll(Secrets.layer, VolumeStartLocks.layer, FakeHost.layer)),
     Layer.provideMerge(Layer.fresh(TestOps.workersOn)),
@@ -94,6 +108,7 @@ export const world = <A, E, R>(
   script: Script = nothing,
   decorate: Decorate = Effect.succeed,
   cancelPoll?: Duration.Input,
+  rewire: Rewire = (steps) => steps,
 ) =>
   TestAccess.world((seeded) =>
     Effect.gen(function* () {
@@ -101,7 +116,7 @@ export const world = <A, E, R>(
       yield* (yield* FakeHostControl).addDirectory(VOLUMES);
       return yield* test(seeded);
       // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the per-test entry point over the seeded access world.
-    }).pipe(Effect.provide(zone(script, decorate, cancelPoll))),
+    }).pipe(Effect.provide(zone(script, decorate, cancelPoll, rewire))),
   );
 
 export const settled = Effect.fn("TestBuilds.settled")(function* (operation: Ids.OperationId) {
