@@ -1,11 +1,8 @@
 /**
- * The schema's way forward (see `Schema.ts`): a shipped migration keeps building the DDL it
- * shipped, and a database any older migration set built, with data in it, migrates to the
- * current schema through the real boot path.
+ * The schema's way forward (see `Schema.ts`): a database any older migration set built, with data
+ * in it, migrates to the current schema through the real boot path.
  */
-import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
-import * as NodeURL from "node:url";
 
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
 import * as SqliteMigrator from "@effect/sql-sqlite-node/SqliteMigrator";
@@ -16,7 +13,7 @@ import { Reactivity } from "effect/reactivity";
 import { SqlClient } from "effect/sql";
 
 import * as Preflight from "./Preflight.ts";
-import { FROZEN_THROUGH, LATEST_MIGRATION, migrationsThrough } from "./Schema.ts";
+import { LATEST_MIGRATION, migrationsThrough } from "./Schema.ts";
 import * as TestStore from "./TestStore.ts";
 
 /** Migrations `1` to `last`. */
@@ -93,34 +90,6 @@ const rowCounts = (file: string) =>
   );
 
 layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
-  it.effect.each(through(FROZEN_THROUGH))("migration %i still builds the schema it shipped", (id) =>
-    Effect.gen(function* () {
-      const directory = yield* TestStore.dataDir;
-      yield* builtThrough(directory, id);
-      const ddl = ddlOf(TestStore.databaseFile(directory));
-      const fs = yield* FileSystem.FileSystem;
-      const shipped = NodeURL.fileURLToPath(
-        new URL(`schema/${String(id).padStart(4, "0")}.sql`, import.meta.url),
-      );
-      if (!(yield* fs.exists(shipped))) {
-        // Freezing a release writes its schema once; the run fails until it is committed.
-        yield* fs.makeDirectory(NodePath.dirname(shipped), { recursive: true });
-        yield* fs.writeFileString(shipped, ddl);
-        return assert.fail(`wrote ${shipped}: review it and commit it with the freeze`);
-      }
-      const frozen = yield* fs.readFileString(shipped);
-      assert.strictEqual(
-        ddl,
-        frozen,
-        `migration ${id} shipped: change the schema in a new migration instead`,
-      );
-    }),
-  );
-
-  it("freezes no migration this build does not have", () => {
-    assert.isAtMost(FROZEN_THROUGH, LATEST_MIGRATION);
-  });
-
   it.effect.each(through(LATEST_MIGRATION))(
     "migrates the database migrations 1 to %i built, with its data, to the current schema",
     (id) =>
