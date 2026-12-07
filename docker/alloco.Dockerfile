@@ -44,6 +44,8 @@ FROM ${NODE_IMAGE}
 ARG ALLOCO_VERSION
 LABEL org.opencontainers.image.title="alloco" \
       org.opencontainers.image.description="A single-node PaaS for game servers and web apps" \
+      org.opencontainers.image.source="https://github.com/xpdustry/alloco" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${ALLOCO_VERSION}"
 
 # - `setfacl`: share-group permissions and shared restores in the contained worker.

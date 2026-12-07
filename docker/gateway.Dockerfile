@@ -20,6 +20,10 @@ RUN xcaddy build \
       --with "github.com/caddy-dns/cloudflare@${CADDY_DNS_CLOUDFLARE}"
 
 FROM ${CADDY_IMAGE}
+LABEL org.opencontainers.image.title="alloco-gateway" \
+      org.opencontainers.image.description="Managed Caddy gateway with Cloudflare DNS-01 for alloco" \
+      org.opencontainers.image.source="https://github.com/xpdustry/alloco" \
+      org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=build /usr/bin/caddy /usr/bin/caddy
 RUN caddy list-modules | grep -qx "dns.providers.cloudflare"
 # A Unix socket by default, so a manual run on the host network does not expose `localhost:2019`
