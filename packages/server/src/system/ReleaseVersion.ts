@@ -9,22 +9,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- PrintVersion runs in CI before pnpm install, with no Effect/npm dependencies.
 import * as NodeChildProcess from "node:child_process";
 
-/** UTC (year, month 1..12) from Unix epoch seconds (Howard Hinnant's civil_from_days). */
-const utcYearMonth = (unixSeconds: number): { readonly year: number; readonly month: number } => {
-  const z = Math.floor(unixSeconds / 86_400) + 719_468;
-  const era = Math.floor((z >= 0 ? z : z - 146_096) / 146_097);
-  const doe = z - era * 146_097;
-  const yoe = Math.floor(
-    (doe - Math.floor(doe / 1460) + Math.floor(doe / 36_524) - Math.floor(doe / 146_096)) / 365,
-  );
-  const y = yoe + era * 400;
-  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
-  const mp = Math.floor((5 * doy + 2) / 153);
-  const month = mp < 10 ? mp + 3 : mp - 9;
-  const year = y + (month <= 2 ? 1 : 0);
-  return { year, month };
-};
-
 /** Strict SemVer 2.0 core + optional prerelease (no leading zeros on numeric core segments). */
 const SEMVER_CORE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/u;
@@ -102,7 +86,10 @@ export const computeReleaseVersion = (input: VersionInput): string => {
     return parsed.raw;
   }
 
-  const { year, month } = utcYearMonth(input.committedAtSeconds);
+  // oxlint-disable-next-line effecttsgo/global-date -- PrintVersion runs in CI before pnpm install, with no Effect/npm dependencies.
+  const date = new Date(input.committedAtSeconds * 1000);
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth() + 1;
 
   let next: string;
   if (input.nearestTag === null) {
