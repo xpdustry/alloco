@@ -27,8 +27,10 @@ import { Label } from "#engine/Labels.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
+import { inodeCapOf } from "#host/ProjectQuota.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
+import { ReadDb } from "#store/ReadDb.ts";
 import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -120,6 +122,14 @@ const leftovers = Effect.gen(function* () {
 
 const CLEAN = { locks: 0, containers: 0, scratches: 0, scratchIds: 0 };
 
+/** One pass of the sweep the engine watcher runs. */
+const sweep = Effect.gen(function* () {
+  const engine = yield* Engine;
+  const readDb = yield* ReadDb;
+  const disks = yield* BuildDisks.BuildDisks;
+  yield* BuildObjects.sweep(engine, readDb, disks);
+});
+
 /** The quota project id `owner`'s build directory holds, if any. */
 const quotaIdOf = Effect.fn("quotaIdOf")(function* (owner: string) {
   const [row] =
@@ -194,7 +204,7 @@ const dropsCleanup: Decorate = (engine) =>
       ),
     listContainers: (labels) =>
       Effect.flatMap(Ref.get(phase), (now) =>
-        now === "loaded" && labels?.[Label.build] !== undefined
+        now === "loaded" && labels?.[Label.operation] !== undefined
           ? Effect.andThen(Ref.set(phase, "dropped"), Effect.fail(offline("list containers")))
           : engine.listContainers(labels),
       ),
@@ -646,7 +656,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
             const quota = yield* host.quotaOf(`${SCRATCH}/${id}`);
             assert.deepStrictEqual(
               [quota?.projectId, quota?.inodesCap],
-              [scratchId, BuildDisks.inodeCapOf(System.DEFAULT_BUILD_SETTINGS.diskBytes)],
+              [scratchId, inodeCapOf(System.DEFAULT_BUILD_SETTINGS.diskBytes)],
             );
             const [builder] = yield* engine.listContainers({ [Label.kind]: "builder" });
             assert.isDefined(builder);
@@ -686,11 +696,11 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
             cmd: ["serve"],
             resources: { cpuMillis: 500, memoryBytes: 256 * 1024 * 1024, pidsLimit: 64 },
             network: { mode: "none" },
-            labels: { [Label.build]: id, [Label.operation]: opId, [Label.step]: "2" },
+            labels: { [Label.operation]: opId, [Label.step]: "2" },
           });
           yield* engine.startContainer(server);
           yield* BuildObjects.stopWorkers(engine, opId);
-          yield* BuildObjects.removeAll(engine, id, opId);
+          yield* BuildObjects.removeAll(engine, opId);
           const inspected = yield* engine.inspectContainer(server);
           assert.strictEqual(inspected.state.status, "running");
           const builders = yield* BuildObjects.containersOf(engine);
@@ -1051,18 +1061,19 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
                 ),
               ),
             );
+            const endedOperation = yield* Ids.make("op");
             yield* engine.createContainer({
-              name: "alloco.test.left-helper",
-              kind: "helper",
+              name: "alloco.test.left-builder",
+              kind: "builder",
               image: FakeBuildKit.FAKE_BUILDER_IMAGE,
               user: BUILDER_USER,
               resources: { cpuMillis: 500, memoryBytes: 256 * 1024 * 1024, pidsLimit: 64 },
               network: { mode: "none" },
-              labels: { [Label.build]: finished },
+              labels: { [Label.operation]: endedOperation, [Label.step]: "2" },
             });
             const before = yield* leftovers;
             assert.deepInclude(before, { containers: 2, scratches: 2, scratchIds: 2 });
-            yield* builds.sweep;
+            yield* sweep;
             // The running build keeps its builder and scratch; what the finished one left goes.
             const left = yield* leftovers;
             assert.deepStrictEqual(left, {
@@ -1217,7 +1228,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           assert.strictEqual(failed.state, "failed");
           assert.strictEqual(failedStep(failed), "build.cleanup");
           const id = yield* buildOf(operation);
-          yield* builds.sweep;
+          yield* sweep;
           const build = (yield* builds.get(admin, id)).value;
           assert.deepInclude(build, { state: "succeeded", imageAvailable: true });
           yield* engine.inspectImage(build.imageId ?? "");

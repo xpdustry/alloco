@@ -343,7 +343,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
               rows,
               (row) =>
                 settleAbandoned(row, failureOf(operation)).pipe(
-                  Effect.andThen(BuildObjects.removeAll(engine, row.id, context.operationId)),
+                  Effect.andThen(BuildObjects.removeAll(engine, context.operationId)),
                   Effect.andThen(disks.removeScratch(row.id)),
                   Effect.andThen(discardImage(row.id)),
                 ),
@@ -617,7 +617,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   /** Cleans up engine objects and fails the operation via `StepRefused` if the build failed so operation state matches build state. */
   const cleanup = Steps.define(Build, {
     run: Effect.fn("BuildSteps.cleanup")(function* (context, input) {
-      yield* BuildObjects.removeAll(engine, input.buildId, context.operationId);
+      yield* BuildObjects.removeAll(engine, context.operationId);
       yield* disks.removeScratch(input.buildId);
       const found = yield* readDb.read(BuildRows.rowOf(input.buildId));
       if (found.outcome === null)

@@ -159,8 +159,7 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
     } else {
       yield* reconciler.sweep;
     }
-    yield* step("builds", BuildObjects.sweep(engine, readDb));
-    yield* step("buildDisks", buildDisks.sweep);
+    yield* step("builds", BuildObjects.sweep(engine, readDb, buildDisks));
     yield* step("volumeDeletes", volumes.finishDeletes);
     yield* step("fileRedactions", redactDropped);
   });

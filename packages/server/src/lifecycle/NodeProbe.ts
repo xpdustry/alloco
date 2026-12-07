@@ -605,7 +605,7 @@ export const organisationBudgets = (
   };
 };
 
-type OwnerTable = "unit" | "operation" | "build" | "volume";
+type OwnerTable = "unit" | "operation" | "volume";
 
 interface Owner {
   readonly label: string;
@@ -613,7 +613,6 @@ interface Owner {
 }
 
 const OPERATION: Owner = { label: Label.operation, table: "operation" };
-const BUILD: Owner = { label: Label.build, table: "build" };
 
 /**
  * Maps installation-labeled Docker object kinds to their owning DB table. Excludes installation-level
@@ -621,9 +620,9 @@ const BUILD: Owner = { label: Label.build, table: "build" };
  */
 const OWNERS: ReadonlyMap<string, ReadonlyArray<Owner>> = new Map<Kind, ReadonlyArray<Owner>>([
   ["server", [{ label: Label.unit, table: "unit" }]],
-  ["installer", [OPERATION, BUILD]],
-  ["helper", [OPERATION, BUILD]],
-  ["builder", [OPERATION, BUILD]],
+  ["installer", [OPERATION]],
+  ["helper", [OPERATION]],
+  ["builder", [OPERATION]],
   ["volume", [{ label: Label.volume, table: "volume" }]],
 ]);
 
@@ -902,7 +901,6 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
         sql`
           SELECT 'unit' AS owner, id FROM unit WHERE ${sql.in("id", ids)}
           UNION ALL SELECT 'operation', id FROM operation WHERE ${sql.in("id", ids)}
-          UNION ALL SELECT 'build', id FROM build WHERE ${sql.in("id", ids)}
           UNION ALL SELECT 'volume', id FROM volume WHERE ${sql.in("id", ids)}
         `.pipe(Rows.all(KnownRow)),
       ),

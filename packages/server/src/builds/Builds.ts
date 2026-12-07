@@ -21,7 +21,6 @@ import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import * as GitUrls from "#catalog/GitUrls.ts";
 import { fetchIntegration } from "#catalog/Integrations.ts";
 import { Engine } from "#engine/Engine.ts";
-import type { EngineFailure } from "#engine/Errors.ts";
 import type { OperationBusy } from "#ops/Errors.ts";
 import * as Journal from "#ops/Journal.ts";
 import * as Locks from "#ops/Locks.ts";
@@ -30,7 +29,6 @@ import { type StoreFailure, NotFound, Conflict, Invalid } from "#store/Errors.ts
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 
-import { BuildDisks, type DiskFailure } from "./BuildDisks.ts";
 import { BuildKit } from "./BuildKit.ts";
 import { BuildLogs, JOURNAL_EPOCH, type Page, pageOf } from "./BuildLogs.ts";
 import * as BuildObjects from "./BuildObjects.ts";
@@ -73,8 +71,6 @@ interface Shape {
     after: number | undefined,
     epoch?: string,
   ) => Effect.Effect<Wire.BuildLog, ReadFailure<Refused | NotFound>>;
-  /** Removes orphaned build containers, unwanted images, and disks no build or project uses. */
-  readonly sweep: Effect.Effect<void, EngineFailure | DiskFailure>;
 }
 
 export class Builds extends Context.Service<Builds, Shape>()("alloco/builds/Builds") {}
@@ -126,7 +122,6 @@ const make = Effect.gen(function* () {
   const engine = yield* Engine;
   const buildKit = yield* BuildKit;
   const logs = yield* BuildLogs;
-  const disks = yield* BuildDisks;
 
   const list: Shape["list"] = (principal, project) =>
     authorizer.read(principal, (viewer) =>
@@ -302,7 +297,6 @@ const make = Effect.gen(function* () {
     create,
     cancel,
     log,
-    sweep: Effect.andThen(BuildObjects.sweep(engine, readDb), disks.sweep),
   });
 });
 

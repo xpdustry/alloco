@@ -151,13 +151,11 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           kind: "volume",
           labels: { [Label.volume]: lostVolume },
         });
-        // A Git build's BuildKit and fetch workers carry their operation, its image reader its build.
+        // A Git build's BuildKit and fetch workers carry their operation.
         const lostBuildOp = yield* Ids.make("op");
         const lostFetchOp = yield* Ids.make("op");
-        const lostReadBuild = yield* Ids.make("bld");
         const builderName = objectName(engine.installation, lostBuildOp, "1");
         const fetchName = objectName(engine.installation, lostFetchOp, "0");
-        const readerName = objectName(engine.installation, lostReadBuild, "image-read");
         const worker = {
           image: IMAGE,
           user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
@@ -173,14 +171,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         yield* engine.createContainer({
           ...worker,
           name: fetchName,
-          kind: "helper",
+          kind: "builder",
           labels: { [Label.operation]: lostFetchOp, [Label.step]: "0" },
-        });
-        yield* engine.createContainer({
-          ...worker,
-          name: readerName,
-          kind: "helper",
-          labels: { [Label.build]: lostReadBuild },
         });
         const containersBefore = yield* engine.listContainers();
         const volumesBefore = yield* engine.listVolumes();
@@ -192,11 +184,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           assert.strictEqual(found.value.status, "report");
           assert.strictEqual(
             found.value.found,
-            `4 containers and 1 volume the database does not know: ${Arr.join(
-              Arr.sort(
-                [containerName, builderName, fetchName, readerName, volumeName],
-                Order.String,
-              ),
+            `3 containers and 1 volume the database does not know: ${Arr.join(
+              Arr.sort([containerName, builderName, fetchName, volumeName], Order.String),
               ", ",
             )}`,
           );

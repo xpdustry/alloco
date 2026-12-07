@@ -12,7 +12,6 @@ export const Label = {
   spec: "alloco.spec",
   operation: "alloco.operation",
   step: "alloco.step",
-  build: "alloco.build",
 } as const;
 
 const Kinds = [
@@ -39,7 +38,7 @@ const RESOURCE_KINDS: Readonly<Record<ResourceType, ReadonlySet<string>>> = {
 
 export type Labels = Readonly<Record<string, string>>;
 
-// Docker merges image labels under container labels; trust step/operation/build labels only on these kinds so untrusted server images cannot spoof them.
+// Docker merges image labels under container labels; trust step/operation labels only on these kinds so untrusted server images cannot spoof them.
 const STEP_KINDS: ReadonlySet<string> = new Set<Kind>(["installer", "helper", "builder"]);
 
 export const isStepWorker = (found: { readonly labels: Labels }): boolean =>
