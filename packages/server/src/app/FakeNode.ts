@@ -21,7 +21,6 @@ import type * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import * as Router from "#api/Router.ts";
 import * as WebSocketTransport from "#api/WebSocketTransport.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
-import * as GitReach from "#builds/GitReach.ts";
 import * as DnsCheck from "#catalog/DnsCheck.ts";
 import * as GatewayLayer from "#catalog/GatewayLayer.ts";
 import * as NodeIdentity from "#catalog/NodeIdentity.ts";
@@ -162,7 +161,6 @@ const domainOf = (options: Options) =>
       logDir: logDirOf(options),
       workerImage: WORKER,
       passwordHash: options.passwordHash,
-      gitLookup: GitReach.fakeLookup,
       update: { dataDir: options.dataDir },
     },
     {

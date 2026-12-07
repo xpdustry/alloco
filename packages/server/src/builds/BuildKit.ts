@@ -67,7 +67,8 @@ const SCRIPT = String.raw`set -eu
 cd /work
 rm -f image.tar metadata.json
 buildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \
-  --local context=/work/src --local dockerfile=/work/src --opt "filename=$ALLOCO_DOCKERFILE" \
+  --local "context=/work/src/$ALLOCO_CONTEXT" --local "dockerfile=/work/src/$ALLOCO_CONTEXT" \
+  --opt "filename=$ALLOCO_DOCKERFILE" \
   --metadata-file /work/metadata.json \
   --output "type=docker,name=$ALLOCO_TAG,dest=/work/image.tar,compression=uncompressed,force-compression=true"
 printf '${RESULT_PREFIX}{"imageBytes":%s,"metadata":%s}\n' \
@@ -80,10 +81,17 @@ const UNSIZED_LIMIT = 12;
 const DISK_FULL_LINE = "No space left on device: the build passed its disk limit.";
 const UNSIZED_LINE = "The build's disk use could not be measured.";
 
+/** A build's context directory relative to the checkout, `.` for its root. */
+export const contextPath = (context: string) => {
+  const parts = Arr.filter(Str.split(context, "/"), (part) => part !== "" && part !== ".");
+  return parts.length === 0 ? "." : Arr.join(parts, "/");
+};
+
 export interface BuildJob {
   readonly buildId: Ids.BuildId;
   readonly scratchVolume: string;
   readonly network: string;
+  readonly context: string;
   readonly dockerfile: string;
   readonly limits: System.BuildSettings;
 }
@@ -186,6 +194,7 @@ export const buildRequest = (job: BuildJob, image: string): Steps.StepWorkerRequ
     BUILDKITD_FLAGS: `--root ${SCRATCH}/buildkit`,
     ALLOCO_BUILD: job.buildId,
     ALLOCO_TAG: imageTag(job.buildId),
+    ALLOCO_CONTEXT: contextPath(job.context),
     ALLOCO_DOCKERFILE: job.dockerfile,
   },
   user: BUILDER_USER,

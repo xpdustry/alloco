@@ -33,7 +33,6 @@ import { BuildLogs } from "./BuildLogs.ts";
 import * as BuildObjects from "./BuildObjects.ts";
 import * as BuildRows from "./BuildRows.ts";
 import * as FetchScript from "./FetchScript.ts";
-import * as GitReach from "./GitReach.ts";
 
 const BUILD_STEPS = {
   prepare: "build.prepare",
@@ -52,10 +51,6 @@ export interface Options {
   /** Pinned alloco worker image used for scratch ownership handover and git fetch. */
   readonly workerImage: string;
   readonly cancelPoll?: Duration.Input | undefined;
-  readonly lookup?: GitReach.Lookup | undefined;
-  /** Node public addresses blocked from git fetch to prevent SSRF to local ports/gateway. */
-  readonly nodeAddresses?: ReadonlyArray<string> | undefined;
-  readonly interfaceAddresses?: (() => ReadonlyArray<string>) | undefined;
 }
 
 export const stepsOf = (
@@ -173,8 +168,6 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   const logs = yield* BuildLogs;
   const commits = yield* CommitCoordinator;
   const cancelPoll = options.cancelPoll ?? "250 millis";
-  const lookup = options.lookup ?? GitReach.systemLookup;
-  const interfaceAddresses = options.interfaceAddresses ?? GitReach.interfaceAddresses;
 
   const whileCancellable = <A, E, R>(
     context: Steps.StepContext,
@@ -400,17 +393,6 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       const found = yield* live(context, input.buildId);
       if (Option.isNone(found)) return;
       const row = found.value;
-      const reach = yield* GitReach.reach(row.repository, lookup, [
-        ...(options.nodeAddresses ?? []),
-        ...interfaceAddresses(),
-      ]);
-      if ("problem" in reach) {
-        return yield* fail(
-          context,
-          row,
-          `${row.repository} could not be fetched: ${reach.problem}`,
-        );
-      }
       const credential = yield* opened(row);
       const network = BuildObjects.networkName(engine.installation);
       const request = FetchScript.fetchRequest(
@@ -421,12 +403,10 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
           context: row.context,
           dockerfile: row.dockerfile,
         },
-        reach.resolve,
         options.workerImage,
         scratchOf(row.id),
         network,
         credential,
-        input.limits.diskBytes,
       );
       const ran = yield* ranOrSettled(
         context,
@@ -455,6 +435,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     buildId: row.id,
     scratchVolume: scratchOf(row.id),
     network: BuildObjects.networkName(engine.installation),
+    context: row.context,
     dockerfile: row.dockerfile,
     limits,
   });

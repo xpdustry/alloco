@@ -14,7 +14,6 @@ import type { BuildKit } from "#builds/BuildKit.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
 import * as Builds from "#builds/Builds.ts";
 import * as BuildSteps from "#builds/BuildSteps.ts";
-import type * as GitReach from "#builds/GitReach.ts";
 import * as CatalogLayer from "#catalog/CatalogLayer.ts";
 import { Domains } from "#catalog/Domains.ts";
 import * as HostPorts from "#catalog/HostPorts.ts";
@@ -75,9 +74,6 @@ export interface NodeOptions {
   readonly dataDir?: string | undefined;
   readonly logDir?: string | undefined;
   readonly imageDigest?: string | undefined;
-  readonly gitLookup?: GitReach.Lookup | undefined;
-  /** Public node addresses blocked from build git fetches. */
-  readonly nodeAddresses?: ReadonlyArray<string> | undefined;
   readonly metrics?: LifecycleLayer.Options["metrics"] | undefined;
   /** Release feed and data directory for one-click updates from Node › System. */
   readonly update?: SelfUpdate.Options | undefined;
@@ -153,8 +149,6 @@ export const buildDomain = <
     UnitSteps.layer,
     BuildSteps.layer({
       workerImage: node.workerImage,
-      lookup: node.gitLookup,
-      nodeAddresses: node.nodeAddresses,
     }),
   );
   const system = Layer.merge(

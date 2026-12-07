@@ -20,6 +20,7 @@ const jobOf = Effect.map(Ids.make("bld"), (buildId): BuildKit.BuildJob => ({
   buildId,
   scratchVolume: "scratch",
   network: "builds",
+  context: ".",
   dockerfile: "Dockerfile",
   limits: System.DEFAULT_BUILD_SETTINGS,
 }));

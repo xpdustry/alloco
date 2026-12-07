@@ -398,8 +398,9 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         if (Option.isNone(fetch) || Option.isNone(buildKit)) return;
         assert.includeMembers(
           [...fetch.value.body.Env],
-          [`ALLOCO_REF=v1.2`, `ALLOCO_CONTEXT=.`, "ALLOCO_RESOLVE=github.com:443:192.0.2.10"],
+          [`ALLOCO_REF=v1.2`, `ALLOCO_CONTEXT=.`, `ALLOCO_REPOSITORY=${REPOSITORY}`],
         );
+        assert.include(buildKit.value.body.Env, "ALLOCO_CONTEXT=.");
         assert.isFalse(Arr.some(fetch.value.body.Env, Str.startsWith("GIT_TOKEN=")));
         assert.strictEqual(fetch.value.body.HostConfig.NetworkMode, "alloco.test.builds");
         assert.strictEqual(buildKit.value.body.User, "1000:1000");
@@ -411,7 +412,11 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           buildKit.value.body.HostConfig.Memory,
           System.DEFAULT_BUILD_SETTINGS.memoryBytes,
         );
-        assert.strictEqual(buildKit.value.body.HostConfig.PidsLimit, 4096, "room for JVM, cargo and pnpm threads");
+        assert.strictEqual(
+          buildKit.value.body.HostConfig.PidsLimit,
+          4096,
+          "room for JVM, cargo and pnpm threads",
+        );
 
         const log = yield* builds.log(admin, id, undefined);
         const lines = Arr.map(log.entries, (entry) => entry.text);

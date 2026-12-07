@@ -21,7 +21,6 @@ import * as BuildLogs from "./BuildLogs.ts";
 import * as Builds from "./Builds.ts";
 import * as BuildSteps from "./BuildSteps.ts";
 import * as FakeBuildKit from "./FakeBuildKit.ts";
-import * as GitReach from "./GitReach.ts";
 
 export const REPOSITORY = "https://github.com/acme/app";
 const WORKER = "alloco/alloco:test";
@@ -67,9 +66,7 @@ const zone = (script: Script, decorate: Decorate, cancelPoll: Duration.Input | u
         Effect.map(BuildSteps.BuildSteps, (steps) => ({ steps: steps.steps })),
       ),
     ),
-    Layer.provideMerge(
-      BuildSteps.layer({ workerImage: WORKER, cancelPoll, lookup: GitReach.fakeLookup }),
-    ),
+    Layer.provideMerge(BuildSteps.layer({ workerImage: WORKER, cancelPoll })),
     Layer.provideMerge(Layer.merge(FakeBuildKit.layer, BuildLogs.layer)),
     Layer.provideMerge(Layer.mergeAll(Secrets.layer, VolumeStartLocks.layer, FakeHost.layer)),
     Layer.provideMerge(Layer.fresh(TestOps.workersOn)),
