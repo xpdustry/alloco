@@ -21,6 +21,7 @@ import { HOST_ROOT_GID, HOST_ROOT_UID } from "#host/Ownership.ts";
 import { inodeCapOf, lowestFree } from "#host/ProjectQuota.ts";
 import { QuotaGuard } from "#host/QuotaGuard.ts";
 import type { QuotaUsage } from "#host/Results.ts";
+import { StepFailed } from "#ops/Errors.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import type { StoreFailure } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -40,6 +41,12 @@ const LISTED = 10_000;
 
 /** What a project's build cache keeps between builds: a quarter of the build disk. */
 export const keptBytesOf = (diskBytes: number) => Math.floor(diskBytes / 4);
+
+/**
+ * What the kernel may count in a cache its builder trimmed: BuildKit trims by its own records'
+ * sizes, and the kernel also counts its databases and every file's whole blocks.
+ */
+const trimmedWithin = (diskBytes: number) => 2 * keptBytesOf(diskBytes);
 
 /** Which of a directory's caps the kernel holds it at: its bytes or its files. */
 export type Limit = "bytes" | "files";
@@ -75,15 +82,16 @@ interface Shape {
   readonly prepareScratch: (
     build: Ids.BuildId,
     diskBytes: number,
-  ) => Effect.Effect<Capped, DiskFailure>;
+  ) => Effect.Effect<Capped, DiskFailure | StepFailed>;
   /**
-   * Creates or keeps the project's build cache, capped at `diskBytes`; a cache the new cap would
-   * already hold full is emptied first, so a lowered setting starts cold rather than full.
+   * Creates or keeps the project's build cache, capped at `diskBytes`. A cache the new cap would
+   * already hold full, or one filled while it had no cap, is emptied first: never call it while a
+   * builder runs on the cache.
    */
   readonly prepareCache: (
     project: Ids.ProjectId,
     diskBytes: number,
-  ) => Effect.Effect<Capped, DiskFailure>;
+  ) => Effect.Effect<Capped, DiskFailure | StepFailed>;
   /** Which cap, if any, the kernel holds the build's scratch at. */
   readonly scratchFull: (build: Ids.BuildId) => Effect.Effect<Limit | undefined, DiskFailure>;
   /** Which cap, if any, the kernel holds the project's cache at. */
@@ -93,8 +101,8 @@ interface Shape {
   /** Empties the project's cache so its next build starts cold; its quota id stays the project's. */
   readonly dropCache: (project: Ids.ProjectId) => Effect.Effect<void, DiskFailure>;
   /**
-   * Empties the project's cache unless the kernel counts it within what is kept between builds:
-   * for a builder killed before its own trim ran.
+   * Empties the project's cache unless the kernel counts it as a trimmed one: for a builder that
+   * ended without trimming it, or where nothing says whether it did.
    */
   readonly trimCache: (
     project: Ids.ProjectId,
@@ -211,6 +219,12 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
   const usageOf = (dir: string, projectId: number) =>
     host.getVolumeQuotaUsage(dir, projectId).pipe(Effect.option);
 
+  const holdsEntries = (relPath: string) =>
+    Effect.map(
+      host.listDir(volumesDir, relPath, { limit: 1 }),
+      (listing) => listing._tag === "listed" && listing.entries.length > 0,
+    );
+
   const capped = Effect.fn("BuildDisks.capped")(function* (
     parent: typeof SCRATCH | typeof CACHE,
     owner: string,
@@ -221,7 +235,13 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
     yield* host.ensureVolumeDir(`${volumesDir}/${ROOT}`, rootOnly);
     yield* host.ensureVolumeDir(`${volumesDir}/${parent}`, rootOnly);
     const allowed = yield* guard.firstVerdict;
-    if (!Option.getOrElse(allowed, () => false)) {
+    if (Option.isNone(allowed)) {
+      return yield* StepFailed.make({
+        reason:
+          "The node has not finished checking whether it can cap build disks. Try again once Node › Health has run.",
+      });
+    }
+    if (!allowed.value) {
       // A directory capped before carries a quota id others' files could be moved into.
       const held = yield* readDb.read(quotaOf(owner));
       if (Option.isSome(held)) yield* removeThenRelease(owner, relPath);
@@ -230,18 +250,28 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
     }
     const projectId = yield* commits.commit(Effect.map(allocate(owner), (result) => ({ result })));
     const caps = { bytesCap: diskBytes, inodesCap: inodeCapOf(diskBytes) };
-    yield* host.ensureVolumeDir(dir, builder);
-    const usage = yield* usageOf(dir, projectId);
-    if (Option.isSome(usage) && limitHit(usage.value, caps) !== undefined) {
-      yield* remove(relPath);
-      yield* host.ensureVolumeDir(dir, builder);
-    }
-    return yield* host
+    const cap = host
       .setVolumeQuota(dir, { projectId, ...caps })
       .pipe(
         Effect.as<Capped>("hard"),
         Effect.catchTags({ QuotaUnavailable: (unavailable) => uncapped(dir, unavailable.reason) }),
       );
+    const startCold = Effect.andThen(remove(relPath), host.ensureVolumeDir(dir, builder));
+    yield* host.ensureVolumeDir(dir, builder);
+    const usage = yield* usageOf(dir, projectId);
+    const full = Option.isSome(usage) && limitHit(usage.value, caps) !== undefined;
+    if (full) yield* startCold;
+    // Only what is made under a directory's project id inherits it: the kernel would count and cap
+    // nothing of what an uncapped build left behind.
+    const carried = yield* host.getVolumeProject(dir).pipe(Effect.option);
+    const uncounted =
+      !full &&
+      Option.exists(carried, (attr) => attr.projectId !== projectId) &&
+      (yield* holdsEntries(relPath));
+    const applied = yield* cap;
+    if (applied === "soft" || !uncounted) return applied;
+    yield* startCold;
+    return yield* cap;
   });
 
   const prepareScratch: Shape["prepareScratch"] = (build, diskBytes) =>
@@ -274,7 +304,7 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
   const trimCache: Shape["trimCache"] = Effect.fn("BuildDisks.trimCache")(
     function* (project, diskBytes) {
       const usage = yield* usageNow(project, cacheOf(project));
-      if (Option.isSome(usage) && usage.value.bytesUsed <= keptBytesOf(diskBytes)) return;
+      if (Option.isSome(usage) && usage.value.bytesUsed <= trimmedWithin(diskBytes)) return;
       yield* dropCache(project);
     },
   );

@@ -537,10 +537,10 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
               const project = yield* TestAccess.project(org, "web");
               const { operationId: operation } = yield* builds.create(admin, project, source);
               yield* Deferred.await(started);
-              // Killed, the builder never trims what it cached past the quarter kept.
+              // Killed, the builder never trims what it cached: more than a trimmed cache counts.
               const host = yield* FakeHostControl;
-              const half = System.DEFAULT_BUILD_SETTINGS.diskBytes / 2;
-              yield* host.setUsage(cacheOf(project), { bytesUsed: half, inodesUsed: 99 });
+              const untrimmed = (System.DEFAULT_BUILD_SETTINGS.diskBytes * 3) / 4;
+              yield* host.setUsage(cacheOf(project), { bytesUsed: untrimmed, inodesUsed: 99 });
               yield* TestClock.adjust("31 minutes");
               const ended = yield* settled(operation);
               assert.strictEqual(ended.state, "failed");
@@ -727,6 +727,116 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
       }),
     ),
   );
+
+  it.effect("keeps the cache a stopped build left as a trimmed one counts", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      yield* world(
+        ({ admin, org }) =>
+          Effect.gen(function* () {
+            const builds = yield* Builds;
+            const host = yield* FakeHostControl;
+            const project = yield* TestAccess.project(org, "web");
+            const { operationId: operation } = yield* builds.create(admin, project, source);
+            yield* Deferred.await(started);
+            // BuildKit trims to a quarter by its own records; the kernel counts a little more.
+            const resting = BuildDisks.keptBytesOf(System.DEFAULT_BUILD_SETTINGS.diskBytes) * 1.1;
+            yield* host.setUsage(cacheOf(project), { bytesUsed: resting, inodesUsed: 99 });
+            yield* TestClock.adjust("31 minutes");
+            const ended = yield* settled(operation);
+            assert.strictEqual(ended.state, "failed");
+            const cache = yield* host.entry(cacheOf(project));
+            assert.isDefined(cache, "the next build starts warm");
+          }),
+        hanging(started),
+        undefined,
+        "1 minute",
+      );
+    }),
+  );
+
+  it.effect("empties the cache of a failed build that ended without trimming it", () => {
+    const during = { current: Option.none<Effect.Effect<void>>() };
+    return world(
+      ({ admin, org }) =>
+        Effect.gen(function* () {
+          const host = yield* FakeHostControl;
+          const project = yield* TestAccess.project(org, "web");
+          const warm = yield* buildOnce(admin, project);
+          assert.strictEqual(warm.build.state, "succeeded");
+          // Short of its cap, yet far past what a trim leaves: the builder skipped its trim.
+          const untrimmed = (System.DEFAULT_BUILD_SETTINGS.diskBytes * 3) / 4;
+          during.current = Option.some(
+            host.setUsage(cacheOf(project), { bytesUsed: untrimmed, inodesUsed: 9 }),
+          );
+          const failed = yield* buildOnce(admin, project);
+          assert.strictEqual(failed.build.state, "failed");
+          assert.notInclude(failed.build.error ?? "", "ran out of");
+          const entry = yield* host.entry(cacheOf(project));
+          assert.isUndefined(entry, "nothing would have bounded it until the next build");
+        }),
+      failsAfter(during, "#6 ERROR: process did not complete successfully: exit code: 1\n"),
+    );
+  });
+
+  it.effect("starts cold after a failed build where no quota counts the cache", () =>
+    world(
+      ({ admin, org }) =>
+        Effect.gen(function* () {
+          const host = yield* FakeHostControl;
+          yield* host.setQuotaUnavailable("ext4 without prjquota");
+          const project = yield* TestAccess.project(org, "web");
+          const ended = yield* buildOnce(admin, project);
+          assert.strictEqual(ended.build.state, "failed");
+          const entry = yield* host.entry(cacheOf(project));
+          assert.isUndefined(entry, "a build that filled the disk leaves nothing on it");
+        }),
+      exits(isBuild, 1, "#6 ERROR: process did not complete successfully: exit code: 1\n"),
+    ),
+  );
+
+  it.effect("leaves a cache alone when its build step runs again after a restart", () => {
+    const between: { current: Effect.Effect<void> } = { current: Effect.void };
+    // alloco restarts while the builder runs: the step's handler runs again on its journaled state.
+    const rerunsBuild: Rewire = (steps) => {
+      const build = steps["build.buildkit"];
+      if (build === undefined) return steps;
+      return {
+        ...steps,
+        "build.buildkit": {
+          ...build,
+          run: (context, journaled) =>
+            build
+              .run(context, journaled)
+              .pipe(
+                Effect.andThen(Effect.suspend(() => between.current)),
+                Effect.andThen(build.run(context, journaled)),
+              ),
+        },
+      };
+    };
+    return world(
+      ({ admin, org }) =>
+        Effect.gen(function* () {
+          const host = yield* FakeHostControl;
+          const project = yield* TestAccess.project(org, "web");
+          const cap = System.DEFAULT_BUILD_SETTINGS.diskBytes;
+          // By then the running builder has filled its cache to the cap.
+          between.current = Effect.andThen(
+            host.setUsage(cacheOf(project), { bytesUsed: cap - 1024 * 1024, inodesUsed: 9 }),
+            host.addFile(`${cacheOf(project)}/snapshots/live`),
+          );
+          const { build } = yield* buildOnce(admin, project);
+          assert.strictEqual(build.state, "succeeded");
+          const live = yield* host.entry(`${cacheOf(project)}/snapshots/live`);
+          assert.isDefined(live, "the rerun emptied nothing under its builder");
+        }),
+      undefined,
+      undefined,
+      undefined,
+      rerunsBuild,
+    );
+  });
 
   it.effect("trusts the kernel, not a build's own words, about running out of disk", () =>
     world(

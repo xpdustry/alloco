@@ -131,7 +131,7 @@ export const BuildSettings = Schema.Struct({
   memoryBytes: bounded(GiB, 128 * GiB),
   diskBytes: bounded(2 * GiB, 1024 * GiB).annotate({
     description:
-      "Disk in bytes. A build's checkout and image get this much, and so does its project's build cache, so a running build can use twice this on the volumes' filesystem. Between builds, each project keeps up to a quarter of it as cache.",
+      "Disk in bytes. A build's checkout and image get this much, and so does its project's build cache, so a running build can use twice this on the volumes' filesystem. Between builds, each project keeps about a quarter of it as cache.",
   }),
   timeoutMinutes: Schema.Int.check(
     Schema.isBetween({ minimum: 1, maximum: MAX_BUILD_TIMEOUT_MINUTES }),

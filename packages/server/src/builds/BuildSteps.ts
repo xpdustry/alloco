@@ -4,6 +4,7 @@
  * row so remaining steps skip to `cleanup`; only engine or journal errors pause for recovery.
  */
 import { Ids, System } from "@alloco/contract";
+import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -56,6 +57,8 @@ const LoadState = Schema.Struct({
   deadline: Schema.Int,
   loaded: Schema.Boolean,
 });
+/** The attempt whose cache is prepared: a rerun after a restart may find its builder running on it. */
+const BuildState = Schema.Struct({ attempt: Schema.Int });
 
 export interface Options {
   /** Pinned alloco worker image the git fetch runs in. */
@@ -74,7 +77,6 @@ export const stepsOf = (
   { tag: BUILD_STEPS.cleanup, input: { buildId } },
 ];
 
-const GiB = 1024 ** 3;
 const TAIL_LINES = 6;
 
 const tail = (logs: string) =>
@@ -90,7 +92,7 @@ const withTail = (summary: string, logs: string) => {
 
 /** What a build or checkout that hit `limit` ran out of. */
 const outOfDisk = (what: string, limit: Limit, diskBytes: number) => {
-  const disk = `${Math.round(diskBytes / GiB)} GiB disk`;
+  const disk = `${Bytes.format(diskBytes)} disk`;
   return limit === "bytes"
     ? `${what} ran out of its ${disk}.`
     : `${what} ran out of files: its ${disk} holds at most ${inodeCapOf(diskBytes)}.`;
@@ -450,19 +452,17 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   /**
    * The kernel refuses writes at a cap with ENOSPC, so a failed build it holds at a cap ran out of
    * disk; a cache left at its cap would fail the next build too. A builder that was killed never
-   * trimmed its cache.
+   * trimmed its cache, and one that failed with a full disk did not either.
    */
   const endOf = Effect.fn("BuildSteps.endOf")(function* (
     row: BuildRows.Row,
     job: BuildJob,
     outcome: Exclude<BuildOutcome, { readonly status: "ok" }>,
   ) {
-    if (outcome.status !== "failed" || (yield* wasCancelled(row.id))) {
-      yield* disks.trimCache(row.project_id, job.limits.diskBytes);
-      return outcome;
-    }
-    const cache = yield* disks.cacheFull(row.project_id);
-    if (cache !== undefined) yield* disks.dropCache(row.project_id);
+    const failedItself = outcome.status === "failed" && !(yield* wasCancelled(row.id));
+    const cache = failedItself ? yield* disks.cacheFull(row.project_id) : undefined;
+    yield* disks.trimCache(row.project_id, job.limits.diskBytes);
+    if (!failedItself) return outcome;
     const limit = cache ?? (yield* disks.scratchFull(row.id));
     return limit === undefined
       ? outcome
@@ -480,12 +480,17 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   });
 
   const build = Steps.define(Limited, {
-    run: Effect.fn("BuildSteps.build")(function* (context, input) {
+    state: BuildState,
+    run: Effect.fn("BuildSteps.build")(function* (context, input, checkpoint) {
       const found = yield* live(context, input.buildId);
       if (Option.isNone(found)) return;
       const row = found.value;
       const job = jobOf(row, input.limits);
-      yield* disks.prepareCache(row.project_id, input.limits.diskBytes);
+      const prepared = yield* checkpoint.read;
+      if (!Option.exists(prepared, (state) => state.attempt === context.attempt)) {
+        yield* disks.prepareCache(row.project_id, input.limits.diskBytes);
+        yield* checkpoint.write({ attempt: context.attempt });
+      }
       const ran = yield* Effect.result(
         whileCancellable(
           context,

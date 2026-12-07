@@ -76,7 +76,7 @@ full() {
   echo "$found" | awk '{
     bytes = $1 * $2 / 100; if (bytes < 4194304) bytes = 4194304
     files = $4 / 100; if (files < 16) files = 16
-    exit !($1 * $3 <= bytes || $5 <= files)
+    exit !($1 * $3 <= bytes || ($4 > 0 && $5 <= files))
   }'
 }
 trim

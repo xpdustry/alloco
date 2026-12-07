@@ -249,7 +249,7 @@ const settingsSet = Command.make(
     memoryBytes: mib("memory-mib", "Memory in MiB"),
     diskBytes: mib(
       "disk-mib",
-      "Disk in MiB for a build's checkout, and again for its project's build cache, which keeps up to a quarter between builds",
+      "Disk in MiB for a build's checkout and image, and again for its project's build cache, which keeps about a quarter between builds",
     ),
     timeoutMinutes: Args.count("timeout-minutes", "Time a build may run").pipe(Flag.optional),
     revision: Args.revision,

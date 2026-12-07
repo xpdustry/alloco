@@ -23918,7 +23918,7 @@
             "type": "integer",
             "minimum": 2147483648,
             "maximum": 1099511627776,
-            "description": "Disk in bytes. A build's checkout and image get this much, and so does its project's build cache, so a running build can use twice this on the volumes' filesystem. Between builds, each project keeps up to a quarter of it as cache."
+            "description": "Disk in bytes. A build's checkout and image get this much, and so does its project's build cache, so a running build can use twice this on the volumes' filesystem. Between builds, each project keeps about a quarter of it as cache."
           },
           "timeoutMinutes": {
             "type": "integer",
