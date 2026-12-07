@@ -25,6 +25,7 @@ import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import type * as CaddyContainerOptions from "#gateway/CaddyContainer.ts";
 import type { CloudflareDns } from "#gateway/CloudflareDns.ts";
 import { Host } from "#host/Host.ts";
+import * as QuotaGuard from "#host/QuotaGuard.ts";
 import * as BackupPolicies from "#lifecycle/BackupPolicies.ts";
 import * as Backups from "#lifecycle/Backups.ts";
 import * as BackupScheduler from "#lifecycle/BackupScheduler.ts";
@@ -219,7 +220,8 @@ export const buildDomain = <
         }),
       ),
     ),
-    Layer.provideMerge(platform.engine),
+    // One guard: NodeProbe settles it for volumes' and builds' quotas alike.
+    Layer.provideMerge(Layer.merge(QuotaGuard.layer, platform.engine)),
     Layer.provideMerge(platform.host),
     Layer.provideMerge(NodeBuild.layer({ imageDigest: node.imageDigest })),
   );

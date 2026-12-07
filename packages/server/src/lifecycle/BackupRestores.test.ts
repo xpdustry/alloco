@@ -26,6 +26,7 @@ import { EventBus } from "#events/EventBus.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { HOST_ROOT_GID, HOST_ROOT_UID, hostGid, hostUid } from "#host/Ownership.ts";
+import * as ProjectQuota from "#host/ProjectQuota.ts";
 import { StepFailed } from "#ops/Errors.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import { reserveOf } from "#storage/DiskRoom.ts";
@@ -1130,7 +1131,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
               room: {
                 blockBytes: 4096,
                 bytes: 64 * MiB - 4096,
-                inodes: VolumeRows.inodeCapOf(64 * MiB) - 1,
+                inodes: ProjectQuota.inodeCapOf(64 * MiB) - 1,
               },
               sha256: digests[0]?.[0],
               shared: null,

@@ -36,6 +36,7 @@ import * as EventBus from "#events/EventBus.ts";
 import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
+import * as QuotaGuard from "#host/QuotaGuard.ts";
 import { Logger } from "#observability/Logger.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import * as StorageLayer from "#storage/StorageLayer.ts";
@@ -206,6 +207,7 @@ export const zone = (
     ),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
     Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES, managedDir: MANAGED })),
+    Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(
       TestCatalog.gateway({
         adminSocket: "/run/alloco/gateway/admin.sock",

@@ -14,6 +14,7 @@ import {
   containerGid,
   containerUid,
 } from "#host/Ownership.ts";
+import { inodeCapOf } from "#host/ProjectQuota.ts";
 import { freeUnder, joinBytes, SplitSum } from "#store/ByteTotals.ts";
 import { NotFound, Conflict } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
@@ -21,10 +22,6 @@ import * as Rows from "#store/Rows.ts";
 import { VolumeBudgetExceeded } from "./Errors.ts";
 
 export const DEFAULT_VOLUMES_DIR = "/srv/alloco/volumes";
-
-/** Default ext4 bytes-per-inode ratio used to derive a volume's inode cap from its byte cap. */
-const BYTES_PER_INODE = 16 * 1024;
-const MIN_INODES = 1024;
 
 const DIRECTORY_MODE = FileMode.of({
   owner: { r: true, w: true, x: true },
@@ -40,9 +37,6 @@ const SHARED_DIRECTORY = FileMode.dirOf({
 });
 
 export const directoryModeOf = (shared: boolean) => (shared ? SHARED_DIRECTORY : DIRECTORY_MODE);
-
-export const inodeCapOf = (capBytes: number) =>
-  Math.max(MIN_INODES, Math.floor(capBytes / BYTES_PER_INODE));
 
 /** Fallback block size (ext4/XFS default) when the filesystem cannot be queried. */
 export const DEFAULT_BLOCK_BYTES = 4096;

@@ -30,13 +30,13 @@ import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
+import * as ProjectQuota from "#host/ProjectQuota.ts";
+import { QuotaGuard } from "#host/QuotaGuard.ts";
 import * as VolumeStartLocks from "#locks/VolumeStartLocks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { KeyPatches } from "#storage/KeyPatches.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
-import { QuotaGuard } from "#storage/QuotaGuard.ts";
-import * as VolumeRows from "#storage/VolumeRows.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -1113,14 +1113,14 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
               bytesUsed: 70 * MiB,
               capBytes: 64 * MiB,
               inodesUsed: 10,
-              inodesCap: VolumeRows.inodeCapOf(64 * MiB),
+              inodesCap: ProjectQuota.inodeCapOf(64 * MiB),
             },
           ]);
           assert.include(over.message, "data holds 73400320 of 67108864 bytes");
           const unit = yield* supervisor.view(full.id);
           assert.isTrue(Option.isNone(unit) || Option.getOrThrow(unit).wanted === "stopped");
 
-          const inodeCap = VolumeRows.inodeCapOf(64 * MiB);
+          const inodeCap = ProjectQuota.inodeCapOf(64 * MiB);
           yield* host.setUsage(data.directory, { bytesUsed: 4096, inodesUsed: inodeCap + 5 });
           yield* (yield* Host).invalidateDiskUsageCache(data.directory);
           const overInodes = yield* Effect.flip(supervisor.start(scene.admin, full.id));
@@ -2211,7 +2211,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           const refused = yield* Effect.flip(startNow(paper.id));
           assert.strictEqual(refused._tag, "DiskLimitExceeded");
 
-          const inodeCap = VolumeRows.inodeCapOf(64 * MiB);
+          const inodeCap = ProjectQuota.inodeCapOf(64 * MiB);
           yield* host.setUsage(data.directory, { bytesUsed: 4096, inodesUsed: 3 });
           yield* (yield* Host).invalidateDiskUsageCache(data.directory);
           yield* startNow(paper.id);

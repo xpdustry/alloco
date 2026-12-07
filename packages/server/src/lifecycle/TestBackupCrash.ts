@@ -44,6 +44,7 @@ import * as EventBus from "#events/EventBus.ts";
 import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
+import * as QuotaGuard from "#host/QuotaGuard.ts";
 import { silent } from "#observability/Logger.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestCrash from "#ops/TestCrash.ts";
@@ -242,7 +243,9 @@ const boot = (machine: Machine, crash: TestCrash.Crash, watching: Deferred.Defer
       Layer.merge(FakeBuildKit.layer, BuildDisks.layer({ volumesDir, usernsRemapOffset: 0 })),
     ),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
-    Layer.provideMerge(StorageLayer.layer({ volumesDir })),
+    Layer.provideMerge(
+      StorageLayer.layer({ volumesDir }).pipe(Layer.provideMerge(QuotaGuard.layer)),
+    ),
     Layer.provideMerge(
       Layer.effect(
         BackupStore.BackupStore,

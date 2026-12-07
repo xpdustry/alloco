@@ -32,6 +32,7 @@ import { ContainerId } from "#engine/Objects.ts";
 import { archive, entry } from "#engine/TestTar.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
+import * as QuotaGuard from "#host/QuotaGuard.ts";
 import { silent } from "#observability/Logger.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import type * as Steps from "#ops/Steps.ts";
@@ -215,6 +216,7 @@ const zone = (directory: string, volumesDir: string, backupsDir: string, script:
     ),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
     Layer.provideMerge(StorageLayer.layer({ volumesDir })),
+    Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(
       Layer.effect(
         BackupStore.BackupStore,

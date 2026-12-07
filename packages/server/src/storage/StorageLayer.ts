@@ -5,7 +5,6 @@ import * as VolumeStartLocks from "#locks/VolumeStartLocks.ts";
 import * as DiskRoom from "./DiskRoom.ts";
 import * as KeyPatches from "./KeyPatches.ts";
 import * as ManagedFiles from "./ManagedFiles.ts";
-import * as QuotaGuard from "./QuotaGuard.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
 import * as Volumes from "./Volumes.ts";
 import * as VolumeWrites from "./VolumeWrites.ts";
@@ -31,6 +30,6 @@ export const layer = (options: Options = {}) =>
         VolumeWrites.layer,
         VolumeStartLocks.layer,
         DiskRoom.layer(options),
-      ).pipe(Layer.provideMerge(QuotaGuard.layer)),
+      ),
     ),
   );

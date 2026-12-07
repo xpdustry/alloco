@@ -9,11 +9,11 @@ import * as TestAccess from "#access/TestAccess.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { containerGid, containerUid } from "#host/Ownership.ts";
+import * as ProjectQuota from "#host/ProjectQuota.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import { ManagedFiles } from "./ManagedFiles.ts";
 import { mountReadOnly, onNode } from "./TestFiles.ts";
-import * as VolumeRows from "./VolumeRows.ts";
 
 const MANAGED = "/srv/alloco/managed";
 const INPUTS = {
@@ -44,7 +44,7 @@ layer(TestStore.platform, { buildPerTest: true })("Managed files rules", (it) =>
           const host = yield* FakeHostControl;
           yield* host.addFile(`${directory}/kept.json`);
           yield* files.create(admin, unit, { target: "/data/kept.json", content: "[]" });
-          const full = VolumeRows.inodeCapOf(volume.capBytes);
+          const full = ProjectQuota.inodeCapOf(volume.capBytes);
           yield* host.setUsage(directory, { bytesUsed: 0, inodesUsed: full });
           yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
           yield* files.writeIntoVolumes(unit, INPUTS);

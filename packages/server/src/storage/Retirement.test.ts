@@ -23,6 +23,7 @@ import { Variables } from "#catalog/Variables.ts";
 import * as EventBus from "#events/EventBus.ts";
 import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
 import * as FakeHost from "#host/FakeHost.ts";
+import * as QuotaGuard from "#host/QuotaGuard.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as KeyRing from "#store/KeyRing.ts";
@@ -31,7 +32,6 @@ import * as Rows from "#store/Rows.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import * as QuotaGuard from "./QuotaGuard.ts";
 import * as StorageLayer from "./StorageLayer.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
 import * as Volumes from "./Volumes.ts";
@@ -63,6 +63,7 @@ const zone = (directory: string) =>
     Layer.provideMerge(
       StorageLayer.layer({ volumesDir: "/srv/alloco/volumes", managedDir: "/srv/alloco/managed" }),
     ),
+    Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(CatalogLayer.layer.pipe(Layer.provideMerge(FakeCloudflareDns.layer()))),
     Layer.provideMerge(TestCatalog.hostPorts),
     Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
