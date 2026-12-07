@@ -130,6 +130,13 @@ const GatewayConfig = Config.all({
   nodeAddresses: listed("ALLOCO_NODE_ADDRESSES"),
   panelPort: Port,
   image: Config.option(Config.NonEmptyString("ALLOCO_GATEWAY_IMAGE")),
+  /** The host paths of `Identity.SOCKET_DIR` and `LOG_DIR`, which the engine binds into the gateway. */
+  socketDir: Config.NonEmptyString("ALLOCO_GATEWAY_SOCKET_DIR").pipe(
+    Config.withDefault(Identity.SOCKET_DIR),
+  ),
+  logDir: Config.NonEmptyString("ALLOCO_GATEWAY_LOG_DIR").pipe(
+    Config.withDefault(GatewayConfigRender.LOG_DIR),
+  ),
 });
 
 /** Built fresh so internet-facing HTTP requests never share a memoized Docker or Caddy socket dispatcher. */
@@ -243,7 +250,6 @@ const Domain = Layer.unwrap(
       dataDir: DataDir,
       gateway: GatewayConfig,
     });
-    const path = yield* Path.Path;
     const installation = yield* ReadDb.installationId;
     return Assembly.buildDomain(
       {
@@ -262,7 +268,8 @@ const Domain = Layer.unwrap(
           onSome: (image) => ({
             image,
             adminSocket: Identity.adminSocketOf(installation),
-            logDir: path.dirname(GatewayConfigRender.ACCESS_LOG),
+            logDir: GatewayConfigRender.LOG_DIR,
+            sources: { socketDir: gateway.socketDir, logDir: gateway.logDir },
           }),
         }),
         dataDir,

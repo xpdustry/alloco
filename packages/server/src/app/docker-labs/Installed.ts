@@ -6,7 +6,7 @@
  */
 import * as NodeSqlite from "node:sqlite";
 
-import { Api, type Ids, SESSION_COOKIE, VERSION } from "@alloco/contract";
+import { Api, FileMode, type Ids, SESSION_COOKIE, VERSION } from "@alloco/contract";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Config from "effect/Config";
@@ -35,10 +35,12 @@ const REGISTRY_AT = "127.0.0.1:5123";
 const SOCKET_MOUNT = "/host/docker-sock";
 export const PROJECT = "install";
 const GATEWAY_TAG = "alloco-lab/alloco-gateway:checkout";
-/** Fixed host paths `install.sh` writes and `uninstall` removes: refused if any already exists. */
-const HOST_PATHS = ["/run/alloco", "/var/log/alloco", "/etc/tmpfiles.d/alloco.conf"] as const;
+/** Host paths outside the root an install once wrote and must not: refused if any already exists. */
+export const OUTSIDE_ROOT = ["/run/alloco", "/var/log/alloco", "/etc/tmpfiles.d/alloco.conf"];
 
 interface Shape {
+  /** `--root`, which `install.sh` made. */
+  readonly root: string;
   readonly data: string;
   readonly backups: string;
   readonly volumes: string;
@@ -194,7 +196,6 @@ const uninstall = Effect.fn("Installed.uninstall")(function* (data: string) {
   yield* Lab.dockerRun(["rm", "--force", "--volumes", NAME, REGISTRY]);
   const installation = yield* installationIn(data);
   if (Option.isSome(installation)) yield* Lab.teardown(installation.value, []);
-  yield* Lab.hostRun("rm", ["-rf", ...HOST_PATHS]);
 });
 
 /** The checkout's gateway image: given by `ALLOCO_LAB_GATEWAY_IMAGE` or built lazily here. */
@@ -219,7 +220,7 @@ const gatewayImageOf = Effect.fn("Installed.gatewayImageOf")(function* (checkout
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const existing = yield* Effect.filter(HOST_PATHS, (target) => fs.exists(target), {
+  const existing = yield* Effect.filter(OUTSIDE_ROOT, (target) => fs.exists(target), {
     concurrency: 1,
   });
   if (existing.length > 0) {
@@ -231,7 +232,13 @@ const make = Effect.gen(function* () {
   const { workerImage } = yield* Lab.settings;
   const gatewayImage = yield* gatewayImageOf(checkout);
 
-  const root = yield* Lab.scratch("install-");
+  const scratch = yield* Lab.scratch("install-");
+  // Traversable like any parent of a root, so another user can reach the gateway's logs.
+  yield* fs.chmod(
+    scratch,
+    FileMode.of({ owner: { r: true, w: true, x: true }, group: { x: true }, other: { x: true } }),
+  );
+  const root = `${scratch}/root`;
   const data = `${root}/data`;
   yield* Effect.addFinalizer(() => Effect.ignore(uninstall(data)));
   yield* Lab.dockerRun(["rm", "--force", "--volumes", REGISTRY]);
@@ -250,7 +257,7 @@ const make = Effect.gen(function* () {
   );
   const image = yield* pushed(workerImage, "alloco");
   const gateway = yield* pushed(gatewayImage, "alloco-gateway");
-  const manifest = path.join(root, "manifest.json");
+  const manifest = path.join(scratch, "manifest.json");
   const manifestJson = yield* Lab.encodeJson({
     version: VERSION,
     images: { alloco: image, gateway },
@@ -301,6 +308,7 @@ const make = Effect.gen(function* () {
   });
   const backup = yield* api.system.createSystemBackup({ headers: {} });
   return Installation.of({
+    root,
     data,
     backups: `${root}/backups`,
     volumes: `${root}/volumes`,

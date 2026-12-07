@@ -12,6 +12,7 @@ const VALUES: InstallSettings.Values = {
   s3LoopbackOrigins: "",
   nodeAddresses: "",
   usernsOffset: undefined,
+  logDir: undefined,
 };
 
 describe("install settings", () => {
@@ -95,9 +96,11 @@ describe("install settings", () => {
         s3LoopbackOrigins: "",
         nodeAddresses: "203.0.113.7,,example.com",
         usernsOffset: "1e5",
+        logDir: "/srv/../etc",
       }),
       [
         "--root must not hold ., .. or empty segments: /srv/../etc",
+        "--log-dir must not hold ., .. or empty segments: /srv/../etc",
         "--name is not a container name: a b",
         "--port is not a port: 4180.5",
         "--origins: 'ftp://x' is not an http:// or https:// origin",
@@ -106,6 +109,28 @@ describe("install settings", () => {
         "--userns-offset is not a subordinate id whose range fits 32 bits: 1e5",
       ],
     );
+  });
+
+  it("takes a log directory anywhere but over the root or in its private directories", () => {
+    const problems = (logDir: string) =>
+      InstallSettings.problemsOf({ ...VALUES, logDir }).join("\n");
+    for (const fine of [
+      "/var/log/alloco",
+      "/srv/alloco/logs",
+      "/srv/alloco/gateway-logs",
+      "/srv/alloco-logs",
+    ]) {
+      assert.strictEqual(problems(fine), "", fine);
+    }
+    for (const refused of [
+      "/srv/alloco",
+      "/srv",
+      "/",
+      "/srv/alloco/data",
+      "/srv/alloco/run/gateway/x",
+    ]) {
+      assert.include(problems(refused), "--log-dir must", refused);
+    }
   });
 
   it("takes a userns offset only when its whole remap range fits 32-bit ids", () => {
@@ -135,6 +160,8 @@ describe("install settings", () => {
       "ALLOCO_CGROUP_ROOT",
       "ALLOCO_DATA_DIR",
       "ALLOCO_DOCKER_SOCKET",
+      "ALLOCO_GATEWAY_LOG_DIR",
+      "ALLOCO_GATEWAY_SOCKET_DIR",
       "ALLOCO_MANAGED_DIR",
       "ALLOCO_PORT",
       "ALLOCO_VOLUMES_DIR",
@@ -142,6 +169,11 @@ describe("install settings", () => {
     assert.strictEqual(launch.env["ALLOCO_VOLUMES_DIR"], "/opt/alloco node/volumes");
     assert.include(launch.binds, "/opt/alloco node/data:/data");
     assert.include(launch.binds, "/var/run:/host/docker-sock:ro");
+    // The node sees the gateway's directories at fixed paths, and tells the engine where they are.
+    assert.include(launch.binds, "/opt/alloco node/run:/run/alloco");
+    assert.include(launch.binds, "/opt/alloco node/logs:/var/log/alloco");
+    assert.strictEqual(launch.env["ALLOCO_GATEWAY_SOCKET_DIR"], "/opt/alloco node/run/gateway");
+    assert.strictEqual(launch.env["ALLOCO_GATEWAY_LOG_DIR"], "/opt/alloco node/logs/gateway");
     assert.isFalse(InstallSettings.holdsControl(launch));
     assert.isTrue(
       InstallSettings.holdsControl({ ...launch, env: { ALLOCO_ORIGINS: "https://a\nb" } }),

@@ -181,7 +181,7 @@ describe("install.sh", () => {
   it("parses, and passes ShellCheck's reading of it as bash", () => {
     const parsed = NodeChildProcess.spawnSync("bash", ["-n", INSTALLER], { encoding: "utf8" });
     assert.strictEqual(parsed.status, 0, parsed.stderr);
-    assert.isAtMost(read("install/install.sh").split("\n").length, 110);
+    assert.isAtMost(read("install/install.sh").split("\n").length, 100);
   });
 
   it("helps without Docker or root", () => {
@@ -247,7 +247,7 @@ describe("install.sh", () => {
   });
 
   it("refuses an empty value rather than falling back to the latest release", () => {
-    for (const flag of ["--image", "--manifest", "--root"]) {
+    for (const flag of ["--image", "--manifest", "--root", "--log-dir"]) {
       const empty = shim([flag, "", "--node-addresses", "203.0.113.7"], { MANIFEST_BODY: PRETTY });
       assert.strictEqual(empty.status, 1, flag);
       assert.include(empty.stderr, `${flag} takes a value`);
@@ -467,18 +467,23 @@ describe("install.sh", () => {
       dryBinds.join(" "),
     );
     assert.isFalse(dryBinds.some((bind) => bind.startsWith(`${root}:`)));
-    assert.include(dryBinds, "/run:/host/run:ro");
 
     const real = shim(["--image", "x", "--root", root]);
     assert.strictEqual(real.status, 0, real.stderr);
-    assert.strictEqual(NodeFS.statSync(root).mode & 0o777, 0o700);
+    // Traversable, not listable: a log shipper reaches the gateway's logs and nothing else.
+    assert.strictEqual(NodeFS.statSync(root).mode & 0o777, 0o711);
     const binds = bindsOf(real.run);
     assert.includeMembers(binds, [
       `${root}:/host${root}:rw`,
-      "/run:/host/run:rw",
-      "/var/log:/host/var/log:rw",
       "/sys/fs/cgroup:/host/sys/fs/cgroup:ro",
     ]);
+    // Everything alloco keeps is under the root: no /run, /var/log or /etc/tmpfiles.d.
+    for (const dir of ["/run", "/var/log", "/etc/tmpfiles.d"]) {
+      assert.isFalse(
+        binds.some((bind) => bind.startsWith(`${dir}:`)),
+        dir,
+      );
+    }
     for (const bind of binds) {
       const [source, target] = bind.split(":");
       assert.notStrictEqual(source, "/", bind);
@@ -505,6 +510,25 @@ describe("install.sh", () => {
     assert.include(bindsOf(kept.run), `${root}:/host${root}:ro`);
     assert.strictEqual(shim(["--image", "x", "--root", root]).status, 0);
     assert.strictEqual(NodeFS.statSync(root).mode & 0o777, 0o755);
+  });
+
+  it("makes and binds a --log-dir outside the root, refusing one it cannot bind", () => {
+    const logs = `${scratch}/logs/alloco`;
+    const dry = shim(["--image", "x", "--log-dir", logs, "--dry-run"]);
+    assert.strictEqual(dry.status, 0, dry.stderr);
+    assert.isFalse(NodeFS.existsSync(logs));
+    assert.deepStrictEqual(installArgs(dry.run), ["--dry-run", "--image", "x", "--log-dir", logs]);
+
+    const real = shim(["--image", "x", `--log-dir=${logs}`]);
+    assert.strictEqual(real.status, 0, real.stderr);
+    assert.strictEqual(NodeFS.statSync(logs).mode & 0o777, 0o755);
+    assert.include(bindsOf(real.run), `${logs}:/host${logs}:rw`);
+    assert.deepStrictEqual(installArgs(real.run), ["--image", "x", "--log-dir", logs]);
+
+    const refused = shim(["--image", "x", "--log-dir", "/var/log/a:b"]);
+    assert.strictEqual(refused.status, 1);
+    assert.include(refused.stderr, "--log-dir must be an absolute path");
+    assert.deepStrictEqual(refused.run, []);
   });
 
   it("ends as alloco install does", () => {

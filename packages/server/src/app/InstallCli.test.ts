@@ -96,7 +96,7 @@ const holding = (port: number) =>
 /** The host tree `install.sh` binds under `/host`, as a Debian host with Docker has it. */
 const hostTree = Effect.fn("hostTree")(function* (prefix: string) {
   const fs = yield* FileSystem.FileSystem;
-  for (const dir of ["sys/fs/cgroup", "run", "var/log", "etc/tmpfiles.d", "srv/alloco"]) {
+  for (const dir of ["sys/fs/cgroup", "run", "etc", "srv/alloco"]) {
     yield* fs.makeDirectory(`${prefix}/${dir}`, { recursive: true });
   }
   yield* fs.writeFileString(`${prefix}/sys/fs/cgroup/cgroup.controllers`, "cpu io memory pids\n");
@@ -209,11 +209,8 @@ const untouched = Effect.fn("untouched")(function* (w: World, locked?: "locked")
     const data = yield* fs.readDirectory(w.at(`${ROOT}/data`));
     assert.deepStrictEqual(data, ["updater.lock"]);
   }
-  const made = yield* Effect.all(
-    [w.exists("/run/alloco"), w.exists("/etc/tmpfiles.d/alloco.conf")],
-    { concurrency: 1 },
-  );
-  assert.deepStrictEqual(made, [false, false]);
+  const run = yield* fs.readDirectory(w.at("/run"));
+  assert.deepStrictEqual(run, []);
   assert.deepStrictEqual(w.control.calls(), []);
 });
 
@@ -239,18 +236,23 @@ describe("alloco install", () => {
           "203.0.113.7",
         ]);
         expect(done, 0);
-        // The root is the host's; what alloco owns under it, and beside it, is private.
+        // The root is the host's; what alloco owns under it is private but for the gateway's logs.
         yield* w.hasMode(ROOT, 0o755);
-        for (const dir of ["data", "volumes", "managed", "backups"]) {
+        for (const dir of ["data", "volumes", "managed", "backups", "run", "run/gateway"]) {
           yield* w.hasMode(`${ROOT}/${dir}`, 0o700);
         }
-        yield* w.hasMode("/run/alloco", 0o700);
-        yield* w.hasMode("/var/log/alloco", 0o700);
-        const tmpfiles = yield* w.text("/etc/tmpfiles.d/alloco.conf");
-        assert.strictEqual(
-          tmpfiles,
-          "d /run/alloco 0700 root root -\nd /run/alloco/gateway 0700 root root -\n",
+        yield* w.hasMode(`${ROOT}/logs`, 0o755);
+        yield* w.hasMode(`${ROOT}/logs/gateway`, 0o755);
+        // Nothing outside the root.
+        const fs = yield* FileSystem.FileSystem;
+        const top = yield* fs.readDirectory(w.prefix);
+        assert.deepStrictEqual(top.toSorted(), ["etc", "run", "srv", "sys"]);
+        const beside = yield* Effect.forEach(
+          ["/etc", "/run"],
+          (dir) => fs.readDirectory(w.at(dir)),
+          { concurrency: 1 },
         );
+        assert.deepStrictEqual(beside, [[], []]);
         yield* w.hasMode(`${ROOT}/data/launch.json`, 0o600);
 
         const launch = yield* w.launch;
@@ -263,6 +265,8 @@ describe("alloco install", () => {
           ALLOCO_CGROUP_ROOT: "/host/sys/fs/cgroup",
           ALLOCO_DOCKER_SOCKET: "/host/docker-sock/docker.sock",
           ALLOCO_GATEWAY_IMAGE: GATEWAY_PINNED,
+          ALLOCO_GATEWAY_SOCKET_DIR: `${ROOT}/run/gateway`,
+          ALLOCO_GATEWAY_LOG_DIR: `${ROOT}/logs/gateway`,
           ALLOCO_NODE_ADDRESSES: "203.0.113.7",
         });
         assert.deepStrictEqual(launch.binds, [
@@ -270,8 +274,8 @@ describe("alloco install", () => {
           `${ROOT}/volumes:${ROOT}/volumes`,
           `${ROOT}/managed:${ROOT}/managed`,
           `${ROOT}/backups:${ROOT}/backups`,
-          "/run/alloco:/run/alloco",
-          "/var/log/alloco:/var/log/alloco",
+          `${ROOT}/run:/run/alloco`,
+          `${ROOT}/logs:/var/log/alloco`,
           "/sys/fs/cgroup:/host/sys/fs/cgroup:ro",
           "/run:/host/docker-sock:ro",
         ]);
@@ -368,6 +372,9 @@ describe("alloco install", () => {
           [["--node-addresses", "203.0.113.7,example.com"], "'example.com' is not an IPv4"],
           [["--userns-offset", "-1"], "--userns-offset is not a subordinate id"],
           [["--userns-offset", "4294901760"], "whose range fits 32 bits"],
+          [["--log-dir", "var/log"], "--log-dir must be an absolute path"],
+          [["--log-dir", `${ROOT}/data/logs`], "--log-dir must be outside"],
+          [["--log-dir", "/srv"], "--log-dir must be outside"],
           [["--manifest", "/nonexistent/manifest.json"], "cannot read it"],
           [[], "--image or --manifest"],
         ] as const;
@@ -928,18 +935,26 @@ describe("alloco install", () => {
     ),
   );
 
-  it.effect("warns with NixOS tmpfiles guidance when /etc/tmpfiles.d is missing or a symlink", () =>
+  it.effect("puts the gateway's logs in a --log-dir install.sh bound, keeping its mode", () =>
     run(
       Effect.fn(function* (w) {
         const fs = yield* FileSystem.FileSystem;
-        yield* fs.remove(w.at("/etc/tmpfiles.d"), { recursive: true });
-        yield* fs.makeDirectory(w.at("/nix-store-tmpfiles"), { recursive: true });
-        yield* fs.symlink(w.at("/nix-store-tmpfiles"), w.at("/etc/tmpfiles.d"));
-        const result = yield* w.alloco(["--image", IMAGE]);
-        expect(result, 0);
-        assert.include(result.err, "warning: /etc/tmpfiles.d is a symlink");
-        assert.include(result.err, "systemd.tmpfiles.rules");
-        assert.isDefined(w.control.byName("alloco"));
+        const unbound = yield* w.alloco(["--image", IMAGE, "--log-dir", "/var/log/alloco"]);
+        expect(unbound, 1);
+        assert.include(unbound.err, "/var/log/alloco is not mounted at");
+        assert.isUndefined(w.control.byName("alloco"));
+
+        yield* fs.makeDirectory(w.at("/var/log/alloco"), { recursive: true });
+        yield* fs.chmod(w.at("/var/log/alloco"), 0o775);
+        const done = yield* w.alloco(["--image", IMAGE, "--log-dir", "/var/log/alloco"]);
+        expect(done, 0);
+        yield* w.hasMode("/var/log/alloco", 0o775);
+        yield* w.hasMode("/var/log/alloco/gateway", 0o755);
+        const defaultLogs = yield* w.exists(`${ROOT}/logs`);
+        assert.isFalse(defaultLogs);
+        const launch = yield* w.launch;
+        assert.strictEqual(launch.env["ALLOCO_GATEWAY_LOG_DIR"], "/var/log/alloco/gateway");
+        assert.include(launch.binds, "/var/log/alloco:/var/log/alloco");
       }),
     ),
   );

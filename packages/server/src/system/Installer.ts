@@ -46,6 +46,8 @@ export interface InstallOptions {
   readonly s3LoopbackOrigins: string;
   readonly usernsOffset: string | undefined;
   readonly root: string;
+  /** Host directory for the gateway's logs; `${root}/logs` when undefined. */
+  readonly logDir: string | undefined;
   readonly name: string;
   readonly port: number;
   readonly reconfigure: boolean;
@@ -67,12 +69,18 @@ class InstallRefused extends Schema.TaggedError<InstallRefused>()("InstallRefuse
 }
 
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
-const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
-const PUBLIC_FILE = FileMode.of({
-  owner: { r: true, w: true },
-  group: { r: true },
-  other: { r: true },
+/** Traversable but not listable, so a log shipper reaches the gateway's logs and nothing else. */
+const ROOT_DIRECTORY = FileMode.of({
+  owner: { r: true, w: true, x: true },
+  group: { x: true },
+  other: { x: true },
 });
+const READABLE_DIRECTORY = FileMode.of({
+  owner: { r: true, w: true, x: true },
+  group: { r: true, x: true },
+  other: { r: true, x: true },
+});
+const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const TITLE_LABEL = "org.opencontainers.image.title";
 const VERSION_LABEL = "org.opencontainers.image.version";
 const MAX_LAUNCH_BYTES = 1024 * 1024;
@@ -327,34 +335,39 @@ const writeLaunch = Effect.fn("Installer.writeLaunch")(function* (
   );
 });
 
-/** Preserves an existing `--root` directory's mode because it may be a shared parent such as `/srv`. */
-const makeRoot = Effect.fn("Installer.makeRoot")(function* (run: Run) {
+/** Preserves an existing directory's mode because `--root` or `--log-dir` may be shared, such as `/srv`. */
+const makeShared = Effect.fn("Installer.makeShared")(function* (
+  run: Run,
+  dir: string,
+  mode: FileMode.FileMode,
+) {
   const fs = yield* FileSystem.FileSystem;
   const host = yield* Host;
-  const owner = { ...run.owner, mode: PRIVATE_DIRECTORY };
-  if (!(yield* fs.exists(run.at(run.root)))) {
+  if (!(yield* fs.exists(run.at(dir)))) {
     if (run.hostPrefix !== "" && !run.dryRun) {
       return yield* refuse(
-        `${run.root} is not mounted at ${run.at(run.root)}. Run alloco install through install.sh.`,
+        `${dir} is not mounted at ${run.at(dir)}. Run alloco install through install.sh.`,
       );
     }
     yield* step(
       run,
-      `mkdir -p -m 0700 ${InstallSettings.shellQuote(run.root)}`,
+      `mkdir -p -m ${FileMode.toOctal(mode)} ${InstallSettings.shellQuote(dir)}`,
       Effect.andThen(
-        fs.makeDirectory(run.at(run.root), { recursive: true }),
-        host.ensureVolumeDir(run.at(run.root), owner),
+        fs.makeDirectory(run.at(dir), { recursive: true }),
+        host.ensureVolumeDir(run.at(dir), { ...run.owner, mode }),
       ),
     );
   }
 });
 
-const makeDirectory = (run: Run, dir: string) =>
+const makeRoot = (run: Run) => makeShared(run, run.root, ROOT_DIRECTORY);
+
+const makeDirectory = (run: Run, dir: string, mode: FileMode.FileMode = PRIVATE_DIRECTORY) =>
   Effect.flatMap(Host, (host) =>
     step(
       run,
-      `install -d -m 0700 -o root -g root ${InstallSettings.shellQuote(dir)}`,
-      host.ensureVolumeDir(run.at(dir), { ...run.owner, mode: PRIVATE_DIRECTORY }),
+      `install -d -m ${FileMode.toOctal(mode)} -o root -g root ${InstallSettings.shellQuote(dir)}`,
+      host.ensureVolumeDir(run.at(dir), { ...run.owner, mode }),
     ),
   );
 
@@ -425,47 +438,11 @@ const lockedNode = Effect.fn("Installer.lockedNode")(function* (
 
 const makeDirectories = Effect.fn("Installer.makeDirectories")(function* (run: Run) {
   yield* makeRoot(run);
-  for (const dir of InstallSettings.ownDirectories(run.layout)) {
-    if (run.dryRun || dir !== run.layout.dataDir) yield* makeDirectory(run, dir);
+  if (run.logDir !== undefined) yield* makeShared(run, run.logDir, READABLE_DIRECTORY);
+  for (const { path, readable } of InstallSettings.ownDirectories(run.layout)) {
+    const mode = readable ? READABLE_DIRECTORY : PRIVATE_DIRECTORY;
+    if (run.dryRun || path !== run.layout.dataDir) yield* makeDirectory(run, path, mode);
   }
-});
-
-const tmpfilesWarning = (runDir: string, reason: string) =>
-  `${reason}: make sure ${runDir} and ${runDir}/gateway are recreated on boot (on NixOS, add systemd.tmpfiles.rules = [ "d ${runDir} 0700 root root -" "d ${runDir}/gateway 0700 root root -" ];)`;
-
-/** Writes `/etc/tmpfiles.d/alloco.conf` so systemd-tmpfiles recreates `/run/alloco` after reboots. */
-const writeTmpfiles = Effect.fn("Installer.writeTmpfiles")(function* (run: Run) {
-  const fs = yield* FileSystem.FileSystem;
-  const host = yield* Host;
-  const dir = run.at("/etc/tmpfiles.d");
-  if (!(yield* fs.exists(dir))) {
-    return yield* warn(tmpfilesWarning(run.layout.runDir, "no writable /etc/tmpfiles.d"));
-  }
-  const current = yield* fs
-    .readFileString(`${dir}/alloco.conf`)
-    .pipe(Effect.orElseSucceed(() => ""));
-  if (current === InstallSettings.TMPFILES) return;
-  yield* step(
-    run,
-    "write /etc/tmpfiles.d/alloco.conf",
-    host
-      .writeFileAt(dir, "alloco.conf", new TextEncoder().encode(InstallSettings.TMPFILES), {
-        mode: PUBLIC_FILE,
-      })
-      .pipe(
-        Effect.catchTags({
-          HostFsError: (error) =>
-            warn(
-              tmpfilesWarning(
-                run.layout.runDir,
-                `cannot write /etc/tmpfiles.d/alloco.conf (${error.detail})`,
-              ),
-            ),
-          SymlinkRefused: () =>
-            warn(tmpfilesWarning(run.layout.runDir, "/etc/tmpfiles.d is a symlink")),
-        }),
-      ),
-  );
 });
 
 interface Image {
@@ -598,7 +575,7 @@ const awaitReady = Effect.fn("Installer.awaitReady")(function* (run: Run, placed
 export const install = Effect.fn("Installer.install")(function* (options: InstallOptions) {
   const run: Run = {
     ...options,
-    layout: InstallSettings.layoutOf(options.root),
+    layout: InstallSettings.layoutOf(options.root, options.logDir),
     at: (path) => `${options.hostPrefix}${path}`,
   };
   if (run.dryRun) yield* say("dry run: every step is only shown");
@@ -629,7 +606,6 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   const plan = yield* planLaunch(run, launch);
 
   yield* makeDirectories(run);
-  yield* writeTmpfiles(run);
   if (plan.write) yield* writeLaunch(run, text, plan.previous);
   const placed = yield* placeNode(run, launch, node, pinned);
   if (placed === undefined) return text;

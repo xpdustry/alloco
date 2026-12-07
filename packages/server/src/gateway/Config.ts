@@ -48,8 +48,10 @@ export interface Rendered {
   readonly hash: string;
 }
 
-export const ACCESS_LOG = "/var/log/alloco/gateway/access.log";
-export const TLS_LOG = "/var/log/alloco/gateway/tls.log";
+/** Where the node and the gateway container both see the gateway's log directory. */
+export const LOG_DIR = "/var/log/alloco/gateway";
+export const ACCESS_LOG = `${LOG_DIR}/access.log`;
+export const TLS_LOG = `${LOG_DIR}/tls.log`;
 export const PROXY_TOKEN_HEADER = "X-Alloco-Proxy";
 export const CLIENT_IP_HEADER = "X-Alloco-Client-Ip";
 
@@ -58,6 +60,8 @@ const SERVER = "alloco";
 const ACCESS_LOGGER = `http.log.access.${SERVER}`;
 const TLS_LOGGER = "tls";
 const CF_HEADER = "CF-Connecting-IP";
+/** Caddy writes 0600 by default: a log shipper running as another user reads them. */
+const LOG_MODE = "0644";
 /** Grace period before Caddy closes open WebSockets after a config reload. */
 const STREAM_CLOSE_DELAY = "24h";
 
@@ -207,12 +211,18 @@ export const render = (desired: Desired): Rendered => {
       logs: {
         default: { exclude: [ACCESS_LOGGER] },
         [SERVER]: {
-          writer: { output: "file", filename: desired.accessLog },
+          writer: { output: "file", filename: desired.accessLog, mode: LOG_MODE },
           encoder: { format: "json" },
           include: [ACCESS_LOGGER],
         },
         [TLS_LOGGER]: {
-          writer: { output: "file", filename: desired.tlsLog, roll_size_mb: 1, roll_keep: 1 },
+          writer: {
+            output: "file",
+            filename: desired.tlsLog,
+            mode: LOG_MODE,
+            roll_size_mb: 1,
+            roll_keep: 1,
+          },
           encoder: { format: "json" },
           include: [TLS_LOGGER],
         },

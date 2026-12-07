@@ -57,8 +57,13 @@ export interface Options {
   readonly image: string;
   /** Admin unix socket path; its parent directory is bind-mounted at the same path inside the container. */
   readonly adminSocket: string;
-  /** Host directory for Caddy JSON logs, bind-mounted at the same path inside the container. */
+  /** Directory for Caddy JSON logs, bind-mounted at the same path inside the container. */
   readonly logDir: string;
+  /**
+   * Where the engine finds the admin socket's directory and `logDir`, when this process sees them
+   * elsewhere (the installed node, in its own container); the same paths when undefined.
+   */
+  readonly sources?: { readonly socketDir: string; readonly logDir: string } | undefined;
 }
 
 const GATEWAY = { [Label.kind]: "gateway" } as const;
@@ -66,6 +71,12 @@ const ROOT_UID = Ownership.containerUid(0);
 const ROOT_GID = Ownership.containerGid(0);
 const STOP_SECONDS = 10;
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
+/** Readable by a log shipper running as another user, without `CAP_DAC_READ_SEARCH`. */
+const LOG_DIRECTORY = FileMode.of({
+  owner: { r: true, w: true, x: true },
+  group: { r: true, x: true },
+  other: { r: true, x: true },
+});
 
 const unmanaged: System.GatewayContainer = {
   state: "unmanaged",
@@ -101,8 +112,8 @@ export const specOf = (installation: string, options: Options): ContainerCreateS
     mounts: [
       { type: "volume", name: volumeNames(installation).data, target: "/data" },
       { type: "volume", name: volumeNames(installation).config, target: "/config" },
-      { type: "folder", source: socketDir, target: socketDir },
-      { type: "folder", source: options.logDir, target: options.logDir },
+      { type: "folder", source: options.sources?.socketDir ?? socketDir, target: socketDir },
+      { type: "folder", source: options.sources?.logDir ?? options.logDir, target: options.logDir },
     ],
     network: { mode: "host" },
   };
@@ -216,13 +227,16 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     { concurrency: 1, discard: true },
   );
 
-  /** Recreates and chmods bind-mount host directories on every start because `/run` is tmpfs and `mkdir -p` preserves existing modes. */
+  /** Recreates and chmods the bind-mounted directories on every start because `mkdir -p` preserves existing modes. */
   const ensureDirectories = Effect.forEach(
-    [path.dirname(options.adminSocket), options.logDir],
-    (directory) =>
+    [
+      [path.dirname(options.adminSocket), PRIVATE_DIRECTORY],
+      [options.logDir, LOG_DIRECTORY],
+    ] as const,
+    ([directory, mode]) =>
       fs
-        .makeDirectory(directory, { recursive: true, mode: PRIVATE_DIRECTORY })
-        .pipe(Effect.andThen(fs.chmod(directory, PRIVATE_DIRECTORY))),
+        .makeDirectory(directory, { recursive: true, mode })
+        .pipe(Effect.andThen(fs.chmod(directory, mode))),
     { concurrency: 1, discard: true },
   ).pipe(Effect.mapError(refused));
 

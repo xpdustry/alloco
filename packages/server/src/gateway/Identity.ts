@@ -16,11 +16,11 @@ export type Owner =
 const OURS: Owner = { kind: "ours" };
 const UNPROVEN: Owner = { kind: "unproven" };
 
-/** Created by systemd tmpfiles at boot before Docker restarts the gateway container. */
-const RUN_DIR = "/run/alloco/gateway";
+/** Where the node and the gateway container both see the admin socket's directory: short, for `sun_path`. */
+export const SOCKET_DIR = "/run/alloco/gateway";
 
 /** Per-installation admin socket path so side-by-side installations never share a Caddy socket. */
-export const adminSocketOf = (installation: string, runDir: string = RUN_DIR) =>
+export const adminSocketOf = (installation: string, runDir: string = SOCKET_DIR) =>
   `${runDir}/${installation}.admin.sock`;
 
 const PREFIX = "alloco.";

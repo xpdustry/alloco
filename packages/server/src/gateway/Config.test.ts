@@ -299,6 +299,7 @@ describe("gateway/Config", () => {
         writer: {
           output: "file",
           filename: GatewayConfig.TLS_LOG,
+          mode: "0644",
           roll_size_mb: 1,
           roll_keep: 1,
         },
@@ -338,6 +339,7 @@ describe("gateway/Config", () => {
       assert.deepStrictEqual(at(config, "logging", "logs", "alloco", "writer"), {
         output: "file",
         filename: "/var/log/alloco/gateway/access.log",
+        mode: "0644",
       });
       assert.strictEqual(
         at(config, "apps", "http", "servers", "alloco", "logs", "default_logger_name"),

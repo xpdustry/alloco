@@ -846,18 +846,31 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
     ),
   );
 
-  it("binds the admin socket's directory and the log directory at their own paths", () => {
-    const spec = specOf("ins1", {
+  it("binds the admin socket's directory and the log directory at the node's paths", () => {
+    const options = {
       image: GATEWAY_IMAGE,
       adminSocket: "/run/alloco/gateway/admin.sock",
       logDir: "/var/log/alloco/gateway",
-    });
+    };
+    const spec = specOf("ins1", options);
     assert.strictEqual(spec.name, "alloco.ins1.gateway");
     assert.deepStrictEqual(
       Arr.filter(spec.mounts ?? [], (mount) => mount.type === "folder"),
       [
         { type: "folder", source: "/run/alloco/gateway", target: "/run/alloco/gateway" },
         { type: "folder", source: "/var/log/alloco/gateway", target: "/var/log/alloco/gateway" },
+      ],
+    );
+    // The installed node sees them through its own binds: the engine needs where they are on the host.
+    const installed = specOf("ins1", {
+      ...options,
+      sources: { socketDir: "/srv/alloco/run/gateway", logDir: "/srv/alloco/logs/gateway" },
+    });
+    assert.deepStrictEqual(
+      Arr.filter(installed.mounts ?? [], (mount) => mount.type === "folder"),
+      [
+        { type: "folder", source: "/srv/alloco/run/gateway", target: "/run/alloco/gateway" },
+        { type: "folder", source: "/srv/alloco/logs/gateway", target: "/var/log/alloco/gateway" },
       ],
     );
   });

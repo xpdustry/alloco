@@ -10,6 +10,9 @@ export const DEFAULT_PORT = 4180;
 
 const CGROUP_ROOT = "/host/sys/fs/cgroup";
 const DOCKER_SOCKET_MOUNT = "/host/docker-sock";
+/** Where the node sees the gateway's socket and log directories, whatever `--root` is: `sun_path` stays short. */
+const RUN_MOUNT = "/run/alloco";
+const LOG_MOUNT = "/var/log/alloco";
 /** Docker's default seccomp profile allows `quotactl_fd` (used for project quotas) only with `SYS_ADMIN`. */
 const CAPABILITIES = ["SYS_ADMIN"];
 
@@ -22,6 +25,7 @@ export interface Values {
   readonly s3LoopbackOrigins: string;
   readonly nodeAddresses: string;
   readonly usernsOffset: string | undefined;
+  readonly logDir: string | undefined;
 }
 
 const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -29,17 +33,30 @@ const dirname = (path: string) => path.slice(0, path.lastIndexOf("/")) || "/";
 
 const entriesOf = (list: string) => (list === "" ? [] : list.split(","));
 
-const rootProblem = (root: string) => {
-  if (!root.startsWith("/") || root.endsWith("/")) {
-    return `--root must be an absolute path without a trailing slash: ${root}`;
+const pathProblem = (flag: string, path: string) => {
+  if (!path.startsWith("/") || path.endsWith("/")) {
+    return `${flag} must be an absolute path without a trailing slash: ${path}`;
   }
-  const segments = root.split("/").slice(1);
+  const segments = path.split("/").slice(1);
   if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
-    return `--root must not hold ., .. or empty segments: ${root}`;
+    return `${flag} must not hold ., .. or empty segments: ${path}`;
   }
   // Docker's --volume syntax splits on colons.
-  if (root.includes(":")) return `--root must not hold a colon: ${root}`;
+  if (path.includes(":")) return `${flag} must not hold a colon: ${path}`;
   return undefined;
+};
+
+const within = (dir: string, path: string) => path === dir || path.startsWith(`${dir}/`);
+
+/** A log directory is opened to other users: never the root, above it, or in a private directory. */
+const logDirProblem = (root: string, logDir: string | undefined) => {
+  if (logDir === undefined) return undefined;
+  const malformed = pathProblem("--log-dir", logDir);
+  if (malformed !== undefined) return malformed;
+  const layout = layoutOf(root);
+  return within(logDir, root) || privateDirectories(layout).some((dir) => within(dir, logDir))
+    ? `--log-dir must be outside ${root} and its private directories: ${logDir}`
+    : undefined;
 };
 
 const isContainerName = (name: string) => /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(name);
@@ -69,7 +86,9 @@ const listProblems = (
     .map((entry) => `${flag}: '${entry}' is not ${wanted}`);
 
 export const problemsOf = (values: Values): ReadonlyArray<string> => [
-  ...[rootProblem(values.root)].filter((problem) => problem !== undefined),
+  ...[pathProblem("--root", values.root), logDirProblem(values.root, values.logDir)].filter(
+    (problem) => problem !== undefined,
+  ),
   ...(isContainerName(values.name) ? [] : [`--name is not a container name: ${values.name}`]),
   ...(Number.isInteger(values.port) && values.port >= 1 && values.port <= 65535
     ? []
@@ -102,34 +121,41 @@ export interface Layout {
   readonly volumesDir: string;
   readonly managedDir: string;
   readonly backupsDir: string;
-  /** Gateway socket directory; `/run` clears on reboot and systemd-tmpfiles recreates it. */
+  /** Holds the gateway's admin socket directory, `gateway`. */
   readonly runDir: string;
+  /** Holds the gateway's logs, `gateway`; `${root}/logs` unless `--log-dir` names another. */
   readonly logDir: string;
 }
 
-export const layoutOf = (root: string): Layout => ({
+export const layoutOf = (root: string, logDir?: string): Layout => ({
   root,
   dataDir: `${root}/data`,
   launchFile: `${root}/data/launch.json`,
   volumesDir: `${root}/volumes`,
   managedDir: `${root}/managed`,
   backupsDir: `${root}/backups`,
-  runDir: "/run/alloco",
-  logDir: "/var/log/alloco",
+  runDir: `${root}/run`,
+  logDir: logDir ?? `${root}/logs`,
 });
 
-/** Directories alloco owns and marks private (0700); `--root` keeps its existing mode. */
-export const ownDirectories = (layout: Layout) => [
+const privateDirectories = (layout: Layout) => [
   layout.dataDir,
   layout.volumesDir,
   layout.managedDir,
   layout.backupsDir,
   layout.runDir,
-  layout.logDir,
+  `${layout.runDir}/gateway`,
 ];
 
-/** Creates `/run/alloco` and `/run/alloco/gateway` because Docker bind-mounts the gateway socket directory without creating it. */
-export const TMPFILES = "d /run/alloco 0700 root root -\nd /run/alloco/gateway 0700 root root -\n";
+/**
+ * Directories alloco owns, in creation order: private (0700) but for the gateway's logs (0755),
+ * which a log shipper running as another user reads. A `--log-dir` of the operator's keeps its mode.
+ */
+export const ownDirectories = (layout: Layout) => [
+  ...privateDirectories(layout).map((path) => ({ path, readable: false })),
+  ...(layout.logDir === `${layout.root}/logs` ? [{ path: layout.logDir, readable: true }] : []),
+  { path: `${layout.logDir}/gateway`, readable: true },
+];
 
 export interface Node {
   readonly layout: Layout;
@@ -156,6 +182,8 @@ export const launchSettingsOf = (node: Node): UpdateRecord.LaunchSettings => {
     ALLOCO_DOCKER_SOCKET: `${DOCKER_SOCKET_MOUNT}/${basename(node.dockerSocket)}`,
     ALLOCO_BUILDER_IMAGE: node.builderImage,
     ALLOCO_GATEWAY_IMAGE: node.gatewayImage,
+    ALLOCO_GATEWAY_SOCKET_DIR: `${layout.runDir}/gateway`,
+    ALLOCO_GATEWAY_LOG_DIR: `${layout.logDir}/gateway`,
     ALLOCO_NODE_ADDRESSES: node.nodeAddresses,
     ALLOCO_ORIGINS: node.origins,
     ALLOCO_S3_LOOPBACK_ORIGINS: node.s3LoopbackOrigins,
@@ -173,8 +201,8 @@ export const launchSettingsOf = (node: Node): UpdateRecord.LaunchSettings => {
       `${layout.volumesDir}:${layout.volumesDir}`,
       `${layout.managedDir}:${layout.managedDir}`,
       `${layout.backupsDir}:${layout.backupsDir}`,
-      `${layout.runDir}:${layout.runDir}`,
-      `${layout.logDir}:${layout.logDir}`,
+      `${layout.runDir}:${RUN_MOUNT}`,
+      `${layout.logDir}:${LOG_MOUNT}`,
       `/sys/fs/cgroup:${CGROUP_ROOT}:ro`,
       // Mount the socket's parent directory so recreating the Docker socket does not pin the container to a stale inode.
       `${dirname(node.dockerSocket)}:${DOCKER_SOCKET_MOUNT}:ro`,

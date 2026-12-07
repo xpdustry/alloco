@@ -21,6 +21,8 @@ curl -fsSL https://github.com/xpdustry/alloco/releases/latest/download/install.s
 
 Pass installer flags after `bash -s --` (for example `--help`, `--dry-run`, `--root /srv/alloco`, or `--node-addresses 203.0.113.10`).
 
+Everything alloco keeps on the host lives under `--root` (default `/srv/alloco`), so a read-only `/etc` is fine. The root is `0711`; `data`, `volumes`, `managed`, `backups` and `run` (the gateway's admin socket) are `0700 root:root`. The gateway's access and TLS logs go to `/srv/alloco/logs/gateway` (`0755`), readable by a log shipper such as CrowdSec or Alloy running as another user; `--log-dir /var/log/alloco` puts them in `/var/log/alloco/gateway` instead.
+
 ### First login
 
 The control plane listens only on `127.0.0.1:4180` until you claim a panel domain. Forward it over SSH, open `http://127.0.0.1:4180`, and claim admin with the one-time setup code the installer prints:
@@ -64,18 +66,12 @@ Re-running `alloco update run` without `--manifest` resumes an interrupted updat
 
 ### NixOS
 
-On NixOS, `/etc/tmpfiles.d` is a read-only symlink into the Nix store, so `install.sh` skips writing it. Add Docker 29+, the `/run/alloco` tmpfiles rules, and ports 80/443 to `configuration.nix` before running `install.sh`:
+Add Docker 29+ and ports 80/443 to `configuration.nix` before running `install.sh`:
 
 ```nix
 { pkgs, ... }: {
   virtualisation.docker.enable = true;
   virtualisation.docker.package = pkgs.docker_29; # needs Docker Engine API 1.54+
-
-  # Recreate alloco's runtime directories on boot (/run is tmpfs)
-  systemd.tmpfiles.rules = [
-    "d /run/alloco 0700 root root -"
-    "d /run/alloco/gateway 0700 root root -"
-  ];
 
   # Caddy runs on the host network
   networking.firewall.allowedTCPPorts = [ 80 443 ];
