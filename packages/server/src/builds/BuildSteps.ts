@@ -19,6 +19,7 @@ import * as Str from "effect/String";
 
 import { Engine } from "#engine/Engine.ts";
 import { Host } from "#host/Host.ts";
+import { inodeCapOf } from "#host/ProjectQuota.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import { StepFailed, StepRefused } from "#ops/Errors.ts";
 import * as Journal from "#ops/Journal.ts";
@@ -28,7 +29,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 
-import { BuildDisks } from "./BuildDisks.ts";
+import { BuildDisks, type DiskFailure, type Limit } from "./BuildDisks.ts";
 import { BuildKit, type BuildJob, type BuildOutcome, imageTag } from "./BuildKit.ts";
 import { BuildLogs } from "./BuildLogs.ts";
 import * as BuildObjects from "./BuildObjects.ts";
@@ -87,19 +88,24 @@ const withTail = (summary: string, logs: string) => {
   return last === "" ? summary : `${summary}\n${last}`;
 };
 
+/** What a build or checkout that hit `limit` ran out of. */
+const outOfDisk = (what: string, limit: Limit, diskBytes: number) => {
+  const disk = `${Math.round(diskBytes / GiB)} GiB disk`;
+  return limit === "bytes"
+    ? `${what} ran out of its ${disk}.`
+    : `${what} ran out of files: its ${disk} holds at most ${inodeCapOf(diskBytes)}.`;
+};
+
 type BuildEnd =
   | Exclude<BuildOutcome, { readonly status: "ok" }>
-  | { readonly status: "disk_full"; readonly logs: string };
+  | { readonly status: "disk_full"; readonly limit: Limit; readonly logs: string };
 
 const buildError = (outcome: BuildEnd, job: BuildJob) => {
   switch (outcome.status) {
     case "failed":
       return withTail("The build failed.", outcome.logs);
     case "disk_full":
-      return withTail(
-        `The build ran out of its ${Math.round(job.limits.diskBytes / GiB)} GiB disk.`,
-        outcome.logs,
-      );
+      return withTail(outOfDisk("The build", outcome.limit, job.limits.diskBytes), outcome.logs);
     case "timed_out":
       return withTail(
         `The build ran past its ${job.limits.timeoutMinutes}-minute limit.`,
@@ -253,12 +259,16 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     return Option.some(row);
   });
 
-  /** Runs a worker and settles worker-level failures on the `builds` row instead of failing the step. */
+  /**
+   * Runs a worker and settles worker-level failures on the `builds` row instead of failing the step;
+   * `outOfDisk` names a failure the kernel held at a disk cap.
+   */
   const ranOrSettled = Effect.fn("BuildSteps.ranOrSettled")(function* (
     context: Steps.StepContext,
     row: BuildRows.Row,
     request: Steps.StepWorkerRequest,
     summary: string,
+    outOfDisk: Effect.Effect<string | undefined, DiskFailure>,
   ) {
     if (yield* wasCancelled(row.id)) {
       yield* settle(context, row, { outcome: "cancelled", error: "Cancelled before it finished." });
@@ -273,8 +283,13 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       }
       return yield* ran.failure;
     }
+    const full =
+      ran.failure._tag === "WorkerFailed" || ran.failure._tag === "WorkerDiskCapReached"
+        ? yield* outOfDisk
+        : undefined;
     const reason =
-      ran.failure._tag === "WorkerTimedOut" ? `${summary} It ran past its time limit.` : summary;
+      full ??
+      (ran.failure._tag === "WorkerTimedOut" ? `${summary} It ran past its time limit.` : summary);
     yield* failOrCancel(context, row, withTail(reason, workerLogs(ran.failure)));
     return Option.none();
   });
@@ -409,6 +424,11 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         row,
         request,
         `${row.repository} at ${row.ref} could not be fetched.`,
+        Effect.map(disks.scratchFull(row.id), (limit) =>
+          limit === undefined
+            ? undefined
+            : outOfDisk("The checkout", limit, input.limits.diskBytes),
+        ),
       );
       if (Option.isNone(ran)) return;
       yield* logs.append(row.id, Str.split(Str.trimEnd(ran.value.logs), "\n"));
@@ -425,6 +445,28 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       );
     }),
     cleanup: discardOnAbandon,
+  });
+
+  /**
+   * The kernel refuses writes at a cap with ENOSPC, so a failed build it holds at a cap ran out of
+   * disk; a cache left at its cap would fail the next build too. A builder that was killed never
+   * trimmed its cache.
+   */
+  const endOf = Effect.fn("BuildSteps.endOf")(function* (
+    row: BuildRows.Row,
+    job: BuildJob,
+    outcome: Exclude<BuildOutcome, { readonly status: "ok" }>,
+  ) {
+    if (outcome.status !== "failed" || (yield* wasCancelled(row.id))) {
+      yield* disks.trimCache(row.project_id, job.limits.diskBytes);
+      return outcome;
+    }
+    const cache = yield* disks.cacheFull(row.project_id);
+    if (cache !== undefined) yield* disks.dropCache(row.project_id);
+    const limit = cache ?? (yield* disks.scratchFull(row.id));
+    return limit === undefined
+      ? outcome
+      : ({ status: "disk_full", limit, logs: outcome.logs } satisfies BuildEnd);
   });
 
   const jobOf = (row: BuildRows.Row, limits: System.BuildSettings): BuildJob => ({
@@ -453,6 +495,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       );
       if (Result.isFailure(ran)) {
         if (ran.failure._tag === "EngineConflict" && (yield* wasCancelled(row.id))) {
+          yield* disks.trimCache(row.project_id, job.limits.diskBytes);
           return yield* settle(context, row, {
             outcome: "cancelled",
             error: "Cancelled while it ran.",
@@ -462,13 +505,9 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       }
       const outcome = ran.success;
       if (outcome.status !== "ok") {
-        // The kernel refuses writes at the cap with ENOSPC; a failed build it holds at the cap ran
-        // out of disk, and a cache left full would fail the next build too.
-        const full = outcome.status === "failed" && (yield* disks.full(row.id, row.project_id));
-        const ended: BuildEnd = full ? { status: "disk_full", logs: outcome.logs } : outcome;
-        yield* failOrCancel(context, row, buildError(ended, job));
-        if (full) yield* disks.dropCache(row.project_id);
-        return;
+        // The cache is settled before the build is: a retry after a crash finds the build open.
+        const ended = yield* endOf(row, job, outcome);
+        return yield* failOrCancel(context, row, buildError(ended, job));
       }
       if (outcome.imageBytes > job.limits.diskBytes)
         return yield* fail(context, row, "BuildKit reported an image larger than its disk limit.");

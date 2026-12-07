@@ -26,7 +26,7 @@ import * as LockOrder from "#locks/LockOrder.ts";
 import type * as Steps from "#ops/Steps.ts";
 import { KIND_DEFAULTS, SMALL_LIMITS, stepLabels } from "#worker/Specs.ts";
 
-import { CACHE_MOUNTPOINT } from "./BuildDisks.ts";
+import { CACHE_MOUNTPOINT, keptBytesOf } from "./BuildDisks.ts";
 
 /** Local repository prefix for built images (`alloco.local/` is reserved from user image refs). */
 export const IMAGE_REPOSITORY = "alloco.local/build";
@@ -59,13 +59,33 @@ const BASE_ENV = { HOME: "/tmp", TMPDIR: "/tmp" } as const;
  * BuildKit runs each `RUN` step in nested user and PID namespaces, so user commands cannot reach
  * `buildkitd`, `/work` or their files' quota project. `buildctl-daemonless.sh` stops `buildkitd` as
  * soon as its one command ends, before BuildKit's background GC would run, so the cache is pruned
- * explicitly: first so the build starts with headroom, then down to what is kept between builds.
- * `buildctl prune --keep-storage` counts in MB (10^6 bytes).
+ * explicitly: first so the build starts with headroom, then on any exit down to what is kept
+ * between builds. A build that failed with its cache at the cap skips that trim: the node reads
+ * the kernel's count to report it out of disk and empties that cache itself. `statfs` reports a
+ * directory with an inherited project quota by that quota (XFS, ext4). `buildctl prune
+ * --keep-storage` counts in MB (10^6 bytes). A killed builder (timeout, cancel) runs no trap.
  */
 const SCRIPT = String.raw`set -eu
 cd /work
 rm -f image.tar metadata.json
-buildctl-daemonless.sh prune --all --keep-storage "$ALLOCO_KEEP_MB" > /dev/null
+trim() {
+  buildctl-daemonless.sh prune --all --keep-storage "$ALLOCO_KEEP_MB" > /dev/null
+}
+full() {
+  found=$(stat -f -c '%S %b %a %c %d' "$1") || return 1
+  echo "$found" | awk '{
+    bytes = $1 * $2 / 100; if (bytes < 4194304) bytes = 4194304
+    files = $4 / 100; if (files < 16) files = 16
+    exit !($1 * $3 <= bytes || $5 <= files)
+  }'
+}
+trim
+trap 'status=$?
+trap - EXIT
+if [ "$status" -eq 0 ] || ! full /work/buildkit; then
+  trim || echo "Trimming the build cache failed: the next build trims it first." >&2
+fi
+exit "$status"' EXIT
 buildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \
   --local "context=/work/src/$ALLOCO_CONTEXT" --local "dockerfile=/work/src/$ALLOCO_CONTEXT" \
   --opt "filename=$ALLOCO_DOCKERFILE" \
@@ -73,8 +93,6 @@ buildctl-daemonless.sh build --progress plain --frontend dockerfile.v0 \
   --output "type=docker,name=$ALLOCO_TAG,dest=/work/image.tar,compression=uncompressed,force-compression=true"
 printf '${RESULT_PREFIX}{"imageBytes":%s,"metadata":%s}\n' \
   "$(stat -c %s /work/image.tar)" "$(tr -d '\n' < /work/metadata.json)"
-buildctl-daemonless.sh prune --all --keep-storage "$ALLOCO_KEEP_MB" > /dev/null ||
-  echo "Trimming the build cache failed: the next build trims it first." >&2
 `;
 
 /** A build's context directory relative to the checkout, `.` for its root. */
@@ -83,8 +101,8 @@ export const contextPath = (context: string) => {
   return parts.length === 0 ? "." : Arr.join(parts, "/");
 };
 
-/** What the build cache keeps between builds: a quarter of the build's disk, in BuildKit's MB. */
-const keptMegabytes = (diskBytes: number) => Math.floor(diskBytes / 4 / 1_000_000);
+/** What the build cache keeps between builds, in BuildKit's MB. */
+const keptMegabytes = (diskBytes: number) => Math.floor(keptBytesOf(diskBytes) / 1_000_000);
 
 export interface BuildJob {
   readonly buildId: Ids.BuildId;
@@ -224,9 +242,8 @@ const outcomeOf = (ran: Ran): Effect.Effect<BuildOutcome, BuildRunFailure> => {
     );
   }
   const error = ran.failure;
-  if (error._tag === "WorkerFailed") return Effect.succeed({ status: "failed", logs: error.logs });
-  // Whether the build ran out of disk is the kernel's to say (`BuildDisks.full`), not its logs'.
-  if (error._tag === "WorkerDiskCapReached")
+  // Whether the build ran out of disk is the kernel's to say (`BuildDisks`), not its logs'.
+  if (error._tag === "WorkerFailed" || error._tag === "WorkerDiskCapReached")
     return Effect.succeed({ status: "failed", logs: error.logs });
   if (error._tag === "WorkerTimedOut")
     return Effect.succeed({ status: "timed_out", logs: error.logs });

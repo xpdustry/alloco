@@ -1,10 +1,12 @@
 import { Ids, System } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import { SqlClient, type SqlError } from "effect/sql";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
+import { QuotaGuard } from "#host/QuotaGuard.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -18,6 +20,14 @@ const idOf = Effect.fn("idOf")(function* (owner: string) {
     yield* TestAccess.select`SELECT quota_project_id FROM build_quota WHERE owner_id = ${owner}`;
   return row === undefined ? undefined : Number(row[0]);
 });
+
+/** Records `owner` as holding `id`, as a prepare that committed it would. */
+const held = (owner: string, id: number) =>
+  committed(
+    (sql) => sql`
+      INSERT INTO build_quota (owner_id, quota_project_id, created_at) VALUES (${owner}, ${id}, 0)
+    `,
+  );
 
 /** What committing `statement` alone says, `ok` when it commits. */
 const committed = Effect.fn("committed")(function* (
@@ -119,6 +129,87 @@ layer(TestStore.platform, { buildPerTest: true })("builds/BuildDisks", (it) => {
           `,
         );
         assert.include(volume, "CHECK constraint failed");
+      }),
+    ),
+  );
+  it.effect("keeps the id of a directory a writer refilled while it was removed", () =>
+    world(() =>
+      Effect.gen(function* () {
+        const disks = yield* BuildDisks;
+        const host = yield* FakeHostControl;
+        const build = yield* Ids.make("bld");
+        yield* disks.prepareScratch(build, DISK);
+        const id = yield* idOf(build);
+        yield* host.failRemovals(VOLUMES, "ENOTEMPTY");
+        const kept = yield* TestAccess.refusal(disks.removeScratch(build));
+        assert.strictEqual(kept, "HostFsError");
+        const swept = yield* TestAccess.refusal(disks.sweep);
+        assert.strictEqual(swept, "HostFsError");
+        const still = yield* idOf(build);
+        assert.strictEqual(still, id);
+        yield* host.failRemovals(VOLUMES, undefined);
+        yield* disks.removeScratch(build);
+        const gone = yield* idOf(build);
+        assert.isUndefined(gone);
+      }),
+    ),
+  );
+
+  it.effect("releases no id in a sweep whose listing stopped short", () =>
+    world(() =>
+      Effect.gen(function* () {
+        const disks = yield* BuildDisks;
+        const host = yield* FakeHostControl;
+        const scratch = `${VOLUMES}/.builds/scratch`;
+        // Past the listing's 10 000 entries, a finished build's scratch and its id.
+        const names = Arr.map(Arr.range(1, 10_001), (n) => `bld_${String(n).padStart(5, "0")}`);
+        yield* host.addDirectory(`${VOLUMES}/.builds`);
+        yield* host.addDirectory(scratch);
+        for (const name of names) yield* host.addDirectory(`${scratch}/${name}`);
+        const last = names[names.length - 1] ?? "";
+        const inserted = yield* held(last, FIRST_QUOTA_PROJECT);
+        assert.strictEqual(inserted, "ok");
+        yield* disks.sweep;
+        const kept = yield* host.entry(`${scratch}/${last}`);
+        assert.isDefined(kept, "past the cut, unseen");
+        const id = yield* idOf(last);
+        assert.strictEqual(id, FIRST_QUOTA_PROJECT, "its id stays with it");
+        yield* disks.sweep;
+        const gone = yield* host.entry(`${scratch}/${last}`);
+        assert.isUndefined(gone);
+        const released = yield* idOf(last);
+        assert.isUndefined(released);
+      }),
+    ),
+  );
+
+  it.effect("caps no build directory without the seccomp guard, and drops one capped before", () =>
+    world(({ org }) =>
+      Effect.gen(function* () {
+        const disks = yield* BuildDisks;
+        const host = yield* FakeHostControl;
+        const guard = yield* QuotaGuard;
+        const project = yield* TestAccess.project(org, "web");
+        const capped = yield* disks.prepareCache(project, DISK);
+        assert.strictEqual(capped, "hard");
+        yield* host.addFile(`${disks.cacheOf(project)}/warm`);
+        yield* guard.settle(false);
+        // Another tenant's files could be moved into the cache's predictable id.
+        const uncapped = yield* disks.prepareCache(project, DISK);
+        assert.strictEqual(uncapped, "soft");
+        const warm = yield* host.entry(`${disks.cacheOf(project)}/warm`);
+        assert.isUndefined(warm);
+        const cacheId = yield* idOf(project);
+        assert.isUndefined(cacheId);
+        const build = yield* Ids.make("bld");
+        const scratch = yield* disks.prepareScratch(build, DISK);
+        assert.strictEqual(scratch, "soft");
+        const scratchId = yield* idOf(build);
+        assert.isUndefined(scratchId);
+        const quota = yield* host.quotaOf(disks.scratchOf(build));
+        assert.isUndefined(quota);
+        const full = yield* disks.scratchFull(build);
+        assert.isUndefined(full, "no cap, no word from the kernel");
       }),
     ),
   );

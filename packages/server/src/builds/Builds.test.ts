@@ -88,6 +88,7 @@ const integration = Effect.fn("integration")(function* (
 });
 
 const source = { repository: REPOSITORY, ref: "main" };
+const GiB = 1024 ** 3;
 
 /** Starts a build and waits for its operation to settle: the build as it ended. */
 const buildOnce = Effect.fn("buildOnce")(function* (
@@ -147,21 +148,13 @@ const exits =
   (body) =>
     Effect.succeed(pick(body) ? Option.some({ exitCode, logs }) : Option.none());
 
-/** Like `exits`, for the `nth` worker `pick` matches only. */
-const exitsOnce = (
-  pick: (body: CreateBody) => boolean,
-  exitCode: number,
-  logs: string,
-  nth: number,
-): Script => {
-  let seen = 0;
-  return (body) =>
-    Effect.sync(() => {
-      if (!pick(body)) return Option.none();
-      seen += 1;
-      return seen === nth ? Option.some({ exitCode, logs }) : Option.none();
-    });
-};
+/** Builds that, while `during` holds an effect, run it and then fail with `logs`; others succeed. */
+const failsAfter =
+  (during: { current: Option.Option<Effect.Effect<void>> }, logs: string): Script =>
+  (body) =>
+    isBuild(body) && Option.isSome(during.current)
+      ? Effect.as(during.current.value, Option.some({ exitCode: 1, logs }))
+      : Effect.succeedNone;
 
 /** A build that, once started, says so and runs until something stops it. */
 const hanging =
@@ -544,12 +537,18 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
               const project = yield* TestAccess.project(org, "web");
               const { operationId: operation } = yield* builds.create(admin, project, source);
               yield* Deferred.await(started);
+              // Killed, the builder never trims what it cached past the quarter kept.
+              const host = yield* FakeHostControl;
+              const half = System.DEFAULT_BUILD_SETTINGS.diskBytes / 2;
+              yield* host.setUsage(cacheOf(project), { bytesUsed: half, inodesUsed: 99 });
               yield* TestClock.adjust("31 minutes");
               const ended = yield* settled(operation);
               assert.strictEqual(ended.state, "failed");
               const listed = yield* builds.list(admin, project);
               assert.deepInclude(listed.value[0], { state: "failed" });
               assert.include(listed.value[0]?.error ?? "", "ran past its 30-minute limit");
+              const cache = yield* host.entry(cacheOf(project));
+              assert.isUndefined(cache, "the untrimmed cache went");
               const remaining = yield* leftovers;
               assert.deepStrictEqual(remaining, CLEAN);
             }),
@@ -560,8 +559,9 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
       }),
   );
 
-  it.effect("reports a build the kernel held at its disk cap and starts its project cold", () =>
-    world(
+  it.effect("reports a build the kernel held at its disk cap and starts its project cold", () => {
+    const during = { current: Option.none<Effect.Effect<void>>() };
+    return world(
       ({ admin, org }) =>
         Effect.gen(function* () {
           const host = yield* FakeHostControl;
@@ -574,7 +574,9 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           const quota = yield* host.quotaOf(cacheOf(project));
           assert.deepStrictEqual([quota?.projectId, quota?.bytesCap], [cacheId, cap]);
           // ENOSPC stops the write within an allocation of the cap.
-          yield* host.setUsage(cacheOf(project), { bytesUsed: cap - 1024 * 1024, inodesUsed: 9 });
+          during.current = Option.some(
+            host.setUsage(cacheOf(project), { bytesUsed: cap - 1024 * 1024, inodesUsed: 9 }),
+          );
           const full = yield* buildOnce(admin, project);
           assert.strictEqual(full.build.state, "failed");
           assert.include(full.build.error ?? "", "The build ran out of its 20 GiB disk.");
@@ -585,7 +587,144 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           const left = yield* leftovers;
           assert.deepStrictEqual(left, CLEAN);
         }),
-      exitsOnce(isBuild, 1, "#6 ERROR: process did not complete successfully: exit code: 1\n", 2),
+      failsAfter(during, "#6 ERROR: process did not complete successfully: exit code: 1\n"),
+    );
+  });
+
+  it.effect("tells a build out of files from one out of bytes", () => {
+    const during = { current: Option.none<Effect.Effect<void>>() };
+    return world(
+      ({ admin, org }) =>
+        Effect.gen(function* () {
+          const host = yield* FakeHostControl;
+          const project = yield* TestAccess.project(org, "web");
+          const files = inodeCapOf(System.DEFAULT_BUILD_SETTINGS.diskBytes);
+          during.current = Option.some(
+            host.setUsage(cacheOf(project), { bytesUsed: 1024 * 1024, inodesUsed: files }),
+          );
+          const full = yield* buildOnce(admin, project);
+          assert.strictEqual(full.build.state, "failed");
+          assert.include(
+            full.build.error ?? "",
+            `The build ran out of files: its 20 GiB disk holds at most ${files}.`,
+          );
+        }),
+      failsAfter(during, "#6 ERROR: process did not complete successfully: exit code: 1\n"),
+    );
+  });
+
+  it.effect("keeps a project's cache warm when its build's own scratch ran full", () => {
+    const during = { current: Option.none<Effect.Effect<void>>() };
+    return world(
+      ({ admin, org }) =>
+        Effect.gen(function* () {
+          const host = yield* FakeHostControl;
+          const project = yield* TestAccess.project(org, "web");
+          const readDb = yield* ReadDb;
+          const cap = System.DEFAULT_BUILD_SETTINGS.diskBytes;
+          // The export to the scratch hits its cap; the cache holds no more than it keeps.
+          during.current = Option.some(
+            Effect.flatMap(TestAccess.select`SELECT id FROM build WHERE outcome IS NULL`, ([row]) =>
+              host.setUsage(`${SCRATCH}/${String(row?.[0])}`, {
+                bytesUsed: cap,
+                inodesUsed: 9,
+              }),
+            ).pipe(Effect.orDie, Effect.provideService(ReadDb, readDb)),
+          );
+          const full = yield* buildOnce(admin, project);
+          assert.strictEqual(full.build.state, "failed");
+          assert.include(full.build.error ?? "", "The build ran out of its 20 GiB disk.");
+          const entry = yield* host.entry(cacheOf(project));
+          assert.isDefined(entry, "the cache stays warm");
+          const left = yield* leftovers;
+          assert.deepStrictEqual(left, CLEAN);
+        }),
+      failsAfter(during, "#9 ERROR: failed to export: write /work/image.tar\n"),
+    );
+  });
+
+  it.effect("says a checkout ran out of disk when the kernel held its scratch at the cap", () =>
+    Effect.gen(function* () {
+      const fills: { current: Effect.Effect<void> } = { current: Effect.void };
+      const fetchFills: Script = (body) =>
+        isFetch(body)
+          ? Effect.as(fills.current, Option.some({ exitCode: 128, logs: "fatal: write error\n" }))
+          : Effect.succeedNone;
+      yield* world(
+        ({ admin, org }) =>
+          Effect.gen(function* () {
+            const host = yield* FakeHostControl;
+            const readDb = yield* ReadDb;
+            const project = yield* TestAccess.project(org, "web");
+            fills.current = Effect.flatMap(
+              TestAccess.select`SELECT id FROM build WHERE outcome IS NULL`,
+              ([row]) =>
+                host.setUsage(`${SCRATCH}/${String(row?.[0])}`, {
+                  bytesUsed: System.DEFAULT_BUILD_SETTINGS.diskBytes,
+                  inodesUsed: 9,
+                }),
+            ).pipe(Effect.orDie, Effect.provideService(ReadDb, readDb));
+            const ended = yield* buildOnce(admin, project);
+            assert.strictEqual(ended.build.state, "failed");
+            assert.include(ended.build.error ?? "", "The checkout ran out of its 20 GiB disk.");
+          }),
+        fetchFills,
+      );
+    }),
+  );
+
+  it.effect("builds a Dockerfile from a subdirectory of the checkout", () =>
+    world(({ admin, org }) =>
+      Effect.gen(function* () {
+        const builds = yield* Builds;
+        const project = yield* TestAccess.project(org, "web");
+        const { operationId: operation, buildId: id } = yield* builds.create(admin, project, {
+          ...source,
+          context: "./apps//web/",
+          dockerfile: "docker/Dockerfile",
+        });
+        assert.strictEqual((yield* settled(operation)).state, "done");
+        const build = (yield* builds.get(admin, id)).value;
+        assert.deepInclude(build, { state: "succeeded", dockerfile: "docker/Dockerfile" });
+        const bodies = yield* createdBodies;
+        const buildKit = Arr.findLast(bodies, ({ body }) => isBuild(body));
+        assert.isTrue(Option.isSome(buildKit));
+        if (Option.isNone(buildKit)) return;
+        assert.includeMembers(
+          [...(buildKit.value.body.Env ?? [])],
+          ["ALLOCO_CONTEXT=apps/web", "ALLOCO_DOCKERFILE=docker/Dockerfile"],
+        );
+      }),
+    ),
+  );
+
+  it.effect("starts a project's build cold once a lowered disk setting no longer holds it", () =>
+    world(({ admin, org }) =>
+      Effect.gen(function* () {
+        const host = yield* FakeHostControl;
+        const commits = yield* CommitCoordinator;
+        const project = yield* TestAccess.project(org, "web");
+        const warm = yield* buildOnce(admin, project);
+        assert.strictEqual(warm.build.state, "succeeded");
+        // Kept between builds under the old setting: more than all of the new one.
+        yield* host.setUsage(cacheOf(project), { bytesUsed: 4 * GiB, inodesUsed: 99 });
+        yield* host.addFile(`${cacheOf(project)}/snapshots/kept`);
+        yield* commits.commit(
+          Effect.as(
+            BuildSettings.write(
+              { ...System.DEFAULT_BUILD_SETTINGS, diskBytes: 2 * GiB, revision: 1 },
+              0,
+            ),
+            { result: undefined },
+          ),
+        );
+        const lowered = yield* buildOnce(admin, project);
+        assert.strictEqual(lowered.build.state, "succeeded");
+        const kept = yield* host.entry(`${cacheOf(project)}/snapshots/kept`);
+        assert.isUndefined(kept, "the old cache went before the new cap applied");
+        const quota = yield* host.quotaOf(cacheOf(project));
+        assert.strictEqual(quota?.bytesCap, 2 * GiB);
+      }),
     ),
   );
 
@@ -928,7 +1067,6 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         Effect.gen(function* () {
           const commits = yield* CommitCoordinator;
           const project = yield* TestAccess.project(org, "web");
-          const GiB = 1024 ** 3;
           yield* commits.commit(
             Effect.as(
               BuildSettings.write(
@@ -1045,7 +1183,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
             yield* Deferred.await(started);
             const finished = yield* built(project, "succeeded");
             // What a crash between a build's end and its cleanup leaves: its scratch, its quota id,
-            // and a helper still labelled with it; and the cache of a project deleted since.
+            // and a builder of its ended operation; and the cache of a project deleted since.
             yield* host.addDirectory(`${SCRATCH}/${finished}`);
             yield* host.addDirectory(cacheOf(gone));
             yield* commits.commit(
@@ -1147,7 +1285,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
     ),
   );
 
-  it.effect("fails a build whose load the engine refuses, saying why and holding nothing", () =>
+  it.effect("fails a build whose load the engine refuses, keeping the engine's words its own", () =>
     world(
       ({ admin, org }) =>
         Effect.gen(function* () {
