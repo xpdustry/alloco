@@ -248,8 +248,8 @@ const projectQuotas = (probe: HostProbe, seccompOk: boolean): Check => {
         ? `${probe.projectQuota.detail} (disabled: seccomp guard degraded)`
         : probe.projectQuota.detail,
     effect: active
-      ? "Disk limits are enforced by the kernel."
-      : "Disk limits fall back to soft limits: measured usage refuses Start and stops servers found over their cap.",
+      ? "Disk limits are enforced by the kernel, Git builds' included."
+      : "Disk limits fall back to soft limits: measured usage refuses Start and stops servers found over their cap. Git builds have no disk cap: one can fill the volumes' filesystem.",
     fix: active
       ? null
       : probe.projectQuota.supported

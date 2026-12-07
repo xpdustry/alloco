@@ -129,14 +129,17 @@ export const MAX_BUILD_TIMEOUT_MINUTES = 120;
 export const BuildSettings = Schema.Struct({
   cpuMillis: bounded(1000, 64_000),
   memoryBytes: bounded(GiB, 128 * GiB),
-  diskBytes: bounded(2 * GiB, 1024 * GiB),
+  diskBytes: bounded(2 * GiB, 1024 * GiB).annotate({
+    description:
+      "Disk in bytes. A build's checkout and image get this much, and so does its project's build cache, so a running build can use twice this on the volumes' filesystem. Between builds, each project keeps up to a quarter of it as cache.",
+  }),
   timeoutMinutes: Schema.Int.check(
     Schema.isBetween({ minimum: 1, maximum: MAX_BUILD_TIMEOUT_MINUTES }),
   ),
 }).annotate({
   identifier: "BuildSettings",
   description:
-    "What each build gets, one build at a time: CPU in millicores and memory in bytes for its builder, and disk in bytes, the most its checkout and its project's build cache may each hold (the cache keeps at most a quarter between builds). Its CPU and memory count against the organisation's budget while it runs.",
+    "What each build gets, one build at a time: CPU in millicores and memory in bytes for its builder, which count against the organisation's budget while it runs, and its disk.",
 });
 export type BuildSettings = typeof BuildSettings.Type;
 
@@ -146,7 +149,7 @@ export const RevisedBuildSettings = Schema.Struct({
 }).annotate({
   identifier: "RevisedBuildSettings",
   description:
-    "Build settings with their current revision. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
+    "What each build gets, one build at a time: CPU in millicores and memory in bytes for its builder, which count against the organisation's budget while it runs, and its disk. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
 });
 export type RevisedBuildSettings = typeof RevisedBuildSettings.Type;
 

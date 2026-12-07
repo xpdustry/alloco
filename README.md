@@ -107,7 +107,9 @@ Add Docker 29+ and ports 80/443 to `configuration.nix` before running `install.s
 }
 ```
 
-For hard disk quotas, mount `/srv/alloco` on XFS with `pquota` (or ext4 formatted with `-O project,quota` and mounted `prjquota`). Without it, alloco falls back to soft limits.
+For hard disk quotas, mount `/srv/alloco` on XFS with `pquota` (or ext4 formatted with `-O project,quota` and mounted `prjquota`). Without it, alloco falls back to soft limits for volumes, and Git builds run with no disk cap at all. Git builds take quota project ids from 2^30, so an XFS filesystem needs `projid32bit` (the `mkfs.xfs` default); without it, alloco logs `Git builds run without a disk cap` and builds run uncapped.
+
+Git builds live on the same filesystem as volumes. While a build runs, its checkout and its project's build cache can each use the build disk setting (20 GiB by default), so one build can use twice that. Between builds, each project keeps up to a quarter of the setting as cache. Size `/srv/alloco` for one running build plus a quarter of the setting for every project that builds.
 
 ## Recipes
 

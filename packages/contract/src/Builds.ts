@@ -57,7 +57,8 @@ export const BuildCreate = Schema.Struct({
   ref: BuildRef,
   context: Schema.optionalKey(
     RepoPath(0).annotate({
-      description: "The directory the Dockerfile builds from; `.` when left out.",
+      description:
+        "The directory the Dockerfile builds from; `.` when left out. Only `.` includes the checkout's `.git`, with its history and tags: a build that runs `git describe` from a subdirectory sets `.` here and its Dockerfile's path in `dockerfile`.",
     }),
   ),
   dockerfile: Schema.optionalKey(

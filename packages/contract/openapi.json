@@ -21148,7 +21148,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Build settings with their current revision. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
+            "description": "What each build gets, one build at a time: CPU in millicores and memory in bytes for its builder, which count against the organisation's budget while it runs, and its disk. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21268,7 +21268,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Build settings with their current revision. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
+            "description": "What each build gets, one build at a time: CPU in millicores and memory in bytes for its builder, which count against the organisation's budget while it runs, and its disk. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
             "content": {
               "application/json": {
                 "schema": {
@@ -23917,7 +23917,8 @@
           "diskBytes": {
             "type": "integer",
             "minimum": 2147483648,
-            "maximum": 1099511627776
+            "maximum": 1099511627776,
+            "description": "Disk in bytes. A build's checkout and image get this much, and so does its project's build cache, so a running build can use twice this on the volumes' filesystem. Between builds, each project keeps up to a quarter of it as cache."
           },
           "timeoutMinutes": {
             "type": "integer",
@@ -23936,7 +23937,7 @@
           "revision"
         ],
         "additionalProperties": false,
-        "description": "Build settings with their current revision. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read."
+        "description": "What each build gets, one build at a time: CPU in millicores and memory in bytes for its builder, which count against the organisation's budget while it runs, and its disk. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read."
       },
       "Revision": {
         "type": "integer",
@@ -24978,7 +24979,7 @@
             "minLength": 0,
             "maxLength": 255,
             "pattern": "^(?!\\/)(?![\\s\\S]*\\.\\.)[^\\p{Cc}]*$",
-            "description": "The directory the Dockerfile builds from; `.` when left out."
+            "description": "The directory the Dockerfile builds from; `.` when left out. Only `.` includes the checkout's `.git`, with its history and tags: a build that runs `git describe` from a subdirectory sets `.` here and its Dockerfile's path in `dockerfile`."
           },
           "dockerfile": {
             "type": "string",

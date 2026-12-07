@@ -32,7 +32,11 @@ function Paths({
       : `${form.context.trim() || "."}/${form.dockerfile.trim() || "Dockerfile"}`;
   return (
     <Advanced summary={summary} className="sm:col-span-2">
-      <Field label="Context" className="sm:col-span-3" hint="Directory used as the build context.">
+      <Field
+        label="Context"
+        className="sm:col-span-3"
+        hint="Directory used as the build context. Only . includes .git, its history and tags."
+      >
         {(id, hint) => (
           <Input
             id={id}
