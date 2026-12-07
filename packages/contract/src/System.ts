@@ -136,7 +136,7 @@ export const BuildSettings = Schema.Struct({
 }).annotate({
   identifier: "BuildSettings",
   description:
-    "What each build's VM gets, one build at a time: CPU in millicores, memory and disk in bytes. Its CPU and memory count against the organisation's budget while it runs.",
+    "What each build gets, one build at a time: CPU in millicores and memory in bytes for its builder, and disk in bytes, the most its checkout and its project's build cache may each hold (the cache keeps at most a quarter between builds). Its CPU and memory count against the organisation's budget while it runs.",
 });
 export type BuildSettings = typeof BuildSettings.Type;
 

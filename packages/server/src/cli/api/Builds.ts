@@ -234,7 +234,7 @@ const showSettings = Render.answer(System.RevisedBuildSettings, (settings) =>
 
 const settingsGet = Command.make("get", {}, () =>
   Calls.read((api) => api.system.getBuildSettings(), showSettings),
-).pipe(Command.withDescription("Show what each build's VM gets (node admin)"));
+).pipe(Command.withDescription("Show what each build gets (node admin)"));
 
 const mib = (name: string, description: string) =>
   Args.count(name, `${description} in MiB`).pipe(
@@ -274,9 +274,7 @@ const settingsSet = Command.make(
       yield* showSettings(saved);
     }),
 ).pipe(
-  Command.withDescription(
-    "Change what each build's VM gets; unset flags keep their value (node admin)",
-  ),
+  Command.withDescription("Change what each build gets; unset flags keep their value (node admin)"),
 );
 
 const settings = Command.make("settings").pipe(
