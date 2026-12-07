@@ -24,6 +24,14 @@ export interface DomainRoute {
   readonly originLock: boolean;
 }
 
+/** What the operator adds to every pushed config, from `OVERLAY_FILE` in alloco's data directory. */
+export interface Overlay {
+  /** Merged under the rendered `apps`: alloco's own values win, and reserved paths are refused. */
+  readonly apps?: Json;
+  /** Placed before `reverse_proxy` on every tenant route, never on the panel's. */
+  readonly handlers?: ReadonlyArray<Json>;
+}
+
 export interface Desired {
   /** Embedded via `Identity.marker` so `CaddySync` can verify gateway ownership. */
   readonly installation: string;
@@ -39,6 +47,7 @@ export interface Desired {
   readonly domains: ReadonlyArray<DomainRoute>;
   readonly accessLog: string;
   readonly tlsLog: string;
+  readonly overlay?: Overlay | undefined;
 }
 
 export interface Rendered {
@@ -67,6 +76,18 @@ const STREAM_CLOSE_DELAY = "24h";
 
 type Json = Readonly<Record<string, unknown>>;
 
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+export const OVERLAY_FILE = "gateway-overlay.json";
+export const MAX_OVERLAY_BYTES = 64 * 1024;
+
+/** Paths an overlay may not reach: routing, certificates and the admin endpoint stay alloco's. */
+const RESERVED: ReadonlyArray<ReadonlyArray<string>> = [
+  ["http", "servers"],
+  ["tls", "automation"],
+  ["tls", "certificates"],
+];
+
 const isObject = (value: unknown): value is Json =>
   Predicate.isReadonlyObject(value) && !Arr.isArray(value);
 
@@ -78,6 +99,75 @@ const sortKeys = (_key: string, field: unknown): unknown =>
 export const canonical = (value: unknown): string =>
   // oxlint-disable-next-line effecttsgo/global-json -- plain acyclic data built here; stringify cannot throw on it.
   JSON.stringify(value, sortKeys);
+
+/** `extra` merged under `base`: objects merge at every depth, and `base` wins every conflict. */
+const mergeUnder = (base: Json, extra: Json): Json =>
+  Record.fromEntries([
+    ...Arr.filter(Record.toEntries(extra), ([key]) => !Object.hasOwn(base, key)),
+    ...Arr.map(Record.toEntries(base), ([key, value]): readonly [string, unknown] => {
+      const other = extra[key];
+      return [key, isObject(value) && isObject(other) ? mergeUnder(value, other) : value];
+    }),
+  ]);
+
+const reaches = (apps: Json, path: ReadonlyArray<string>): boolean => {
+  const [head, ...rest] = path;
+  if (head === undefined) return true;
+  const next = apps[head];
+  return next !== undefined && (rest.length === 0 || (isObject(next) && reaches(next, rest)));
+};
+
+/** The overlay as parsed JSON, or why it is refused before Caddy ever sees it. */
+export const checkOverlay = (input: unknown): Overlay | string => {
+  if (!isObject(input)) return "it must be a JSON object";
+  const unknown = Arr.filter(Record.keys(input), (key) => key !== "apps" && key !== "handlers");
+  if (unknown.length > 0) {
+    return `it may hold only "apps" and "handlers", not ${Arr.join(unknown, ", ")}`;
+  }
+  const { apps, handlers } = input;
+  if (apps !== undefined) {
+    if (!isObject(apps) || !Arr.every(Record.values(apps), isObject)) {
+      return '"apps" must map app names to JSON objects';
+    }
+    const reserved = Arr.findFirst(RESERVED, (path) => reaches(apps, path));
+    if (Option.isSome(reserved)) {
+      return `"apps.${Arr.join(reserved.value, ".")}" belongs to alloco: routes, certificates and the admin endpoint cannot be overlaid`;
+    }
+  }
+  if (
+    handlers !== undefined &&
+    (!Arr.isArray(handlers) ||
+      !Arr.every(
+        handlers,
+        (handler) => isObject(handler) && typeof handler["handler"] === "string",
+      ))
+  ) {
+    return '"handlers" must be a list of Caddy handler objects, each naming its "handler"';
+  }
+  return {
+    ...(isObject(apps) ? { apps } : {}),
+    ...(Arr.isArray(handlers) ? { handlers: Arr.filter(handlers, isObject) } : {}),
+  };
+};
+
+/** `OVERLAY_FILE`'s bytes as an overlay, or why not; never echoes them, which may hold an API key. */
+export const parseOverlay = (bytes: Uint8Array): Overlay | string => {
+  if (bytes.length > MAX_OVERLAY_BYTES) return "it is larger than 64 KiB";
+  return Option.match(decodeJson(new TextDecoder().decode(bytes)), {
+    onNone: () => "it is not valid JSON",
+    onSome: checkOverlay,
+  });
+};
+
+/** What an applied overlay adds, for Node › Health. */
+export const describeOverlay = (overlay: Overlay) => {
+  const handlers = overlay.handlers?.length ?? 0;
+  const apps = Record.keys(overlay.apps ?? {});
+  return [
+    `${handlers} ${handlers === 1 ? "handler" : "handlers"} before every tenant route's proxy`,
+    ...(apps.length === 0 ? [] : [`apps merged: ${Arr.join(apps, ", ")}`]),
+  ].join("; ");
+};
 
 const notFromCloudflare = (cloudflare: ReadonlyArray<string>): ReadonlyArray<Json> =>
   cloudflare.length === 0 ? [] : [{ not: [{ remote_ip: { ranges: cloudflare } }] }];
@@ -121,7 +211,10 @@ const originLock = (domain: DomainRoute, cloudflare: ReadonlyArray<string>): Jso
 const tenantRoutes = (desired: Desired, domain: DomainRoute): ReadonlyArray<Json> => {
   const route: Json = {
     match: [{ host: [domain.hostname] }],
-    handle: [proxyTo(`${domain.upstream.ip}:${domain.upstream.port}`)],
+    handle: [
+      ...(desired.overlay?.handlers ?? []),
+      proxyTo(`${domain.upstream.ip}:${domain.upstream.port}`),
+    ],
     terminal: true,
   };
   return domain.originLock ? [originLock(domain, desired.cloudflare), route] : [route];
@@ -228,7 +321,7 @@ export const render = (desired: Desired): Rendered => {
         },
       },
     },
-    apps,
+    apps: desired.overlay?.apps === undefined ? apps : mergeUnder(apps, desired.overlay.apps),
   };
   const json = canonical(config);
   return { json: Redacted.make(json), hash: Crypto.sha256Hex(json) };
@@ -239,5 +332,3 @@ export const hashOf = (running: string): string | undefined =>
   Option.getOrUndefined(
     Option.map(decodeJson(running), (parsed) => Crypto.sha256Hex(canonical(parsed))),
   );
-
-const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));

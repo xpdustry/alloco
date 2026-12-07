@@ -10,6 +10,7 @@ import { Catalog, Console, type Ids, SESSION_COOKIE } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
@@ -23,6 +24,7 @@ import { Label } from "#engine/Labels.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
 import { GatewayCertificates } from "#gateway/Certificates.ts";
+import { NodeProbe } from "#lifecycle/NodeProbe.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as TestNode from "../TestNode.ts";
@@ -44,6 +46,11 @@ const Echoed = Schema.Struct({
   headers: Schema.Record(Schema.String, Schema.String),
 });
 const decodeEchoed = Schema.decodeUnknownEffect(Schema.fromJsonString(Echoed));
+
+/** A request header Caddy sets before the proxy: the echoing unit shows whether its route ran it. */
+const OVERLAY = `{"handlers": [{"handler": "headers", "request": {"set": {"X-Lab-Overlay": ["on"]}}}]}`;
+/** Valid JSON, passing alloco's check, naming a handler module this Caddy does not have. */
+const REFUSED_OVERLAY = `{"handlers": [{"handler": "lab_no_such_module"}]}`;
 
 class NotYet extends Schema.TaggedError<NotYet>()("NotYet", { detail: Schema.String }) {}
 class Refused extends Schema.TaggedError<Refused>()("Refused", { detail: Schema.String }) {}
@@ -308,6 +315,59 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway",
         yield* Lab.noLockOrderViolations;
       }),
     ),
+  );
+
+  it.effect(
+    "runs the operator's overlay on tenant routes only, and serves without one Caddy refuses",
+    () =>
+      Lab.live((dirs) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const scene = yield* Lab.setUp("/etc/eula.txt");
+          const target = yield* httpUnit(scene, "http");
+          yield* served(scene, target, TENANT);
+          yield* Lab.panelStandIn;
+          yield* (yield* Domains).setPanelHostname(scene.admin, PANEL);
+          yield* (yield* CaddyContainer).ensureRunning;
+          yield* converged;
+          yield* answers(TENANT);
+          const caddySync = yield* CaddySync;
+          const overlaid = (status: Effect.Success<typeof caddySync.status>) =>
+            `${status.overlay.state}: ${status.overlay.detail ?? ""}`;
+
+          yield* fs.writeFileString(dirs.overlayFile, OVERLAY);
+          const applied = yield* caddySync.resync;
+          assert.strictEqual(applied.overlay.state, "applied", overlaid(applied));
+          const tenant = yield* Lab.httpsGet(TENANT);
+          const echoed = yield* decodeEchoed(tenant.body);
+          assert.strictEqual(echoed.headers["x-lab-overlay"], "on", "the tenant's route runs it");
+          const panel = yield* Lab.httpsGet(PANEL);
+          assert.isFalse(
+            panel.body.split("\n").some((line) => line.startsWith("x-lab-overlay:")),
+            "the panel's route never does",
+          );
+
+          // Fine as JSON, refused by Caddy: the bare config serves, and Node › Health says why.
+          yield* fs.writeFileString(dirs.overlayFile, REFUSED_OVERLAY);
+          const refused = yield* caddySync.resync;
+          assert.strictEqual(stateOf(refused), "synced", refused.lastError?.detail ?? "");
+          assert.strictEqual(refused.overlay.state, "refused", overlaid(refused));
+          assert.include(refused.overlay.detail ?? "", "Caddy refused it");
+          const bare = yield* decodeEchoed((yield* Lab.httpsGet(TENANT)).body);
+          assert.isUndefined(bare.headers["x-lab-overlay"]);
+          yield* answers(PANEL);
+          const report = yield* (yield* NodeProbe).runSystem;
+          const check = Arr.findFirst(report.checks, (found) => found.id === "gateway-overlay");
+          assert.strictEqual(Option.getOrUndefined(check)?.status, "degraded");
+
+          yield* fs.remove(dirs.overlayFile);
+          const removed = yield* caddySync.resync;
+          assert.strictEqual(removed.overlay.state, "none", overlaid(removed));
+          yield* (yield* Domains).setPanelHostname(scene.admin, null);
+          yield* converged;
+          yield* (yield* CaddyContainer).stop;
+        }),
+      ),
   );
 
   /** A node serving TENANT from a real unit, the gateway running and read back. */

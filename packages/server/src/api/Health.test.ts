@@ -136,6 +136,7 @@ describe("gateway readiness", () => {
     lastError: null,
     failures: 0,
     fenced: { addresses: 0, hostnames: 0 },
+    overlay: { state: "none" as const, detail: null },
   };
   const container = (state: "unmanaged" | "missing" | "running" | "restarting") => ({
     state,

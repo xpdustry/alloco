@@ -31,6 +31,29 @@ The control plane listens only on `127.0.0.1:4180` until you claim a panel domai
 ssh -L 4180:127.0.0.1:4180 root@<host>
 ```
 
+### Gateway overlay (CrowdSec AppSec and other Caddy modules)
+
+To run your own Caddy handlers in front of every app, write `/srv/alloco/data/gateway-overlay.json` (that is, `ROOT/data/gateway-overlay.json`; at most 64 KiB, a regular file, not a symlink). alloco reads it again on every gateway sync, within 30 seconds or at once with **Sync gateway** in Node › Health: no reinstall, no restart.
+
+```json
+{
+  "apps": {
+    "crowdsec": {
+      "api_url": "http://127.0.0.1:8080",
+      "api_key": "BOUNCER_KEY",
+      "appsec_url": "http://127.0.0.1:7422"
+    }
+  },
+  "handlers": [{ "handler": "crowdsec" }, { "handler": "appsec" }]
+}
+```
+
+- `apps` is merged under alloco's own Caddy apps; alloco's values win any conflict, and `apps.http.servers`, `apps.tls.automation` and `apps.tls.certificates` are refused.
+- `handlers` run before the proxy on every app's domain, never on the panel's, so a broken bouncer cannot lock you out of the panel.
+- If the file cannot be read, is not valid JSON, fails those rules, or Caddy refuses the config with it, alloco serves its own config without the overlay and says why in Node › Health (`Gateway overlay`). Write the file elsewhere and `mv` it into place, so a sync never reads it half-written.
+- The handlers above need a gateway image built with the [CrowdSec bouncer](https://github.com/hslatman/caddy-crowdsec-bouncer) modules (`xcaddy build --with github.com/hslatman/caddy-crowdsec-bouncer/http --with github.com/hslatman/caddy-crowdsec-bouncer/appsec`, on top of `docker/gateway.Dockerfile`), installed with `--gateway-image`. Point CrowdSec's acquisition at `/srv/alloco/logs/gateway/access.log` (type `caddy`).
+- System backups hold `alloco.db` only: keep a copy of the overlay with `master.key`.
+
 ### Updating
 
 Update from **Node → System** in the panel, or from the CLI with `alloco system update check` and `alloco system update start`. Both pull the latest GitHub release (`ALLOCO_UPDATE_MANIFEST_URL` overrides the feed URL; HTTPS only) and hand off to a temporary `alloco-updater` container that replaces `alloco` and rolls back on its own if readiness fails.

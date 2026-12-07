@@ -58,6 +58,13 @@ const routesOf = (config: unknown): ReadonlyArray<unknown> => {
 
 const hostsOf = (route: unknown) => at(route, "match", 0, "host");
 
+const listOf = (value: unknown): ReadonlyArray<unknown> => (Arr.isArray(value) ? value : []);
+
+/** `gateway-overlay.json` as the node reads it: its bytes, none, or why it cannot be read. */
+interface OverlayFile {
+  current: Option.Option<string> | { readonly unreadable: string };
+}
+
 const stack = (directory: string, dns: Dns, caddy: FakeCaddy.FakeCaddyOptions = {}) =>
   TestCatalog.gateway({
     adminSocket: ADMIN_SOCKET,
@@ -66,18 +73,29 @@ const stack = (directory: string, dns: Dns, caddy: FakeCaddy.FakeCaddyOptions = 
     txt: dns.txt,
     caddy,
     panelHostnames: Arr.map(ORIGINS, (origin) => new URL(origin).hostname),
+    readOverlay: Effect.suspend(() => {
+      const { current } = dns.overlay;
+      return "unreadable" in current
+        ? Effect.fail({ message: current.unreadable })
+        : Effect.succeed(Option.map(current, (text) => new TextEncoder().encode(text)));
+    }),
   }).pipe(Layer.provideMerge(TestCatalog.zone(directory, {})));
 
 interface Dns {
   readonly records: Map<string, ReadonlyArray<string>>;
   readonly txt: TestCatalog.TxtRecords;
+  readonly overlay: OverlayFile;
 }
 
 interface Scene extends TestCatalog.World, Dns {
   readonly directory: string;
 }
 
-const emptyDns = (): Dns => ({ records: new Map(), txt: new Map() });
+const emptyDns = (): Dns => ({
+  records: new Map(),
+  txt: new Map(),
+  overlay: { current: Option.none() },
+});
 
 /** A bootstrapped node with the gateway wired to a fake Caddy, which has taken its boot push. */
 const onGateway = Effect.fn("GatewayTest.onGateway")(function* <A, E, R>(
@@ -1189,6 +1207,140 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             assert.deepStrictEqual(pushed2, expected);
           }),
         ),
+    );
+
+    const OVERLAY = {
+      apps: { crowdsec: { api_url: "http://127.0.0.1:8080" }, http: { grace_period: "5s" } },
+      handlers: [{ handler: "appsec" }],
+    };
+    // oxlint-disable-next-line effecttsgo/global-json -- a literal of plain data: stringify cannot throw on it.
+    const OVERLAY_FILE = JSON.stringify(OVERLAY);
+    const hasOverlay = (config: unknown) => at(config, "apps", "crowdsec") !== undefined;
+
+    it.effect("puts the operator's overlay on tenant routes only, read afresh each pass", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          yield* served(scene, target, "play.example.com");
+          yield* (yield* Domains).setPanelHostname(scene.admin, "panel.example.org");
+          scene.overlay.current = Option.some(OVERLAY_FILE);
+          const applied = yield* caddySync.reconcileNow;
+          assert.strictEqual(stateOf(applied), "synced");
+          assert.deepStrictEqual(applied.overlay, {
+            state: "applied",
+            detail: "1 handler before every tenant route's proxy; apps merged: crowdsec, http",
+          });
+          const config = yield* lastApplied;
+          assert.deepStrictEqual(at(config, "apps", "crowdsec"), OVERLAY.apps.crowdsec);
+          // Merged under alloco's own: its servers stay, the overlay's other keys join them.
+          assert.strictEqual(at(config, "apps", "http", "grace_period"), "5s");
+          const routes = routesOf(config);
+          const handlersOf = (hostname: string) =>
+            Arr.map(
+              Arr.filter(
+                listOf(
+                  at(
+                    routes.find((route) => hostsOf(route)?.toString() === hostname),
+                    "handle",
+                  ),
+                ),
+                Predicate.isReadonlyObject,
+              ),
+              (handler) => at(handler, "handler"),
+            );
+          assert.deepStrictEqual(handlersOf("play.example.com"), ["appsec", "reverse_proxy"]);
+          assert.deepStrictEqual(handlersOf("panel.example.org"), ["reverse_proxy"]);
+
+          scene.overlay.current = Option.none();
+          const removed = yield* caddySync.reconcileNow;
+          assert.deepStrictEqual(removed.overlay, { state: "none", detail: null });
+          const bare = yield* lastApplied;
+          assert.isFalse(hasOverlay(bare));
+        }),
+      ),
+    );
+
+    it.effect(
+      "serves the bare config, saying why, when the overlay is unusable or Caddy refuses it",
+      () =>
+        onGateway((scene) =>
+          Effect.gen(function* () {
+            const caddySync = yield* CaddySync;
+            const control = yield* FakeCaddy.FakeCaddyControl;
+            yield* servedByDns01(scene);
+            const refusedWith = Effect.fn(function* (file: OverlayFile["current"], reason: string) {
+              scene.overlay.current = file;
+              const status = yield* caddySync.resync;
+              assert.strictEqual(stateOf(status), "synced", reason);
+              assert.strictEqual(status.overlay.state, "refused", reason);
+              assert.include(status.overlay.detail ?? "", reason);
+              const config = yield* lastApplied;
+              assert.isFalse(hasOverlay(config), reason);
+              assert.lengthOf(routesOf(config), 2, reason);
+              return status.overlay.detail ?? "";
+            });
+            // Half-written, as when a reconcile lands mid-save.
+            yield* refusedWith(Option.some('{"apps": {"crowdsec"'), "it is not valid JSON");
+            yield* refusedWith(
+              Option.some('{"apps": {"http": {"servers": {}}}}'),
+              '"apps.http.servers" belongs to alloco',
+            );
+            yield* refusedWith(
+              Option.some('{"handlers": [{"name": "x"}]}'),
+              '"handlers" must be a list of Caddy handler objects',
+            );
+            yield* refusedWith(
+              Option.some(" ".repeat(GatewayConfig.MAX_OVERLAY_BYTES + 1)),
+              "larger than 64 KiB",
+            );
+            yield* refusedWith(
+              {
+                unreadable: "/data/gateway-overlay.json is a symlink: alloco refuses to follow it.",
+              },
+              "it cannot be read: /data/gateway-overlay.json is a symlink",
+            );
+            // Fine on its own, refused by Caddy: Caddy's reason, without the tokens it echoes.
+            yield* control.rejectWhen((config) =>
+              hasOverlay(config) ? `loading crowdsec app: bad token ${TOKEN}` : undefined,
+            );
+            const echoed = yield* refusedWith(Option.some(OVERLAY_FILE), "Caddy refused it");
+            assert.notInclude(echoed, TOKEN);
+            assert.include(echoed, "‹redacted›");
+            // Refused once, it is not sent again every pass, and still said.
+            const attempts = yield* control.attempts;
+            yield* TestClock.adjust("30 seconds");
+            const still = yield* caddySync.status;
+            assert.strictEqual(still.overlay.state, "refused");
+            const resent = yield* control.attempts;
+            assert.strictEqual(resent, attempts);
+
+            yield* control.rejectWhen(undefined);
+            const fixed = yield* caddySync.resync;
+            assert.strictEqual(fixed.overlay.state, "applied");
+            const overlaid = yield* lastApplied;
+            assert.isTrue(hasOverlay(overlaid));
+          }),
+        ),
+    );
+
+    it.effect("blames the gateway, not the overlay, when Caddy refuses the bare config too", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          yield* served(scene, target, "play.example.com");
+          yield* control.rejectWhen((config) =>
+            routesOf(config).length > 1 ? "loading config: unknown module" : undefined,
+          );
+          scene.overlay.current = Option.some(OVERLAY_FILE);
+          const refused = yield* caddySync.resync;
+          assert.strictEqual(stateOf(refused), "rejected");
+          assert.include(refused.lastError?.detail ?? "", "unknown module");
+          assert.deepStrictEqual(refused.overlay, { state: "pending", detail: null });
+        }),
+      ),
     );
 
     it.effect("sends a refused config once, keeps saying so, and again when resync asks", () =>

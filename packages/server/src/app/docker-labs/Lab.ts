@@ -306,6 +306,8 @@ export interface NodeDirs {
   readonly root: string;
   readonly adminSocket: string;
   readonly logDir: string;
+  /** The operator's `gateway-overlay.json`, read on every gateway sync; none until written. */
+  readonly overlayFile: string;
 }
 
 /** Every build the installation's store records: its image carries no installation label. */
@@ -399,6 +401,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
     root,
     adminSocket: `${root}/gateway/admin.sock`,
     logDir: `${root}/logs`,
+    overlayFile: `${root}/gateway-overlay.json`,
   };
   const stored = TestNode.storeOf(store);
   const engine = Layer.unwrap(
@@ -426,6 +429,13 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
     proxyToken: Redacted.make(PROXY_TOKEN),
     accessLog: `${dirs.logDir}/access.log`,
     cloudflareEvery: null,
+    readOverlay: fs
+      .exists(dirs.overlayFile)
+      .pipe(
+        Effect.flatMap((exists) =>
+          exists ? Effect.asSome(fs.readFile(dirs.overlayFile)) : Effect.succeedNone,
+        ),
+      ),
   }).pipe(
     Layer.provideMerge(
       Caddy.layer({

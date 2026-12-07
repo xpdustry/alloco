@@ -292,6 +292,64 @@ describe("gateway/Config", () => {
     assert.isUndefined(GatewayConfig.hashOf("<html>"));
   });
 
+  it("checks an overlay before Caddy sees it, never echoing what it holds", () => {
+    const refusals: ReadonlyArray<readonly [unknown, string]> = [
+      [[], "it must be a JSON object"],
+      [{ admin: {} }, 'it may hold only "apps" and "handlers", not admin'],
+      [{ apps: { crowdsec: "x" } }, '"apps" must map app names to JSON objects'],
+      [{ apps: { tls: { automation: {} } } }, '"apps.tls.automation" belongs to alloco'],
+      [{ apps: { tls: { certificates: {} } } }, '"apps.tls.certificates" belongs to alloco'],
+      [{ handlers: { handler: "x" } }, '"handlers" must be a list'],
+      [{ handlers: [{ handler: 1 }] }, '"handlers" must be a list'],
+    ];
+    for (const [input, refusal] of refusals) {
+      const checked = GatewayConfig.checkOverlay(input);
+      assert.isString(checked);
+      assert.include(checked, refusal);
+    }
+    const secret = new TextEncoder().encode('{"apps": {"crowdsec": {"api_key": "s3cret"');
+    assert.strictEqual(GatewayConfig.parseOverlay(secret), "it is not valid JSON");
+    assert.deepStrictEqual(GatewayConfig.parseOverlay(new TextEncoder().encode("{}")), {});
+  });
+
+  it.effect("merges an overlay under alloco's apps and before tenant proxies only", () =>
+    Effect.gen(function* () {
+      const handler = { handler: "appsec" };
+      const overlay = GatewayConfig.checkOverlay({
+        apps: { tls: { session_tickets: { disabled: true } }, crowdsec: { api_key: "k" } },
+        handlers: [handler],
+      });
+      assert.isObject(overlay);
+      const domains = [
+        domain("play.example.com", { dnsToken: Redacted.make(TOKEN) }),
+        domain("locked.example.com", { originLock: true }),
+      ];
+      const bare = yield* parse(GatewayConfig.render(desired({ domains })));
+      const config = yield* parse(
+        GatewayConfig.render(
+          desired({ domains, overlay: typeof overlay === "string" ? undefined : overlay }),
+        ),
+      );
+      // alloco's own apps are untouched; the overlay's sit beside them.
+      assert.deepStrictEqual(
+        at(config, "apps", "tls", "automation"),
+        at(bare, "apps", "tls", "automation"),
+      );
+      assert.deepStrictEqual(at(config, "apps", "tls", "session_tickets"), { disabled: true });
+      assert.deepStrictEqual(at(config, "apps", "crowdsec"), { api_key: "k" });
+      const handlers = Arr.map(routesOf(config), (route) =>
+        Arr.map(Arr.filter(listOf(at(route, "handle")), isRecord), (found) => found["handler"]),
+      );
+      assert.deepStrictEqual(handlers, [
+        ["headers"],
+        ["reverse_proxy"],
+        ["static_response"],
+        ["appsec", "reverse_proxy"],
+        ["appsec", "reverse_proxy"],
+      ]);
+    }),
+  );
+
   it.effect("logs certificate issuance to its own bounded file", () =>
     Effect.gen(function* () {
       const config = yield* parse(GatewayConfig.render(desired()));

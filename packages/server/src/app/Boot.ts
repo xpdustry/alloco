@@ -36,6 +36,7 @@ import * as Cloudflare from "#gateway/Cloudflare.ts";
 import * as CloudflareDns from "#gateway/CloudflareDns.ts";
 import * as GatewayConfigRender from "#gateway/Config.ts";
 import * as Identity from "#gateway/Identity.ts";
+import { Host } from "#host/Host.ts";
 import * as HostLayer from "#host/Host.ts";
 import * as LogFile from "#host/LogFile.ts";
 import * as Logger from "#observability/Logger.ts";
@@ -142,16 +143,25 @@ const GatewayConfig = Config.all({
 /** Built fresh so internet-facing HTTP requests never share a memoized Docker or Caddy socket dispatcher. */
 const PublicHttp = Layer.fresh(NodeHttpClient.layerUndici);
 
+const HostLive = HostLayer.layer();
+
 const GatewayLive = Layer.unwrap(
   Effect.gen(function* () {
     const gateway = yield* GatewayConfig;
     const origins = yield* Origins;
+    const dataDir = yield* DataDir;
+    const host = yield* Host;
     const installation = yield* ReadDb.installationId;
     const adminSocket = Identity.adminSocketOf(installation);
     return GatewayLayer.layer({
       adminSocket,
       panelPort: gateway.panelPort,
       panelHostnames: Arr.map(origins, (origin) => origin.hostname),
+      readOverlay: host
+        .readFile(dataDir, GatewayConfigRender.OVERLAY_FILE, {
+          maxBytes: GatewayConfigRender.MAX_OVERLAY_BYTES,
+        })
+        .pipe(Effect.map(Option.map((read) => read.content))),
     }).pipe(
       Layer.provideMerge(Caddy.layer({ socketPath: adminSocket })),
       Layer.provideMerge(Cloudflare.layer().pipe(Layer.provide(PublicHttp))),
@@ -161,9 +171,7 @@ const GatewayLive = Layer.unwrap(
       ),
     );
   }),
-);
-
-const HostLive = HostLayer.layer();
+).pipe(Layer.provide(HostLive));
 
 /** Acquires `store.lock` before opening SQLite and validates `/data/update.json` before serving. */
 const Guard = Layer.unwrap(

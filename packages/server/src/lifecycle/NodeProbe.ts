@@ -36,7 +36,8 @@ import { type Kind, Label, type Labels, objectName } from "#engine/Labels.ts";
 import type { ContainerSummary, EngineInfo, EngineShape } from "#engine/Objects.ts";
 import { straysOf } from "#engine/UnitContainer.ts";
 import { resourceChanged } from "#events/Drafts.ts";
-import { CaddySync, NOT_OURS } from "#gateway/CaddySync.ts";
+import { CaddySync, NOT_OURS, type OverlayStatus } from "#gateway/CaddySync.ts";
+import { OVERLAY_FILE } from "#gateway/Config.ts";
 import * as Identity from "#gateway/Identity.ts";
 import { Host } from "#host/Host.ts";
 import type { SubordinateRange } from "#host/Proc.ts";
@@ -341,6 +342,46 @@ const rangeStartsAt = (ranges: ReadonlyArray<SubordinateRange>, offset: number) 
 };
 
 /** Checks that `ALLOCO_USERNS_OFFSET` matches Docker's `userns-remap` range start. */
+/** The operator's `gateway-overlay.json`: degraded only when it is the reason it is not served. */
+export const gatewayOverlay = (overlay: OverlayStatus): Check => {
+  const base = { id: "gateway-overlay", title: "Gateway overlay" };
+  switch (overlay.state) {
+    case "refused":
+      return {
+        ...base,
+        status: "degraded",
+        found: `${OVERLAY_FILE} is not applied: ${overlay.detail ?? "no reason given"}`,
+        effect:
+          "The panel and every domain are served without it: none of its handlers (an AppSec bouncer, say) runs.",
+        fix: `Fix or remove ${OVERLAY_FILE} in alloco's data directory (/srv/alloco/data by default): alloco rereads it within 30 seconds, or at once on Sync gateway in Node › Health.`,
+      };
+    case "applied":
+      return {
+        ...base,
+        status: "pass",
+        found: `${OVERLAY_FILE} is applied: ${overlay.detail ?? ""}`,
+        effect: "Every domain's route runs its handlers; the panel's never does.",
+        fix: null,
+      };
+    case "pending":
+      return {
+        ...base,
+        status: "pass",
+        found: `${OVERLAY_FILE} waits for the gateway to take a config`,
+        effect: "The gateway's own check says why it takes none.",
+        fix: null,
+      };
+    case "none":
+      return {
+        ...base,
+        status: "pass",
+        found: `No ${OVERLAY_FILE}`,
+        effect: "The gateway serves alloco's own config, as it does by default.",
+        fix: null,
+      };
+  }
+};
+
 const usernsRemap = (probe: HostProbe, info: EngineInfo, offset: number): Check => {
   const remaps = usernsOf(info);
   const base = { id: "userns-remap", title: "User namespace remap" };
@@ -702,6 +743,7 @@ interface Found {
   readonly seccompGuard: SeccompGuardVerdict;
   readonly serving: boolean;
   readonly foreignGateways: ReadonlyArray<ForeignGateway>;
+  readonly overlay: OverlayStatus;
   readonly usernsRemapOffset: number;
   readonly budgets: OrganisationBudgets;
   readonly orphans: Option.Option<ReadonlyArray<Pick<Claimed, "type" | "name">>>;
@@ -719,6 +761,7 @@ const checksOf = (
     seccompGuard,
     serving,
     foreignGateways,
+    overlay,
     usernsRemapOffset,
     budgets,
     orphans,
@@ -737,6 +780,7 @@ const checksOf = (
     projectQuotas(probe, seccompGuard.passed),
     builderCheck(builder),
     gatewayPorts(probe, serving, foreignGateways),
+    gatewayOverlay(overlay),
     usernsRemap(probe, info, usernsRemapOffset),
     addressPool(info),
     cgroupDriver(info),
@@ -994,7 +1038,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     const builder = yield* buildKit.probe.pipe(
       Effect.catch((error) => Effect.succeed({ usable: false, detail: error.message })),
     );
-    const { appliedRevision, failures, lastError } = yield* gateway.status;
+    const { appliedRevision, failures, lastError, overlay } = yield* gateway.status;
     const serving = appliedRevision !== null && failures === 0 && lastError === null;
     const foreignGateways = yield* findForeignGateways(lastError);
     const now = yield* Clock.currentTimeMillis;
@@ -1016,6 +1060,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
         seccompGuard,
         serving,
         foreignGateways,
+        overlay,
         usernsRemapOffset,
         budgets,
         orphans,
