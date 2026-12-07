@@ -48,14 +48,13 @@ const pathProblem = (flag: string, path: string) => {
 
 const within = (dir: string, path: string) => path === dir || path.startsWith(`${dir}/`);
 
-/** A log directory is opened to other users: never the root, above it, or in a private directory. */
+/** A log directory is opened to other users: never the root, above it, or in it, which has its own. */
 const logDirProblem = (root: string, logDir: string | undefined) => {
   if (logDir === undefined) return undefined;
   const malformed = pathProblem("--log-dir", logDir);
   if (malformed !== undefined) return malformed;
-  const layout = layoutOf(root);
-  return within(logDir, root) || privateDirectories(layout).some((dir) => within(dir, logDir))
-    ? `--log-dir must be outside ${root} and its private directories: ${logDir}`
+  return within(logDir, root) || within(root, logDir)
+    ? `--log-dir must be outside --root: ${logDir}`
     : undefined;
 };
 
@@ -138,21 +137,19 @@ export const layoutOf = (root: string, logDir?: string): Layout => ({
   logDir: logDir ?? `${root}/logs`,
 });
 
-const privateDirectories = (layout: Layout) => [
-  layout.dataDir,
-  layout.volumesDir,
-  layout.managedDir,
-  layout.backupsDir,
-  layout.runDir,
-  `${layout.runDir}/gateway`,
-];
-
 /**
  * Directories alloco owns, in creation order: private (0700) but for the gateway's logs (0755),
  * which a log shipper running as another user reads. A `--log-dir` of the operator's keeps its mode.
  */
 export const ownDirectories = (layout: Layout) => [
-  ...privateDirectories(layout).map((path) => ({ path, readable: false })),
+  ...[
+    layout.dataDir,
+    layout.volumesDir,
+    layout.managedDir,
+    layout.backupsDir,
+    layout.runDir,
+    `${layout.runDir}/gateway`,
+  ].map((path) => ({ path, readable: false })),
   ...(layout.logDir === `${layout.root}/logs` ? [{ path: layout.logDir, readable: true }] : []),
   { path: `${layout.logDir}/gateway`, readable: true },
 ];

@@ -529,6 +529,18 @@ describe("install.sh", () => {
     assert.strictEqual(refused.status, 1);
     assert.include(refused.stderr, "--log-dir must be an absolute path");
     assert.deepStrictEqual(refused.run, []);
+
+    // In, at or above the root: refused before anything is made, the root included.
+    const root = `${scratch}/fresh/alloco`;
+    for (const dir of [`${root}/data/logs`, root, `${scratch}/fresh`]) {
+      const inside = shim(["--image", "x", "--root", root, "--log-dir", dir]);
+      assert.strictEqual(inside.status, 1, dir);
+      assert.include(inside.stderr, `--log-dir must be outside --root: ${dir}`);
+      assert.deepStrictEqual(inside.run, [], dir);
+      assert.isFalse(NodeFS.existsSync(root), dir);
+    }
+    const beside = shim(["--image", "x", "--root", root, "--log-dir", `${root}-logs`]);
+    assert.strictEqual(beside.status, 0, beside.stderr);
   });
 
   it("ends as alloco install does", () => {

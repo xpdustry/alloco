@@ -111,24 +111,13 @@ describe("install settings", () => {
     );
   });
 
-  it("takes a log directory anywhere but over the root or in its private directories", () => {
+  it("takes a log directory only outside the root", () => {
     const problems = (logDir: string) =>
       InstallSettings.problemsOf({ ...VALUES, logDir }).join("\n");
-    for (const fine of [
-      "/var/log/alloco",
-      "/srv/alloco/logs",
-      "/srv/alloco/gateway-logs",
-      "/srv/alloco-logs",
-    ]) {
+    for (const fine of ["/var/log/alloco", "/srv/alloco-logs", "/srv/logs/alloco"]) {
       assert.strictEqual(problems(fine), "", fine);
     }
-    for (const refused of [
-      "/srv/alloco",
-      "/srv",
-      "/",
-      "/srv/alloco/data",
-      "/srv/alloco/run/gateway/x",
-    ]) {
+    for (const refused of ["/srv/alloco", "/srv", "/", "/srv/alloco/logs", "/srv/alloco/data/x"]) {
       assert.include(problems(refused), "--log-dir must", refused);
     }
   });

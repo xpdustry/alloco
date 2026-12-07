@@ -59,6 +59,7 @@ for flag in root log-dir; do
   [[ $flag == log-dir && -z $dir ]] || clean_path "$dir" ||
     die "--$flag must be an absolute path without ., .., empty segments, a trailing slash or a colon: $dir"
 done
+[[ -z $log_dir || ($log_dir/ != "$root"/* && $root/ != "$log_dir"/*) ]] || die "--log-dir must be outside --root: $log_dir"
 
 [[ -n $image || -n $manifest ]] || manifest=https://github.com/xpdustry/alloco/releases/latest/download/manifest.json
 if [[ $manifest == https://* ]]; then
@@ -82,8 +83,7 @@ word='^[^-[:space:][:cntrl:]][^[:space:][:cntrl:]]*$'
 [[ $image =~ $word ]] || die "no image reference${from:-} (one word, not starting with -): '$image'"
 docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image" >&2 || die "cannot pull $image"
 
-# Read-only in a dry run, so it cannot change the host. Never `/`, and the root only once made:
-# traversable, not listable, so a log shipper reaches the gateway's logs and nothing else.
+# Read-only in a dry run; never `/`; the root once made, 0711 so a log shipper reaches only its logs.
 rw=rw binds=() socket=$(readlink -f /var/run/docker.sock || printf /var/run/docker.sock)
 [[ $dry_run -eq 0 ]] || rw=ro
 [[ $dry_run -eq 1 || -d $root ]] || install -d -m 0711 -- "$root"
