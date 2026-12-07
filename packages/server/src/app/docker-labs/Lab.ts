@@ -19,7 +19,7 @@
  * - `ALLOCO_LAB_TOOLS_IMAGE`: what the labs look into volumes with, and the echo recipe's
  *   runtime; without one, `alloco-lab/tools` is built from `alpine:3.21`.
  * - `ALLOCO_LAB_CADDY_IMAGE` (`caddy:2-alpine`), `ALLOCO_LAB_NODE_IMAGE` (`node:26-slim`) and
- *   `ALLOCO_LAB_BUILDER_IMAGE` (`moby/buildkit:v0.26.3-rootless`).
+ *   `ALLOCO_LAB_BUILDER_IMAGE` (`moby/buildkit:v0.35.1-rootless`).
  */
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the docker CLI builds and inspects images the engine API does not.
 import * as NodeChildProcess from "node:child_process";
