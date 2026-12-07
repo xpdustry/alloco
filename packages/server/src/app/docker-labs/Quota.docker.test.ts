@@ -10,11 +10,9 @@ import { Ids, Runtime } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
-import type { TestContext } from "vitest";
 
 import { as } from "#api/TestHttp.ts";
 import { NodeProbe } from "#lifecycle/NodeProbe.ts";
@@ -23,6 +21,7 @@ import * as TestStore from "#store/TestStore.ts";
 
 import type * as TestNode from "../TestNode.ts";
 import * as Lab from "./Lab.ts";
+import { xfsProject, xfsWithProjectQuotas } from "./Xfs.ts";
 
 const MiB = 1024 * 1024;
 /** What `TestNode.volumeIn` gives the scene's volume. */
@@ -57,44 +56,6 @@ const du = (directory: string) =>
   Effect.map(Lab.host("du", ["-s", "-B1", directory]), (said) =>
     Number(Str.split(said, "\t")[0] ?? "NaN"),
   );
-
-/**
- * A 1 GiB XFS filesystem mounted with project quotas for the scope, on a loop device over a
- * sparse file, since the host's own disks may have none.
- */
-const xfsWithProjectQuotas = Effect.fn("xfsWithProjectQuotas")(function* (ctx: TestContext) {
-  const found = yield* Lab.hostRun("sh", ["-c", "command -v mkfs.xfs && command -v xfs_quota"]);
-  if (found.code !== 0) {
-    return yield* Effect.sync(() =>
-      ctx.skip("needs mkfs.xfs and xfs_quota (xfsprogs) for a loop-mounted XFS with prjquota"),
-    );
-  }
-  const base = yield* Lab.scratch("xfs-");
-  const image = `${base}/volumes.img`;
-  const mountPoint = `${base}/node`;
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs.makeDirectory(mountPoint);
-  yield* Lab.host("truncate", ["--size", "1G", image]);
-  yield* Lab.host("mkfs.xfs", ["-q", image]);
-  yield* Effect.acquireRelease(Lab.host("mount", ["-o", "loop,prjquota", image, mountPoint]), () =>
-    Effect.ignore(Lab.host("umount", ["--detach-loop", mountPoint])),
-  );
-  return mountPoint;
-});
-
-/** The kernel's own word on project `id`: blocks used and the hard limit, in bytes. */
-const xfsProject = Effect.fn("xfsProject")(function* (mountPoint: string, id: number) {
-  const report = yield* Lab.host("xfs_quota", ["-x", "-c", "report -p -b -N -n", mountPoint]);
-  const line = Arr.findFirst(Str.split(report, "\n"), (row) =>
-    Str.startsWith(`#${id} `)(Str.trim(row)),
-  );
-  if (Option.isNone(line)) return yield* Effect.die(`xfs_quota reports no #${id}:\n${report}`);
-  const [, used = "", , hard = ""] = Arr.filter(
-    Str.split(Str.trim(line.value), /\s+/u),
-    Str.isNonEmpty,
-  );
-  return { usedBytes: Number(used) * 1024, hardBytes: Number(hard) * 1024 };
-});
 
 layer(TestStore.platform, { excludeTestServices: true })("Lab: volume caps", (it) => {
   it.effect("XFS project quotas stop a server at its cap, truthfully reported", (ctx) =>

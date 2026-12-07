@@ -374,6 +374,8 @@ export interface Overrides {
   readonly caddyClientSocket?: string;
   /** How long a soft-quota disk usage walk stays cached, shortened by the soft-cap labs. */
   readonly diskUsageMaxAgeMs?: number;
+  /** An image built from alloco's, for a lab whose git fetches must trust its own CA. */
+  readonly workerImage?: string;
 }
 
 /**
@@ -387,7 +389,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
   overrides: Overrides = {},
 ) {
   const { socket, caddyImage, builderImage } = yield* settings;
-  const worker = yield* workerImage;
+  const worker = overrides.workerImage ?? (yield* workerImage);
   const caddy = yield* imageId(caddyImage);
   const root = persisted?.root ?? (yield* scratch("node-"));
   const fs = yield* FileSystem.FileSystem;
