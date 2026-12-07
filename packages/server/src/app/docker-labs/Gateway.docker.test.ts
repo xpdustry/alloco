@@ -309,6 +309,29 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway",
         assert.include(proxied, "x-alloco-client-ip: 127.0.0.1");
         assert.isFalse(proxied.some((line) => line.startsWith("cf-connecting-ip:")));
 
+        // One-time credentials in a URL never reach the world-readable access log.
+        yield* Lab.httpsGet(PANEL, {}, "/invite?code=lab-invite-code-1&x=1");
+        yield* Lab.httpsGet(
+          TENANT,
+          { referer: `https://${PANEL}/invite?code=lab-referer-code-2` },
+          "/v1/invites/preview?code=lab-preview-code-3",
+        );
+        const logged = yield* Lab.eventually(
+          Effect.flatMap(FileSystem.FileSystem, (fs) =>
+            fs.readFileString(`${dirs.logDir}/access.log`),
+          ).pipe(
+            Effect.filterOrElse(
+              (text) => text.includes("/v1/invites/preview"),
+              () => NotYet.make({ detail: "the requests are not logged yet" }),
+            ),
+          ),
+        );
+        for (const code of ["lab-invite-code-1", "lab-referer-code-2", "lab-preview-code-3"]) {
+          assert.notInclude(logged, code);
+        }
+        assert.include(logged, "/invite?code=REDACTED&x=1");
+        assert.include(logged, `https://${PANEL}/invite?code=REDACTED`);
+
         yield* domains.setPanelHostname(scene.admin, null);
         yield* converged;
         yield* caddyContainer.stop;
@@ -346,6 +369,42 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway",
             panel.body.split("\n").some((line) => line.startsWith("x-lab-overlay:")),
             "the panel's route never does",
           );
+
+          // Caddy keeps the bare config on disk: restarted, it resumes that, and the node puts
+          // the overlay back on top.
+          const engine = yield* Engine;
+          const [gateway] = yield* engine.listContainers({ [Label.kind]: "gateway" });
+          if (gateway === undefined) return yield* Effect.die("no gateway container");
+          const autosaved = yield* Lab.docker([
+            "exec",
+            gateway.id,
+            "cat",
+            "/config/caddy/autosave.json",
+          ]);
+          assert.include(autosaved, TENANT);
+          assert.notInclude(autosaved, "X-Lab-Overlay");
+          assert.notInclude(autosaved, "persist");
+          yield* Lab.docker(["restart", gateway.id]);
+          yield* Lab.eventually(
+            Lab.docker(["logs", gateway.id]).pipe(
+              Effect.filterOrElse(
+                (logs) => logs.includes("resuming from last configuration"),
+                () => NotYet.make({ detail: "Caddy has not resumed" }),
+              ),
+            ),
+          );
+          yield* Lab.eventually(
+            Effect.flatMap(Lab.httpsGet(TENANT), (answer) =>
+              Effect.flatMap(decodeEchoed(answer.body), (back) =>
+                back.headers["x-lab-overlay"] === "on"
+                  ? Effect.void
+                  : NotYet.make({ detail: "the overlay is not back on the tenant's route" }),
+              ),
+            ),
+            { within: "2 minutes", every: "1 second" },
+          );
+          const back = yield* caddySync.status;
+          assert.strictEqual(back.overlay.state, "applied", overlaid(back));
 
           // Fine as JSON, refused by Caddy: the bare config serves, and Node › Health says why.
           yield* fs.writeFileString(dirs.overlayFile, REFUSED_OVERLAY);

@@ -19,6 +19,7 @@ import { Organisations } from "#access/Organisations.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { join, refusal, select } from "#access/TestAccess.ts";
 import { EventBus } from "#events/EventBus.ts";
+import { Caddy } from "#gateway/Caddy.ts";
 import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
 import { GatewayCertificates } from "#gateway/Certificates.ts";
 import * as GatewayConfig from "#gateway/Config.ts";
@@ -41,6 +42,7 @@ const TOKEN = "cf-token-0123456789abcdef";
 const ORIGINS = ["https://console.example.net", "http://127.0.0.1:4100"];
 
 const decodeVersion = Schema.decodeUnknownEffect(Ids.SecretVersionId);
+const decodeConfig = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 /** The value at `path` inside parsed JSON; array items by index. */
 const at = (value: unknown, ...path: ReadonlyArray<string | number>): unknown =>
@@ -1210,12 +1212,68 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     );
 
     const OVERLAY = {
-      apps: { crowdsec: { api_url: "http://127.0.0.1:8080" }, http: { grace_period: "5s" } },
+      apps: {
+        crowdsec: { api_url: "http://127.0.0.1:8080", api_key: "bouncer-key-0123456789" },
+        http: { grace_period: "5s" },
+      },
       handlers: [{ handler: "appsec" }],
     };
     // oxlint-disable-next-line effecttsgo/global-json -- a literal of plain data: stringify cannot throw on it.
     const OVERLAY_FILE = JSON.stringify(OVERLAY);
     const hasOverlay = (config: unknown) => at(config, "apps", "crowdsec") !== undefined;
+    /** What a gateway restarted with `--resume` comes back running. */
+    const resumed = Effect.gen(function* () {
+      yield* (yield* FakeCaddy.FakeCaddyControl).resume;
+      const running = yield* (yield* Caddy).running;
+      const text = Option.getOrUndefined(Option.map(running, Redacted.value)) ?? "null";
+      return yield* decodeConfig(text);
+    });
+
+    it.effect(
+      "never lets Caddy autosave an overlaid config, so a restart resumes the bare one",
+      () =>
+        onGateway((scene) =>
+          Effect.gen(function* () {
+            const caddySync = yield* CaddySync;
+            const target = yield* httpUnit(scene.admin, scene.org);
+            yield* served(scene, target, "play.example.com");
+            scene.overlay.current = Option.some(OVERLAY_FILE);
+            const applied = yield* caddySync.reconcileNow;
+            assert.strictEqual(applied.overlay.state, "applied");
+            const overlaid = yield* lastApplied;
+            assert.strictEqual(at(overlaid, "admin", "config", "persist"), false);
+            // Only on top of the bare config of the same desired state, which Caddy autosaved.
+            const loads = yield* Effect.map(
+              FakeCaddy.FakeCaddyControl.use((c) => c.applied),
+              (all) => all.slice(-2),
+            );
+            assert.deepStrictEqual(Arr.map(loads, hasOverlay), [false, true]);
+            const bare = yield* resumed;
+            assert.isFalse(hasOverlay(bare));
+            assert.isUndefined(at(bare, "admin", "config"));
+            assert.deepStrictEqual(Arr.map(routesOf(bare), hostsOf), [
+              undefined,
+              ["play.example.com"],
+            ]);
+            // The node puts the overlay back on what Caddy resumed.
+            const back = yield* caddySync.reconcileNow;
+            assert.strictEqual(back.overlay.state, "applied");
+            const reapplied = yield* lastApplied;
+            assert.isTrue(hasOverlay(reapplied));
+            // A change made under the overlay is autosaved too: a restart never brings back old routes.
+            const second = yield* httpUnit(scene.admin, scene.org, "second");
+            yield* served(scene, second, "two.example.com");
+            yield* caddySync.reconcileNow;
+            const moved = yield* resumed;
+            assert.isFalse(hasOverlay(moved));
+            assert.deepStrictEqual(Arr.map(routesOf(moved), hostsOf), [
+              undefined,
+              ["play.example.com"],
+              ["two.example.com"],
+            ]);
+          }),
+        ),
+    );
 
     it.effect("puts the operator's overlay on tenant routes only, read afresh each pass", () =>
       onGateway((scene) =>
@@ -1301,25 +1359,38 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
               "it cannot be read: /data/gateway-overlay.json is a symlink",
             );
             // Fine on its own, refused by Caddy: Caddy's reason, without the tokens it echoes.
+            // Fine on its own, refused by Caddy: Caddy's reason, without the secrets it echoes.
+            const key = OVERLAY.apps.crowdsec.api_key;
             yield* control.rejectWhen((config) =>
-              hasOverlay(config) ? `loading crowdsec app: bad token ${TOKEN}` : undefined,
+              hasOverlay(config)
+                ? `loading crowdsec app: bad token ${TOKEN}, api_key ${key}, mode "5s"`
+                : undefined,
             );
             const echoed = yield* refusedWith(Option.some(OVERLAY_FILE), "Caddy refused it");
             assert.notInclude(echoed, TOKEN);
-            assert.include(echoed, "‹redacted›");
-            // Refused once, it is not sent again every pass, and still said.
+            assert.notInclude(echoed, key);
+            assert.include(echoed, 'api_key ‹redacted›, mode "5s"');
+            // A regular pass keeps it so, sending nothing again, even once Caddy would take it.
             const attempts = yield* control.attempts;
-            yield* TestClock.adjust("30 seconds");
-            const still = yield* caddySync.status;
+            yield* control.rejectWhen(undefined);
+            const still = yield* caddySync.reconcileNow;
+            assert.strictEqual(stateOf(still), "synced");
             assert.strictEqual(still.overlay.state, "refused");
             const resent = yield* control.attempts;
             assert.strictEqual(resent, attempts);
-
-            yield* control.rejectWhen(undefined);
-            const fixed = yield* caddySync.resync;
+            // Fixed in the file, a regular pass takes it; removed, the next serves without it.
+            scene.overlay.current = Option.some(OVERLAY_FILE.replace("5s", "6s"));
+            const fixed = yield* caddySync.reconcileNow;
             assert.strictEqual(fixed.overlay.state, "applied");
             const overlaid = yield* lastApplied;
             assert.isTrue(hasOverlay(overlaid));
+            scene.overlay.current = Option.none();
+            const removed = yield* caddySync.reconcileNow;
+            assert.deepStrictEqual(removed.overlay, { state: "none", detail: null });
+            const after = yield* caddySync.reconcileNow;
+            assert.strictEqual(stateOf(after), "synced");
+            const unlaid = yield* lastApplied;
+            assert.isFalse(hasOverlay(unlaid));
           }),
         ),
     );
@@ -1339,6 +1410,21 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           assert.strictEqual(stateOf(refused), "rejected");
           assert.include(refused.lastError?.detail ?? "", "unknown module");
           assert.deepStrictEqual(refused.overlay, { state: "pending", detail: null });
+          // A regular pass sends nothing again and still blames nothing on the overlay.
+          const attempts = yield* control.attempts;
+          const still = yield* caddySync.reconcileNow;
+          assert.strictEqual(stateOf(still), "rejected");
+          assert.deepStrictEqual(still.overlay, { state: "pending", detail: null });
+          const resent = yield* control.attempts;
+          assert.strictEqual(resent, attempts);
+          // Once Caddy takes the bare config again, the overlay goes on top of it.
+          yield* control.rejectWhen(undefined);
+          const back = yield* caddySync.resync;
+          assert.strictEqual(stateOf(back), "synced");
+          assert.strictEqual(back.overlay.state, "applied");
+          scene.overlay.current = Option.none();
+          const removed = yield* caddySync.reconcileNow;
+          assert.deepStrictEqual(removed.overlay, { state: "none", detail: null });
         }),
       ),
     );

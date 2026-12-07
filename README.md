@@ -48,10 +48,11 @@ To run your own Caddy handlers in front of every app, write `/srv/alloco/data/ga
 }
 ```
 
-- `apps` is merged under alloco's own Caddy apps; alloco's values win any conflict, and `apps.http.servers`, `apps.tls.automation` and `apps.tls.certificates` are refused.
+- `apps` is merged under alloco's own Caddy apps; alloco's values win any conflict. `apps.http.servers`, `apps.http.http_port`, `apps.http.https_port`, `apps.tls.automation` and `apps.tls.certificates` are refused, and so is any key of `apps.http` or `apps.tls` not spelled in plain lowercase (`a-z`, `0-9`, `_`).
 - `handlers` run before the proxy on every app's domain, never on the panel's, so a broken bouncer cannot lock you out of the panel.
-- If the file cannot be read, is not valid JSON, fails those rules, or Caddy refuses the config with it, alloco serves its own config without the overlay and says why in Node › Health (`Gateway overlay`). Write the file elsewhere and `mv` it into place, so a sync never reads it half-written.
-- The handlers above need a gateway image built with the [CrowdSec bouncer](https://github.com/hslatman/caddy-crowdsec-bouncer) modules (`xcaddy build --with github.com/hslatman/caddy-crowdsec-bouncer/http --with github.com/hslatman/caddy-crowdsec-bouncer/appsec`, on top of `docker/gateway.Dockerfile`), installed with `--gateway-image`. Point CrowdSec's acquisition at `/srv/alloco/logs/gateway/access.log` (type `caddy`).
+- alloco loads its own config first, then the overlay on top of it. If the file cannot be read, is not valid JSON, fails those rules, or Caddy refuses it, its handlers do not run and Node › Health (`Gateway overlay`) says why. Write the file elsewhere and `mv` it into place, so a sync never reads it half-written.
+- Caddy never saves the overlaid config: after a restart it comes back on alloco's own config, and the node puts the overlay back on top, so a module failing at boot cannot keep the gateway down.
+- The handlers above need a gateway image built with the [CrowdSec bouncer](https://github.com/hslatman/caddy-crowdsec-bouncer) modules (`xcaddy build --with github.com/hslatman/caddy-crowdsec-bouncer/http --with github.com/hslatman/caddy-crowdsec-bouncer/appsec`, on top of `docker/gateway.Dockerfile`), installed with `--gateway-image`. Point CrowdSec's acquisition at `/srv/alloco/logs/gateway/access.log` (type `caddy`). The access log replaces the values of query parameters that carry one-time credentials (`code`, `token`, `secret`, `password`, and signed-URL signatures) in request URLs, `Referer` and `Location`.
 - System backups hold `alloco.db` only: keep a copy of the overlay with `master.key`.
 
 ### Updating

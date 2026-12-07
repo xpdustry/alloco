@@ -351,8 +351,7 @@ export const gatewayOverlay = (overlay: OverlayStatus): Check => {
         ...base,
         status: "degraded",
         found: `${OVERLAY_FILE} is not applied: ${overlay.detail ?? "no reason given"}`,
-        effect:
-          "The panel and every domain are served without it: none of its handlers (an AppSec bouncer, say) runs.",
+        effect: "None of its handlers (an AppSec bouncer, say) runs on any domain.",
         fix: `Fix or remove ${OVERLAY_FILE} in alloco's data directory (/srv/alloco/data by default): alloco rereads it within 30 seconds, or at once on Sync gateway in Node › Health.`,
       };
     case "applied":

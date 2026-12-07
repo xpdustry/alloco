@@ -36,7 +36,7 @@ interface Shape {
   readonly setUnresponsive: (unresponsive: boolean) => Effect.Effect<void>;
   /** Simulates a container restart without autosave (clears running config). */
   readonly restart: Effect.Effect<void>;
-  /** Simulates a container restart with `--resume` (restores last autosaved config). */
+  /** Simulates a container restart with `--resume` (restores the last config it autosaved). */
   readonly resume: Effect.Effect<void>;
   readonly restarts: Effect.Effect<number>;
   /** Overwrites the running config out-of-band. */
@@ -59,6 +59,15 @@ export class FakeCaddyControl extends Context.Service<FakeCaddyControl, Shape>()
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
 const CLIENT_TIMEOUT = Duration.seconds(30);
+
+const AdminPersist = Schema.Struct({
+  admin: Schema.Struct({
+    config: Schema.Struct({ persist: Schema.Boolean }),
+  }),
+});
+const decodePersist = Schema.decodeUnknownOption(AdminPersist);
+const persistOf = (config: unknown) =>
+  Option.getOrUndefined(Option.map(decodePersist(config), (found) => found.admin.config.persist));
 const FAKE_ISSUER = "CN=Fake Caddy CA";
 
 export interface FakeCaddyOptions {
@@ -121,7 +130,12 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
     }
     if ((yield* Ref.get(running)) === config) return { outcome: "unchanged" as const };
     yield* Ref.set(running, config);
-    yield* Ref.set(autosaved, config);
+    // Caddy autosaves a loaded config unless its `admin.config.persist` is false.
+    const persisted = Option.match(parsed, {
+      onNone: () => true,
+      onSome: (value) => persistOf(value) !== false,
+    });
+    if (persisted) yield* Ref.set(autosaved, config);
     yield* Ref.update(applied, (all) => [...all, Option.getOrNull(parsed)]);
     const lose = yield* Ref.get(losing);
     const lost = Option.flatMapNullishOr(parsed, (value) => lose?.(value));

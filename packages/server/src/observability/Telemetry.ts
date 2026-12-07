@@ -11,6 +11,7 @@ import * as Otlp from "effect/observability/Otlp";
 import type * as OtlpExporter from "effect/observability/OtlpExporter";
 import * as OtlpSerialization from "effect/observability/OtlpSerialization";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
@@ -62,8 +63,9 @@ export const headersConfig = (name: string) =>
     ),
   );
 
-const REDACTED_QUERY_PARAMS: ReadonlyArray<string | RegExp> = [
-  ...UrlParams.CurrentRedactedNames.defaultValue(),
+/** Query parameters carrying a one-time code, a token or a signature: never exported or logged as given. */
+export const SECRET_QUERY_PARAMS: ReadonlyArray<string> = [
+  ...Arr.filter(UrlParams.CurrentRedactedNames.defaultValue(), Predicate.isString),
   "code",
   "token",
   "secret",
@@ -87,5 +89,5 @@ export const layer = (
             tracerExportInterval: options.exportInterval,
           }),
     }).pipe(Layer.provide(OtlpSerialization.layerJson)),
-    Layer.succeed(UrlParams.CurrentRedactedNames, REDACTED_QUERY_PARAMS),
+    Layer.succeed(UrlParams.CurrentRedactedNames, SECRET_QUERY_PARAMS),
   );
