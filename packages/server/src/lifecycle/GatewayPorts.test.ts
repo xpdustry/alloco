@@ -1,7 +1,8 @@
 /**
  * Node › Health's `gateway-ports` passes only on this installation's gateway: another
  * installation's, left on the host a restore replaced, is named with what to do, even while this
- * node's own gateway took its config.
+ * node's own gateway took its config. `gateway-overlay` degrades only on an overlay that is the
+ * reason it is not served.
  */
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -15,7 +16,7 @@ import { CaddySync } from "#gateway/CaddySync.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { gatewayPorts, NodeProbe, SECCOMP_GUARD_OK_LINE } from "./NodeProbe.ts";
+import { gatewayOverlay, gatewayPorts, NodeProbe, SECCOMP_GUARD_OK_LINE } from "./NodeProbe.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
 
 const portsCheck = Effect.gen(function* () {
@@ -76,6 +77,20 @@ layer(TestStore.platform, { buildPerTest: true })("gateway ports", (it) => {
             "80 and 443 in use, and installation ins_other's gateway answers on /run/x/admin.sock",
         },
       );
+    });
+  });
+
+  describe("gateway overlay", () => {
+    it("degrades on an overlay it serves without, and only then", () => {
+      const refused = gatewayOverlay({ state: "refused", detail: "it is not valid JSON" });
+      assert.strictEqual(refused.status, "degraded");
+      assert.include(refused.found, "gateway-overlay.json is not applied: it is not valid JSON");
+      assert.include(refused.fix ?? "", "Fix or remove gateway-overlay.json");
+      for (const state of ["none", "applied", "pending"] as const) {
+        const check = gatewayOverlay({ state, detail: state === "applied" ? "1 handler" : null });
+        assert.strictEqual(check.status, "pass", state);
+        assert.strictEqual(check.id, "gateway-overlay");
+      }
     });
   });
 });

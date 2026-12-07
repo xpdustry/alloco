@@ -11,6 +11,7 @@ import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { ALLOCO_PORT, CHEAP_PASSWORD_HASH, bootstrapped } from "#access/TestAccess.ts";
 import * as EventBus from "#events/EventBus.ts";
+import type * as CaddySync from "#gateway/CaddySync.ts";
 import * as FakeCaddy from "#gateway/FakeCaddy.ts";
 import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
 import * as TestCloudflare from "#gateway/TestCloudflare.ts";
@@ -96,6 +97,7 @@ export const gateway = (options: {
   readonly caddy?: FakeCaddy.FakeCaddyOptions;
   readonly panelHostnames?: ReadonlyArray<string>;
   readonly lookEvery?: Duration.Duration | null;
+  readonly readOverlay?: CaddySync.CaddySyncOptions["readOverlay"];
 }) =>
   GatewayLayer.layer({
     adminSocket: options.adminSocket,
@@ -104,6 +106,7 @@ export const gateway = (options: {
     dnsEvery: null,
     lookEvery: options.lookEvery ?? null,
     ...(options.panelHostnames === undefined ? {} : { panelHostnames: options.panelHostnames }),
+    ...(options.readOverlay === undefined ? {} : { readOverlay: options.readOverlay }),
   }).pipe(
     Layer.provideMerge(
       DnsCheck.layer({

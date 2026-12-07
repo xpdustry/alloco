@@ -63,14 +63,14 @@ const flags = {
     "userns-remap subordinate id start",
     "ALLOCO_USERNS_OFFSET",
   ),
-  containerdRoot: valued(
-    "containerd-root",
-    "DIR",
-    "containerd's root, for disk checks (set by install.sh; default: /var/lib/containerd)",
-  ).pipe(Flag.withDefault("/var/lib/containerd")),
   root: valued("root", "DIR", `Node data root (default: ${InstallSettings.DEFAULT_ROOT})`).pipe(
     Flag.withDefault(InstallSettings.DEFAULT_ROOT),
   ),
+  logDir: valued(
+    "log-dir",
+    "DIR",
+    "Where the gateway's logs go, in DIR/gateway, readable by any user (default: ROOT/logs)",
+  ).pipe(Flag.optional),
   name: valued(
     "name",
     "NAME",
@@ -136,6 +136,7 @@ const runInstall = Effect.fn("InstallCommand.runInstall")(function* (
   const problems = InstallSettings.problemsOf({
     ...args,
     usernsOffset: Option.getOrUndefined(args.usernsOffset),
+    logDir: Option.getOrUndefined(args.logDir),
   });
   if (problems.length > 0) return yield* usage(problems.join("\n"));
   const manifest = yield* manifestOf(args.manifest);
@@ -160,6 +161,7 @@ const runInstall = Effect.fn("InstallCommand.runInstall")(function* (
     builderImage:
       Option.getOrUndefined(args.builderImage) ?? Manifest.imageOf(manifest?.images.builder),
     usernsOffset: Option.getOrUndefined(args.usernsOffset),
+    logDir: Option.getOrUndefined(args.logDir),
     dockerSocket,
     owner: { uid: hostUid(process.getuid?.() ?? 0), gid: hostGid(process.getgid?.() ?? 0) },
   }).pipe(

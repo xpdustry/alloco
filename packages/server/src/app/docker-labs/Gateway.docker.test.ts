@@ -10,6 +10,7 @@ import { Catalog, Console, type Ids, SESSION_COOKIE } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
@@ -23,6 +24,7 @@ import { Label } from "#engine/Labels.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
 import { GatewayCertificates } from "#gateway/Certificates.ts";
+import { NodeProbe } from "#lifecycle/NodeProbe.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as TestNode from "../TestNode.ts";
@@ -45,11 +47,20 @@ const Echoed = Schema.Struct({
 });
 const decodeEchoed = Schema.decodeUnknownEffect(Schema.fromJsonString(Echoed));
 
+/** A request header Caddy sets before the proxy: the echoing unit shows whether its route ran it. */
+const OVERLAY = `{"handlers": [{"handler": "headers", "request": {"set": {"X-Lab-Overlay": ["on"]}}}]}`;
+/** Valid JSON, passing alloco's check, naming a handler module this Caddy does not have. */
+const REFUSED_OVERLAY = `{"handlers": [{"handler": "lab_no_such_module"}]}`;
+
 class NotYet extends Schema.TaggedError<NotYet>()("NotYet", { detail: Schema.String }) {}
 class Refused extends Schema.TaggedError<Refused>()("Refused", { detail: Schema.String }) {}
 
 /** Answers every request with the headers it came with, on 8080. */
 const SERVER = `require("node:http").createServer((request, response) => {
+  if (request.url === "/go") {
+    response.writeHead(302, { location: "/x?b=2&Token=lab-location-code-4&a=1" });
+    return response.end();
+  }
   response.setHeader("content-type", "application/json");
   response.end(JSON.stringify({ ok: "unit-http", headers: request.headers }));
 }).listen(8080);`;
@@ -302,12 +313,135 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway",
         assert.include(proxied, "x-alloco-client-ip: 127.0.0.1");
         assert.isFalse(proxied.some((line) => line.startsWith("cf-connecting-ip:")));
 
+        // One-time credentials in a URL never reach the world-readable access log.
+        yield* Lab.httpsGet(PANEL, {}, "/invite?code=lab-invite-code-1&x=1");
+        yield* Lab.httpsGet(
+          TENANT,
+          { referer: `https://${PANEL}/invite?code=lab-referer-code-2` },
+          "/v1/invites/preview?code=lab-preview-code-3",
+        );
+        yield* Lab.httpsGet(TENANT, {}, "/go");
+        // Everything else in a URL is logged byte for byte, as a log-based WAF reads it.
+        const payload = "/?id=1';DROP%20TABLE%20users--&b=2&a=1&q=%zz";
+        yield* Lab.httpsGet(TENANT, {}, payload);
+        const logged = yield* Lab.eventually(
+          Effect.flatMap(FileSystem.FileSystem, (fs) =>
+            fs.readFileString(`${dirs.logDir}/access.log`),
+          ).pipe(
+            Effect.filterOrElse(
+              (text) => text.includes("/v1/invites/preview") && text.includes("DROP%20TABLE"),
+              () => NotYet.make({ detail: "the requests are not logged yet" }),
+            ),
+          ),
+        );
+        for (const code of [
+          "lab-invite-code-1",
+          "lab-referer-code-2",
+          "lab-preview-code-3",
+          "lab-location-code-4",
+        ]) {
+          assert.notInclude(logged, code);
+        }
+        assert.include(logged, "/invite?code=REDACTED&x=1");
+        assert.include(logged, `https://${PANEL}/invite?code=REDACTED`);
+        assert.include(logged, '"Location":["/x?b=2&Token=REDACTED&a=1"]');
+        assert.include(logged, `"uri":"${payload}"`);
+
         yield* domains.setPanelHostname(scene.admin, null);
         yield* converged;
         yield* caddyContainer.stop;
         yield* Lab.noLockOrderViolations;
       }),
     ),
+  );
+
+  it.effect(
+    "runs the operator's overlay on tenant routes only, and serves without one Caddy refuses",
+    () =>
+      Lab.live((dirs) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const scene = yield* Lab.setUp("/etc/eula.txt");
+          const target = yield* httpUnit(scene, "http");
+          yield* served(scene, target, TENANT);
+          yield* Lab.panelStandIn;
+          yield* (yield* Domains).setPanelHostname(scene.admin, PANEL);
+          yield* (yield* CaddyContainer).ensureRunning;
+          yield* converged;
+          yield* answers(TENANT);
+          const caddySync = yield* CaddySync;
+          const overlaid = (status: Effect.Success<typeof caddySync.status>) =>
+            `${status.overlay.state}: ${status.overlay.detail ?? ""}`;
+
+          yield* fs.writeFileString(dirs.overlayFile, OVERLAY);
+          const applied = yield* caddySync.resync;
+          assert.strictEqual(applied.overlay.state, "applied", overlaid(applied));
+          const tenant = yield* Lab.httpsGet(TENANT);
+          const echoed = yield* decodeEchoed(tenant.body);
+          assert.strictEqual(echoed.headers["x-lab-overlay"], "on", "the tenant's route runs it");
+          const panel = yield* Lab.httpsGet(PANEL);
+          assert.isFalse(
+            panel.body.split("\n").some((line) => line.startsWith("x-lab-overlay:")),
+            "the panel's route never does",
+          );
+
+          // Caddy keeps the bare config on disk: restarted, it resumes that, and the node puts
+          // the overlay back on top.
+          const engine = yield* Engine;
+          const [gateway] = yield* engine.listContainers({ [Label.kind]: "gateway" });
+          if (gateway === undefined) return yield* Effect.die("no gateway container");
+          const autosaved = yield* Lab.docker([
+            "exec",
+            gateway.id,
+            "cat",
+            "/config/caddy/autosave.json",
+          ]);
+          assert.include(autosaved, TENANT);
+          assert.notInclude(autosaved, "X-Lab-Overlay");
+          assert.notInclude(autosaved, "persist");
+          yield* Lab.docker(["restart", gateway.id]);
+          yield* Lab.eventually(
+            Lab.docker(["logs", gateway.id]).pipe(
+              Effect.filterOrElse(
+                (logs) => logs.includes("resuming from last configuration"),
+                () => NotYet.make({ detail: "Caddy has not resumed" }),
+              ),
+            ),
+          );
+          yield* Lab.eventually(
+            Effect.flatMap(Lab.httpsGet(TENANT), (answer) =>
+              Effect.flatMap(decodeEchoed(answer.body), (back) =>
+                back.headers["x-lab-overlay"] === "on"
+                  ? Effect.void
+                  : NotYet.make({ detail: "the overlay is not back on the tenant's route" }),
+              ),
+            ),
+            { within: "2 minutes", every: "1 second" },
+          );
+          const back = yield* caddySync.status;
+          assert.strictEqual(back.overlay.state, "applied", overlaid(back));
+
+          // Fine as JSON, refused by Caddy: the bare config serves, and Node › Health says why.
+          yield* fs.writeFileString(dirs.overlayFile, REFUSED_OVERLAY);
+          const refused = yield* caddySync.resync;
+          assert.strictEqual(stateOf(refused), "synced", refused.lastError?.detail ?? "");
+          assert.strictEqual(refused.overlay.state, "refused", overlaid(refused));
+          assert.include(refused.overlay.detail ?? "", "Caddy refused it");
+          const bare = yield* decodeEchoed((yield* Lab.httpsGet(TENANT)).body);
+          assert.isUndefined(bare.headers["x-lab-overlay"]);
+          yield* answers(PANEL);
+          const report = yield* (yield* NodeProbe).runSystem;
+          const check = Arr.findFirst(report.checks, (found) => found.id === "gateway-overlay");
+          assert.strictEqual(Option.getOrUndefined(check)?.status, "degraded");
+
+          yield* fs.remove(dirs.overlayFile);
+          const removed = yield* caddySync.resync;
+          assert.strictEqual(removed.overlay.state, "none", overlaid(removed));
+          yield* (yield* Domains).setPanelHostname(scene.admin, null);
+          yield* converged;
+          yield* (yield* CaddyContainer).stop;
+        }),
+      ),
   );
 
   /** A node serving TENANT from a real unit, the gateway running and read back. */

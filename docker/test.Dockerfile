@@ -93,8 +93,6 @@ if [[ -f /sys/fs/cgroup/cgroup.controllers ]]; then
   xargs -rn1 </sys/fs/cgroup/cgroup.procs >/sys/fs/cgroup/init/cgroup.procs || true
   sed -e 's/ / +/g' -e 's/^/+/' </sys/fs/cgroup/cgroup.controllers >/sys/fs/cgroup/cgroup.subtree_control
 fi
-# The node binds its image stores `rslave`, which Docker refuses under a private mount.
-mount --make-rshared /
 # A privileged container's /dev is a snapshot from start: loop devices the kernel adds later for
 # the XFS images would be missing.
 for i in $(seq 0 63); do [[ -e /dev/loop$i ]] || mknod -m 0660 "/dev/loop$i" b 7 "$i"; done
@@ -120,6 +118,4 @@ exit "$status"
 EOF
 
 ENV ALLOCO_LAB_DOCKERD_CONTROL=/usr/local/bin/lab-dockerd
-# Without systemd, dockerd runs its own containerd under /var/lib/docker, not /var/lib/containerd.
-ENV ALLOCO_LAB_IMAGE_STORES=/var/lib/docker
 ENTRYPOINT ["alloco-integration"]

@@ -273,13 +273,13 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
             "project-quotas": "degraded",
             builder: "degraded",
             "gateway-ports": "pass",
+            "gateway-overlay": "pass",
             "userns-remap": "pass",
             "address-pool": "degraded",
             "cgroup-driver": "pass",
             "logging-driver": "pass",
             "storage-headroom": "pass",
             "organisation-budgets": "pass",
-            "image-store": "pass",
             "orphaned-objects": "pass",
             "image-space": "pass",
             "stray-servers": "pass",
@@ -298,14 +298,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
             type: "resource.changed",
             data: { kind: "node_health" },
           });
-          yield* host.setStorage("/var/lib/containerd", Option.none());
-          const unseen = yield* (yield* NodeProbe).runSystem;
-          const store = Arr.findFirst(unseen.checks, (check) => check.id === "image-store");
-          assert.isTrue(Option.isSome(store));
-          if (Option.isSome(store)) {
-            assert.strictEqual(store.value.status, "degraded");
-            assert.include(store.value.found, "/var/lib/containerd");
-          }
         }),
       ),
   );

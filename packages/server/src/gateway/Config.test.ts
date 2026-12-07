@@ -292,6 +292,136 @@ describe("gateway/Config", () => {
     assert.isUndefined(GatewayConfig.hashOf("<html>"));
   });
 
+  it("checks an overlay before Caddy sees it, never echoing what it holds", () => {
+    const refusals: ReadonlyArray<readonly [unknown, string]> = [
+      [[], "it must be a JSON object"],
+      [{ admin: {} }, 'it may hold only "apps" and "handlers", not admin'],
+      [{ apps: { crowdsec: "x" } }, '"apps" must map app names to JSON objects'],
+      [{ apps: { tls: { automation: {} } } }, '"apps.tls.automation" belongs to alloco'],
+      [{ apps: { tls: { certificates: {} } } }, '"apps.tls.certificates" belongs to alloco'],
+      [{ handlers: { handler: "x" } }, '"handlers" must be a list'],
+      [{ handlers: [{ handler: 1 }] }, '"handlers" must be a list'],
+      [
+        { handlers: [{ handler: "subroute", routes: [{ "@id": "waf", handle: [] }] }] },
+        '"handlers" must hold no "@id"',
+      ],
+      // Listeners, and the spellings Go's decoder folds onto alloco's fields.
+      [{ apps: { http: { http_port: 8080 } } }, '"apps.http.http_port" belongs to alloco'],
+      [{ apps: { http: { https_port: 8443 } } }, '"apps.http.https_port" belongs to alloco'],
+      [
+        { apps: { http: { Servers: {} } } },
+        '"apps.http.Servers" must be spelled in plain lowercase',
+      ],
+      [
+        { apps: { http: { ſervers: {} } } },
+        '"apps.http.ſervers" must be spelled in plain lowercase',
+      ],
+      [{ apps: { http: { HTTP_PORT: 1 } } }, '"apps.http.HTTP_PORT" must be spelled'],
+      [{ apps: { tls: { Automation: {} } } }, '"apps.tls.Automation" must be spelled'],
+      [{ apps: { tls: { certificateſ: {} } } }, '"apps.tls.certificateſ" must be spelled'],
+    ];
+    for (const [input, refusal] of refusals) {
+      const checked = GatewayConfig.checkOverlay(input);
+      assert.isString(checked);
+      assert.include(checked, refusal);
+    }
+    // Other apps keep their own spelling, and plain lowercase fields of alloco's are welcome.
+    assert.isObject(
+      GatewayConfig.checkOverlay({
+        apps: { crowdsec: { APIKey: "x" }, http: { grace_period: "5s" }, tls: { cache: {} } },
+      }),
+    );
+    const secret = new TextEncoder().encode('{"apps": {"crowdsec": {"api_key": "s3cret"');
+    assert.strictEqual(GatewayConfig.parseOverlay(secret), "it is not valid JSON");
+    assert.deepStrictEqual(GatewayConfig.parseOverlay(new TextEncoder().encode("{}")), {});
+  });
+
+  it("finds the overlay's long string values, to cut from what Caddy says of it", () => {
+    assert.deepStrictEqual(
+      GatewayConfig.secretsOf({
+        apps: { crowdsec: { api_key: "bouncer-key-0123456789", ticker_interval: "15s" } },
+        handlers: [{ handler: "appsec", nested: [{ url: "http://127.0.0.1:7422" }] }],
+      }),
+      ["bouncer-key-0123456789", "http://127.0.0.1:7422"],
+    );
+  });
+
+  it.effect("redacts one-time credentials from every URL in the access log", () =>
+    Effect.gen(function* () {
+      const config = yield* parse(GatewayConfig.render(desired()));
+      const encoder = at(config, "logging", "logs", "alloco", "encoder");
+      assert.strictEqual(at(encoder, "format"), "filter");
+      assert.deepStrictEqual(at(encoder, "wrap"), { format: "json" });
+      for (const field of ["request>uri", "request>headers>Referer", "resp_headers>Location"]) {
+        assert.deepStrictEqual(
+          at(encoder, "fields", field),
+          { filter: "regexp", regexp: GatewayConfig.SECRET_VALUE, value: "${1}REDACTED" },
+          field,
+        );
+      }
+      // Go's RE2 takes `(?i)` up front; JavaScript takes it as a flag. Only secret values go.
+      const secretValue = new RegExp(GatewayConfig.SECRET_VALUE.replace("(?i)", ""), "giu");
+      const redacted = (url: string) => url.replace(secretValue, "$1REDACTED");
+      assert.strictEqual(
+        redacted("/invite?code=abc&x=1&Code=d%zz;e&TOKEN=f#g"),
+        "/invite?code=REDACTED&x=1&Code=REDACTED&TOKEN=REDACTED#g",
+      );
+      assert.strictEqual(
+        redacted("/s?X-Amz-Signature=1&sig=2"),
+        "/s?X-Amz-Signature=REDACTED&sig=REDACTED",
+      );
+      for (const kept of [
+        "/?id=1';DROP TABLE users--&b=2&a=1",
+        "/?q=%zz&z=1&a=<script>",
+        "/codes?xcode=1&code_x=2&secretive=3",
+      ]) {
+        assert.strictEqual(redacted(kept), kept);
+      }
+      // Bare, Caddy autosaves it; overlaid, never.
+      assert.isUndefined(at(config, "admin", "config"));
+      const overlaid = yield* parse(GatewayConfig.render(desired({ overlay: { handlers: [] } })));
+      assert.deepStrictEqual(at(overlaid, "admin", "config"), { persist: false });
+    }),
+  );
+
+  it.effect("merges an overlay under alloco's apps and before tenant proxies only", () =>
+    Effect.gen(function* () {
+      const handler = { handler: "appsec" };
+      const overlay = GatewayConfig.checkOverlay({
+        apps: { tls: { session_tickets: { disabled: true } }, crowdsec: { api_key: "k" } },
+        handlers: [handler],
+      });
+      assert.isObject(overlay);
+      const domains = [
+        domain("play.example.com", { dnsToken: Redacted.make(TOKEN) }),
+        domain("locked.example.com", { originLock: true }),
+      ];
+      const bare = yield* parse(GatewayConfig.render(desired({ domains })));
+      const config = yield* parse(
+        GatewayConfig.render(
+          desired({ domains, overlay: typeof overlay === "string" ? undefined : overlay }),
+        ),
+      );
+      // alloco's own apps are untouched; the overlay's sit beside them.
+      assert.deepStrictEqual(
+        at(config, "apps", "tls", "automation"),
+        at(bare, "apps", "tls", "automation"),
+      );
+      assert.deepStrictEqual(at(config, "apps", "tls", "session_tickets"), { disabled: true });
+      assert.deepStrictEqual(at(config, "apps", "crowdsec"), { api_key: "k" });
+      const handlers = Arr.map(routesOf(config), (route) =>
+        Arr.map(Arr.filter(listOf(at(route, "handle")), isRecord), (found) => found["handler"]),
+      );
+      assert.deepStrictEqual(handlers, [
+        ["headers"],
+        ["reverse_proxy"],
+        ["static_response"],
+        ["appsec", "reverse_proxy"],
+        ["appsec", "reverse_proxy"],
+      ]);
+    }),
+  );
+
   it.effect("logs certificate issuance to its own bounded file", () =>
     Effect.gen(function* () {
       const config = yield* parse(GatewayConfig.render(desired()));
@@ -299,6 +429,7 @@ describe("gateway/Config", () => {
         writer: {
           output: "file",
           filename: GatewayConfig.TLS_LOG,
+          mode: "0644",
           roll_size_mb: 1,
           roll_keep: 1,
         },
@@ -338,6 +469,7 @@ describe("gateway/Config", () => {
       assert.deepStrictEqual(at(config, "logging", "logs", "alloco", "writer"), {
         output: "file",
         filename: "/var/log/alloco/gateway/access.log",
+        mode: "0644",
       });
       assert.strictEqual(
         at(config, "apps", "http", "servers", "alloco", "logs", "default_logger_name"),

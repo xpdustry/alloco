@@ -32,10 +32,12 @@ import * as Engine from "#engine/Engine.ts";
 import * as SelfContainers from "#engine/SelfContainers.ts";
 import * as EventBus from "#events/EventBus.ts";
 import * as Caddy from "#gateway/Caddy.ts";
+import * as CaddySync from "#gateway/CaddySync.ts";
 import * as Cloudflare from "#gateway/Cloudflare.ts";
 import * as CloudflareDns from "#gateway/CloudflareDns.ts";
 import * as GatewayConfigRender from "#gateway/Config.ts";
 import * as Identity from "#gateway/Identity.ts";
+import { Host } from "#host/Host.ts";
 import * as HostLayer from "#host/Host.ts";
 import * as LogFile from "#host/LogFile.ts";
 import * as Logger from "#observability/Logger.ts";
@@ -114,7 +116,6 @@ const Node = Config.all({
   backupsDir: Config.String("ALLOCO_BACKUPS_DIR").pipe(Config.withDefault("/srv/alloco/backups")),
   builderImage: Config.option(Config.NonEmptyString("ALLOCO_BUILDER_IMAGE")),
   workerImage: Config.NonEmptyString("ALLOCO_IMAGE"),
-  imageStores: Config.option(Config.NonEmptyString("ALLOCO_IMAGE_STORES")),
   systemBackupsDir: Config.option(Config.NonEmptyString("ALLOCO_SYSTEM_BACKUPS_DIR")),
   keepSystemBackups: Config.Int("ALLOCO_SYSTEM_BACKUPS_KEEP").pipe(Config.withDefault(7)),
   updateId: Config.option(Config.NonEmptyString("ALLOCO_UPDATE_ID")),
@@ -131,21 +132,33 @@ const GatewayConfig = Config.all({
   nodeAddresses: listed("ALLOCO_NODE_ADDRESSES"),
   panelPort: Port,
   image: Config.option(Config.NonEmptyString("ALLOCO_GATEWAY_IMAGE")),
+  /** The host paths of `Identity.SOCKET_DIR` and `LOG_DIR`, which the engine binds into the gateway. */
+  socketDir: Config.NonEmptyString("ALLOCO_GATEWAY_SOCKET_DIR").pipe(
+    Config.withDefault(Identity.SOCKET_DIR),
+  ),
+  logDir: Config.NonEmptyString("ALLOCO_GATEWAY_LOG_DIR").pipe(
+    Config.withDefault(GatewayConfigRender.LOG_DIR),
+  ),
 });
 
 /** Built fresh so internet-facing HTTP requests never share a memoized Docker or Caddy socket dispatcher. */
 const PublicHttp = Layer.fresh(NodeHttpClient.layerUndici);
 
+const HostLive = HostLayer.layer();
+
 const GatewayLive = Layer.unwrap(
   Effect.gen(function* () {
     const gateway = yield* GatewayConfig;
     const origins = yield* Origins;
+    const dataDir = yield* DataDir;
+    const host = yield* Host;
     const installation = yield* ReadDb.installationId;
     const adminSocket = Identity.adminSocketOf(installation);
     return GatewayLayer.layer({
       adminSocket,
       panelPort: gateway.panelPort,
       panelHostnames: Arr.map(origins, (origin) => origin.hostname),
+      readOverlay: CaddySync.overlayIn(host.readFile, dataDir),
     }).pipe(
       Layer.provideMerge(Caddy.layer({ socketPath: adminSocket })),
       Layer.provideMerge(Cloudflare.layer().pipe(Layer.provide(PublicHttp))),
@@ -155,9 +168,7 @@ const GatewayLive = Layer.unwrap(
       ),
     );
   }),
-);
-
-const HostLive = HostLayer.layer();
+).pipe(Layer.provide(HostLive));
 
 /** Acquires `store.lock` before opening SQLite and validates `/data/update.json` before serving. */
 const Guard = Layer.unwrap(
@@ -244,7 +255,6 @@ const Domain = Layer.unwrap(
       dataDir: DataDir,
       gateway: GatewayConfig,
     });
-    const path = yield* Path.Path;
     const installation = yield* ReadDb.installationId;
     return Assembly.buildDomain(
       {
@@ -255,9 +265,6 @@ const Domain = Layer.unwrap(
         backupsDir: node.backupsDir,
         consoleDir: `${dataDir}/console`,
         workerImage: node.workerImage,
-        imageStores: Option.getOrUndefined(
-          Option.map(node.imageStores, (list) => Arr.filter(Str.split(list, ","), Str.isNonEmpty)),
-        ),
         s3LoopbackOrigins: node.s3LoopbackOrigins,
         systemBackupsDir: Option.getOrUndefined(node.systemBackupsDir),
         keepSystemBackups: node.keepSystemBackups,
@@ -266,7 +273,8 @@ const Domain = Layer.unwrap(
           onSome: (image) => ({
             image,
             adminSocket: Identity.adminSocketOf(installation),
-            logDir: path.dirname(GatewayConfigRender.ACCESS_LOG),
+            logDir: GatewayConfigRender.LOG_DIR,
+            sources: { socketDir: gateway.socketDir, logDir: gateway.logDir },
           }),
         }),
         dataDir,

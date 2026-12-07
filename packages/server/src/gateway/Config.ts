@@ -8,6 +8,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import * as Crypto from "#crypto/Crypto.ts";
+import { SECRET_QUERY_PARAMS } from "#observability/Telemetry.ts";
 
 import * as Identity from "./Identity.ts";
 
@@ -22,6 +23,14 @@ export interface DomainRoute {
   readonly dnsToken: Redacted.Redacted<string> | null;
   /** Rejects non-Cloudflare client IPs with 403. */
   readonly originLock: boolean;
+}
+
+/** What the operator adds to every pushed config, from `OVERLAY_FILE` in alloco's data directory. */
+export interface Overlay {
+  /** Merged under the rendered `apps`: alloco's own values win, and reserved paths are refused. */
+  readonly apps?: Json;
+  /** Placed before `reverse_proxy` on every tenant route, never on the panel's. */
+  readonly handlers?: ReadonlyArray<Json>;
 }
 
 export interface Desired {
@@ -39,6 +48,7 @@ export interface Desired {
   readonly domains: ReadonlyArray<DomainRoute>;
   readonly accessLog: string;
   readonly tlsLog: string;
+  readonly overlay?: Overlay | undefined;
 }
 
 export interface Rendered {
@@ -48,8 +58,10 @@ export interface Rendered {
   readonly hash: string;
 }
 
-export const ACCESS_LOG = "/var/log/alloco/gateway/access.log";
-export const TLS_LOG = "/var/log/alloco/gateway/tls.log";
+/** Where the node and the gateway container both see the gateway's log directory. */
+export const LOG_DIR = "/var/log/alloco/gateway";
+export const ACCESS_LOG = `${LOG_DIR}/access.log`;
+export const TLS_LOG = `${LOG_DIR}/tls.log`;
 export const PROXY_TOKEN_HEADER = "X-Alloco-Proxy";
 export const CLIENT_IP_HEADER = "X-Alloco-Client-Ip";
 
@@ -58,10 +70,45 @@ const SERVER = "alloco";
 const ACCESS_LOGGER = `http.log.access.${SERVER}`;
 const TLS_LOGGER = "tls";
 const CF_HEADER = "CF-Connecting-IP";
+/** Caddy writes 0600 by default: a log shipper running as another user reads them. */
+const LOG_MODE = "0644";
+/** Where an access log line holds a URL: its query's credentials replaced, as the node's telemetry does. */
+const URL_FIELDS = ["request>uri", "request>headers>Referer", "resp_headers>Location"];
+const regexpEscaped = (text: string) => text.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+/** Only a secret parameter's value goes: the rest of the URL stays byte for byte, for a log reader. */
+export const SECRET_VALUE = `(?i)([?&](?:${Arr.join(Arr.map(SECRET_QUERY_PARAMS, regexpEscaped), "|")})=)[^&#]*`;
+const accessEncoder: Json = {
+  format: "filter",
+  wrap: { format: "json" },
+  fields: Record.fromEntries(
+    Arr.map(URL_FIELDS, (field) => [
+      field,
+      { filter: "regexp", regexp: SECRET_VALUE, value: "${1}REDACTED" },
+    ]),
+  ),
+};
 /** Grace period before Caddy closes open WebSockets after a config reload. */
 const STREAM_CLOSE_DELAY = "24h";
 
 type Json = Readonly<Record<string, unknown>>;
+
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+export const OVERLAY_FILE = "gateway-overlay.json";
+export const MAX_OVERLAY_BYTES = 64 * 1024;
+
+/** Paths an overlay may not reach: routes, listeners and certificates stay alloco's. */
+const RESERVED: ReadonlyArray<ReadonlyArray<string>> = [
+  ["http", "servers"],
+  ["http", "http_port"],
+  ["http", "https_port"],
+  ["tls", "automation"],
+  ["tls", "certificates"],
+];
+/** Caddy decodes these apps' fields case-insensitively, with Unicode folding: only exact keys are checkable. */
+const RENDERED_APPS = ["http", "tls"];
+const PLAIN_KEY = /^[a-z0-9_]+$/u;
+const SHORTEST_SECRET = 12;
 
 const isObject = (value: unknown): value is Json =>
   Predicate.isReadonlyObject(value) && !Arr.isArray(value);
@@ -74,6 +121,110 @@ const sortKeys = (_key: string, field: unknown): unknown =>
 export const canonical = (value: unknown): string =>
   // oxlint-disable-next-line effecttsgo/global-json -- plain acyclic data built here; stringify cannot throw on it.
   JSON.stringify(value, sortKeys);
+
+/** `extra` merged under `base`: objects merge at every depth, and `base` wins every conflict. */
+const mergeUnder = (base: Json, extra: Json): Json =>
+  Record.fromEntries([
+    ...Arr.filter(Record.toEntries(extra), ([key]) => !Object.hasOwn(base, key)),
+    ...Arr.map(Record.toEntries(base), ([key, value]): readonly [string, unknown] => {
+      const other = extra[key];
+      return [key, isObject(value) && isObject(other) ? mergeUnder(value, other) : value];
+    }),
+  ]);
+
+const reaches = (apps: Json, path: ReadonlyArray<string>): boolean => {
+  const [head, ...rest] = path;
+  if (head === undefined) return true;
+  const next = apps[head];
+  return next !== undefined && (rest.length === 0 || (isObject(next) && reaches(next, rest)));
+};
+
+const keysIn = (value: unknown): ReadonlyArray<string> => {
+  if (Arr.isArray(value)) return Arr.flatMap(value, keysIn);
+  return isObject(value)
+    ? Arr.flatMap(Record.toEntries(value), ([key, field]) => [key, ...keysIn(field)])
+    : [];
+};
+
+/** The overlay as parsed JSON, or why it is refused before Caddy ever sees it. */
+export const checkOverlay = (input: unknown): Overlay | string => {
+  if (!isObject(input)) return "it must be a JSON object";
+  const unknown = Arr.filter(Record.keys(input), (key) => key !== "apps" && key !== "handlers");
+  if (unknown.length > 0) {
+    return `it may hold only "apps" and "handlers", not ${Arr.join(unknown, ", ")}`;
+  }
+  const { apps, handlers } = input;
+  if (apps !== undefined) {
+    if (!isObject(apps) || !Arr.every(Record.values(apps), isObject)) {
+      return '"apps" must map app names to JSON objects';
+    }
+    const [aliased] = Arr.flatMap(RENDERED_APPS, (app) => {
+      const fields = apps[app];
+      return isObject(fields)
+        ? Arr.map(
+            Arr.filter(Record.keys(fields), (key) => !PLAIN_KEY.test(key)),
+            (key) => `${app}.${key}`,
+          )
+        : [];
+    });
+    if (aliased !== undefined) {
+      return `"apps.${aliased}" must be spelled in plain lowercase: Caddy would read it as another field`;
+    }
+    const reserved = Arr.findFirst(RESERVED, (path) => reaches(apps, path));
+    if (Option.isSome(reserved)) {
+      return `"apps.${Arr.join(reserved.value, ".")}" belongs to alloco: routes, listeners and certificates cannot be overlaid`;
+    }
+  }
+  if (keysIn(handlers).includes("@id")) {
+    return '"handlers" must hold no "@id": every domain\'s route gets a copy, and Caddy refuses a repeated one';
+  }
+  if (
+    handlers !== undefined &&
+    (!Arr.isArray(handlers) ||
+      !Arr.every(
+        handlers,
+        (handler) => isObject(handler) && typeof handler["handler"] === "string",
+      ))
+  ) {
+    return '"handlers" must be a list of Caddy handler objects, each naming its "handler"';
+  }
+  return {
+    ...(isObject(apps) ? { apps } : {}),
+    ...(Arr.isArray(handlers) ? { handlers: Arr.filter(handlers, isObject) } : {}),
+  };
+};
+
+/** `OVERLAY_FILE`'s bytes as an overlay, or why not; never echoes them, which may hold an API key. */
+export const parseOverlay = (bytes: Uint8Array): Overlay | string => {
+  if (bytes.length > MAX_OVERLAY_BYTES) return "it is larger than 64 KiB";
+  return Option.match(decodeJson(new TextDecoder().decode(bytes)), {
+    onNone: () => "it is not valid JSON",
+    onSome: checkOverlay,
+  });
+};
+
+const stringsIn = (value: unknown): ReadonlyArray<string> => {
+  if (typeof value === "string") return [value];
+  if (Arr.isArray(value)) return Arr.flatMap(value, stringsIn);
+  return isObject(value) ? Arr.flatMap(Record.values(value), stringsIn) : [];
+};
+
+/** The overlay's string values long enough to be a key or a password: cut from what Caddy says of it. */
+export const secretsOf = (overlay: Overlay): ReadonlyArray<string> =>
+  Arr.filter(
+    stringsIn([overlay.apps ?? {}, overlay.handlers ?? []]),
+    (value) => value.length >= SHORTEST_SECRET,
+  );
+
+/** What an applied overlay adds, for Node › Health. */
+export const describeOverlay = (overlay: Overlay) => {
+  const handlers = overlay.handlers?.length ?? 0;
+  const apps = Record.keys(overlay.apps ?? {});
+  return [
+    `${handlers} ${handlers === 1 ? "handler" : "handlers"} before every tenant route's proxy`,
+    ...(apps.length === 0 ? [] : [`apps merged: ${Arr.join(apps, ", ")}`]),
+  ].join("; ");
+};
 
 const notFromCloudflare = (cloudflare: ReadonlyArray<string>): ReadonlyArray<Json> =>
   cloudflare.length === 0 ? [] : [{ not: [{ remote_ip: { ranges: cloudflare } }] }];
@@ -117,7 +268,10 @@ const originLock = (domain: DomainRoute, cloudflare: ReadonlyArray<string>): Jso
 const tenantRoutes = (desired: Desired, domain: DomainRoute): ReadonlyArray<Json> => {
   const route: Json = {
     match: [{ host: [domain.hostname] }],
-    handle: [proxyTo(`${domain.upstream.ip}:${domain.upstream.port}`)],
+    handle: [
+      ...(desired.overlay?.handlers ?? []),
+      proxyTo(`${domain.upstream.ip}:${domain.upstream.port}`),
+    ],
     terminal: true,
   };
   return domain.originLock ? [originLock(domain, desired.cloudflare), route] : [route];
@@ -202,23 +356,35 @@ export const render = (desired: Desired): Rendered => {
     ...(policies.length === 0 ? {} : { tls: { automation: { policies } } }),
   };
   const config = {
-    admin: { listen: `unix/${desired.adminSocket}`, "@id": Identity.marker(desired.installation) },
+    admin: {
+      listen: `unix/${desired.adminSocket}`,
+      "@id": Identity.marker(desired.installation),
+      // Caddy autosaves only the bare config: a module of the overlay failing at the next start
+      // can never keep `caddy run --resume` down.
+      ...(desired.overlay === undefined ? {} : { config: { persist: false } }),
+    },
     logging: {
       logs: {
         default: { exclude: [ACCESS_LOGGER] },
         [SERVER]: {
-          writer: { output: "file", filename: desired.accessLog },
-          encoder: { format: "json" },
+          writer: { output: "file", filename: desired.accessLog, mode: LOG_MODE },
+          encoder: accessEncoder,
           include: [ACCESS_LOGGER],
         },
         [TLS_LOGGER]: {
-          writer: { output: "file", filename: desired.tlsLog, roll_size_mb: 1, roll_keep: 1 },
+          writer: {
+            output: "file",
+            filename: desired.tlsLog,
+            mode: LOG_MODE,
+            roll_size_mb: 1,
+            roll_keep: 1,
+          },
           encoder: { format: "json" },
           include: [TLS_LOGGER],
         },
       },
     },
-    apps,
+    apps: desired.overlay?.apps === undefined ? apps : mergeUnder(apps, desired.overlay.apps),
   };
   const json = canonical(config);
   return { json: Redacted.make(json), hash: Crypto.sha256Hex(json) };
@@ -229,5 +395,3 @@ export const hashOf = (running: string): string | undefined =>
   Option.getOrUndefined(
     Option.map(decodeJson(running), (parsed) => Crypto.sha256Hex(canonical(parsed))),
   );
-
-const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));

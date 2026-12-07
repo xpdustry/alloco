@@ -24,7 +24,6 @@ import { EngineConflict, EngineError, EngineOffline } from "#engine/Errors.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import type { CreateBody } from "#engine/Hardening.ts";
 import { Label } from "#engine/Labels.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { Secrets } from "#store/Secrets.ts";
@@ -1164,50 +1163,6 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         }),
       undefined,
       (engine) => Effect.flatMap(dropsFirstInspect(engine), dropsFirstRemoval),
-    ),
-  );
-
-  it.effect("refuses an image its tightest image-store filesystem has no room for", () =>
-    world(({ admin, org }) =>
-      Effect.gen(function* () {
-        const host = yield* FakeHostControl;
-        const engine = yield* Engine;
-        const GiB = 1024 ** 3;
-        const disk = {
-          device: "/",
-          blockBytes: 4096,
-          availableFiles: 10_000_000,
-          totalFiles: 13_000_000,
-        };
-        const project = yield* TestAccess.project(org, "web");
-        yield* host.setProbe({
-          storageHeadroom: { ...disk, availableBytes: 10 * GiB, totalBytes: 100 * GiB },
-        });
-        const full = yield* buildOnce(admin, project);
-        assert.strictEqual(full.operation.state, "failed");
-        assert.strictEqual(full.build.state, "failed");
-        assert.include(full.build.error ?? "", "image store has 0.0 GiB to spare");
-        yield* host.setProbe({
-          storageHeadroom: { ...disk, availableBytes: 100 * GiB, totalBytes: 200 * GiB },
-        });
-        const never = yield* TestAccess.refusal(engine.inspectImage(imageTag(full.id)));
-        assert.strictEqual(never, "EngineNotFound");
-        yield* host.setStorage("/var/lib/containerd", Option.none());
-        const unseen = yield* buildOnce(admin, project);
-        assert.strictEqual(unseen.build.state, "failed");
-        assert.include(
-          unseen.build.error ?? "",
-          "cannot see the image store /var/lib/containerd: see Node › Health",
-        );
-        yield* host.setStorage(
-          "/var/lib/containerd",
-          Option.some({ ...disk, availableBytes: 50 * GiB, totalBytes: 100 * GiB }),
-        );
-        const roomy = yield* buildOnce(admin, project);
-        assert.strictEqual(roomy.build.state, "succeeded", roomy.build.error ?? "");
-        const remaining = yield* leftovers;
-        assert.deepStrictEqual(remaining, CLEAN);
-      }),
     ),
   );
 

@@ -12,6 +12,8 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
+import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -34,6 +36,33 @@ import { CaddyError, type CaddyFailure, type CloudflareFetchError } from "./Erro
 import * as Identity from "./Identity.ts";
 import { RouteSignal } from "./RouteSignal.ts";
 import * as GatewaySettings from "./Settings.ts";
+/**
+ * Reads `gateway-overlay.json` from alloco's data directory as `readOverlay` wants it, through a
+ * reader such as `Host.readFile` that refuses a symlink, a non-file or one over the size.
+ */
+export const overlayIn = <E extends { readonly message: string }>(
+  readFile: (
+    root: string,
+    relPath: string,
+    options: { readonly maxBytes: number },
+  ) => Effect.Effect<Option.Option<{ readonly content: Uint8Array }>, E>,
+  dataDir: string,
+) =>
+  Effect.map(
+    readFile(dataDir, GatewayConfig.OVERLAY_FILE, { maxBytes: GatewayConfig.MAX_OVERLAY_BYTES }),
+    Option.map((read) => read.content),
+  );
+
+/**
+ * The operator's `gateway-overlay.json`: `none` without one, `applied`, `refused` (unreadable,
+ * failing its check, or rejected by Caddy on top of the bare config it runs) with why, or `pending`
+ * while the gateway runs no bare config to put it on.
+ */
+export interface OverlayStatus {
+  readonly state: "none" | "applied" | "refused" | "pending";
+  readonly detail: string | null;
+}
+
 /** Gateway sync state: `synced`, `pending`, `rejected` (Caddy 4xx, previous config kept), or `unreachable`. */
 export type GatewayState = "synced" | "pending" | "rejected" | "unreachable";
 
@@ -55,6 +84,7 @@ interface GatewayStatus {
   readonly unreachableSince: number | null;
   /** Fenced addresses/hostnames withheld from reuse until observed absent from Caddy's running config. */
   readonly fenced: { readonly addresses: number; readonly hostnames: number };
+  readonly overlay: OverlayStatus;
 }
 
 export const stateOf = (status: GatewayStatus): GatewayState => {
@@ -96,6 +126,11 @@ export interface CaddySyncOptions {
   readonly tlsLog?: string;
   /** Cloudflare refresh interval; `null` disables background refresh. */
   readonly cloudflareEvery?: Duration.Duration | null;
+  /**
+   * Reads `gateway-overlay.json` afresh on every pass: none when it is missing. Without it, no
+   * overlay is ever read.
+   */
+  readonly readOverlay?: Effect.Effect<Option.Option<Uint8Array>, { readonly message: string }>;
 }
 
 const RouteRow = Schema.Struct({
@@ -174,14 +209,30 @@ const unanswered = (error: { readonly _tag: string }) => error._tag === "CaddyOf
 
 /** Scrubs secrets from Caddy error messages because Caddy may echo rejected config fragments. */
 const scrub = (detail: string, secrets: ReadonlyArray<string>) =>
-  Arr.reduce(secrets, detail, (text, secret) =>
-    secret === "" ? text : Str.replaceAll(secret, REDACTED)(text),
+  Arr.reduce(
+    // Longest first: a secret holding another never leaves its tail behind.
+    Arr.sort(secrets, Order.flip(Order.mapInput(Order.Number, (secret: string) => secret.length))),
+    detail,
+    (text, secret) => (secret === "" ? text : Str.replaceAll(secret, REDACTED)(text)),
   );
 
 const tlsLogBeside = (accessLog: string) =>
   `${accessLog.slice(0, accessLog.lastIndexOf("/"))}/tls.log`;
 
 type Outcome = "applied" | "unchanged" | "rejected" | "transient" | "joined";
+
+/** One config tried on Caddy: running it, refused now or on an earlier pass, or not reached. */
+type Tried =
+  | { readonly _tag: "synced"; readonly pushed: boolean }
+  | { readonly _tag: "rejected"; readonly error: CaddyFailure; readonly detail: string }
+  | { readonly _tag: "skipped"; readonly detail: string }
+  | { readonly _tag: "failed"; readonly error: CaddyFailure };
+
+const NO_OVERLAY: OverlayStatus = { state: "none", detail: null };
+/** Refused configs remembered, so a pass sends neither a refused bare config nor a refused overlay again. */
+const REFUSALS_KEPT = 2;
+/** An overlay Caddy refused is tried again this long after, as what it needs may have come up since. */
+const OVERLAY_RETRY = Duration.minutes(5);
 
 const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const readDb = yield* ReadDb;
@@ -211,9 +262,15 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     failures: 0,
     unreachableSince: null,
     fenced: { addresses: 0, hostnames: 0 },
+    overlay: NO_OVERLAY,
   });
-  /** Last rejected config hash; skipped until config changes or `resync` clears it. */
-  const refused = yield* Ref.make<string | null>(null);
+  /**
+   * Rejected config hashes, with Caddy's scrubbed reason and when: skipped until config changes or
+   * `resync` clears them, an overlaid one only until `OVERLAY_RETRY` has passed.
+   */
+  const refused = yield* Ref.make<
+    ReadonlyMap<string, { readonly detail: string; readonly at: number }>
+  >(new Map());
   const rendered = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
   const lock = yield* LockOrder.mutex(LockOrder.Locks.gatewayDriver);
   const pending = yield* Ref.make(false);
@@ -360,26 +417,117 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     yield* Ref.update(state, (current) => ({ ...current, fenced: countOf(left) }));
   });
 
+  /** The overlay, or why it is unusable; none when there is no file. */
+  const readOverlay: Effect.Effect<Option.Option<GatewayConfig.Overlay | string>> =
+    options.readOverlay === undefined
+      ? Effect.succeedNone
+      : options.readOverlay.pipe(
+          Effect.map(Option.map(GatewayConfig.parseOverlay)),
+          Effect.catch((error) => Effect.succeedSome(`it cannot be read: ${error.message}`)),
+        );
+
   const describe = (error: CaddyFailure) => ({
     _tag: error._tag,
     message: error._tag === "CaddyOffline" ? error.message : error.detail,
   });
 
+  /** Brings Caddy to `config`, unless it already runs it or refused it before, `retry` ago at most. */
+  const tryLoad = Effect.fn("CaddySync.tryLoad")(function* (
+    config: GatewayConfig.Rendered,
+    running: string | null,
+    secretValues: ReadonlyArray<string>,
+    retry?: Duration.Duration,
+  ) {
+    if (running === config.hash) return { _tag: "synced", pushed: false } satisfies Tried;
+    const now = yield* Clock.currentTimeMillis;
+    const before = (yield* Ref.get(refused)).get(config.hash);
+    if (
+      before !== undefined &&
+      (retry === undefined || now - before.at < Duration.toMillis(retry))
+    ) {
+      return { _tag: "skipped", detail: before.detail } satisfies Tried;
+    }
+    const loaded = yield* Effect.result(caddy.load(config.json));
+    if (Result.isFailure(loaded) && loaded.failure._tag === "CaddyRejected") {
+      const detail = scrub(describe(loaded.failure).message, secretValues);
+      yield* Ref.update(
+        refused,
+        (known) =>
+          new Map(
+            [
+              ...Arr.filter([...known], ([hash]) => hash !== config.hash),
+              [config.hash, { detail, at: now }] as const,
+            ].slice(-REFUSALS_KEPT),
+          ),
+      );
+      return { _tag: "rejected", error: loaded.failure, detail } satisfies Tried;
+    }
+    // Verify by reading back Caddy's active config even if `/load` failed mid-reply.
+    const after = yield* Effect.result(observe);
+    if (Result.isSuccess(after) && after.success === config.hash) {
+      return { _tag: "synced", pushed: true } satisfies Tried;
+    }
+    const error = Result.isFailure(loaded)
+      ? loaded.failure
+      : Result.isFailure(after)
+        ? after.failure
+        : CaddyError.make({
+            operation: "load",
+            detail: "Caddy answered the load but does not run the config it was sent",
+          });
+    return { _tag: "failed", error } satisfies Tried;
+  });
+
+  /**
+   * Brings Caddy to the bare config, which it autosaves, and only then loads the operator's
+   * overlay on top of it, which it does not: a restart resumes the bare config of the same desired
+   * state, and an overlay Caddy refuses leaves the bare config serving. The bare config failing is
+   * the gateway's failure, and the overlay waits on it.
+   */
   const converge = Effect.fn("CaddySync.converge")(function* (
     revision: number,
     desired: GatewayConfig.Desired,
+    overlay: Option.Option<GatewayConfig.Overlay | string>,
     secretValues: ReadonlyArray<string>,
   ) {
-    const { json, hash } = GatewayConfig.render(desired);
+    const bare = GatewayConfig.render(desired);
+    const full = Option.map(
+      Option.filter(overlay, (found): found is GatewayConfig.Overlay => typeof found !== "string"),
+      (found) => ({ overlay: found, config: GatewayConfig.render({ ...desired, overlay: found }) }),
+    );
+    const unreadable = Option.getOrNull(Option.filter(overlay, Predicate.isString));
+    /** The overlay's state while Caddy has not confirmed the bare config running. */
+    const waiting: OverlayStatus =
+      unreadable !== null
+        ? { state: "refused", detail: unreadable }
+        : Option.isSome(overlay)
+          ? { state: "pending", detail: null }
+          : NO_OVERLAY;
+    const settled = (hash: string, overlayStatus: OverlayStatus) =>
+      Ref.update(state, (current) => ({ ...current, desiredHash: hash, overlay: overlayStatus }));
     yield* Ref.set(served, GatewayConfig.servedHostnames(desired));
     yield* Ref.update(
       rendered,
-      (known) => new Map([...known, [hash, revision] as const].slice(-8)),
+      (known) =>
+        new Map(
+          [
+            ...known,
+            [bare.hash, revision] as const,
+            ...Option.match(full, {
+              onNone: () => [],
+              onSome: ({ config }) => [[config.hash, revision] as const],
+            }),
+          ].slice(-8),
+        ),
+    );
+    const wanted = Option.getOrElse(
+      Option.map(full, ({ config }) => config.hash),
+      () => bare.hash,
     );
     yield* Ref.update(state, (current) => ({
       ...current,
       desiredRevision: revision,
-      desiredHash: hash,
+      desiredHash: wanted,
     }));
     const fail = (error: CaddyFailure): Effect.Effect<Outcome> => {
       const rejected = error._tag === "CaddyRejected";
@@ -388,11 +536,26 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
         rejected ? "rejected" : "transient",
       );
     };
+    const settle = (tried: Tried): Effect.Effect<Outcome> => {
+      switch (tried._tag) {
+        case "synced":
+          return Effect.as(recordSynced(tried.pushed), tried.pushed ? "applied" : "unchanged");
+        case "skipped":
+          return Effect.succeed("rejected");
+        case "rejected":
+        case "failed":
+          return fail(tried.error);
+      }
+    };
     const before = yield* Effect.result(observe);
-    if (Result.isFailure(before)) return yield* fail(before.failure);
+    if (Result.isFailure(before)) {
+      yield* settled(wanted, waiting);
+      return yield* fail(before.failure);
+    }
     const read = yield* Ref.get(lastRead);
     const owner = Identity.whose(installation, { config: Option.getOrElse(read, () => null) });
     if (owner.kind === "foreign") {
+      yield* settled(wanted, waiting);
       yield* recordError(
         {
           _tag: NOT_OURS,
@@ -403,37 +566,47 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       );
       return "rejected";
     }
-    if (before.success === hash) {
-      yield* recordSynced(false);
-      return "unchanged";
+    if (Option.isSome(full) && before.success === full.value.config.hash) {
+      yield* settled(wanted, {
+        state: "applied",
+        detail: GatewayConfig.describeOverlay(full.value.overlay),
+      });
+      return yield* settle({ _tag: "synced", pushed: false });
     }
-    if ((yield* Ref.get(refused)) === hash) return "rejected";
-    const loaded = yield* Effect.result(caddy.load(json));
-    if (Result.isFailure(loaded) && loaded.failure._tag === "CaddyRejected") {
-      yield* Ref.set(refused, hash);
-      return yield* fail(loaded.failure);
+    const onBare = yield* tryLoad(bare, before.success, secretValues);
+    if (onBare._tag !== "synced" || Option.isNone(full)) {
+      yield* settled(bare.hash, waiting);
+      return yield* settle(onBare);
     }
-    // Verify by reading back Caddy's active config even if `/load` failed mid-reply.
-    const after = yield* Effect.result(observe);
-    if (Result.isSuccess(after) && after.success === hash) {
-      yield* recordSynced(true);
-      return "applied";
+    const { config, overlay: found } = full.value;
+    const scrubbed = [...secretValues, ...GatewayConfig.secretsOf(found)];
+    const onTop = yield* tryLoad(config, bare.hash, scrubbed, OVERLAY_RETRY);
+    switch (onTop._tag) {
+      case "synced":
+        yield* settled(config.hash, {
+          state: "applied",
+          detail: GatewayConfig.describeOverlay(found),
+        });
+        return yield* settle(onTop);
+      case "failed":
+        yield* settled(config.hash, { state: "pending", detail: null });
+        return yield* settle(onTop);
+      case "rejected":
+      case "skipped":
+        yield* settled(bare.hash, {
+          state: "refused",
+          detail: `Caddy refused it: ${onTop.detail}`,
+        });
+        return yield* settle(onBare);
     }
-    if (Result.isFailure(loaded)) return yield* fail(loaded.failure);
-    if (Result.isFailure(after)) return yield* fail(after.failure);
-    return yield* fail(
-      CaddyError.make({
-        operation: "load",
-        detail: "Caddy answered the load but does not run the config it was sent",
-      }),
-    );
   });
 
   const pass: Effect.Effect<Outcome> = Effect.gen(function* () {
     yield* Ref.set(lastRead, Option.none());
     const snapshot = yield* readSnapshot;
     const { desired, secrets: secretValues } = yield* desiredOf(snapshot);
-    const outcome = yield* converge(snapshot.revision, desired, secretValues);
+    const overlay = yield* readOverlay;
+    const outcome = yield* converge(snapshot.revision, desired, overlay, secretValues);
     yield* liftFences(snapshot);
     return outcome;
   }).pipe(Effect.catch((error) => Effect.as(recordError(error, [], true), "transient" as const)));
@@ -448,7 +621,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
             const mustReload = yield* Ref.getAndSet(forced, false);
             const due = yield* Ref.getAndSet(pending, false);
             if (!due && !mustReload) return "joined" as const;
-            if (mustReload) yield* Ref.set(refused, null);
+            if (mustReload) yield* Ref.set(refused, new Map());
             return yield* pass;
           }),
         ),

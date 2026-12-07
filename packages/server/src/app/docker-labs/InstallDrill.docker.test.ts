@@ -45,6 +45,46 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
       }),
     );
 
+    it.effect("keeps everything under its root, the gateway's logs readable by any user", () =>
+      Effect.gen(function* () {
+        const node = yield* Installation;
+        const fs = yield* FileSystem.FileSystem;
+        const outside = yield* Effect.filter(Installed.OUTSIDE_ROOT, (path) => fs.exists(path));
+        assert.deepStrictEqual(outside, []);
+        const dirs = ["", "data", "volumes", "managed", "backups", "run", "run/gateway", "logs"];
+        const modes = yield* Effect.forEach(
+          [...dirs, "logs/gateway"],
+          (dir) =>
+            Effect.map(fs.stat(`${node.root}/${dir}`), (info) => (info.mode & 0o777).toString(8)),
+          { concurrency: 1 },
+        );
+        assert.deepStrictEqual(modes, [
+          "711",
+          "700",
+          "700",
+          "700",
+          "700",
+          "700",
+          "700",
+          "755",
+          "755",
+        ]);
+        const sockets = yield* fs.readDirectory(`${node.root}/run/gateway`);
+        assert.include(sockets, `${node.installation}.admin.sock`);
+        // A log shipper as nobody: it reads the logs, and lists nothing else.
+        const nobody = (...args: ReadonlyArray<string>) =>
+          Lab.hostRun("setpriv", ["--reuid=65534", "--regid=65534", "--clear-groups", ...args]);
+        for (const log of ["access.log", "tls.log"]) {
+          const read = yield* nobody("cat", `${node.root}/logs/gateway/${log}`);
+          assert.strictEqual(read.code, 0, read.output);
+        }
+        for (const dir of ["", "/data", "/run/gateway"]) {
+          const listed = yield* nobody("ls", `${node.root}${dir}`);
+          assert.notStrictEqual(listed.code, 0, `${dir}: ${listed.output}`);
+        }
+      }),
+    );
+
     it.effect("restores a store gone bad with `alloco recover restore-db`, then boots on it", () =>
       Effect.gen(function* () {
         const node = yield* Installation;
@@ -89,6 +129,10 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         }
         yield* Lab.host(restart.value.command, restart.value.args);
         yield* Installed.ready;
+        // Its admin socket outlived the gateway on disk: Caddy rebinds it, and takes the node's config.
+        const readiness = yield* Effect.flatMap(Installed.v1(), (api) => api.health.readyz());
+        const gatewayCheck = Arr.findFirst(readiness.checks, (check) => check.name === "gateway");
+        assert.include(Option.getOrUndefined(gatewayCheck)?.detail ?? "", "Serving configuration");
         const running = yield* Lab.inspect(NAME);
         assert.isTrue(running.State.Running);
         assert.strictEqual(running.HostConfig.RestartPolicy.Name, "always");
@@ -120,7 +164,7 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         assert.include(own, "node.boot", "the node's own log was read");
         const nodeLogs = yield* Lab.dockerRun(["logs", NAME]);
         const gatewayLogs = yield* Lab.dockerRun(["logs", gateway]);
-        const logDir = "/var/log/alloco";
+        const logDir = `${node.root}/logs`;
         const files = (yield* fs.exists(logDir))
           ? yield* fs.readDirectory(logDir, { recursive: true })
           : [];

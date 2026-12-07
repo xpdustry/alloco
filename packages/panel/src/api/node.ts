@@ -44,7 +44,7 @@ export const gatewayQuery = queryOptions({
 export const useReconcileGateway = () =>
   useAction(() => read(api.POST("/v1/node/gateway/reconcile")), {
     success: "Gateway configuration updated",
-    invalidates: () => [keys.gateway],
+    invalidates: () => [keys.gateway, keys.nodeHealth],
   });
 
 export const useSetPanelHostname = () =>

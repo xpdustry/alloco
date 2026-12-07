@@ -11,7 +11,6 @@ export interface Options {
   readonly volumesDir?: string;
   readonly cgroupRoot?: string;
   readonly usernsRemapOffset?: number;
-  readonly imageStores?: ReadonlyArray<string>;
   /** Pinned worker image used by `NodeProbe`'s live seccomp guard probe. */
   readonly workerImage?: string | undefined;
   readonly policy?: Partial<Supervision.Policy>;
@@ -28,7 +27,6 @@ export const core = (options: Options = {}) => {
     options.usernsRemapOffset === undefined ? {} : { usernsRemapOffset: options.usernsRemapOffset };
   const base = NodeProbe.layer({
     ...(options.volumesDir === undefined ? {} : { volumesDir: options.volumesDir }),
-    ...(options.imageStores === undefined ? {} : { imageStores: options.imageStores }),
     ...(options.workerImage === undefined ? {} : { workerImage: options.workerImage }),
     ...remap,
   }).pipe(Layer.provideMerge(ImageCollector.layer({ workerImage: options.workerImage })));

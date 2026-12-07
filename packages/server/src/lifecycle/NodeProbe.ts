@@ -28,7 +28,6 @@ import {
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { BuildKit, type Probe } from "#builds/BuildKit.ts";
-import { DEFAULT_IMAGE_STORES } from "#builds/BuildSteps.ts";
 import { NodeHealth, unknownBecause } from "#catalog/NodeHealth.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { EngineError, EngineOffline } from "#engine/Errors.ts";
@@ -37,11 +36,12 @@ import { type Kind, Label, type Labels, objectName } from "#engine/Labels.ts";
 import type { ContainerSummary, EngineInfo, EngineShape } from "#engine/Objects.ts";
 import { straysOf } from "#engine/UnitContainer.ts";
 import { resourceChanged } from "#events/Drafts.ts";
-import { CaddySync, NOT_OURS } from "#gateway/CaddySync.ts";
+import { CaddySync, NOT_OURS, type OverlayStatus } from "#gateway/CaddySync.ts";
+import { OVERLAY_FILE } from "#gateway/Config.ts";
 import * as Identity from "#gateway/Identity.ts";
 import { Host } from "#host/Host.ts";
 import type { SubordinateRange } from "#host/Proc.ts";
-import { hasPublicIpv6, type NodeProbe as HostProbe, type Storage } from "#host/Results.ts";
+import { hasPublicIpv6, type NodeProbe as HostProbe } from "#host/Results.ts";
 import { QuotaGuard } from "#storage/QuotaGuard.ts";
 import { DEFAULT_VOLUMES_DIR } from "#storage/VolumeRows.ts";
 import type { CommitFailure } from "#store/Commit.ts";
@@ -341,6 +341,45 @@ const rangeStartsAt = (ranges: ReadonlyArray<SubordinateRange>, offset: number) 
   });
 };
 
+/** The operator's `gateway-overlay.json`: degraded only when it is the reason it is not served. */
+export const gatewayOverlay = (overlay: OverlayStatus): Check => {
+  const base = { id: "gateway-overlay", title: "Gateway overlay" };
+  switch (overlay.state) {
+    case "refused":
+      return {
+        ...base,
+        status: "degraded",
+        found: `${OVERLAY_FILE} is not applied: ${overlay.detail ?? "no reason given"}`,
+        effect: "None of its handlers (an AppSec bouncer, say) runs on any domain.",
+        fix: `Fix or remove ${OVERLAY_FILE} in alloco's data directory (/srv/alloco/data by default). alloco reads the file again within 30 seconds, tries an overlay Caddy refused again every 5 minutes, and does both at once on Sync gateway in Node › Health.`,
+      };
+    case "applied":
+      return {
+        ...base,
+        status: "pass",
+        found: `${OVERLAY_FILE} is applied: ${overlay.detail ?? ""}`,
+        effect: "Every domain's route runs its handlers; the panel's never does.",
+        fix: null,
+      };
+    case "pending":
+      return {
+        ...base,
+        status: "pass",
+        found: `${OVERLAY_FILE} waits for the gateway to take a config`,
+        effect: "The gateway's own check says why it takes none.",
+        fix: null,
+      };
+    case "none":
+      return {
+        ...base,
+        status: "pass",
+        found: `No ${OVERLAY_FILE}`,
+        effect: "The gateway serves alloco's own config, as it does by default.",
+        fix: null,
+      };
+  }
+};
+
 /** Checks that `ALLOCO_USERNS_OFFSET` matches Docker's `userns-remap` range start. */
 const usernsRemap = (probe: HostProbe, info: EngineInfo, offset: number): Check => {
   const remaps = usernsOf(info);
@@ -566,46 +605,6 @@ export const organisationBudgets = (
   };
 };
 
-interface ImageStore {
-  readonly path: string;
-  readonly storage: Option.Option<Storage>;
-}
-
-const imageStore = (stores: ReadonlyArray<ImageStore>): Check => {
-  const unseen = Arr.filter(stores, (store) => Option.isNone(store.storage));
-  const base = { id: "image-store", title: "Image store" };
-  if (stores.length === 0 || unseen.length > 0) {
-    return {
-      ...base,
-      status: "degraded",
-      found:
-        stores.length === 0
-          ? "no image store is configured"
-          : `alloco cannot see ${Arr.join(
-              Arr.map(unseen, (store) => store.path),
-              " or ",
-            )}`,
-      effect: "Git builds fail before loading their image: alloco cannot tell whether it fits.",
-      fix: "Bind each image store into the node container read-only, as install.sh --reconfigure does, or set ALLOCO_IMAGE_STORES to where the engine keeps images.",
-    };
-  }
-  return {
-    ...base,
-    status: "pass",
-    found: Arr.join(
-      Arr.map(stores, ({ path, storage }) =>
-        Option.match(storage, {
-          onNone: () => path,
-          onSome: (seen) => `${path}: ${(seen.availableBytes / GiB).toFixed(1)} GiB free`,
-        }),
-      ),
-      ", ",
-    ),
-    effect: "A build's image is refused before Docker unpacks it when it may not fit.",
-    fix: null,
-  };
-};
-
 type OwnerTable = "unit" | "operation" | "build" | "volume";
 
 interface Owner {
@@ -738,12 +737,12 @@ const findLostOrNone = (engine: EngineShape, readDb: ReadDb["Service"]) =>
 
 interface Found {
   readonly probe: HostProbe;
-  readonly imageStores: ReadonlyArray<ImageStore>;
   readonly builder: Probe;
   readonly info: EngineInfo;
   readonly seccompGuard: SeccompGuardVerdict;
   readonly serving: boolean;
   readonly foreignGateways: ReadonlyArray<ForeignGateway>;
+  readonly overlay: OverlayStatus;
   readonly usernsRemapOffset: number;
   readonly budgets: OrganisationBudgets;
   readonly orphans: Option.Option<ReadonlyArray<Pick<Claimed, "type" | "name">>>;
@@ -756,12 +755,12 @@ interface Found {
 const checksOf = (
   {
     probe,
-    imageStores,
     builder,
     info,
     seccompGuard,
     serving,
     foreignGateways,
+    overlay,
     usernsRemapOffset,
     budgets,
     orphans,
@@ -780,6 +779,7 @@ const checksOf = (
     projectQuotas(probe, seccompGuard.passed),
     builderCheck(builder),
     gatewayPorts(probe, serving, foreignGateways),
+    gatewayOverlay(overlay),
     usernsRemap(probe, info, usernsRemapOffset),
     addressPool(info),
     cgroupDriver(info),
@@ -790,7 +790,6 @@ const checksOf = (
       memoryBytes: info.memTotalBytes,
       diskBytes: probe.storageHeadroom.totalBytes,
     }),
-    imageStore(imageStores),
     orphanedObjects(orphans),
     imageSpaceCheck(imageSpace),
     strayServers(strays),
@@ -846,7 +845,6 @@ const readBudgets = SqlClient.SqlClient.use(
 export interface Options {
   readonly volumesDir?: string;
   readonly usernsRemapOffset?: number;
-  readonly imageStores?: ReadonlyArray<string>;
   readonly workerImage?: string | undefined;
 }
 
@@ -864,7 +862,6 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
   const probeSeq = yield* Ref.make(0);
   const volumesDir = options.volumesDir ?? DEFAULT_VOLUMES_DIR;
   const usernsRemapOffset = options.usernsRemapOffset ?? 0;
-  const imageStorePaths = options.imageStores ?? DEFAULT_IMAGE_STORES;
   const workerImage = options.workerImage;
   const startedAt = yield* Clock.currentTimeMillis;
   const probeRun = String(startedAt);
@@ -1036,16 +1033,11 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
 
   const probe = Effect.gen(function* () {
     const found = yield* host.probeNode({ volumesDir });
-    const imageStores = yield* Effect.forEach(
-      imageStorePaths,
-      (path) => Effect.map(Effect.option(host.storageOf(path)), (storage) => ({ path, storage })),
-      { concurrency: 1 },
-    );
     const info = yield* engine.info;
     const builder = yield* buildKit.probe.pipe(
       Effect.catch((error) => Effect.succeed({ usable: false, detail: error.message })),
     );
-    const { appliedRevision, failures, lastError } = yield* gateway.status;
+    const { appliedRevision, failures, lastError, overlay } = yield* gateway.status;
     const serving = appliedRevision !== null && failures === 0 && lastError === null;
     const foreignGateways = yield* findForeignGateways(lastError);
     const now = yield* Clock.currentTimeMillis;
@@ -1062,12 +1054,12 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     const checks = checksOf(
       {
         probe: found,
-        imageStores,
         builder,
         info,
         seccompGuard,
         serving,
         foreignGateways,
+        overlay,
         usernsRemapOffset,
         budgets,
         orphans,

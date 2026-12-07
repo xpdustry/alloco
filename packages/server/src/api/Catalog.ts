@@ -1,5 +1,6 @@
 import { Api, type Backups, type Catalog, Ids } from "@alloco/contract";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
 
@@ -10,6 +11,8 @@ import { Projects } from "#catalog/Projects.ts";
 import { Recipes } from "#catalog/Recipes.ts";
 import { Units } from "#catalog/Units.ts";
 import { type Owner, Variables } from "#catalog/Variables.ts";
+import { CaddySync } from "#gateway/CaddySync.ts";
+import { gatewayOverlay } from "#lifecycle/NodeProbe.ts";
 import * as Readiness from "#lifecycle/Readiness.ts";
 import { UnitChanges } from "#lifecycle/UnitChanges.ts";
 import { checkProjectEdits, checkRecipeEdits } from "#lifecycle/UnitSpecs.ts";
@@ -34,11 +37,18 @@ export const layer = HttpApiBuilder.group(
     const variables = yield* Variables;
     const health = yield* NodeHealth;
     const readiness = yield* Effect.context<Effect.Services<typeof Readiness.check>>();
+    const caddySync = yield* CaddySync;
+    /** Checks evaluated on every read: what an operator changed shows at once, not at the next probe. */
     const live = Effect.gen(function* () {
       const checks = yield* Readiness.check;
       const now = yield* Clock.currentTimeMillis;
-      return Readiness.asHealthCheck(checks, now);
+      const { overlay } = yield* caddySync.status;
+      return [
+        Readiness.asHealthCheck(checks, now),
+        { ...gatewayOverlay(overlay), ranAt: DateTime.makeUnsafe(now) },
+      ];
     }).pipe(Effect.provideContext(readiness));
+    const liveIds = new Set(["readiness", "gateway-overlay"]);
     const node = yield* NodeIdentity;
     const authorizer = yield* Authorizer;
     const changes = yield* UnitChanges;
@@ -246,9 +256,11 @@ export const layer = HttpApiBuilder.group(
         asCaller((principal) =>
           settled(
             health.read(principal, approved(headers)).pipe(
-              Effect.zipWith(live, ({ cursor, value }, readiness) => ({
+              Effect.zipWith(live, ({ cursor, value }, fresh) => ({
                 cursor,
-                report: { checks: [readiness, ...value.checks] },
+                report: {
+                  checks: [...fresh, ...value.checks.filter((check) => !liveIds.has(check.id))],
+                },
               })),
             ),
           ),
