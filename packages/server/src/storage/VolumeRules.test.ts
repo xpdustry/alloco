@@ -99,7 +99,7 @@ layer(TestStore.platform, { buildPerTest: true })("Volume rules", (it) => {
     yield* write(
       SqlClient.SqlClient.use(
         (sql) => sql`
-            INSERT INTO backups (id, project_id, volume_id, volume_name, destination_json, kind,
+            INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
               object_key, state, size_bytes, sha256, created_at)
             VALUES (${id}, ${project}, ${spare.id}, 'spare', '{"kind":"local"}', 'manual', 'one.tar',
               ${state}, ${sized ? 1 : null}, ${sized ? "aa" : null}, 0)
@@ -133,9 +133,9 @@ layer(TestStore.platform, { buildPerTest: true })("Volume rules", (it) => {
         yield* write(
           SqlClient.SqlClient.use((sql) =>
             Effect.andThen(
-              sql`INSERT INTO operations (id, kind, actor, state, scope, created_at)
+              sql`INSERT INTO operation (id, kind, actor, state, scope, created_at)
                 VALUES ('op_holding', 'test', 'system', 'running', 'node', 0)`,
-              sql`INSERT INTO operation_locks (resource_key, operation_id, acquired_at)
+              sql`INSERT INTO operation_lock (resource_key, operation_id, acquired_at)
                 VALUES (${`vol:${spare.id}`}, 'op_holding', 0)`,
             ),
           ),

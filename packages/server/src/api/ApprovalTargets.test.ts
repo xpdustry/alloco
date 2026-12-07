@@ -185,16 +185,16 @@ layer(TestStore.platform, { buildPerTest: true })("api/ApprovalTargets", (it) =>
                     SqlClient.SqlClient.use((sql) =>
                       state === "running"
                         ? Effect.andThen(
-                            sql`INSERT INTO operations
+                            sql`INSERT INTO operation
                             (id, kind, actor, state, scope, source_backup_id, input_json, created_at)
                           VALUES ('op_00000000000000000000000001', 'volume.restore', 'system',
                             'needs_attention', 'node', ${backup}, '{}', 0)`,
-                            sql`INSERT INTO operation_steps (operation_id, idx, tag, state, checkpoint_json)
+                            sql`INSERT INTO operation_step (operation_id, idx, tag, state, checkpoint_json)
                           VALUES ('op_00000000000000000000000001', 0, 'lifecycle.restore.replace',
                             'needs_attention',
                             json_object('input', json_object('backupId', ${backup})))`,
                           )
-                        : sql`UPDATE operations SET state = 'cancelled', finished_at = 1
+                        : sql`UPDATE operation SET state = 'cancelled', finished_at = 1
                         WHERE id = 'op_00000000000000000000000001'`,
                     ),
                   ),

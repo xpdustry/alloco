@@ -294,7 +294,7 @@ const encodeDestination = Schema.encodeEffect(Schema.fromJsonString(StoredDestin
 
 const readBackup = (id: Ids.BackupId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`SELECT ${sql.literal(BACKUP_COLUMNS)} FROM backups WHERE id = ${id}`.pipe(
+    sql`SELECT ${sql.literal(BACKUP_COLUMNS)} FROM backup WHERE id = ${id}`.pipe(
       Rows.oneOption(BackupRow),
     ),
   );
@@ -306,9 +306,9 @@ const readBackup = (id: Ids.BackupId) =>
 const backupsOfPolicy = (volume: Ids.VolumeId, policy: Ids.BackupPolicyId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-    SELECT ${sql.literal(BACKUP_COLUMNS)} FROM backups
+    SELECT ${sql.literal(BACKUP_COLUMNS)} FROM backup
     WHERE backup_policy_id = ${policy} AND volume_id = ${volume}
-      AND NOT ${restoringFrom(sql, sql`backups.id`)}
+      AND NOT ${restoringFrom(sql, sql`backup.id`)}
   `.pipe(Rows.all(BackupRow)),
   );
 
@@ -572,7 +572,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
       SqlClient.SqlClient.use((sql) =>
         Effect.as(
           sql`
-          INSERT INTO backups
+          INSERT INTO backup
             (id, project_id, backup_policy_id, volume_id, volume_name, destination_json,
               kind, object_key, state, managed_files, seq, created_at)
           VALUES (${input.backupId}, ${volume.projectId}, ${input.policyId}, ${volume.id},
@@ -601,9 +601,9 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
         SqlClient.SqlClient.use((sql) =>
           Effect.as(
             written === null
-              ? sql`UPDATE backups SET state = 'failed', finished_at = ${now} WHERE id = ${backup}`
+              ? sql`UPDATE backup SET state = 'failed', finished_at = ${now} WHERE id = ${backup}`
               : sql`
-                UPDATE backups SET state = 'done', size_bytes = ${written.bytes},
+                UPDATE backup SET state = 'done', size_bytes = ${written.bytes},
                   sha256 = ${written.sha256}, finished_at = ${now}
                 WHERE id = ${backup}
               `,

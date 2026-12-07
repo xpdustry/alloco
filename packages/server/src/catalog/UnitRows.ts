@@ -151,16 +151,16 @@ const mountsOf = (units: ReadonlyArray<Ids.UnitId>) =>
     : SqlClient.SqlClient.use((sql) =>
         sql`
           SELECT m.unit_id, m.volume_id, v.name AS volume_name, m.target, m.read_only
-          FROM mounts m JOIN volumes v ON v.id = m.volume_id AND v.deleted_at IS NULL
+          FROM mount m JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
           WHERE ${sql.in("m.unit_id", units)} ORDER BY m.target
         `.pipe(Rows.all(MountRow)),
       );
 
 export const edges = SqlClient.SqlClient.use((sql) =>
   sql`
-    SELECT d.unit_id, d.starts_after_unit_id FROM unit_dependencies d
-    JOIN units u ON u.id = d.unit_id AND u.deleted_at IS NULL
-    JOIN units a ON a.id = d.starts_after_unit_id AND a.deleted_at IS NULL
+    SELECT d.unit_id, d.starts_after_unit_id FROM unit_dependency d
+    JOIN unit u ON u.id = d.unit_id AND u.deleted_at IS NULL
+    JOIN unit a ON a.id = d.starts_after_unit_id AND a.deleted_at IS NULL
   `.pipe(
     Rows.all(EdgeRow),
     Effect.map(Arr.map((row) => [row.unit_id, row.starts_after_unit_id] as const)),
@@ -200,13 +200,13 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
       r.started_at AS run_started_at, u.observed_at, u.observed_unconfirmed, s.spec_json, s.image_digest, s.recipe_revision_id,
       u.applied_config, c.id AS setup_id, c.state AS setup_state, c.error AS setup_error,
       coalesce(c.finished_at, c.created_at) AS setup_at, u.revision, u.created_at
-    FROM units u JOIN projects p ON p.id = u.project_id AND p.deleted_at IS NULL
-    LEFT JOIN effective_specs s ON s.id = coalesce(u.desired_spec_id, u.applied_spec_id)
-    LEFT JOIN runs r ON r.id = u.observed_run_id
-    LEFT JOIN operations c ON c.scope = 'unit:' || u.id AND c.kind = 'unit.create'
+    FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
+    LEFT JOIN effective_spec s ON s.id = coalesce(u.desired_spec_id, u.applied_spec_id)
+    LEFT JOIN run r ON r.id = u.observed_run_id
+    LEFT JOIN operation c ON c.scope = 'unit:' || u.id AND c.kind = 'unit.create'
       AND c.state <> 'done' AND u.observed_run_id IS NULL
       AND NOT EXISTS (
-        SELECT 1 FROM operations l
+        SELECT 1 FROM operation l
         WHERE l.scope = c.scope AND l.created_at >= c.created_at AND l.state = 'done'
           AND ${sql.in("l.kind", SETUP_RUNS)}
       )
@@ -268,7 +268,7 @@ export const selectPorts = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
     SELECT p.id, p.unit_id, p.container_port, p.protocol, p.http, c.host_port, p.created_at
-    FROM unit_ports p LEFT JOIN port_claims c ON c.port_id = p.id
+    FROM unit_port p LEFT JOIN port_claim c ON c.port_id = p.id
     WHERE p.unit_id = ${unit} ORDER BY p.container_port, p.protocol
   `.pipe(
       Rows.all(PortRow),

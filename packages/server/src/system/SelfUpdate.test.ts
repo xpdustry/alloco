@@ -459,7 +459,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
           assert.strictEqual(manifest.version, RELEASE.version);
         }
         const history =
-          yield* TestAccess.select`SELECT verb, organisation_id FROM history_entries WHERE verb LIKE 'system.update%'`;
+          yield* TestAccess.select`SELECT verb, organisation_id FROM history_entry WHERE verb LIKE 'system.update%'`;
         assert.deepStrictEqual(history, [["system.update.started", null]]);
         const running = yield* updates.status(admin);
         assert.isTrue(running.inProgress);

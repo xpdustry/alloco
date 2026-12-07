@@ -135,30 +135,30 @@ const unownedIn = Effect.fn("unownedIn")(function* (node: Node, name: string) {
 const savedOf = Effect.fn("savedOf")(function* (unit: Ids.UnitId) {
   const rows = {
     record:
-      yield* TestAccess.select`SELECT name, limits_json, desired_spec_id FROM units WHERE id = ${unit}`,
+      yield* TestAccess.select`SELECT name, limits_json, desired_spec_id FROM unit WHERE id = ${unit}`,
     order:
-      yield* TestAccess.select`SELECT starts_after_unit_id FROM unit_dependencies WHERE unit_id = ${unit}`,
+      yield* TestAccess.select`SELECT starts_after_unit_id FROM unit_dependency WHERE unit_id = ${unit}`,
     mounts:
-      yield* TestAccess.select`SELECT volume_id, target, read_only FROM mounts WHERE unit_id = ${unit} ORDER BY 1`,
+      yield* TestAccess.select`SELECT volume_id, target, read_only FROM mount WHERE unit_id = ${unit} ORDER BY 1`,
     files:
-      yield* TestAccess.select`SELECT target, content, revision FROM managed_files WHERE unit_id = ${unit} ORDER BY 1`,
+      yield* TestAccess.select`SELECT target, content, revision FROM managed_file WHERE unit_id = ${unit} ORDER BY 1`,
     patches:
-      yield* TestAccess.select`SELECT target, entries_json FROM key_patches WHERE unit_id = ${unit} ORDER BY 1`,
+      yield* TestAccess.select`SELECT target, entries_json FROM key_patch WHERE unit_id = ${unit} ORDER BY 1`,
     variables:
-      yield* TestAccess.select`SELECT key, kind, value FROM variables WHERE unit_id = ${unit} ORDER BY 1`,
+      yield* TestAccess.select`SELECT key, kind, value FROM variable WHERE unit_id = ${unit} ORDER BY 1`,
     // A volume the edit only claimed stays its user's: preparing it is not saving the edit.
     owners: yield* TestAccess.select`
-      SELECT id, owner_uid FROM volumes
-      WHERE id IN (SELECT volume_id FROM mounts WHERE unit_id = ${unit}) ORDER BY 1`,
+      SELECT id, owner_uid FROM volume
+      WHERE id IN (SELECT volume_id FROM mount WHERE unit_id = ${unit}) ORDER BY 1`,
     removals:
-      yield* TestAccess.select`SELECT rel_path FROM file_redactions WHERE unit_id = ${unit} ORDER BY 1`,
+      yield* TestAccess.select`SELECT rel_path FROM file_redaction WHERE unit_id = ${unit} ORDER BY 1`,
   };
   return canonicalJson(rows);
 });
 
 /** What Docker was asked to make `unit`'s recorded container of, its labels left out. */
 const madeOf = Effect.fn("madeOf")(function* (unit: Ids.UnitId) {
-  const [row] = yield* TestAccess.select`SELECT applied_container_id FROM units WHERE id = ${unit}`;
+  const [row] = yield* TestAccess.select`SELECT applied_container_id FROM unit WHERE id = ${unit}`;
   const control = yield* FakeEngine.FakeEngineControl;
   const made = yield* control.created;
   const container = yield* Effect.fromOption(Arr.findFirst(made, ({ id }) => id === row?.[0]));
@@ -248,7 +248,7 @@ const failedEdit = Effect.fn("failedEdit")(function* (
   assert.strictEqual(ended.state, "failed", ended.error ?? "");
   // A failure that refused a Docker call reads as a lost engine: it answers again.
   yield* TestLifecycle.engineUp(false);
-  const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+  const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
   assert.deepStrictEqual(locks, [], "nothing is left locked");
   return ended;
 });
@@ -362,7 +362,7 @@ layer(TestStore.platform, { buildPerTest: true })("a direct change that fails", 
           assert.deepStrictEqual(after.limits, limits(500));
           assert.isTrue(after.config?.pendingRestart, "the container runs the old limits");
           // What the edit stopped managing left with the save: nothing is pending.
-          const removals = yield* TestAccess.select`SELECT rel_path FROM file_redactions`;
+          const removals = yield* TestAccess.select`SELECT rel_path FROM file_redaction`;
           assert.deepStrictEqual(removals, []);
 
           yield* powered(node, unit, "restart");
@@ -417,7 +417,7 @@ layer(TestStore.platform, { buildPerTest: true })("a direct change that fails", 
             const change = yield* as(Catalog.UnitChange)(sent.json);
             yield* Deferred.await(held.reached);
             // Nothing of the edit is saved while it runs: no removal is recorded yet.
-            const pending = yield* TestAccess.select`SELECT rel_path FROM file_redactions`;
+            const pending = yield* TestAccess.select`SELECT rel_path FROM file_redaction`;
             assert.deepStrictEqual(pending, []);
             // A rename is refused busy, and a managed-file delete is saved on its own.
             const renamed = yield* renameNow(node, unit.id, "renamed");
@@ -435,7 +435,7 @@ layer(TestStore.platform, { buildPerTest: true })("a direct change that fails", 
 
             // The delete made meanwhile stands; the edit saved nothing and left nothing locked.
             const kept = yield* TestAccess.select`
-            SELECT target FROM managed_files WHERE unit_id = ${unit.id} ORDER BY 1`;
+            SELECT target FROM managed_file WHERE unit_id = ${unit.id} ORDER BY 1`;
             assert.deepStrictEqual(kept, [["/data/other.conf"]]);
             const after = yield* unitOf(node, unit.id);
             assert.deepStrictEqual(
@@ -443,7 +443,7 @@ layer(TestStore.platform, { buildPerTest: true })("a direct change that fails", 
               [files.id],
             );
             assert.strictEqual(after.revision, current.revision);
-            const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+            const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
             assert.deepStrictEqual(locks, []);
             // The deleted file is redacted on the watcher's pass; the kept one stays.
             yield* (yield* EngineWatcher).reconcile;
@@ -511,7 +511,7 @@ layer(TestStore.platform, { buildPerTest: true })("a direct change that fails", 
           const after = yield* savedOf(unit);
           assert.notStrictEqual(after, before);
           assert.strictEqual(after, mine);
-          const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+          const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
           assert.deepStrictEqual(locks, []);
           const renamed = yield* renameNow(node, unit, "renamed");
           yield* status(renamed, 200);

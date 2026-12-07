@@ -31,14 +31,14 @@ const affectedIds = Effect.fn("Allowances.affectedIds")(function* (change: Right
       ? []
       : place.kind === "project"
         ? yield* sql`
-            SELECT id FROM units WHERE project_id = ${place.id}
-            UNION ALL SELECT id FROM volumes WHERE project_id = ${place.id}
+            SELECT id FROM unit WHERE project_id = ${place.id}
+            UNION ALL SELECT id FROM volume WHERE project_id = ${place.id}
           `.pipe(Rows.ids)
         : yield* sql`
-            SELECT id FROM projects WHERE organisation_id = ${place.id}
-            UNION ALL SELECT u.id FROM units u JOIN projects p ON p.id = u.project_id
+            SELECT id FROM project WHERE organisation_id = ${place.id}
+            UNION ALL SELECT u.id FROM unit u JOIN project p ON p.id = u.project_id
               WHERE p.organisation_id = ${place.id}
-            UNION ALL SELECT v.id FROM volumes v JOIN projects p ON p.id = v.project_id
+            UNION ALL SELECT v.id FROM volume v JOIN project p ON p.id = v.project_id
               WHERE p.organisation_id = ${place.id}
           `.pipe(Rows.ids);
   return Arr.dedupe([...own, place.id, ...Arr.map(below, (row) => row.id)]);
@@ -55,12 +55,12 @@ export const invalidate = Effect.fn("Allowances.invalidate")(function* (change: 
     (filter) => filter !== undefined,
   );
   if (Arr.isReadonlyArrayNonEmpty(holders)) {
-    yield* sql`DELETE FROM session_allowances WHERE ${sql.and(holders)}`;
+    yield* sql`DELETE FROM session_allowance WHERE ${sql.and(holders)}`;
   } else {
     const affected = yield* affectedIds(change);
     const ids = yield* CanonicalRequest.encode(affected);
     yield* sql`
-      DELETE FROM session_allowances
+      DELETE FROM session_allowance
       WHERE EXISTS (
         SELECT 1 FROM json_each(${ids}) affected
         WHERE instr(targets_json, affected.value) > 0

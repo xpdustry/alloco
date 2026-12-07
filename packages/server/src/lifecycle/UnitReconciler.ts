@@ -966,7 +966,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     yield* ReconcileRows.setWanted(unitId, "running", at);
     yield* BudgetUsage.admitUnit(unitId, unit.limits);
     const current = yield* SqlClient.SqlClient.use(
-      (sql) => sql`SELECT observed_state FROM units WHERE id = ${unitId}`,
+      (sql) => sql`SELECT observed_state FROM unit WHERE id = ${unitId}`,
     ).pipe(Rows.one(StateRow));
     const state =
       current.observed_state === "running"

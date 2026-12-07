@@ -118,10 +118,10 @@ const recordedOf = (unitId: Ids.UnitId) =>
           row: SqlClient.SqlClient.use((sql) =>
             sql`
             SELECT u.wanted_state, u.observed_state, u.observed_cause,
-              (SELECT count(*) FROM runs r WHERE r.unit_id = u.id AND r.exited_at IS NULL)
+              (SELECT count(*) FROM run r WHERE r.unit_id = u.id AND r.exited_at IS NULL)
                 AS open_runs,
               u.applied_container_id
-            FROM units u WHERE u.id = ${unitId}
+            FROM unit u WHERE u.id = ${unitId}
           `.pipe(Rows.one(ObservedRow)),
           ),
           counted: Effect.map(

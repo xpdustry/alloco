@@ -130,7 +130,7 @@ export const statesOf = Effect.fn("statesOf")(function* (units: ReadonlyArray<Id
       Effect.gen(function* () {
         const rows = yield* readDb.read(
           SqlClient.SqlClient.use(
-            (sql) => sql`SELECT applied_container_id FROM units WHERE id = ${unit}`.values,
+            (sql) => sql`SELECT applied_container_id FROM unit WHERE id = ${unit}`.values,
           ),
         );
         const container = rows[0]?.[0];
@@ -359,7 +359,7 @@ export const pause = Effect.fn("pause")(function* (unit: Ids.UnitId) {
   const engine = yield* Engine;
   const [row] = yield* readDb.read(
     SqlClient.SqlClient.use(
-      (sql) => sql`SELECT applied_container_id FROM units WHERE id = ${unit}`.values,
+      (sql) => sql`SELECT applied_container_id FROM unit WHERE id = ${unit}`.values,
     ),
   );
   const container = row?.[0];
@@ -393,7 +393,7 @@ export const encodeDestination = Schema.encodeEffect(
   Schema.fromJsonString(BackupTargets.StoredDestination),
 );
 
-export const backupRows = TestAccess.select`SELECT kind, state, sha256 IS NOT NULL FROM backups ORDER BY created_at, id`;
+export const backupRows = TestAccess.select`SELECT kind, state, sha256 IS NOT NULL FROM backup ORDER BY created_at, id`;
 
 /** The backup and restore workers created so far, by job. */
 export const workerJobs = Effect.flatMap(FakeEngineControl, (control) =>
@@ -414,8 +414,7 @@ export const retainOne = Effect.fn("retainOne")(function* (scene: Scene) {
   });
   yield* write(
     SqlClient.SqlClient.use(
-      (sql) =>
-        sql`UPDATE volumes SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
+      (sql) => sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
     ),
   );
 });
@@ -426,7 +425,7 @@ export const managedEula = Effect.fn("managedEula")(function* (unit: Ids.UnitId)
   yield* write(
     SqlClient.SqlClient.use(
       (sql) => sql`
-      INSERT INTO managed_files
+      INSERT INTO managed_file
         (id, unit_id, target, kind, content, executable, templated, revision, created_at,
           updated_at)
       VALUES (${managedId}, ${unit}, '/data/eula.txt', 'text', 'eula=true', 0, 0, 1, 0, 0)

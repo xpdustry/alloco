@@ -152,7 +152,7 @@ const lines = Effect.map(zone, (records) =>
   ),
 );
 
-const tracked = select`SELECT id, record_id FROM dns_records ORDER BY id`;
+const tracked = select`SELECT id, record_id FROM dns_record ORDER BY id`;
 
 /** The ids of committed events about `id`, by type, since `live` subscribed. */
 const announced = (
@@ -585,7 +585,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
             assert.notStrictEqual(after[0]?.id, before?.id, "made again through the new one");
             const writes = yield* fake.writes;
             assert.include(writes, `deleteRecord ${before?.id}`);
-            const rows = yield* select`SELECT integration_id FROM dns_records`;
+            const rows = yield* select`SELECT integration_id FROM dns_record`;
             assert.deepStrictEqual(rows, [[second.id]]);
             yield* integrations.delete(scene.admin, scene.org, first.id);
           }),
@@ -647,7 +647,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
             yield* reconcile;
             const [synced] = yield* listOf(scene, game.unit.id);
             assert.deepStrictEqual(synced?.dns, { state: "synced", detail: null });
-            const rows = yield* select`SELECT integration_id FROM dns_records`;
+            const rows = yield* select`SELECT integration_id FROM dns_record`;
             assert.deepStrictEqual(rows, [[second.id]]);
           }),
         {
@@ -1174,7 +1174,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
                   SqlClient.SqlClient.use((sql) =>
                     Effect.as(
                       sql`
-                        INSERT INTO domain_claims
+                        INSERT INTO domain_claim
                           (id, port_id, kind, hostname, dns_integration_id, dns_provision,
                             dns_state, created_at, updated_at)
                         VALUES (${id}, ${port}, 'direct', ${hostname}, ${integration.id}, 1,
@@ -1222,7 +1222,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
             commits
               .commit(
                 SqlClient.SqlClient.use((sql) =>
-                  Effect.as(sql`UPDATE unit_ports SET http = ${value} WHERE id = ${port}`, {
+                  Effect.as(sql`UPDATE unit_port SET http = ${value} WHERE id = ${port}`, {
                     result: undefined,
                   }),
                 ),

@@ -38,7 +38,7 @@ const quotaStates = (volume: Ids.VolumeId | null) =>
     sql`
       SELECT v.id AS volume_id, v.cap_bytes, v.revision, a.id AS allocation_id, a.directory,
         a.quota_project_id, a.preparation_json
-      FROM volumes v JOIN volume_allocations a ON a.volume_id = v.id AND a.released_at IS NULL
+      FROM volume v JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
       WHERE v.deleted_at IS NULL ${volume === null ? sql`` : sql`AND v.id = ${volume}`}
       ORDER BY v.id
     `.pipe(Rows.all(QuotaStateRow)),
@@ -53,7 +53,7 @@ const quotaPending = (state: QuotaState) =>
 export const nextQuotaProject = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const taken = yield* sql`
-    SELECT quota_project_id FROM volume_allocations
+    SELECT quota_project_id FROM volume_allocation
     WHERE released_at IS NULL AND quota_project_id IS NOT NULL ORDER BY quota_project_id
   `.pipe(Rows.all(QuotaIdRow));
   let next = FIRST_QUOTA_PROJECT;

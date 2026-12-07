@@ -319,10 +319,10 @@ export const desire = Effect.fn("desire")(function* (
     SqlClient.SqlClient.use((sql) =>
       Effect.andThen(
         sql`
-        INSERT INTO effective_specs (id, unit_id, image_ref, image_digest, spec_json, hash, created_at)
+        INSERT INTO effective_spec (id, unit_id, image_ref, image_digest, spec_json, hash, created_at)
         VALUES (${id}, ${unitId}, ${spec.image}, ${IMAGE}, ${json}, ${`hash-${id}`}, 0)
       `,
-        sql`UPDATE units SET desired_spec_id = ${id} WHERE id = ${unitId}`,
+        sql`UPDATE unit SET desired_spec_id = ${id} WHERE id = ${unitId}`,
       ),
     ),
   );
@@ -476,10 +476,10 @@ export const cell = <E, R>(read: Effect.Effect<ReadonlyArray<ReadonlyArray<unkno
   Effect.map(read, (found) => found[0]?.[0]);
 
 export const runsOf = (unitId: Ids.UnitId) =>
-  TestAccess.select`SELECT generation, cause, coalesce(cause IN ('crash', 'after OOM'), 0), 0 FROM runs WHERE unit_id = ${unitId} ORDER BY generation`;
+  TestAccess.select`SELECT generation, cause, coalesce(cause IN ('crash', 'after OOM'), 0), 0 FROM run WHERE unit_id = ${unitId} ORDER BY generation`;
 
 export const exactRuns = (unitId: Ids.UnitId) =>
-  TestAccess.select`SELECT generation, exited_at IS NULL, cause, exit_code, oom_killed, 0 FROM runs WHERE unit_id = ${unitId} ORDER BY generation`;
+  TestAccess.select`SELECT generation, exited_at IS NULL, cause, exit_code, oom_killed, 0 FROM run WHERE unit_id = ${unitId} ORDER BY generation`;
 
 export const emitAt = (
   id: ContainerId,
@@ -506,7 +506,7 @@ export const budgetOf = (unitId: Ids.UnitId) =>
 
 export const historyOf = (unitId: Ids.UnitId) =>
   Effect.map(
-    TestAccess.select`SELECT verb FROM history_entries WHERE unit_id = ${unitId} ORDER BY at, rowid`,
+    TestAccess.select`SELECT verb FROM history_entry WHERE unit_id = ${unitId} ORDER BY at, rowid`,
     Arr.map(([verb]) => verb),
   );
 
@@ -518,11 +518,11 @@ export const holdByOperation = Effect.fn("holdByOperation")(function* (unitId: I
     SqlClient.SqlClient.use((sql) =>
       Effect.andThen(
         sql`
-        INSERT INTO operations (id, kind, actor, state, scope, input_json, created_at)
+        INSERT INTO operation (id, kind, actor, state, scope, input_json, created_at)
         VALUES (${operation}, 'update', 'system', 'needs_attention', ${`unit:${unitId}`},
           ${envelope}, 0)
       `,
-        sql`INSERT INTO operation_locks (resource_key, operation_id, acquired_at) VALUES (${`unit:${unitId}`}, ${operation}, 0)`,
+        sql`INSERT INTO operation_lock (resource_key, operation_id, acquired_at) VALUES (${`unit:${unitId}`}, ${operation}, 0)`,
       ),
     ),
   );

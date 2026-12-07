@@ -117,11 +117,11 @@ const submit = Effect.fn("submit")(function* (script: Script, volume: Ids.Volume
 const backedUp = Effect.fn("backedUp")(function* (volume: Ids.VolumeId, at?: number) {
   const id = yield* Ids.make("bak");
   const now = at ?? (yield* Effect.clockWith((clock) => clock.currentTimeMillis));
-  const project = yield* TestAccess.select`SELECT project_id FROM volumes WHERE id = ${volume}`;
+  const project = yield* TestAccess.select`SELECT project_id FROM volume WHERE id = ${volume}`;
   yield* write(
     SqlClient.SqlClient.use(
       (sql) => sql`
-        INSERT INTO backups (id, project_id, volume_id, volume_name, destination_json, kind,
+        INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
           object_key, state, size_bytes, sha256, created_at, finished_at)
         VALUES (${id}, ${String(project[0]?.[0])}, ${volume}, 'world',
           '{"kind":"local"}', 'scheduled', ${`${volume}/${id}.tar`}, 'done', 1, 'aa', ${now}, ${now})
@@ -137,7 +137,7 @@ const failed = Effect.fn("failed")(function* (volume: Ids.VolumeId, operation: I
   yield* write(
     SqlClient.SqlClient.use(
       (sql) => sql`
-        INSERT INTO operations
+        INSERT INTO operation
           (id, kind, actor, state, scope, volume_id, input_json, created_at, finished_at)
         VALUES (${operation}, 'volume.backup', 'system', 'failed', 'node', ${volume}, ${input},
           ${now}, ${now})
@@ -169,14 +169,14 @@ const onNode = <A, E>(
         SqlClient.SqlClient.use((sql) =>
           Effect.andThen(
             sql`
-              INSERT INTO backup_policies (id, organisation_id, name, tiers_json, destination_json,
+              INSERT INTO backup_policy (id, organisation_id, name, tiers_json, destination_json,
                 created_at, updated_at)
               VALUES (${policy}, ${org}, 'hourly', '{"hourly":3}', '{"kind":"local"}', 0, 0)
             `,
             Effect.andThen(
-              sql`UPDATE volumes SET backup_policy_id = ${policy} WHERE id = ${volume}`,
+              sql`UPDATE volume SET backup_policy_id = ${policy} WHERE id = ${volume}`,
               sql`
-                INSERT INTO volume_allocations (id, volume_id, directory, preparation_json, created_at)
+                INSERT INTO volume_allocation (id, volume_id, directory, preparation_json, created_at)
                 VALUES (${allocation}, ${volume}, '/srv/v', '{"engineVolume":"alloco.v"}', 0)
               `,
             ),
@@ -201,7 +201,7 @@ const onNode = <A, E>(
   );
 
 const finding = Effect.flatMap(
-  TestAccess.select`SELECT check_json FROM health_findings WHERE id = ${BackupScheduler.HEALTH_FINDING}`,
+  TestAccess.select`SELECT check_json FROM health_finding WHERE id = ${BackupScheduler.HEALTH_FINDING}`,
   (rows) => Effect.orDie(decodeCheck(String(rows[0]?.[0]))),
 );
 
@@ -336,7 +336,7 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
               yield* Ref.set(script.behaviour, "succeed");
               yield* TestClock.adjust("1 minute");
               yield* counted(script.submitted, 3);
-              const records = yield* TestAccess.select`SELECT count(*) FROM backups`;
+              const records = yield* TestAccess.select`SELECT count(*) FROM backup`;
               assert.deepStrictEqual(records, [[1]]);
               yield* counted(script.checks, 1, "archives are listed hourly");
 

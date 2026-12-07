@@ -137,7 +137,7 @@ const CredentialRow = Schema.Struct({
 
 const organisationOf = (project: Ids.ProjectId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`SELECT organisation_id FROM projects WHERE id = ${project}`.pipe(
+    sql`SELECT organisation_id FROM project WHERE id = ${project}`.pipe(
       Rows.oneOr(OrgRow, () => StepFailed.make({ reason: `project ${project} is gone` })),
       Effect.map((row) => row.organisation_id),
     ),
@@ -152,7 +152,7 @@ const credentialOf = (row: BuildRows.Row) =>
         const sql = yield* SqlClient.SqlClient;
         const org = yield* organisationOf(row.project_id);
         const found = yield* sql`
-          SELECT address, credential_secret_version_id FROM integrations
+          SELECT address, credential_secret_version_id FROM integration
           WHERE id = ${row.integration_id} AND organisation_id = ${org} AND kind = 'git'
         `.pipe(Rows.oneOption(CredentialRow));
         return Option.flatMap(found, ({ address, credential_secret_version_id: version }) =>
@@ -454,7 +454,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       }
       yield* context.commitStepData(
         SqlClient.SqlClient.use((sql) =>
-          Effect.as(sql`UPDATE builds SET commit_sha = ${commit.value} WHERE id = ${row.id}`, {
+          Effect.as(sql`UPDATE build SET commit_sha = ${commit.value} WHERE id = ${row.id}`, {
             result: undefined,
           }),
         ),
@@ -503,7 +503,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         SqlClient.SqlClient.use((sql) =>
           Effect.as(
             sql`
-              UPDATE builds SET image_bytes = ${outcome.imageBytes},
+              UPDATE build SET image_bytes = ${outcome.imageBytes},
                 manifest_digest = ${outcome.digest}
               WHERE id = ${row.id}
             `,

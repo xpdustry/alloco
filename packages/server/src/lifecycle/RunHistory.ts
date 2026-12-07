@@ -90,13 +90,13 @@ const make = Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const rows = yield* sql`
           SELECT id, started_at, exited_at, exit_code, cause, first_seq IS NOT NULL AS has_logs
-          FROM runs
+          FROM run
           WHERE ${sql.and([
             sql`unit_id = ${unitId}`,
             page.before === undefined
               ? sql`1 = 1`
               : sql`(started_at, id) < (
-                  SELECT started_at, id FROM runs WHERE id = ${page.before} AND unit_id = ${unitId}
+                  SELECT started_at, id FROM run WHERE id = ${page.before} AND unit_id = ${unitId}
                 )`,
           ])}
           ORDER BY started_at DESC, id DESC LIMIT ${page.limit + 1}
@@ -123,13 +123,13 @@ const make = Effect.gen(function* () {
         const row = yield* sql`
           SELECT r.first_seq, CASE WHEN r.exited_at IS NULL THEN NULL ELSE
             max(r.first_seq - 1, coalesce(r.last_seq, (
-              SELECT later.first_seq - 1 FROM runs later
+              SELECT later.first_seq - 1 FROM run later
               WHERE later.unit_id = r.unit_id AND later.first_seq IS NOT NULL
                 AND CAST(later.engine_started_at AS INTEGER) > CAST(r.engine_started_at AS INTEGER)
               ORDER BY CAST(later.engine_started_at AS INTEGER) LIMIT 1
             )))
           END AS last_seq
-          FROM runs r WHERE r.id = ${runId} AND r.unit_id = ${unitId}
+          FROM run r WHERE r.id = ${runId} AND r.unit_id = ${unitId}
         `.pipe(Rows.oneOr(RangeRow, () => NotFound.make({ resource: runId })));
         return row.first_seq === null ? null : { firstSeq: row.first_seq, lastSeq: row.last_seq };
       }),

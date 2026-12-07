@@ -106,8 +106,8 @@ const invariants = (readDb: ReadDb.ReadDb["Service"]) =>
           {
             danglingKeys: sql`PRAGMA foreign_key_check`.values,
             strandedLocks: sql`
-              SELECT l.resource_key, o.id, o.state FROM operation_locks l
-              JOIN operations o ON o.id = l.operation_id
+              SELECT l.resource_key, o.id, o.state FROM operation_lock l
+              JOIN operation o ON o.id = l.operation_id
               WHERE o.state NOT IN ('running', 'needs_attention')
             `.values,
           },
@@ -162,7 +162,7 @@ export const draft = (
 export const insertOrganisation = (id: string, name: string) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      INSERT INTO organisations
+      INSERT INTO organisation
         (id, name, budget_cpu_millis, budget_memory_bytes, budget_disk_bytes, created_at, updated_at)
       VALUES (${id}, ${name}, 0, 0, 0, 0, 0)
     `,

@@ -40,13 +40,13 @@ const MiB = 1024 * 1024;
 
 /** Kept on purpose after their parent is gone: what happened, and what cleanup still owes. */
 const HISTORY = new Set([
-  "history_entries",
-  "runs",
-  "stop_intents",
-  "metric_rollups",
-  "effective_specs",
-  "volume_allocations",
-  "backups",
+  "history_entry",
+  "run",
+  "stop_intent",
+  "metric_rollup",
+  "effective_spec",
+  "volume_allocation",
+  "backup",
 ]);
 
 /** A row carrying one of these, set, is retired itself rather than pointing at a live parent. */
@@ -208,14 +208,14 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
         yield* write(
           SqlClient.SqlClient.use(
             (sql) => sql`
-            INSERT INTO mounts (unit_id, volume_id, target) VALUES (${paper.id}, ${world.id}, '/data')
+            INSERT INTO mount (unit_id, volume_id, target) VALUES (${paper.id}, ${world.id}, '/data')
           `,
           ),
         );
         yield* write(
           SqlClient.SqlClient.use(
             (sql) => sql`
-            INSERT INTO managed_files (id, unit_id, target, kind, content, created_at, updated_at)
+            INSERT INTO managed_file (id, unit_id, target, kind, content, created_at, updated_at)
             VALUES (${managedFile}, ${paper.id}, '/motd', 'text', 'hi', 0, 0)
           `,
           ),
@@ -223,7 +223,7 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
         yield* write(
           SqlClient.SqlClient.use(
             (sql) => sql`
-            INSERT INTO key_patches (unit_id, target, format, entries_json, created_at, updated_at)
+            INSERT INTO key_patch (unit_id, target, format, entries_json, created_at, updated_at)
             VALUES (${paper.id}, '/server.properties', 'properties', '{}', 0, 0)
           `,
           ),
@@ -231,7 +231,7 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
         yield* write(
           SqlClient.SqlClient.use(
             (sql) => sql`
-            INSERT INTO domain_claims
+            INSERT INTO domain_claim
               (id, port_id, kind, hostname, verification_token, verified_at, acme_state,
                 created_at, updated_at)
             VALUES (${domain}, ${port.id}, 'http', 'play.example.com', ${"0".repeat(32)}, 0,
@@ -248,12 +248,12 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
         const swept = yield* orphans;
 
         assert.includeMembers(swept.edges, [
-          "unit_ports.unit_id",
-          "unit_dependencies.starts_after_unit_id",
-          "variables.project_id",
-          "mounts.unit_id",
-          "key_patches.unit_id",
-          "port_ranges.organisation_id",
+          "unit_port.unit_id",
+          "unit_dependency.starts_after_unit_id",
+          "variable.project_id",
+          "mount.unit_id",
+          "key_patch.unit_id",
+          "port_range.organisation_id",
         ]);
         assert.deepStrictEqual(
           Arr.filter(swept.counted, (line) => !Str.endsWith(": 0")(line)),
@@ -285,7 +285,7 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
         });
         const release = write(
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE port_ranges SET released_at = 1 WHERE id = ${range.id}`,
+            (sql) => sql`UPDATE port_range SET released_at = 1 WHERE id = ${range.id}`,
           ),
         );
 
@@ -312,18 +312,18 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
         const attached = yield* write(
           SqlClient.SqlClient.use(
             (sql) => sql`
-              INSERT INTO mounts (unit_id, volume_id, target) VALUES (${site}, ${world}, '/data')
+              INSERT INTO mount (unit_id, volume_id, target) VALUES (${site}, ${world}, '/data')
             `,
           ),
         ).pipe(Effect.flip);
         const moved = yield* write(
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE mounts SET unit_id = ${site} WHERE unit_id = ${paper}`,
+            (sql) => sql`UPDATE mount SET unit_id = ${site} WHERE unit_id = ${paper}`,
           ),
         ).pipe(Effect.flip);
         yield* write(
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE mounts SET read_only = 1 WHERE unit_id = ${paper}`,
+            (sql) => sql`UPDATE mount SET read_only = 1 WHERE unit_id = ${paper}`,
           ),
         );
 

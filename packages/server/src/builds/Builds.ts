@@ -94,7 +94,7 @@ const checkSource = Effect.fn("Builds.checkSource")(function* (
   }
   if (source.integrationId === undefined) return repository.url;
   const sql = yield* SqlClient.SqlClient;
-  const owner = yield* sql`SELECT organisation_id FROM projects WHERE id = ${project}`.pipe(
+  const owner = yield* sql`SELECT organisation_id FROM project WHERE id = ${project}`.pipe(
     Rows.oneOption(OrgRow),
   );
   const integration = Option.isNone(owner)
@@ -161,7 +161,7 @@ const make = Effect.gen(function* () {
         }
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
-          INSERT INTO builds
+          INSERT INTO build
             (id, project_id, repository, ref, context, dockerfile, integration_id, operation_id,
               actor, created_at)
           VALUES (${build}, ${project}, ${repository}, ${source.ref}, ${source.context ?? "."},
@@ -239,7 +239,7 @@ const make = Effect.gen(function* () {
         const asked =
           row.cancel_requested_at === null
             ? yield* Effect.as(
-                sql`UPDATE builds SET cancel_requested_at = ${now} WHERE id = ${row.id}`,
+                sql`UPDATE build SET cancel_requested_at = ${now} WHERE id = ${row.id}`,
                 [BuildRows.changed(row, now)],
               )
             : [];

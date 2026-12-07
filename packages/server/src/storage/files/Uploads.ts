@@ -107,13 +107,13 @@ const findUpload = (id: Ids.UploadId, now: number) =>
     sql`
       SELECT id, volume_id, unit_id, path, offset_bytes, total_bytes, if_match, expires_at,
         completed_at
-      FROM uploads WHERE id = ${id} AND expires_at > ${now}
+      FROM upload WHERE id = ${id} AND expires_at > ${now}
     `.pipe(Rows.oneOr(UploadRow, () => NotFound.make({ resource: id }))),
   );
 
 const forgetUpload = (row: UploadRow) =>
   SqlClient.SqlClient.use((sql) =>
-    Effect.as(sql`DELETE FROM uploads WHERE id = ${row.id}`, { result: undefined }),
+    Effect.as(sql`DELETE FROM upload WHERE id = ${row.id}`, { result: undefined }),
   );
 
 export const make = Effect.fn("Files.makeUploads")(function* (
@@ -153,7 +153,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
         sql`
           SELECT id, volume_id, unit_id, path, offset_bytes, total_bytes, if_match, expires_at,
             completed_at
-          FROM uploads
+          FROM upload
           WHERE volume_id = ${volume} AND expires_at > ${now} AND completed_at IS NULL
         `.pipe(Rows.all(UploadRow)),
       ),
@@ -286,7 +286,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
           SqlClient.SqlClient.use((sql) =>
             Effect.as(
               sql`
-                INSERT INTO uploads
+                INSERT INTO upload
                   (id, volume_id, unit_id, path, offset_bytes, total_bytes, if_match, created_at,
                     updated_at, expires_at)
                 VALUES (${row.id}, ${row.volume_id}, ${unit}, ${path}, 0, ${totalBytes},
@@ -357,7 +357,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
       record: ({ next, now }) =>
         SqlClient.SqlClient.use((sql) =>
           sql`
-            UPDATE uploads
+            UPDATE upload
             SET offset_bytes = ${next.offset_bytes}, updated_at = ${now},
               expires_at = ${next.expires_at}
             WHERE id = ${next.id} AND offset_bytes = ${offsetBytes} AND completed_at IS NULL
@@ -442,7 +442,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
         const now = yield* Clock.currentTimeMillis;
         yield* commits.commit(
           SqlClient.SqlClient.use((sql) =>
-            Effect.as(sql`UPDATE uploads SET completed_at = ${now} WHERE id = ${row.id}`, {
+            Effect.as(sql`UPDATE upload SET completed_at = ${now} WHERE id = ${row.id}`, {
               result: undefined,
             }),
           ),
@@ -487,7 +487,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
         const now = yield* Clock.currentTimeMillis;
         const still = yield* readDb.read(
           SqlClient.SqlClient.use((sql) =>
-            sql`SELECT id FROM uploads WHERE id = ${id} AND expires_at <= ${now}`.pipe(
+            sql`SELECT id FROM upload WHERE id = ${id} AND expires_at <= ${now}`.pipe(
               Rows.all(UploadIdRow),
             ),
           ),
@@ -496,7 +496,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
         yield* host.removeTree(stagingOf(id));
         yield* commits.commit(
           SqlClient.SqlClient.use((sql) =>
-            Effect.as(sql`DELETE FROM uploads WHERE id = ${id} AND expires_at <= ${now}`, {
+            Effect.as(sql`DELETE FROM upload WHERE id = ${id} AND expires_at <= ${now}`, {
               result: undefined,
             }),
           ),
@@ -528,7 +528,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
       Effect.gen(function* () {
         const recorded = yield* readDb.read(
           SqlClient.SqlClient.use((sql) =>
-            sql`SELECT id FROM uploads WHERE id = ${id}`.pipe(Rows.all(UploadIdRow)),
+            sql`SELECT id FROM upload WHERE id = ${id}`.pipe(Rows.all(UploadIdRow)),
           ),
         );
         if (recorded.length > 0) return Option.none<Ids.UploadId>();
@@ -572,7 +572,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
     const now = yield* Clock.currentTimeMillis;
     const expired = yield* readDb.read(
       SqlClient.SqlClient.use((sql) =>
-        sql`SELECT id FROM uploads WHERE expires_at <= ${now} ORDER BY id`.pipe(
+        sql`SELECT id FROM upload WHERE expires_at <= ${now} ORDER BY id`.pipe(
           Rows.all(UploadIdRow),
         ),
       ),

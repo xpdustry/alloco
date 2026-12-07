@@ -61,7 +61,7 @@ const expectDeleted = Effect.fn("expectDeleted")(function* (
   expected: boolean,
 ) {
   const [row] =
-    yield* TestAccess.select`SELECT deleted_at IS NOT NULL FROM volumes WHERE id = ${volume}`;
+    yield* TestAccess.select`SELECT deleted_at IS NOT NULL FROM volume WHERE id = ${volume}`;
   const read = yield* node.send(`/v1/volumes/${volume}`, { cookie: node.cookie });
   assert.deepStrictEqual(
     { catalog: row?.[0] === 1, status: read.status },

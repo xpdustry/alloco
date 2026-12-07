@@ -40,12 +40,12 @@ const pin = Effect.fn("ImageCollectorTest.pin")(function* (unit: Ids.UnitId, ref
       Effect.as(
         Effect.andThen(
           sql`
-            INSERT INTO effective_specs
+            INSERT INTO effective_spec
               (id, unit_id, image_ref, image_digest, spec_json, hash, created_at)
             VALUES (${id}, ${unit}, ${json} ->> '$.image', ${found.repoDigests[0] ?? found.id},
               ${json}, ${id}, 0)
           `,
-          sql`UPDATE units SET desired_spec_id = ${id} WHERE id = ${unit}`,
+          sql`UPDATE unit SET desired_spec_id = ${id} WHERE id = ${unit}`,
         ),
         { result: undefined },
       ),
@@ -57,7 +57,7 @@ const retire = (unit: Ids.UnitId) =>
   Effect.flatMap(CommitCoordinator, (commits) =>
     commits.commit(
       SqlClient.SqlClient.use((sql) =>
-        Effect.as(sql`UPDATE units SET deleted_at = 1 WHERE id = ${unit}`, { result: undefined }),
+        Effect.as(sql`UPDATE unit SET deleted_at = 1 WHERE id = ${unit}`, { result: undefined }),
       ),
     ),
   );
@@ -72,7 +72,7 @@ const operationNaming = Effect.fn("ImageCollectorTest.operationNaming")(function
     SqlClient.SqlClient.use((sql) =>
       Effect.as(
         sql`
-          INSERT INTO operations (id, kind, actor, state, scope, input_json, created_at)
+          INSERT INTO operation (id, kind, actor, state, scope, input_json, created_at)
           VALUES (${id}, 'unit.create', 'system', 'running', 'node', ${input}, 0)
         `,
         { result: undefined },

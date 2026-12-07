@@ -17,14 +17,14 @@ export const endScope = Effect.fn("Scopes.endScope")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const { scope } = place;
-  yield* sql`DELETE FROM memberships WHERE scope = ${scope}`;
-  yield* sql`DELETE FROM token_grants WHERE scope = ${scope}`;
+  yield* sql`DELETE FROM membership WHERE scope = ${scope}`;
+  yield* sql`DELETE FROM token_grant WHERE scope = ${scope}`;
   yield* sql`
-    UPDATE invites SET withdrawn_at = ${now}
+    UPDATE invite SET withdrawn_at = ${now}
     WHERE scope = ${scope} AND used_at IS NULL AND withdrawn_at IS NULL
   `;
   const revoked = yield* sql`
-    UPDATE shares SET revoked_at = ${now} WHERE scope = ${scope} AND revoked_at IS NULL
+    UPDATE share SET revoked_at = ${now} WHERE scope = ${scope} AND revoked_at IS NULL
     RETURNING receiving_organisation_id
   `.pipe(Rows.all(ReceiverRow));
   const sourceRights = yield* authorizer.invalidateAllowances({ scope, resourceId: place.id });

@@ -106,7 +106,7 @@ export const make = Effect.gen(function* () {
   const runtimeOf = Effect.fn("VolumeMounters.runtimeOf")(function* (unit: Ids.UnitId) {
     const row = yield* readDb.read(
       SqlClient.SqlClient.use((sql) =>
-        sql`SELECT kind FROM units WHERE id = ${unit}`.pipe(Rows.oneOption(UnitRow)),
+        sql`SELECT kind FROM unit WHERE id = ${unit}`.pipe(Rows.oneOption(UnitRow)),
       ),
     );
     const kind = Option.match(row, { onNone: () => "app" as const, onSome: (found) => found.kind });

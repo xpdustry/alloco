@@ -46,11 +46,11 @@ export const read = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
       SELECT 'unit' AS owner, v.key, v.kind, v.value, v.secret_version_id
-      FROM units u JOIN variables v ON v.unit_id = u.id
+      FROM unit u JOIN variable v ON v.unit_id = u.id
       WHERE u.id = ${unit} AND u.deleted_at IS NULL
       UNION ALL
       SELECT 'project' AS owner, v.key, v.kind, v.value, v.secret_version_id
-      FROM units u JOIN variables v ON v.project_id = u.project_id
+      FROM unit u JOIN variable v ON v.project_id = u.project_id
       WHERE u.id = ${unit} AND u.deleted_at IS NULL
       ORDER BY key
     `.pipe(

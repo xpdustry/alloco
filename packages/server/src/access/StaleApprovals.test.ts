@@ -68,7 +68,7 @@ const scene = Effect.fn("scene")(function* ({ admin, org }: TestAccess.World) {
   const backedUp = yield* TestAccess.volume(project, "backed-up", []);
   yield* write(
     (sql) => sql`
-    INSERT INTO backups (id, project_id, volume_id, volume_name, destination_json, kind,
+    INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
       object_key, state, size_bytes, sha256, created_at, finished_at)
     VALUES (${backup}, ${project}, ${backedUp}, 'backed-up', '{}', 'manual', 'key', 'done', 1, 'sum', 0, 0)
   `,
@@ -77,7 +77,7 @@ const scene = Effect.fn("scene")(function* ({ admin, org }: TestAccess.World) {
   const operation = yield* Ids.make("op");
   yield* write(
     (sql) => sql`
-    INSERT INTO builds (id, project_id, repository, ref, operation_id, actor, created_at)
+    INSERT INTO build (id, project_id, repository, ref, operation_id, actor, created_at)
     VALUES (${build}, ${project}, 'https://example.test/repo', 'main', ${operation},
       'system', 0)
   `,
@@ -112,25 +112,25 @@ const touch = (scene: Scene, id: string) =>
   scene.write((sql) => {
     switch (id.slice(0, 3)) {
       case "org":
-        return sql`UPDATE organisations SET revision = revision + 1 WHERE id = ${id}`;
+        return sql`UPDATE organisation SET revision = revision + 1 WHERE id = ${id}`;
       case "prj":
-        return sql`UPDATE projects SET revision = revision + 1 WHERE id = ${id}`;
+        return sql`UPDATE project SET revision = revision + 1 WHERE id = ${id}`;
       case "unt":
-        return sql`UPDATE units SET revision = revision + 1 WHERE id = ${id}`;
+        return sql`UPDATE unit SET revision = revision + 1 WHERE id = ${id}`;
       case "vol":
-        return sql`UPDATE volumes SET revision = revision + 1 WHERE id = ${id}`;
+        return sql`UPDATE volume SET revision = revision + 1 WHERE id = ${id}`;
       case "rol":
-        return sql`UPDATE roles SET revision = revision + 1 WHERE id = ${id}`;
+        return sql`UPDATE role SET revision = revision + 1 WHERE id = ${id}`;
       case "mem":
-        return sql`UPDATE memberships SET role_id = CASE WHEN role_id = ${Access.OPERATOR_ROLE_ID} THEN ${Access.VIEWER_ROLE_ID} ELSE ${Access.OPERATOR_ROLE_ID} END WHERE id = ${id}`;
+        return sql`UPDATE membership SET role_id = CASE WHEN role_id = ${Access.OPERATOR_ROLE_ID} THEN ${Access.VIEWER_ROLE_ID} ELSE ${Access.OPERATOR_ROLE_ID} END WHERE id = ${id}`;
       case "inv":
-        return sql`UPDATE invites SET withdrawn_at = 1 WHERE id = ${id}`;
+        return sql`UPDATE invite SET withdrawn_at = 1 WHERE id = ${id}`;
       case "shr":
-        return sql`UPDATE shares SET revoked_at = 1 WHERE id = ${id}`;
+        return sql`UPDATE share SET revoked_at = 1 WHERE id = ${id}`;
       case "bak":
-        return sql`UPDATE backups SET state = 'deleting' WHERE id = ${id}`;
+        return sql`UPDATE backup SET state = 'deleting' WHERE id = ${id}`;
       case "bld":
-        return sql`UPDATE builds SET outcome = 'failed', finished_at = 1 WHERE id = ${id}`;
+        return sql`UPDATE build SET outcome = 'failed', finished_at = 1 WHERE id = ${id}`;
       default:
         return Effect.die(`no way to change ${id}`);
     }
@@ -383,7 +383,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/StaleApprovals", (it) 
   };
 
   const spentAt = (request: Ids.RequestId) =>
-    TestAccess.select`SELECT consumed_at FROM approval_requests WHERE id = ${request}`;
+    TestAccess.select`SELECT consumed_at FROM approval_request WHERE id = ${request}`;
 
   it.effect("spends a once-allowed call once and refuses its second retry", () =>
     TestAccess.world((world) =>
@@ -429,7 +429,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/StaleApprovals", (it) 
         };
         const request = yield* allowedOnce(current, ran, update);
         yield* current.write(
-          (sql) => sql`UPDATE volumes SET deleted_at = 1 WHERE id = ${current.volume}`,
+          (sql) => sql`UPDATE volume SET deleted_at = 1 WHERE id = ${current.volume}`,
         );
         const error = yield* Effect.flip(call(current, ran, update, request));
         assert.deepStrictEqual(
@@ -454,7 +454,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/StaleApprovals", (it) 
           changed: ({ backup }) => backup,
         };
         const request = yield* allowedOnce(current, ran, remove);
-        yield* current.write((sql) => sql`DELETE FROM backups WHERE id = ${current.backup}`);
+        yield* current.write((sql) => sql`DELETE FROM backup WHERE id = ${current.backup}`);
         const error = yield* Effect.flip(call(current, ran, remove, request));
         assert.deepStrictEqual(
           ["code" in error ? error.code : error._tag, yield* Ref.get(ran)],
@@ -472,7 +472,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/StaleApprovals", (it) 
         const request = yield* allowedOnce(current, ran, start);
         yield* current.write(
           (sql) => sql`
-            UPDATE units SET wanted_state = 'stopped', observed_state = 'exited', observed_at = 1
+            UPDATE unit SET wanted_state = 'stopped', observed_state = 'exited', observed_at = 1
             WHERE id = ${current.unit}`,
         );
         yield* call(current, ran, start, request);
@@ -510,7 +510,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/StaleApprovals", (it) 
         yield* touch(current, foreign.org);
         yield* touch(current, foreign.unit);
         yield* current.write(
-          (sql) => sql`UPDATE units SET deleted_at = 1 WHERE id = ${foreign.unit}`,
+          (sql) => sql`UPDATE unit SET deleted_at = 1 WHERE id = ${foreign.unit}`,
         );
         yield* update(request);
         const runs = yield* Ref.get(ran);

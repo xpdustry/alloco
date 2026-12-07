@@ -77,7 +77,7 @@ const make = Effect.fn("VolumeWrites.make")(function* () {
       const held = yield* readDb.read(
         SqlClient.SqlClient.use((sql) =>
           sql`
-            SELECT operation_id FROM operation_locks
+            SELECT operation_id FROM operation_lock
             WHERE resource_key = ${Locks.volumeLock(volume)}
           `.pipe(Rows.all(HolderRow)),
         ),

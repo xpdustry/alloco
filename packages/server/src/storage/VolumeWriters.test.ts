@@ -102,7 +102,7 @@ const onShared = Effect.fn("onShared")(function* <A, E, R>(
     yield* commits.commit(
       SqlClient.SqlClient.use((sql) =>
         Effect.as(
-          sql`UPDATE organisations SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
+          sql`UPDATE organisation SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
           { result: undefined },
         ),
       ),

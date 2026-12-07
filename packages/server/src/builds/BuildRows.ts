@@ -84,7 +84,7 @@ export const selectRows = (of: Of) =>
         b.operation_id, b.actor, b.commit_sha, b.image_id, b.image_bytes, b.outcome, b.error,
         b.cancel_requested_at, b.image_removed_at, b.created_at, b.finished_at,
         o.state AS operation_state
-      FROM builds b LEFT JOIN operations o ON o.id = b.operation_id
+      FROM build b LEFT JOIN operation o ON o.id = b.operation_id
       WHERE ${whereOf(sql, of)}
       ORDER BY b.created_at DESC, b.id DESC
     `.pipe(Rows.all(Row)),
@@ -119,13 +119,13 @@ export const finish = Effect.fn("BuildRows.finish")(function* (
   const rows =
     ended.outcome === "succeeded"
       ? yield* sql`
-          UPDATE builds SET outcome = 'succeeded', image_id = ${ended.imageId},
+          UPDATE build SET outcome = 'succeeded', image_id = ${ended.imageId},
             image_bytes = ${ended.imageBytes}, error = NULL, finished_at = ${now}
           WHERE id = ${row.id} AND outcome IS NULL
           RETURNING id
         `
       : yield* sql`
-          UPDATE builds SET outcome = ${ended.outcome}, error = ${ended.error}, finished_at = ${now}
+          UPDATE build SET outcome = ${ended.outcome}, error = ${ended.error}, finished_at = ${now}
           WHERE id = ${row.id} AND outcome IS NULL
           RETURNING id
         `;
@@ -165,14 +165,14 @@ const PrunedRow = Schema.Struct({ id: Ids.BuildId, image_id: Schema.String });
 /** Returns all builds marked `image_removed_at IS NOT NULL` so crashes before Docker untag are retried. */
 export const pruned = (project: Ids.ProjectId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`SELECT id, image_id FROM builds WHERE project_id = ${project} AND image_removed_at IS NOT NULL`.pipe(
+    sql`SELECT id, image_id FROM build WHERE project_id = ${project} AND image_removed_at IS NOT NULL`.pipe(
       Rows.all(PrunedRow),
       Effect.map(Arr.map((row) => row.id)),
     ),
   );
 
 const pinnedByUnit = (sql: SqlClient.SqlClient) => sql`EXISTS (
-  SELECT 1 FROM units u JOIN effective_specs s
+  SELECT 1 FROM unit u JOIN effective_spec s
     ON s.id = u.desired_spec_id OR s.id = u.applied_spec_id
   WHERE u.deleted_at IS NULL AND s.image_digest = b.image_id
 )`;
@@ -186,14 +186,14 @@ const letGo = (sql: SqlClient.SqlClient) => sql`(
 
 export const unwanted = SqlClient.SqlClient.use((sql) =>
   sql`
-    SELECT b.id FROM builds b LEFT JOIN operations o ON o.id = b.operation_id
+    SELECT b.id FROM build b LEFT JOIN operation o ON o.id = b.operation_id
     WHERE (o.state IS NULL OR o.state NOT IN ('running', 'needs_attention')) AND ${letGo(sql)}
   `.pipe(Rows.all(IdRow), Effect.map(Arr.map((row) => row.id))),
 );
 
 export const discardable = (build: Ids.BuildId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`SELECT b.id FROM builds b WHERE b.id = ${build} AND ${letGo(sql)}`.pipe(
+    sql`SELECT b.id FROM build b WHERE b.id = ${build} AND ${letGo(sql)}`.pipe(
       Rows.all(IdRow),
       Effect.map((rows) => rows.length > 0),
     ),
@@ -212,19 +212,19 @@ export const markPruned = Effect.fn("BuildRows.markPruned")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const kept = yield* sql`
-    SELECT b.id, b.image_id FROM builds b
+    SELECT b.id, b.image_id FROM build b
     WHERE b.project_id = ${project} AND b.outcome = 'succeeded' AND b.image_removed_at IS NULL
       AND b.image_id IS NOT NULL
     ORDER BY b.created_at DESC, b.id DESC
   `.pipe(Rows.all(PrunedRow));
   const pinned = yield* sql`
-    SELECT b.id, b.image_id FROM builds b
+    SELECT b.id, b.image_id FROM build b
     WHERE b.project_id = ${project} AND ${pinnedByUnit(sql)}
   `.pipe(Rows.all(PrunedRow));
   const keep = new Set(Arr.map(pinned, (row) => row.id));
   const pruned = Arr.filter(Arr.drop(kept, KEEP_PER_PROJECT), (row) => !keep.has(row.id));
   for (const row of pruned) {
-    yield* sql`UPDATE builds SET image_removed_at = ${now} WHERE id = ${row.id}`;
+    yield* sql`UPDATE build SET image_removed_at = ${now} WHERE id = ${row.id}`;
   }
   return Arr.map(pruned, (row) => row.id);
 });

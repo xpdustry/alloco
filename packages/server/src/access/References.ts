@@ -49,18 +49,18 @@ const READS: Readonly<Record<string, (scope: Access.Scope) => Policy.Check | und
 
 const PLACES: { readonly [P in Prefix]: Place } = {
   org: (sql, id) => sql`
-    SELECT 'org:' || id AS scope FROM organisations WHERE id = ${id} AND deleted_at IS NULL`,
+    SELECT 'org:' || id AS scope FROM organisation WHERE id = ${id} AND deleted_at IS NULL`,
   unt: (sql, id) => sql`
-    SELECT 'unit:' || id AS scope FROM units WHERE id = ${id} AND deleted_at IS NULL`,
-  bld: (sql, id) => sql`SELECT 'project:' || project_id AS scope FROM builds WHERE id = ${id}`,
+    SELECT 'unit:' || id AS scope FROM unit WHERE id = ${id} AND deleted_at IS NULL`,
+  bld: (sql, id) => sql`SELECT 'project:' || project_id AS scope FROM build WHERE id = ${id}`,
   vol: (sql, id) => sql`
-    SELECT 'project:' || project_id AS scope FROM volumes WHERE id = ${id} AND deleted_at IS NULL`,
+    SELECT 'project:' || project_id AS scope FROM volume WHERE id = ${id} AND deleted_at IS NULL`,
   int: (sql, id) => sql`
-    SELECT 'org:' || organisation_id AS scope FROM integrations WHERE id = ${id}`,
+    SELECT 'org:' || organisation_id AS scope FROM integration WHERE id = ${id}`,
   bpl: (sql, id) => sql`
-    SELECT 'org:' || organisation_id AS scope FROM backup_policies
+    SELECT 'org:' || organisation_id AS scope FROM backup_policy
     WHERE id = ${id} AND deleted_at IS NULL`,
-  prt: (sql, id) => sql`SELECT 'unit:' || unit_id AS scope FROM unit_ports WHERE id = ${id}`,
+  prt: (sql, id) => sql`SELECT 'unit:' || unit_id AS scope FROM unit_port WHERE id = ${id}`,
 };
 
 const BY_PREFIX: Readonly<Record<string, Place | undefined>> = PLACES;

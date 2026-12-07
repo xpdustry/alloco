@@ -71,11 +71,11 @@ export const ask = Effect.fn("Approvals.ask")(function* (keyRing: KeyRing["Servi
   const versions = yield* keyRing.hmac(VERSIONS_DOMAIN, Redacted.make(pins));
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
-    UPDATE approval_requests SET state = 'expired'
+    UPDATE approval_request SET state = 'expired'
     WHERE token_id = ${token.tokenId} AND state = 'asked' AND expires_at <= ${call.now}
   `;
   yield* sql`
-    INSERT INTO approval_requests
+    INSERT INTO approval_request
       (id, token_id, person_id, action, payload_digest, targets_json, constraints_json,
         named_versions, reason, state, created_at, expires_at)
     VALUES (${requestId}, ${token.tokenId}, ${token.personId}, ${call.action}, ${digest},
@@ -99,7 +99,7 @@ export const allowanceFor = (call: Call) => {
     ? Effect.undefined
     : SqlClient.SqlClient.use(
         (sql) => sql`
-          SELECT request_id FROM session_allowances
+          SELECT request_id FROM session_allowance
           WHERE token_id = ${actor.tokenId}
             AND person_id = ${actor.personId} AND action = ${call.action}
             AND targets_json = ${call.targetsJson} AND constraints_json = ${call.constraintsJson}
@@ -150,7 +150,7 @@ export const spend = Effect.fn("Approvals.spend")(function* (
   const found = yield* sql`
     SELECT token_id, person_id, action, payload_digest, targets_json, constraints_json,
       named_versions, state, allowed_for, expires_at
-    FROM approval_requests WHERE id = ${requestId}
+    FROM approval_request WHERE id = ${requestId}
   `.pipe(Rows.oneOption(ApprovalRow));
   const request = Option.getOrUndefined(found);
   if (request === undefined || !(yield* covers(keyRing, call, request))) {
@@ -158,7 +158,7 @@ export const spend = Effect.fn("Approvals.spend")(function* (
   }
   yield* allowedOnce(call, requestId, request);
   const spent = yield* sql`
-    UPDATE approval_requests SET consumed_at = ${call.now}
+    UPDATE approval_request SET consumed_at = ${call.now}
     WHERE id = ${requestId} AND consumed_at IS NULL
     RETURNING id
   `.pipe(Rows.ids);

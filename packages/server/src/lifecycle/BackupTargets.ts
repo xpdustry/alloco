@@ -44,7 +44,7 @@ const IntegrationRow = Schema.Struct({
 const integrationOf = (org: Ids.OrgId, id: Ids.IntegrationId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT kind, address, access_key_id, credential_secret_version_id FROM integrations
+      SELECT kind, address, access_key_id, credential_secret_version_id FROM integration
       WHERE id = ${id} AND organisation_id = ${org}
     `.pipe(Rows.oneOption(IntegrationRow)),
   );
@@ -109,8 +109,8 @@ export const refuseOverlap = Effect.fn("BackupTargets.refuseOverlap")(function* 
   if (stored.kind === "local") return;
   const others = yield* SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT p.organisation_id, p.name, p.destination_json, i.address FROM backup_policies p
-      LEFT JOIN integrations i ON i.id = p.destination_integration_id
+      SELECT p.organisation_id, p.name, p.destination_json, i.address FROM backup_policy p
+      LEFT JOIN integration i ON i.id = p.destination_integration_id
       WHERE p.deleted_at IS NULL AND p.destination_json ->> '$.kind' = 's3'
         AND (${except} IS NULL OR p.id <> ${except})
     `.pipe(Rows.all(OtherPolicyRow)),

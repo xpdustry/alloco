@@ -104,7 +104,7 @@ const selectVariables = (owner: Owner) =>
     sql`
       SELECT id, key, kind, CASE WHEN kind = 'secret' THEN NULL ELSE value END AS value, revision,
         created_at
-      FROM variables WHERE ${ownerColumn(sql, owner)} ORDER BY key
+      FROM variable WHERE ${ownerColumn(sql, owner)} ORDER BY key
     `.pipe(
       Rows.all(VariableRow),
       Effect.map(
@@ -123,10 +123,10 @@ const selectVariables = (owner: Owner) =>
 const organisationOf = (owner: Owner) =>
   SqlClient.SqlClient.use((sql) =>
     (owner.kind === "project"
-      ? sql`SELECT organisation_id FROM projects WHERE id = ${owner.id} AND deleted_at IS NULL`
+      ? sql`SELECT organisation_id FROM project WHERE id = ${owner.id} AND deleted_at IS NULL`
       : sql`
-          SELECT p.organisation_id FROM units u
-          JOIN projects p ON p.id = u.project_id AND p.deleted_at IS NULL
+          SELECT p.organisation_id FROM unit u
+          JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
           WHERE u.id = ${owner.id} AND u.deleted_at IS NULL
         `
     ).pipe(
@@ -138,7 +138,7 @@ const organisationOf = (owner: Owner) =>
 const sealedVersion = (owner: Owner, key: string) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT secret_version_id FROM variables
+      SELECT secret_version_id FROM variable
       WHERE ${ownerColumn(sql, owner)} AND key = ${key} AND kind = 'secret'
         AND secret_version_id IS NOT NULL
     `.pipe(
@@ -163,18 +163,18 @@ const recordReveal = Effect.fn("Variables.recordReveal")(function* (
   const actorKey = PrincipalLoader.actorKey(actor);
   yield* owner.kind === "project"
     ? sql`
-        INSERT INTO history_entries
+        INSERT INTO history_entry
           (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json)
         SELECT ${id}, ${now}, p.organisation_id, p.id, NULL, ${actorKey}, 'secret.revealed',
           ${detail}
-        FROM projects p WHERE p.id = ${owner.id}
+        FROM project p WHERE p.id = ${owner.id}
       `
     : sql`
-        INSERT INTO history_entries
+        INSERT INTO history_entry
           (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json)
         SELECT ${id}, ${now}, p.organisation_id, u.project_id, u.id, ${actorKey},
           'secret.revealed', ${detail}
-        FROM units u JOIN projects p ON p.id = u.project_id WHERE u.id = ${owner.id}
+        FROM unit u JOIN project p ON p.id = u.project_id WHERE u.id = ${owner.id}
       `;
   const appended: Events.EventDraft = {
     type: "history.appended",
@@ -250,17 +250,17 @@ const make = Effect.gen(function* () {
         : null;
     const plain = edit.kind === "value" ? edit.value : null;
     yield* sql`
-      UPDATE variables SET kind = ${edit.kind}, value = ${plain}, secret_version_id = ${sealed},
+      UPDATE variable SET kind = ${edit.kind}, value = ${plain}, secret_version_id = ${sealed},
         updated_at = ${now}
       WHERE ${ownerColumn(sql, owner)} AND key = ${edit.key}
     `;
     yield* sql`
-      INSERT INTO variables
+      INSERT INTO variable
         (id, project_id, unit_id, key, kind, value, secret_version_id, created_at, updated_at)
       SELECT ${yield* Ids.make("var")}, ${owner.kind === "project" ? owner.id : null},
         ${owner.kind === "unit" ? owner.id : null}, ${edit.key}, ${edit.kind}, ${plain},
         ${sealed}, ${now}, ${now}
-      WHERE NOT EXISTS (SELECT 1 FROM variables WHERE ${ownerColumn(sql, owner)} AND key = ${edit.key})
+      WHERE NOT EXISTS (SELECT 1 FROM variable WHERE ${ownerColumn(sql, owner)} AND key = ${edit.key})
     `;
   });
 
@@ -277,7 +277,7 @@ const make = Effect.gen(function* () {
       if (edit.op === "set") {
         yield* setOne(owner, org, edit);
       } else if (edit.op === "remove") {
-        yield* sql`DELETE FROM variables WHERE ${ownerColumn(sql, owner)} AND key = ${edit.key}`;
+        yield* sql`DELETE FROM variable WHERE ${ownerColumn(sql, owner)} AND key = ${edit.key}`;
       }
     }
   });

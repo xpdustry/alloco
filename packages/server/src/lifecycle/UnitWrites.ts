@@ -50,19 +50,19 @@ export const writeFiles = Effect.fn("UnitWrites.writeFiles")(function* (
     ...Arr.map(files.keyPatches, (patch) => patch.target),
   ]);
   for (const target of dropFiles) {
-    yield* sql`DELETE FROM managed_files WHERE unit_id = ${unit} AND target = ${target}`;
+    yield* sql`DELETE FROM managed_file WHERE unit_id = ${unit} AND target = ${target}`;
   }
   const dropPatches = Arr.dedupe([
     ...files.removed,
     ...Arr.map(files.managedFiles, (file) => file.target),
   ]);
   for (const target of dropPatches) {
-    yield* sql`DELETE FROM key_patches WHERE unit_id = ${unit} AND target = ${target}`;
+    yield* sql`DELETE FROM key_patch WHERE unit_id = ${unit} AND target = ${target}`;
   }
   for (const file of files.managedFiles) {
     const id = yield* Ids.make("mfl");
     yield* sql`
-      INSERT INTO managed_files
+      INSERT INTO managed_file
         (id, unit_id, target, kind, executable, templated, content, created_at, updated_at)
       VALUES (${id}, ${unit}, ${file.target}, 'text', ${file.executable ? 1 : 0},
         ${file.templated ? 1 : 0}, ${file.content}, ${now}, ${now})
@@ -75,7 +75,7 @@ export const writeFiles = Effect.fn("UnitWrites.writeFiles")(function* (
   for (const patch of files.keyPatches) {
     const entries = yield* Effect.orDie(encodeEntries(patch.entries));
     yield* sql`
-      INSERT INTO key_patches (unit_id, target, format, entries_json, created_at, updated_at)
+      INSERT INTO key_patch (unit_id, target, format, entries_json, created_at, updated_at)
       VALUES (${unit}, ${patch.target}, ${patch.format}, ${entries}, ${now}, ${now})
       ON CONFLICT (unit_id, target) DO UPDATE SET
         format = excluded.format, entries_json = excluded.entries_json,
@@ -94,7 +94,7 @@ export const writeVariable = Effect.fn("UnitWrites.writeVariable")(function* (
   const value = variable.kind === "value" ? variable.value : null;
   const sealed = variable.kind === "secret" ? variable.secretVersionId : null;
   yield* sql`
-    INSERT INTO variables
+    INSERT INTO variable
       (id, project_id, unit_id, key, kind, value, secret_version_id, created_at, updated_at)
     VALUES (${id}, NULL, ${unit}, ${variable.key}, ${variable.kind}, ${value}, ${sealed}, ${now},
       ${now})
@@ -116,12 +116,12 @@ export const insertVolume = Effect.fn("UnitWrites.insertVolume")(function* (
   const allocation = yield* Ids.make("val");
   const quotaProject = yield* VolumeQuota.nextQuotaProject;
   yield* sql`
-    INSERT INTO volumes (id, project_id, name, cap_bytes, share_group_gid, created_at, updated_at)
+    INSERT INTO volume (id, project_id, name, cap_bytes, share_group_gid, created_at, updated_at)
     VALUES (${volume.volumeId}, ${project.id}, ${volume.name}, ${volume.capBytes},
       ${volume.shareGroupGid}, ${now}, ${now})
   `;
   yield* sql`
-    INSERT INTO volume_allocations (id, volume_id, directory, quota_project_id, created_at)
+    INSERT INTO volume_allocation (id, volume_id, directory, quota_project_id, created_at)
     VALUES (${allocation}, ${volume.volumeId}, ${`${volumesDir}/${volume.volumeId}.${allocation}`},
       ${quotaProject}, ${now})
   `;
@@ -149,7 +149,7 @@ export const writeMounts = Effect.fn("UnitWrites.writeMounts")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const current = yield* sql`
-    SELECT volume_id, target FROM mounts WHERE unit_id = ${unitId}
+    SELECT volume_id, target FROM mount WHERE unit_id = ${unitId}
   `.pipe(Rows.all(TargetRow));
   const kept = (mount: (typeof mounts.attach)[number]) =>
     Arr.some(current, (row) => row.volume_id === mount.volumeId && row.target === mount.target);
@@ -161,7 +161,7 @@ export const writeMounts = Effect.fn("UnitWrites.writeMounts")(function* (
   );
   for (const mount of inPlace) {
     yield* sql`
-      UPDATE mounts SET read_only = ${mount.readOnly ? 1 : 0}
+      UPDATE mount SET read_only = ${mount.readOnly ? 1 : 0}
       WHERE unit_id = ${unitId} AND volume_id = ${mount.volumeId}
     `;
   }

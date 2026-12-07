@@ -35,7 +35,7 @@ const Metadata = Schema.Struct({
 const metadata = Effect.flatMap(ReadDb, (readDb) =>
   readDb.read(
     SqlClient.SqlClient.use((sql) =>
-      sql`SELECT id, user_agent, ip FROM sessions`.pipe(
+      sql`SELECT id, user_agent, ip FROM session`.pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Metadata))),
       ),
     ),

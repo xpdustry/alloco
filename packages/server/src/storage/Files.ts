@@ -333,8 +333,8 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
           viewer.require("files.read", { unit }),
           Effect.flatMap(SqlClient.SqlClient, (sql) =>
             sql`
-              SELECT m.volume_id, v.name, m.target, m.read_only FROM mounts m
-              JOIN volumes v ON v.id = m.volume_id AND v.deleted_at IS NULL
+              SELECT m.volume_id, v.name, m.target, m.read_only FROM mount m
+              JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
               WHERE m.unit_id = ${unit} ORDER BY m.target
             `.pipe(Rows.all(RootRow)),
           ),

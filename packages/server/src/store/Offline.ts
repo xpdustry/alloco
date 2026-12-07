@@ -54,7 +54,7 @@ export const unfinishedOperations = Effect.fn("Offline.unfinishedOperations")(fu
     Effect.gen(function* () {
       const sql = yield* open(filename, true);
       return yield* sql`
-        SELECT id, kind, state FROM operations WHERE finished_at IS NULL ORDER BY created_at, id
+        SELECT id, kind, state FROM operation WHERE finished_at IS NULL ORDER BY created_at, id
       `.pipe(Effect.flatMap(decodeUnfinished));
     }),
   ).pipe(

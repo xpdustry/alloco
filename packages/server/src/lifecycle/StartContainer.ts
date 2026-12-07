@@ -226,12 +226,12 @@ export const make = Effect.fn("StartContainer.make")(function* (usernsRemapOffse
         const sql = yield* SqlClient.SqlClient;
         yield* made === "kept"
           ? sql`
-              UPDATE units SET applied_container_id = ${containerId},
+              UPDATE unit SET applied_container_id = ${containerId},
                 applied_config = coalesce(${config ?? null}, applied_config)
               WHERE id = ${unitId}
             `
           : sql`
-              UPDATE units SET applied_container_id = ${containerId},
+              UPDATE unit SET applied_container_id = ${containerId},
                 applied_spec_id = ${made?.specId ?? null}, applied_config = ${made?.config ?? null},
                 applied_limits_json = ${made === null ? null : sql`limits_json`}
               WHERE id = ${unitId}

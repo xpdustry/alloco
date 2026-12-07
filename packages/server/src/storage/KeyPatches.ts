@@ -144,7 +144,7 @@ const patchOf = (row: PatchRow): KeyPatch => ({
 const selectRows = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT unit_id, target, format, entries_json, revision, created_at FROM key_patches
+      SELECT unit_id, target, format, entries_json, revision, created_at FROM key_patch
       WHERE unit_id = ${unit} ORDER BY target
     `.pipe(Rows.all(PatchRow)),
   );
@@ -152,7 +152,7 @@ const selectRows = (unit: Ids.UnitId) =>
 const findRow = (unit: Ids.UnitId, target: string) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT unit_id, target, format, entries_json, revision, created_at FROM key_patches
+      SELECT unit_id, target, format, entries_json, revision, created_at FROM key_patch
       WHERE unit_id = ${unit} AND target = ${target}
     `.pipe(Rows.oneOption(PatchRow)),
   );
@@ -249,7 +249,7 @@ const make = Effect.fn("KeyPatches.make")(function* (options: Options = {}) {
           });
         }
         const files = yield* sql`
-          SELECT count(*) AS count FROM managed_files WHERE unit_id = ${owner} AND target = ${input.target}
+          SELECT count(*) AS count FROM managed_file WHERE unit_id = ${owner} AND target = ${input.target}
         `.pipe(Rows.count);
         if (files > 0) {
           return yield* Conflict.make({
@@ -258,7 +258,7 @@ const make = Effect.fn("KeyPatches.make")(function* (options: Options = {}) {
           });
         }
         const existing = yield* sql`
-          SELECT count(*) AS count FROM key_patches WHERE unit_id = ${owner} AND target = ${input.target}
+          SELECT count(*) AS count FROM key_patch WHERE unit_id = ${owner} AND target = ${input.target}
         `.pipe(Rows.count);
         const now = yield* Clock.currentTimeMillis;
         const entries = yield* Effect.orDie(
@@ -281,7 +281,7 @@ const make = Effect.fn("KeyPatches.make")(function* (options: Options = {}) {
             });
           }
           yield* sql`
-            UPDATE key_patches SET format = ${input.format}, entries_json = ${entries},
+            UPDATE key_patch SET format = ${input.format}, entries_json = ${entries},
               revision = revision + 1, updated_at = ${now}
             WHERE unit_id = ${owner} AND target = ${input.target}
           `;
@@ -293,7 +293,7 @@ const make = Effect.fn("KeyPatches.make")(function* (options: Options = {}) {
             });
           }
           yield* sql`
-            INSERT INTO key_patches (unit_id, target, format, entries_json, created_at, updated_at)
+            INSERT INTO key_patch (unit_id, target, format, entries_json, created_at, updated_at)
             VALUES (${owner}, ${input.target}, ${input.format}, ${entries}, ${now}, ${now})
           `;
         }
@@ -322,7 +322,7 @@ const make = Effect.fn("KeyPatches.make")(function* (options: Options = {}) {
             detail: `${target}: The managed keys are at revision ${current.revision}, not ${revision}.`,
           });
         }
-        yield* sql`DELETE FROM key_patches WHERE unit_id = ${owner} AND target = ${target}`;
+        yield* sql`DELETE FROM key_patch WHERE unit_id = ${owner} AND target = ${target}`;
         const now = yield* Clock.currentTimeMillis;
         return { result: undefined, events: [unitChanged(owner, now)] };
       }),

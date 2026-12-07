@@ -199,13 +199,13 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes across a crash
               const old = yield* fileAt(first.old);
               const theirs = yield* fileAt(first.theirs);
               const pinned = yield* TestAccess.select`
-                  SELECT s.recipe_revision_id FROM units u
-                  JOIN effective_specs s ON s.id = u.desired_spec_id WHERE u.id = ${first.unit}
+                  SELECT s.recipe_revision_id FROM unit u
+                  JOIN effective_spec s ON s.id = u.desired_spec_id WHERE u.id = ${first.unit}
                 `;
-              const removals = yield* TestAccess.select`SELECT rel_path FROM file_redactions`;
+              const removals = yield* TestAccess.select`SELECT rel_path FROM file_redaction`;
               const mounts =
-                yield* TestAccess.select`SELECT volume_id FROM mounts WHERE unit_id = ${first.unit}`;
-              const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+                yield* TestAccess.select`SELECT volume_id FROM mount WHERE unit_id = ${first.unit}`;
+              const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
               // Nobody's file but the game's own is ever touched.
               assert.strictEqual(theirs, "theirs", label);
               assert.strictEqual(ended.state, move === "saved" ? "done" : "failed", label);

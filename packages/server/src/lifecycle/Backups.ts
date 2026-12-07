@@ -264,7 +264,7 @@ const selectRows = (where: (sql: SqlClient.SqlClient) => Statement.Fragment) =>
     (sql) => sql`
       SELECT id, project_id, backup_policy_id, kind, volume_id, volume_name, destination_json,
         object_key, state, size_bytes, sha256, managed_files, created_at, finished_at
-      FROM backups WHERE ${where(sql)} ORDER BY seq DESC
+      FROM backup WHERE ${where(sql)} ORDER BY seq DESC
     `,
   );
 
@@ -281,7 +281,7 @@ const sweptRows = (where: (sql: SqlClient.SqlClient) => Statement.Fragment) =>
     sql`
       SELECT b.id, b.project_id, b.kind, b.state, b.object_key, b.destination_json, b.size_bytes,
         b.sha256, b.seq, b.created_at, j.organisation_id, b.volume_id
-      FROM backups b JOIN projects j ON j.id = b.project_id
+      FROM backup b JOIN project j ON j.id = b.project_id
       WHERE ${where(sql)}
       ORDER BY b.seq DESC
     `.pipe(Rows.all(SweptRow)),
@@ -289,7 +289,7 @@ const sweptRows = (where: (sql: SqlClient.SqlClient) => Statement.Fragment) =>
 
 const refuseUnlessFinished = (backup: Ids.BackupId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`SELECT state FROM backups WHERE id = ${backup}`.pipe(
+    sql`SELECT state FROM backup WHERE id = ${backup}`.pipe(
       Rows.oneOption(StateRow),
       Effect.flatMap((row) =>
         Option.isSome(row) && row.value.state === "done"
@@ -305,7 +305,7 @@ const refuseUnlessFinished = (backup: Ids.BackupId) =>
 const refuseManualPastLimit = (volume: Ids.VolumeId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT count(*) AS count FROM backups
+      SELECT count(*) AS count FROM backup
       WHERE volume_id = ${volume} AND kind = 'manual' AND state <> 'failed'
     `.pipe(
       Rows.count,
@@ -347,7 +347,7 @@ export const refuseIfDestinationGone = Effect.fn("Backups.refuseIfDestinationGon
   if (destination === undefined || destination.kind !== "s3") return;
   const sql = yield* SqlClient.SqlClient;
   const count = yield* sql`
-    SELECT count(*) AS count FROM integrations WHERE id = ${destination.integrationId}
+    SELECT count(*) AS count FROM integration WHERE id = ${destination.integrationId}
   `.pipe(Rows.count, Effect.orDie);
   if (count === 0) {
     return yield* Conflict.make({
@@ -365,7 +365,7 @@ export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const volume = yield* fetchVolume(volumeId);
-  const [row] = yield* sql`SELECT backup_policy_id FROM volumes WHERE id = ${volumeId}`.pipe(
+  const [row] = yield* sql`SELECT backup_policy_id FROM volume WHERE id = ${volumeId}`.pipe(
     Rows.all(PolicyIdRow),
   );
   const policyId = row?.backup_policy_id ?? null;
@@ -628,7 +628,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
         Effect.gen(function* () {
           const row = yield* rowOf(backup);
           const [project] = yield* sql`
-          SELECT organisation_id FROM projects WHERE id = ${row.project_id}
+          SELECT organisation_id FROM project WHERE id = ${row.project_id}
         `.pipe(Rows.all(OrgRow));
           if (project === undefined) return yield* NotFound.make({ resource: backup });
           return { row, org: project.organisation_id };
@@ -938,7 +938,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
               pinned
                 ? Effect.succeed([])
                 : sql`
-                    UPDATE backups SET state = 'missing' WHERE id = ${row.id} AND state = 'done'
+                    UPDATE backup SET state = 'missing' WHERE id = ${row.id} AND state = 'done'
                     RETURNING id
                   `.pipe(Effect.map((changed) => (changed.length > 0 ? [row] : []))),
             ),
@@ -948,7 +948,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
           found,
           (row) =>
             sql`
-              UPDATE backups SET state = 'done' WHERE id = ${row.id} AND state = 'missing'
+              UPDATE backup SET state = 'done' WHERE id = ${row.id} AND state = 'missing'
               RETURNING id
             `.pipe(Effect.map((changed) => (changed.length > 0 ? [row] : []))),
           { concurrency: 1 },

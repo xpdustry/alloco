@@ -83,10 +83,10 @@ describe("recover reset-password", () => {
         SqlClient.SqlClient.use((sql) =>
           Effect.gen(function* () {
             const [person] = yield* sql`
-            SELECT password_hash, disabled_at FROM persons WHERE id = ${PERSON_ID}
+            SELECT password_hash, disabled_at FROM person WHERE id = ${PERSON_ID}
           `.pipe(Effect.flatMap(decodePerson));
             const history = yield* sql<{ readonly verb: string; readonly actor: string }>`
-            SELECT verb, actor FROM history_entries
+            SELECT verb, actor FROM history_entry
           `;
             return { person, history };
           }),
@@ -132,7 +132,7 @@ describe("recover restore-db", () => {
   const changeSinceBackup = (dataDir: string) =>
     withDatabase(
       dataDir,
-      SqlClient.SqlClient.use((sql) => sql`UPDATE persons SET username = 'changed'`),
+      SqlClient.SqlClient.use((sql) => sql`UPDATE person SET username = 'changed'`),
     );
 
   it.effect("replaces alloco.db with a vetted backup, keeping the database it replaced", () =>
@@ -158,7 +158,7 @@ describe("recover restore-db", () => {
       const names = yield* withDatabase(
         dataDir,
         SqlClient.SqlClient.use(
-          (sql) => sql<{ readonly username: string }>`SELECT username FROM persons`,
+          (sql) => sql<{ readonly username: string }>`SELECT username FROM person`,
         ),
       );
       assert.deepStrictEqual(names, [{ username: USERNAME }]);

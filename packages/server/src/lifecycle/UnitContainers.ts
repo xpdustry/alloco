@@ -47,16 +47,16 @@ export const writeDesired = Effect.fn("UnitContainers.writeDesired")(function* (
     canonicalJson({ imageDigest: input.imageDigest, recipe: input.recipeRevisionId, json }),
   )}`;
   yield* sql`
-    INSERT INTO effective_specs
+    INSERT INTO effective_spec
       (id, unit_id, recipe_revision_id, image_ref, image_digest, spec_json, hash, created_at)
     VALUES (${input.specId}, ${input.unitId}, ${input.recipeRevisionId}, ${input.spec.image},
       ${input.imageDigest}, ${json}, ${hash}, ${input.now})
     ON CONFLICT (unit_id, hash) DO NOTHING
   `;
   const row = yield* sql`
-    SELECT id FROM effective_specs WHERE unit_id = ${input.unitId} AND hash = ${hash}
+    SELECT id FROM effective_spec WHERE unit_id = ${input.unitId} AND hash = ${hash}
   `.pipe(Rows.one(IdRow));
-  yield* sql`UPDATE units SET desired_spec_id = ${row.id} WHERE id = ${input.unitId}`;
+  yield* sql`UPDATE unit SET desired_spec_id = ${row.id} WHERE id = ${input.unitId}`;
 });
 
 interface Shape {

@@ -164,7 +164,7 @@ describe("store preflight", () => {
       const source = new NodeSqlite.DatabaseSync(file);
       const captured = yield* Effect.gen(function* () {
         source.exec("PRAGMA wal_autocheckpoint = 0");
-        source.exec("UPDATE persons SET username = 'committed-in-wal'");
+        source.exec("UPDATE person SET username = 'committed-in-wal'");
         return yield* Effect.all([fs.readFile(file), fs.readFile(`${file}-wal`)], {
           concurrency: 1,
         });
@@ -183,7 +183,7 @@ describe("store preflight", () => {
       );
       const names = yield* TestStore.boot(store)(
         ReadDb.use((readDb) =>
-          readDb.read(SqlClient.SqlClient.use((sql) => sql`SELECT username FROM persons`)),
+          readDb.read(SqlClient.SqlClient.use((sql) => sql`SELECT username FROM person`)),
         ),
       );
       assert.deepStrictEqual(names, [{ username: "committed-in-wal" }]);
@@ -278,12 +278,12 @@ describe("store preflight", () => {
       const directory = `${volumes}/vol_1.val_1`;
       withSqlite(
         TestStore.databaseFile(dataDir),
-        `INSERT INTO organisations (id, name, created_at, updated_at) VALUES ('org_1', 'o', 0, 0);
-         INSERT INTO projects (id, organisation_id, name, subnet, created_at, updated_at)
+        `INSERT INTO organisation (id, name, created_at, updated_at) VALUES ('org_1', 'o', 0, 0);
+         INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
            VALUES ('prj_1', 'org_1', 'p', '10.0.0.0/24', 0, 0);
-         INSERT INTO volumes (id, project_id, name, cap_bytes, created_at, updated_at)
+         INSERT INTO volume (id, project_id, name, cap_bytes, created_at, updated_at)
            VALUES ('vol_1', 'prj_1', 'v', 0, 0, 0);
-         INSERT INTO volume_allocations (id, volume_id, directory, created_at)
+         INSERT INTO volume_allocation (id, volume_id, directory, created_at)
            VALUES ('val_1', 'vol_1', '${directory}', 0);`,
       );
       const missing = yield* Doctor.examine({ dataDir, backupsDir });

@@ -85,7 +85,7 @@ const onlyRecipes = (commits: CommitCoordinator["Service"], org: Ids.OrgId) =>
   commits
     .commit(
       SqlClient.SqlClient.use((sql) =>
-        Effect.as(sql`UPDATE organisations SET recipes_only = 1 WHERE id = ${org}`, {
+        Effect.as(sql`UPDATE organisation SET recipes_only = 1 WHERE id = ${org}`, {
           result: undefined,
         }),
       ),
@@ -438,7 +438,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
           .commit(
             SqlClient.SqlClient.use((sql) =>
               Effect.as(
-                sql`UPDATE organisations SET allowed_recipe_ids_json = '[]' WHERE id = ${node.org}`,
+                sql`UPDATE organisation SET allowed_recipe_ids_json = '[]' WHERE id = ${node.org}`,
                 { result: undefined },
               ),
             ),

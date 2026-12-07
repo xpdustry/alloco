@@ -41,7 +41,7 @@ export const findLost = Effect.fn("LostVolumes.findLost")(function* (
       sql`
         SELECT v.id, v.name, a.directory,
           json_extract(a.preparation_json, '$.engineVolume') AS engine_volume
-        FROM volumes v JOIN volume_allocations a ON a.volume_id = v.id AND a.released_at IS NULL
+        FROM volume v JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
         WHERE v.deleted_at IS NULL
           AND json_extract(a.preparation_json, '$.engineVolume') IS NOT NULL
         ORDER BY v.id

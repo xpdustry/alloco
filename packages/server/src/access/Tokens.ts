@@ -144,10 +144,10 @@ const fetchTokens = Effect.fn("Tokens.fetchTokens")(function* (where: Statement.
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql`
     SELECT id, person_id, name, created_at, last_used_at, expires_at, revoked_at
-    FROM tokens WHERE ${where} ORDER BY created_at DESC, id DESC
+    FROM token WHERE ${where} ORDER BY created_at DESC, id DESC
   `.pipe(Rows.all(TokenRow));
   const grants = yield* sql`
-    SELECT token_id, scope, role_id FROM token_grants ORDER BY scope
+    SELECT token_id, scope, role_id FROM token_grant ORDER BY scope
   `.pipe(Rows.all(GrantRow));
   return Arr.map(rows, (row): Access.AgentToken => ({
     id: row.id,
@@ -186,7 +186,7 @@ const fetchRequests = Effect.fn("Tokens.fetchRequests")(function* (where: Statem
   const rows = yield* sql`
     SELECT r.id, r.token_id, t.name AS token_name, r.action, r.targets_json, r.constraints_json,
       r.reason, r.state, r.allowed_for, r.created_at, r.expires_at, r.decided_at
-    FROM approval_requests r JOIN tokens t ON t.id = r.token_id
+    FROM approval_request r JOIN token t ON t.id = r.token_id
     WHERE ${where} ORDER BY r.created_at DESC, r.id DESC
   `.pipe(Rows.all(RequestRow));
   return Arr.map(rows, (row) => requestOf(row, now));
@@ -213,7 +213,7 @@ const attenuatedExpiry = Effect.fn("Tokens.attenuatedExpiry")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   if (parent === null) return requested ?? null;
-  const [row] = yield* sql`SELECT expires_at FROM tokens WHERE id = ${parent}`.pipe(
+  const [row] = yield* sql`SELECT expires_at FROM token WHERE id = ${parent}`.pipe(
     Rows.all(ExpiryRow),
   );
   const ceiling = row?.expires_at ?? null;
@@ -226,7 +226,7 @@ const insertGrants = (token: Ids.TokenId, grants: ReadonlyArray<Access.TokenGran
     Effect.forEach(
       grants,
       (grant) => sql`
-        INSERT INTO token_grants (token_id, scope, role_id, created_at)
+        INSERT INTO token_grant (token_id, scope, role_id, created_at)
         VALUES (${token}, ${grant.scope}, ${grant.roleId}, ${now})
         ON CONFLICT (token_id, scope) DO UPDATE SET role_id = excluded.role_id
       `,
@@ -252,7 +252,7 @@ const make = Effect.gen(function* () {
         const expiresAt = yield* attenuatedExpiry(parent, input.expiresAt?.epochMilliseconds);
         const minted = yield* credentials.mint("token", id);
         yield* sql`
-          INSERT INTO tokens
+          INSERT INTO token
             (id, person_id, name, secret_hash, created_at, expires_at, parent_token_id)
           VALUES (${id}, ${proof.actor.personId}, ${input.name}, ${minted.hash}, ${now},
             ${expiresAt}, ${parent})
@@ -292,10 +292,10 @@ const make = Effect.gen(function* () {
         if (!(yield* PrincipalLoader.ownsToken(owner, resource, now, true))) {
           return yield* NotFound.make({ resource });
         }
-        yield* sql`UPDATE tokens SET name = coalesce(${input.name ?? null}, name) WHERE id = ${resource}`;
+        yield* sql`UPDATE token SET name = coalesce(${input.name ?? null}, name) WHERE id = ${resource}`;
         const rights: Array<Events.EventDraft> = [];
         if (grants !== undefined) {
-          yield* sql`DELETE FROM token_grants WHERE token_id = ${resource}`;
+          yield* sql`DELETE FROM token_grant WHERE token_id = ${resource}`;
           yield* insertGrants(resource, grants, now);
           const ended = yield* authorizer.invalidateAllowances({
             scope: `person:${owner}`,
@@ -327,13 +327,13 @@ const make = Effect.gen(function* () {
         if (!(yield* PrincipalLoader.ownsToken(owner, resource, now, false))) {
           return yield* NotFound.make({ resource });
         }
-        yield* sql`UPDATE tokens SET revoked_at = ${now} WHERE id = ${resource}`;
+        yield* sql`UPDATE token SET revoked_at = ${now} WHERE id = ${resource}`;
         const descendants = yield* sql`
           WITH RECURSIVE minted (id) AS (
-            SELECT id FROM tokens WHERE parent_token_id = ${resource}
-            UNION SELECT t.id FROM tokens t JOIN minted ON t.parent_token_id = minted.id
+            SELECT id FROM token WHERE parent_token_id = ${resource}
+            UNION SELECT t.id FROM token t JOIN minted ON t.parent_token_id = minted.id
           )
-          UPDATE tokens SET revoked_at = ${now}
+          UPDATE token SET revoked_at = ${now}
           WHERE id IN (SELECT id FROM minted) AND revoked_at IS NULL
           RETURNING id
         `.pipe(Rows.all(TokenIdRow));
@@ -372,7 +372,7 @@ const make = Effect.gen(function* () {
         const rows = yield* sql`
           SELECT id, request_id, token_id, action, targets_json, constraints_json, created_at,
             expires_at
-          FROM session_allowances
+          FROM session_allowance
           WHERE person_id = ${viewer.actor.personId} AND expires_at > ${now}
           ORDER BY created_at DESC, id DESC
         `.pipe(Rows.all(AllowanceRow));
@@ -397,12 +397,12 @@ const make = Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const id = yield* Ids.make("als");
     yield* sql`
-      INSERT INTO session_allowances
+      INSERT INTO session_allowance
         (id, request_id, token_id, person_id, action, targets_json, constraints_json, created_at,
           expires_at)
       SELECT ${id}, id, token_id, person_id, action, targets_json, constraints_json, ${now},
         ${now + ALLOWANCE_TTL_MS}
-      FROM approval_requests WHERE id = ${request}
+      FROM approval_request WHERE id = ${request}
     `;
   });
 
@@ -448,7 +448,7 @@ const make = Effect.gen(function* () {
             }
             const { allowedFor, state } = DECISIONS[decision];
             yield* sql`
-              UPDATE approval_requests
+              UPDATE approval_request
               SET state = ${state}, allowed_for = ${allowedFor}, decided_at = ${now},
                 expires_at = ${nextExpiresAt}
               WHERE id = ${resource}

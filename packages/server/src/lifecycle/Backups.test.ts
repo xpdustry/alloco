@@ -100,7 +100,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         // Below every check made before it, the store refuses the source a state change too.
         yield* refusedByStore(
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE backups SET state = 'deleting' WHERE id = ${source.id}`,
+            (sql) => sql`UPDATE backup SET state = 'deleting' WHERE id = ${source.id}`,
           ),
           "a restore still reads this backup",
         );
@@ -130,12 +130,12 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         yield* refusedByStore(
           SqlClient.SqlClient.use(
             (sql) => sql`
-              INSERT INTO operations
+              INSERT INTO operation
                 (id, kind, actor, state, scope, volume_id, source_backup_id, input_json,
                   created_at)
               SELECT 'op_0000000000000000000000late', kind, actor, 'running', scope, volume_id,
                 source_backup_id, input_json, created_at
-              FROM operations WHERE id = ${restoration}
+              FROM operation WHERE id = ${restoration}
             `,
           ),
           "only a finished backup is restored",
@@ -385,7 +385,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
               (sql) =>
                 sql`
               SELECT json_extract(checkpoint_json, '$.input.volumeId') AS volume
-              FROM operation_steps WHERE operation_id = ${restored.id}
+              FROM operation_step WHERE operation_id = ${restored.id}
                 AND tag = ${BackupSteps.STEPS.replace}
             `.values,
             ),
@@ -452,18 +452,18 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
               WITH RECURSIVE n (i) AS (
                 SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${Retention.MANUAL_BACKUPS_MAX - 1}
               )
-              INSERT INTO backups (id, project_id, volume_id, volume_name, destination_json, kind,
+              INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
                 object_key, state, size_bytes, sha256, created_at)
               SELECT 'bak_copy' || i, project_id, volume_id, volume_name, destination_json, kind,
                 object_key || i, state, size_bytes, sha256, created_at
-              FROM backups, n WHERE id = ${first.id}
+              FROM backup, n WHERE id = ${first.id}
             `,
           ),
         );
         const refused = yield* Effect.flip(backups.backup(scene.admin, scene.volume.id));
         assert.include(refused, { _tag: "Conflict", code: "backup_limit" });
         yield* write(
-          SqlClient.SqlClient.use((sql) => sql`DELETE FROM backups WHERE id = 'bak_copy1'`),
+          SqlClient.SqlClient.use((sql) => sql`DELETE FROM backup WHERE id = 'bak_copy1'`),
         );
         assert.strictEqual(
           (yield* ran(backups.backup(scene.admin, scene.volume.id))).state,
@@ -514,7 +514,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         // Below the service, the store keeps a volume whose backups were not claimed with it.
         yield* refusedByStore(
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE volumes SET deleted_at = 1 WHERE id = ${scene.volume.id}`,
+            (sql) => sql`UPDATE volume SET deleted_at = 1 WHERE id = ${scene.volume.id}`,
           ),
           "the volume still has backups",
         );
@@ -832,7 +832,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           yield* write(
             SqlClient.SqlClient.use(
               (sql) => sql`
-              INSERT INTO volumes (id, project_id, name, cap_bytes, created_at, updated_at,
+              INSERT INTO volume (id, project_id, name, cap_bytes, created_at, updated_at,
                 deleted_at)
               VALUES (${lone}, ${scene.project.id}, 'lone', 0, 0, 0, 0)
             `,
@@ -849,7 +849,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
             yield* write(
               SqlClient.SqlClient.use(
                 (sql) => sql`
-                INSERT INTO backups (id, project_id, backup_policy_id, volume_id, volume_name,
+                INSERT INTO backup (id, project_id, backup_policy_id, volume_id, volume_name,
                   destination_json, kind, object_key, state, size_bytes, sha256, created_at,
                   finished_at)
                 VALUES (${id}, ${scene.project.id}, ${policyId}, ${on}, 'world',
@@ -876,21 +876,21 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           yield* write(
             SqlClient.SqlClient.use(
               (sql) => sql`
-              UPDATE volumes SET restore_safety_id = ${pinned}, backup_policy_id = ${policy.id}
+              UPDATE volume SET restore_safety_id = ${pinned}, backup_policy_id = ${policy.id}
               WHERE id = ${volume}
             `,
             ),
           );
           const idsIn = (rows: ReturnType<typeof TestAccess.select>) =>
             Effect.map(rows, (found) => found.map((row) => String(row[0])));
-          const before = yield* idsIn(TestAccess.select`SELECT id FROM backups`);
+          const before = yield* idsIn(TestAccess.select`SELECT id FROM backup`);
           yield* run(scene);
           const ids = yield* idsIn(
-            TestAccess.select`SELECT id FROM backups WHERE state IN ('done', 'missing')`,
+            TestAccess.select`SELECT id FROM backup WHERE state IN ('done', 'missing')`,
           );
           assert.include(ids, pinned, `${path} deleted the copy from before a failed restore`);
           assert.include(ids, only, `${path} deleted a volume's only backup`);
-          const all = yield* idsIn(TestAccess.select`SELECT id FROM backups`);
+          const all = yield* idsIn(TestAccess.select`SELECT id FROM backup`);
           const made = all.filter((id) => !before.includes(id));
           assert.lengthOf(made, makesNewer ? 1 : 0);
           const newestGood = made[0] ?? newest;
@@ -914,7 +914,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           const game = yield* server(scene, mounts ? "game" : "elsewhere", "game");
           if (!mounts) {
             yield* write(
-              SqlClient.SqlClient.use((sql) => sql`DELETE FROM mounts WHERE unit_id = ${game}`),
+              SqlClient.SqlClient.use((sql) => sql`DELETE FROM mount WHERE unit_id = ${game}`),
             );
           }
           const insert = Effect.fn("insert")(function* (createdAt: number) {
@@ -922,7 +922,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
             yield* write(
               SqlClient.SqlClient.use(
                 (sql) => sql`
-                INSERT INTO backups (id, project_id, volume_id, volume_name, destination_json,
+                INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json,
                   kind, object_key, state, size_bytes, sha256, created_at, finished_at)
                 VALUES (${id}, ${scene.project.id}, ${scene.volume.id}, 'world', '{"kind":"local"}',
                   'safety',
@@ -941,24 +941,24 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           yield* write(
             SqlClient.SqlClient.use(
               (sql) => sql`
-              INSERT INTO runs (id, unit_id, container_id, generation, started_at,
+              INSERT INTO run (id, unit_id, container_id, generation, started_at,
                 engine_started_at, exited_at)
               VALUES (${run}, ${game}, 'c0ffee', 1, ${started}, ${String(started)}, 180)
             `,
             ),
           );
           yield* write(pinBeforeRestore(scene.volume.id, pinned));
-          const before = yield* TestAccess.select`SELECT id FROM backups ORDER BY seq`;
+          const before = yield* TestAccess.select`SELECT id FROM backup ORDER BY seq`;
           assert.deepStrictEqual(
             before.map((row) => String(row[0])),
             [pinned, ...others, latest],
           );
           yield* write(pinBeforeRestore(scene.volume.id, latest));
           yield* Effect.flatMap(Backups, (backups) => backups.settle);
-          const kept = (yield* TestAccess.select`SELECT id FROM backups`).map((row) =>
+          const kept = (yield* TestAccess.select`SELECT id FROM backup`).map((row) =>
             String(row[0]),
           );
-          const [pin] = yield* TestAccess.select`SELECT restore_safety_id FROM volumes`;
+          const [pin] = yield* TestAccess.select`SELECT restore_safety_id FROM volume`;
           // Retention keeps the pinned copy and the newest three others, by the ids before it ran.
           const expected: { readonly pin: string; readonly kept: ReadonlyArray<unknown> } =
             pins === "pinned"
@@ -1150,8 +1150,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           yield* write(
             SqlClient.SqlClient.use((sql) =>
               Effect.andThen(
-                sql`UPDATE backup_policies SET destination_json = ${overlapping} WHERE id = ${inner.id}`,
-                sql`UPDATE volumes SET backup_policy_id = ${inner.id} WHERE id = ${scene.volume.id}`,
+                sql`UPDATE backup_policy SET destination_json = ${overlapping} WHERE id = ${inner.id}`,
+                sql`UPDATE volume SET backup_policy_id = ${inner.id} WHERE id = ${scene.volume.id}`,
               ),
             ),
           );
@@ -1208,7 +1208,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         yield* write(
           SqlClient.SqlClient.use(
             (sql) =>
-              sql`UPDATE volumes SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
+              sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
           ),
         );
         const backups = yield* Backups;
@@ -1355,7 +1355,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         assert.strictEqual(after._tag, "listed");
         if (after._tag !== "listed") return;
         assert.deepStrictEqual(after.entries, []);
-        const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+        const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
         assert.deepStrictEqual(locks, []);
         yield* Ref.set(scene.script.archive, VOLUME_ARCHIVE);
         const useful = yield* ran(backups.backup(scene.admin, scene.volume.id));
@@ -1391,7 +1391,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           .recover(scene.admin, id, "abandon")
           .pipe(Effect.forkChild);
         yield* TestAccess.select`
-            SELECT 1 FROM history_entries
+            SELECT 1 FROM history_entry
             WHERE operation_id = ${id} AND verb = 'operation.recovered'
           `.pipe(
           Effect.tap(() => Effect.yieldNow),
@@ -1445,7 +1445,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         assert.strictEqual(renamed.name, "nightly");
         yield* write(
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE volumes SET backup_policy_id = ${daily.id} WHERE id = ${volume.id}`,
+            (sql) => sql`UPDATE volume SET backup_policy_id = ${daily.id} WHERE id = ${volume.id}`,
           ),
         );
         const moved = yield* policies.delete(admin, daily.id, weekly.id);
@@ -1453,7 +1453,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         const unassigned = yield* policies.delete(admin, weekly.id, null);
         assert.deepStrictEqual(unassigned.reassigned, [volume.id]);
         const follows =
-          yield* TestAccess.select`SELECT backup_policy_id FROM volumes WHERE id = ${volume.id}`;
+          yield* TestAccess.select`SELECT backup_policy_id FROM volume WHERE id = ${volume.id}`;
         assert.deepStrictEqual(follows, [[null]]);
         const listed = yield* policies.list(admin, org);
         assert.deepStrictEqual(listed.value, []);
@@ -1493,7 +1493,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           yield* write(
             SqlClient.SqlClient.use(
               (sql) =>
-                sql`UPDATE volumes SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
+                sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
             ),
           );
           const uploading = yield* Deferred.make<void>();
@@ -1566,7 +1566,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           yield* write(
             SqlClient.SqlClient.use(
               (sql) => sql`
-              INSERT INTO builds (id, project_id, repository, ref, operation_id, actor, commit_sha,
+              INSERT INTO build (id, project_id, repository, ref, operation_id, actor, commit_sha,
                 image_id, image_bytes, outcome, created_at, finished_at)
               VALUES (${build}, ${scene.project.id}, 'https://git.example/game.git', 'main',
                 ${buildOperation}, 'system', ${"a".repeat(40)}, ${`sha256:${"b".repeat(64)}`}, 1,
@@ -1595,7 +1595,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           yield* backups.delete(scene.admin, (yield* present(kept)).id);
           yield* projects.delete(scene.admin, scene.project.id);
           const released =
-            yield* TestAccess.select`SELECT image_removed_at IS NOT NULL FROM builds WHERE id = ${build}`;
+            yield* TestAccess.select`SELECT image_removed_at IS NOT NULL FROM build WHERE id = ${build}`;
           assert.deepStrictEqual(released, [[1]]);
         }),
       ),

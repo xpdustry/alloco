@@ -151,10 +151,10 @@ const bounded = (value: string | null | undefined, max: number) => {
 
 const bootstrapState = SqlClient.SqlClient.use(
   (sql) => sql`
-    SELECT (SELECT count(*) FROM persons) AS persons,
-      (SELECT code_hash FROM bootstrap_tokens WHERE singleton = 1) AS code_hash,
-      (SELECT created_at FROM bootstrap_tokens WHERE singleton = 1) AS created_at,
-      (SELECT used_at FROM bootstrap_tokens WHERE singleton = 1) AS used_at
+    SELECT (SELECT count(*) FROM person) AS persons,
+      (SELECT code_hash FROM bootstrap_token WHERE singleton = 1) AS code_hash,
+      (SELECT created_at FROM bootstrap_token WHERE singleton = 1) AS created_at,
+      (SELECT used_at FROM bootstrap_token WHERE singleton = 1) AS used_at
   `,
 ).pipe(
   Rows.one(BootstrapRow),
@@ -208,7 +208,7 @@ const make = Effect.gen(function* () {
   const scrubExpired = (now: number) =>
     SqlClient.SqlClient.use(
       (sql) => sql`
-        UPDATE sessions SET user_agent = NULL, ip = NULL
+        UPDATE session SET user_agent = NULL, ip = NULL
         WHERE expires_at <= ${now} AND (user_agent IS NOT NULL OR ip IS NOT NULL)
       `,
     );
@@ -221,7 +221,7 @@ const make = Effect.gen(function* () {
     const account = yield* readDb.read(
       SqlClient.SqlClient.use(
         (sql) => sql`
-          SELECT id AS person_id, username, node_admin, password_hash FROM persons
+          SELECT id AS person_id, username, node_admin, password_hash FROM person
           WHERE username = ${username} AND deactivated_at IS NULL AND disabled_at IS NULL
             AND password_hash IS NOT NULL
         `,
@@ -246,12 +246,12 @@ const make = Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* scrubExpired(now);
         yield* sql`
-          INSERT INTO sessions (
+          INSERT INTO session (
             id, person_id, secret_hash, created_at, last_seen_at, expires_at, user_agent, ip
           )
           SELECT ${proof.targets.resource}, id, ${minted.hash}, ${now}, ${now}, ${expiresAt},
             ${userAgent}, ${ip}
-          FROM persons
+          FROM person
           WHERE id = ${account.person_id} AND deactivated_at IS NULL AND disabled_at IS NULL
             AND password_hash = ${account.password_hash}
           RETURNING id
@@ -278,7 +278,7 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     yield* scrubExpired(now);
     const found = yield* sql`
-      UPDATE sessions SET revoked_at = ${now}, user_agent = NULL, ip = NULL
+      UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
       WHERE id = ${session} AND revoked_at IS NULL AND ${owner}
       RETURNING id, person_id
     `.pipe(Rows.oneOption(Schema.Struct({ id: Ids.SessionId, person_id: Ids.PersonId })));
@@ -314,7 +314,7 @@ const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const sql = yield* SqlClient.SqlClient;
         const rows = yield* sql`
-          SELECT id, created_at, last_seen_at, expires_at, user_agent, ip FROM sessions
+          SELECT id, created_at, last_seen_at, expires_at, user_agent, ip FROM session
           WHERE person_id = ${viewer.actor.personId} AND revoked_at IS NULL
             AND expires_at > ${now}
           ORDER BY created_at DESC, id DESC
@@ -364,7 +364,7 @@ const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const sql = yield* SqlClient.SqlClient;
         yield* sql`
-          INSERT INTO bootstrap_tokens (singleton, code_hash, created_at)
+          INSERT INTO bootstrap_token (singleton, code_hash, created_at)
           VALUES (1, ${minted.hash}, ${now})
           ON CONFLICT (singleton) DO UPDATE SET
             code_hash = excluded.code_hash, created_at = excluded.created_at
@@ -409,7 +409,7 @@ const make = Effect.gen(function* () {
         yield* verifyBootstrap(input.token);
         const now = yield* Clock.currentTimeMillis;
         const sql = yield* SqlClient.SqlClient;
-        yield* sql`UPDATE bootstrap_tokens SET used_at = ${now} WHERE singleton = 1`;
+        yield* sql`UPDATE bootstrap_token SET used_at = ${now} WHERE singleton = 1`;
         const summary = yield* Users.insert({
           id: resource,
           username: input.username,
@@ -446,7 +446,7 @@ const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const sql = yield* SqlClient.SqlClient;
         const admin = yield* sql`
-          UPDATE persons
+          UPDATE person
           SET password_hash = ${passwordHash}, disabled_at = NULL, revision = revision + 1,
             updated_at = ${now}
           WHERE username = ${input.username} AND node_admin = 1 AND deactivated_at IS NULL
@@ -457,7 +457,7 @@ const make = Effect.gen(function* () {
           ),
         );
         yield* sql`
-          UPDATE sessions SET revoked_at = ${now}, user_agent = NULL, ip = NULL
+          UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
           WHERE person_id = ${admin.id} AND revoked_at IS NULL
         `;
         const rights = yield* authorizer.invalidateAllowances({

@@ -29,12 +29,12 @@ const immutable = (table: string) =>
    BEGIN SELECT RAISE (ABORT, '${table} rows are immutable'); END`;
 
 const fenceRoute = (when: string) =>
-  `INSERT INTO gateway_fences (kind, value, revision)
+  `INSERT INTO gateway_fence (kind, value, revision)
      SELECT 'hostname', OLD.hostname, gateway_revision FROM installation WHERE ${when}
      ON CONFLICT (kind, value) DO UPDATE SET revision = excluded.revision;
-   INSERT INTO gateway_fences (kind, value, revision)
+   INSERT INTO gateway_fence (kind, value, revision)
      SELECT 'address', u.bridge_ip, i.gateway_revision
-     FROM installation i, unit_ports p JOIN units u ON u.id = p.unit_id
+     FROM installation i, unit_port p JOIN unit u ON u.id = p.unit_id
      WHERE p.id = OLD.port_id AND ${when}
      ON CONFLICT (kind, value) DO UPDATE SET revision = excluded.revision;`;
 
@@ -48,7 +48,7 @@ const statements: ReadonlyArray<string> = [
     event_seq INTEGER NOT NULL DEFAULT 0 CHECK (event_seq >= 0),
     gateway_revision INTEGER NOT NULL DEFAULT 0 CHECK (gateway_revision >= 0),
     build_settings_revision INTEGER NOT NULL DEFAULT 1 CHECK (build_settings_revision >= 1),
-    -- The last seq a backup took, when its copy was taken: see backups_seq.
+    -- The last seq a backup took, when its copy was taken: see the backup_seq trigger.
     backup_seq INTEGER NOT NULL DEFAULT 0 CHECK (backup_seq >= 0),
     key_fingerprint TEXT CHECK (key_fingerprint GLOB '[0-9a-f]*' AND length(key_fingerprint) = 64),
     health_checks_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(health_checks_json)),
@@ -57,14 +57,14 @@ const statements: ReadonlyArray<string> = [
     updated_at INTEGER NOT NULL
   ) STRICT`,
 
-  `CREATE TABLE bootstrap_tokens (
+  `CREATE TABLE bootstrap_token (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     code_hash TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     used_at INTEGER
   ) STRICT`,
 
-  `CREATE TABLE persons (
+  `CREATE TABLE person (
     id TEXT PRIMARY KEY CHECK (id GLOB 'per_*'),
     username TEXT NOT NULL,
     password_hash TEXT,
@@ -75,11 +75,11 @@ const statements: ReadonlyArray<string> = [
     disabled_at INTEGER,
     deactivated_at INTEGER
   ) STRICT`,
-  `CREATE UNIQUE INDEX persons_username ON persons (username) WHERE deactivated_at IS NULL`,
+  `CREATE UNIQUE INDEX person_username ON person (username) WHERE deactivated_at IS NULL`,
 
-  `CREATE TABLE sessions (
+  `CREATE TABLE session (
     id TEXT PRIMARY KEY CHECK (id GLOB 'ses_*'),
-    person_id TEXT NOT NULL REFERENCES persons (id),
+    person_id TEXT NOT NULL REFERENCES person (id),
     secret_hash TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     last_seen_at INTEGER NOT NULL,
@@ -88,11 +88,11 @@ const statements: ReadonlyArray<string> = [
     user_agent TEXT,
     ip TEXT
   ) STRICT`,
-  `CREATE UNIQUE INDEX sessions_secret_hash ON sessions (secret_hash) WHERE revoked_at IS NULL`,
-  `CREATE INDEX sessions_person ON sessions (person_id)`,
-  `CREATE INDEX sessions_expires ON sessions (expires_at)`,
+  `CREATE UNIQUE INDEX session_secret_hash ON session (secret_hash) WHERE revoked_at IS NULL`,
+  `CREATE INDEX session_person ON session (person_id)`,
+  `CREATE INDEX session_expires ON session (expires_at)`,
 
-  `CREATE TABLE organisations (
+  `CREATE TABLE organisation (
     id TEXT PRIMARY KEY CHECK (id GLOB 'org_*'),
     name TEXT NOT NULL,
     budget_cpu_millis INTEGER CHECK (budget_cpu_millis IS NULL OR budget_cpu_millis >= 0),
@@ -106,34 +106,34 @@ const statements: ReadonlyArray<string> = [
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER
   ) STRICT`,
-  `CREATE UNIQUE INDEX organisations_name ON organisations (name) WHERE deleted_at IS NULL`,
+  `CREATE UNIQUE INDEX organisation_name ON organisation (name) WHERE deleted_at IS NULL`,
 
-  `CREATE TABLE port_ranges (
+  `CREATE TABLE port_range (
     id TEXT PRIMARY KEY CHECK (id GLOB 'rng_*'),
-    organisation_id TEXT NOT NULL REFERENCES organisations (id),
+    organisation_id TEXT NOT NULL REFERENCES organisation (id),
     from_port INTEGER NOT NULL CHECK (from_port BETWEEN 1 AND 65535),
     to_port INTEGER NOT NULL CHECK (to_port BETWEEN from_port AND 65535),
     created_at INTEGER NOT NULL,
     released_at INTEGER
   ) STRICT`,
-  `CREATE INDEX port_ranges_organisation ON port_ranges (organisation_id)`,
-  `CREATE TRIGGER port_ranges_no_overlap BEFORE INSERT ON port_ranges
+  `CREATE INDEX port_range_organisation ON port_range (organisation_id)`,
+  `CREATE TRIGGER port_range_no_overlap BEFORE INSERT ON port_range
    WHEN NEW.released_at IS NULL AND EXISTS (
-     SELECT 1 FROM port_ranges
+     SELECT 1 FROM port_range
      WHERE released_at IS NULL AND from_port <= NEW.to_port AND to_port >= NEW.from_port
    )
    BEGIN SELECT RAISE (ABORT, 'port range overlaps an active range'); END`,
-  `CREATE TRIGGER port_ranges_no_overlap_update BEFORE UPDATE ON port_ranges
+  `CREATE TRIGGER port_range_no_overlap_update BEFORE UPDATE ON port_range
    WHEN NEW.released_at IS NULL AND EXISTS (
-     SELECT 1 FROM port_ranges
+     SELECT 1 FROM port_range
      WHERE id <> NEW.id AND released_at IS NULL
        AND from_port <= NEW.to_port AND to_port >= NEW.from_port
    )
    BEGIN SELECT RAISE (ABORT, 'port range overlaps an active range'); END`,
 
-  `CREATE TABLE roles (
+  `CREATE TABLE role (
     id TEXT PRIMARY KEY CHECK (id GLOB 'rol_*'),
-    organisation_id TEXT REFERENCES organisations (id),
+    organisation_id TEXT REFERENCES organisation (id),
     name TEXT NOT NULL,
     console_level TEXT NOT NULL CHECK (console_level ${LEVEL}),
     power_level TEXT NOT NULL CHECK (power_level ${LEVEL}),
@@ -146,65 +146,65 @@ const statements: ReadonlyArray<string> = [
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER
   ) STRICT`,
-  `CREATE UNIQUE INDEX roles_name ON roles (coalesce(organisation_id, ''), name)
+  `CREATE UNIQUE INDEX role_name ON role (coalesce(organisation_id, ''), name)
    WHERE deleted_at IS NULL`,
 
-  `CREATE TABLE memberships (
+  `CREATE TABLE membership (
     id TEXT PRIMARY KEY CHECK (id GLOB 'mem_*'),
-    person_id TEXT NOT NULL REFERENCES persons (id),
-    role_id TEXT NOT NULL REFERENCES roles (id),
+    person_id TEXT NOT NULL REFERENCES person (id),
+    role_id TEXT NOT NULL REFERENCES role (id),
     scope TEXT NOT NULL CHECK ${SCOPE},
     created_at INTEGER NOT NULL,
     UNIQUE (person_id, scope)
   ) STRICT`,
-  `CREATE INDEX memberships_scope ON memberships (scope)`,
-  `CREATE INDEX memberships_role ON memberships (role_id)`,
+  `CREATE INDEX membership_scope ON membership (scope)`,
+  `CREATE INDEX membership_role ON membership (role_id)`,
 
-  `CREATE TABLE invites (
+  `CREATE TABLE invite (
     id TEXT PRIMARY KEY CHECK (id GLOB 'inv_*'),
-    organisation_id TEXT NOT NULL REFERENCES organisations (id),
-    role_id TEXT NOT NULL REFERENCES roles (id),
+    organisation_id TEXT NOT NULL REFERENCES organisation (id),
+    role_id TEXT NOT NULL REFERENCES role (id),
     scope TEXT NOT NULL CHECK ${SCOPE},
     code_hash TEXT NOT NULL,
-    created_by_person_id TEXT NOT NULL REFERENCES persons (id),
+    created_by_person_id TEXT NOT NULL REFERENCES person (id),
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
     used_at INTEGER,
-    used_by_person_id TEXT REFERENCES persons (id),
+    used_by_person_id TEXT REFERENCES person (id),
     withdrawn_at INTEGER
   ) STRICT`,
-  `CREATE UNIQUE INDEX invites_code_hash ON invites (code_hash)
+  `CREATE UNIQUE INDEX invite_code_hash ON invite (code_hash)
    WHERE used_at IS NULL AND withdrawn_at IS NULL`,
-  `CREATE INDEX invites_expires ON invites (expires_at)`,
+  `CREATE INDEX invite_expires ON invite (expires_at)`,
 
-  `CREATE TABLE tokens (
+  `CREATE TABLE token (
     id TEXT PRIMARY KEY CHECK (id GLOB 'tok_*'),
-    person_id TEXT NOT NULL REFERENCES persons (id),
+    person_id TEXT NOT NULL REFERENCES person (id),
     name TEXT NOT NULL,
     secret_hash TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     last_used_at INTEGER,
     expires_at INTEGER,
     revoked_at INTEGER,
-    parent_token_id TEXT REFERENCES tokens (id)
+    parent_token_id TEXT REFERENCES token (id)
   ) STRICT`,
-  `CREATE INDEX tokens_parent ON tokens (parent_token_id) WHERE parent_token_id IS NOT NULL`,
-  `CREATE UNIQUE INDEX tokens_secret_hash ON tokens (secret_hash) WHERE revoked_at IS NULL`,
-  `CREATE INDEX tokens_person ON tokens (person_id)`,
+  `CREATE INDEX token_parent ON token (parent_token_id) WHERE parent_token_id IS NOT NULL`,
+  `CREATE UNIQUE INDEX token_secret_hash ON token (secret_hash) WHERE revoked_at IS NULL`,
+  `CREATE INDEX token_person ON token (person_id)`,
 
-  `CREATE TABLE token_grants (
-    token_id TEXT NOT NULL REFERENCES tokens (id),
+  `CREATE TABLE token_grant (
+    token_id TEXT NOT NULL REFERENCES token (id),
     scope TEXT NOT NULL CHECK ${SCOPE},
-    role_id TEXT NOT NULL REFERENCES roles (id),
+    role_id TEXT NOT NULL REFERENCES role (id),
     created_at INTEGER NOT NULL,
     PRIMARY KEY (token_id, scope)
   ) STRICT`,
-  `CREATE INDEX token_grants_role ON token_grants (role_id)`,
+  `CREATE INDEX token_grant_role ON token_grant (role_id)`,
 
-  `CREATE TABLE approval_requests (
+  `CREATE TABLE approval_request (
     id TEXT PRIMARY KEY CHECK (id GLOB 'req_*'),
-    token_id TEXT NOT NULL REFERENCES tokens (id),
-    person_id TEXT NOT NULL REFERENCES persons (id),
+    token_id TEXT NOT NULL REFERENCES token (id),
+    person_id TEXT NOT NULL REFERENCES person (id),
     action TEXT NOT NULL,
     payload_digest TEXT NOT NULL,
     targets_json TEXT NOT NULL CHECK (json_valid(targets_json)),
@@ -221,41 +221,41 @@ const statements: ReadonlyArray<string> = [
     consumed_at INTEGER,
     CHECK ((state = 'allowed') = (allowed_for IS NOT NULL))
   ) STRICT`,
-  `CREATE INDEX approval_requests_person ON approval_requests (person_id, state)`,
-  `CREATE INDEX approval_requests_token ON approval_requests (token_id)`,
-  `CREATE INDEX approval_requests_expires ON approval_requests (expires_at)`,
+  `CREATE INDEX approval_request_person ON approval_request (person_id, state)`,
+  `CREATE INDEX approval_request_token ON approval_request (token_id)`,
+  `CREATE INDEX approval_request_expires ON approval_request (expires_at)`,
 
-  `CREATE TABLE session_allowances (
+  `CREATE TABLE session_allowance (
     id TEXT PRIMARY KEY CHECK (id GLOB 'als_*'),
-    request_id TEXT NOT NULL REFERENCES approval_requests (id),
-    token_id TEXT NOT NULL REFERENCES tokens (id),
-    person_id TEXT NOT NULL REFERENCES persons (id),
+    request_id TEXT NOT NULL REFERENCES approval_request (id),
+    token_id TEXT NOT NULL REFERENCES token (id),
+    person_id TEXT NOT NULL REFERENCES person (id),
     action TEXT NOT NULL,
     targets_json TEXT NOT NULL CHECK (json_valid(targets_json)),
     constraints_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(constraints_json)),
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL
   ) STRICT`,
-  `CREATE INDEX session_allowances_token ON session_allowances (token_id)`,
-  `CREATE INDEX session_allowances_person ON session_allowances (person_id)`,
-  `CREATE INDEX session_allowances_request ON session_allowances (request_id)`,
+  `CREATE INDEX session_allowance_token ON session_allowance (token_id)`,
+  `CREATE INDEX session_allowance_person ON session_allowance (person_id)`,
+  `CREATE INDEX session_allowance_request ON session_allowance (request_id)`,
 
-  `CREATE TABLE projects (
+  `CREATE TABLE project (
     id TEXT PRIMARY KEY CHECK (id GLOB 'prj_*'),
-    organisation_id TEXT NOT NULL REFERENCES organisations (id),
+    organisation_id TEXT NOT NULL REFERENCES organisation (id),
     name TEXT NOT NULL,
     subnet TEXT NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1,
-    -- The last revision any of its variables took: see variables_revision.
+    -- The last revision any of its variables took: see the variable_revision triggers.
     variables_seq INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER
   ) STRICT`,
-  `CREATE UNIQUE INDEX projects_name ON projects (organisation_id, name) WHERE deleted_at IS NULL`,
-  `CREATE UNIQUE INDEX projects_subnet ON projects (subnet) WHERE deleted_at IS NULL`,
+  `CREATE UNIQUE INDEX project_name ON project (organisation_id, name) WHERE deleted_at IS NULL`,
+  `CREATE UNIQUE INDEX project_subnet ON project (subnet) WHERE deleted_at IS NULL`,
 
-  `CREATE TABLE recipes (
+  `CREATE TABLE recipe (
     id TEXT PRIMARY KEY CHECK (id GLOB 'rcp_*'),
     slug TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -265,63 +265,63 @@ const statements: ReadonlyArray<string> = [
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER
   ) STRICT`,
-  `CREATE UNIQUE INDEX recipes_slug ON recipes (slug) WHERE deleted_at IS NULL`,
+  `CREATE UNIQUE INDEX recipe_slug ON recipe (slug) WHERE deleted_at IS NULL`,
 
-  `CREATE TABLE recipe_revisions (
+  `CREATE TABLE recipe_revision (
     id TEXT PRIMARY KEY CHECK (id GLOB 'rcv_*'),
-    recipe_id TEXT NOT NULL REFERENCES recipes (id),
+    recipe_id TEXT NOT NULL REFERENCES recipe (id),
     number INTEGER NOT NULL CHECK (number >= 1),
     yaml TEXT NOT NULL,
     hash TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     UNIQUE (recipe_id, number)
   ) STRICT`,
-  immutable("recipe_revisions"),
+  immutable("recipe_revision"),
 
-  `CREATE TABLE units (
+  `CREATE TABLE unit (
     id TEXT PRIMARY KEY CHECK (id GLOB 'unt_*'),
-    project_id TEXT NOT NULL REFERENCES projects (id),
+    project_id TEXT NOT NULL REFERENCES project (id),
     name TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('app', 'game')),
-    recipe_id TEXT REFERENCES recipes (id),
+    recipe_id TEXT REFERENCES recipe (id),
     -- The image the unit's recipe runs, when it offers a choice: NULL runs the recipe's default.
     runtime_image TEXT,
     bridge_ip TEXT NOT NULL,
     limits_json TEXT NOT NULL CHECK (json_valid(limits_json)),
     wanted_state TEXT NOT NULL CHECK (wanted_state IN ('running', 'stopped')),
-    desired_spec_id TEXT REFERENCES effective_specs (id),
-    applied_spec_id TEXT REFERENCES effective_specs (id),
+    desired_spec_id TEXT REFERENCES effective_spec (id),
+    applied_spec_id TEXT REFERENCES effective_spec (id),
     applied_container_id TEXT,
     applied_config TEXT,
     applied_limits_json TEXT CHECK (applied_limits_json IS NULL OR json_valid(applied_limits_json)),
     observed_state TEXT,
     observed_cause TEXT,
-    observed_run_id TEXT REFERENCES runs (id),
+    observed_run_id TEXT REFERENCES run (id),
     observed_at INTEGER,
     -- 1 from a boot until Docker is read again: what observed_state says is from before it.
     observed_unconfirmed INTEGER NOT NULL DEFAULT 0 CHECK (observed_unconfirmed IN (0, 1)),
     revision INTEGER NOT NULL DEFAULT 1,
-    -- The last revision any of its variables took: see variables_revision.
+    -- The last revision any of its variables took: see the variable_revision triggers.
     variables_seq INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER
   ) STRICT`,
-  `CREATE UNIQUE INDEX units_name ON units (project_id, name) WHERE deleted_at IS NULL`,
-  `CREATE UNIQUE INDEX units_bridge_ip ON units (project_id, bridge_ip) WHERE deleted_at IS NULL`,
-  `CREATE INDEX units_recipe ON units (recipe_id) WHERE deleted_at IS NULL`,
+  `CREATE UNIQUE INDEX unit_name ON unit (project_id, name) WHERE deleted_at IS NULL`,
+  `CREATE UNIQUE INDEX unit_bridge_ip ON unit (project_id, bridge_ip) WHERE deleted_at IS NULL`,
+  `CREATE INDEX unit_recipe ON unit (recipe_id) WHERE deleted_at IS NULL`,
 
-  `CREATE TABLE unit_dependencies (
-    unit_id TEXT NOT NULL REFERENCES units (id),
-    starts_after_unit_id TEXT NOT NULL REFERENCES units (id),
+  `CREATE TABLE unit_dependency (
+    unit_id TEXT NOT NULL REFERENCES unit (id),
+    starts_after_unit_id TEXT NOT NULL REFERENCES unit (id),
     PRIMARY KEY (unit_id, starts_after_unit_id),
     CHECK (unit_id <> starts_after_unit_id)
   ) STRICT`,
-  `CREATE INDEX unit_dependencies_starts_after ON unit_dependencies (starts_after_unit_id)`,
+  `CREATE INDEX unit_dependency_starts_after ON unit_dependency (starts_after_unit_id)`,
 
-  `CREATE TABLE unit_ports (
+  `CREATE TABLE unit_port (
     id TEXT PRIMARY KEY CHECK (id GLOB 'prt_*'),
-    unit_id TEXT NOT NULL REFERENCES units (id),
+    unit_id TEXT NOT NULL REFERENCES unit (id),
     container_port INTEGER NOT NULL CHECK (container_port BETWEEN 1 AND 65535),
     protocol TEXT NOT NULL CHECK (protocol IN ('tcp', 'udp')),
     http INTEGER NOT NULL DEFAULT 0 CHECK (http IN (0, 1)),
@@ -329,20 +329,20 @@ const statements: ReadonlyArray<string> = [
     UNIQUE (unit_id, container_port, protocol)
   ) STRICT`,
 
-  `CREATE TABLE port_claims (
+  `CREATE TABLE port_claim (
     host_port INTEGER NOT NULL CHECK (host_port BETWEEN 1 AND 65535),
     protocol TEXT NOT NULL CHECK (protocol IN ('tcp', 'udp')),
-    port_id TEXT NOT NULL REFERENCES unit_ports (id),
+    port_id TEXT NOT NULL REFERENCES unit_port (id),
     created_at INTEGER NOT NULL,
     PRIMARY KEY (host_port, protocol)
   ) STRICT`,
-  `CREATE INDEX port_claims_port ON port_claims (port_id)`,
+  `CREATE INDEX port_claim_port ON port_claim (port_id)`,
 
   // An `http` claim is a hostname the gateway serves for an HTTP port; a `direct` one is a
   // hostname for a published TCP or UDP port that only has DNS-only A/AAAA records kept for it.
-  `CREATE TABLE domain_claims (
+  `CREATE TABLE domain_claim (
     id TEXT PRIMARY KEY CHECK (id GLOB 'dom_*'),
-    port_id TEXT NOT NULL REFERENCES unit_ports (id),
+    port_id TEXT NOT NULL REFERENCES unit_port (id),
     kind TEXT NOT NULL CHECK (kind IN ('http', 'direct')),
     hostname TEXT NOT NULL,
     verification_token TEXT
@@ -350,7 +350,7 @@ const statements: ReadonlyArray<string> = [
     verified_at INTEGER,
     route_revision INTEGER NOT NULL DEFAULT 0,
     acme_state TEXT CHECK (acme_state IN ('waiting_for_dns', 'active')),
-    dns_integration_id TEXT REFERENCES integrations (id),
+    dns_integration_id TEXT REFERENCES integration (id),
     origin_lock INTEGER NOT NULL DEFAULT 0 CHECK (origin_lock IN (0, 1)),
     dns_lost_at INTEGER,
     dns_lost_detail TEXT,
@@ -373,38 +373,38 @@ const statements: ReadonlyArray<string> = [
     CHECK ((dns_provision = 1) = (dns_state IS NOT NULL))
   ) STRICT`,
   // A hostname is held by one verified `http` claim or one `direct` claim across the node.
-  `CREATE UNIQUE INDEX domain_claims_held_hostname ON domain_claims (hostname)
+  `CREATE UNIQUE INDEX domain_claim_held_hostname ON domain_claim (hostname)
    WHERE verified_at IS NOT NULL OR kind = 'direct'`,
-  `CREATE INDEX domain_claims_hostname ON domain_claims (hostname)`,
-  `CREATE INDEX domain_claims_port ON domain_claims (port_id)`,
-  `CREATE INDEX domain_claims_integration ON domain_claims (dns_integration_id)
+  `CREATE INDEX domain_claim_hostname ON domain_claim (hostname)`,
+  `CREATE INDEX domain_claim_port ON domain_claim (port_id)`,
+  `CREATE INDEX domain_claim_integration ON domain_claim (dns_integration_id)
    WHERE dns_integration_id IS NOT NULL`,
   // A `direct` claim shares its hostname with no other claim, verified or not.
-  `CREATE TRIGGER domain_claims_direct_exclusive BEFORE INSERT ON domain_claims
+  `CREATE TRIGGER domain_claim_direct_exclusive BEFORE INSERT ON domain_claim
    WHEN EXISTS (
-     SELECT 1 FROM domain_claims
+     SELECT 1 FROM domain_claim
      WHERE hostname = NEW.hostname AND (NEW.kind = 'direct' OR kind = 'direct')
    )
    BEGIN SELECT RAISE (ABORT, 'a direct domain shares its hostname with no other domain'); END`,
   // The port decides the kind: `http` claims sit on HTTP ports, `direct` ones on any other.
-  `CREATE TRIGGER domain_claims_insert_kind BEFORE INSERT ON domain_claims
-   WHEN (NEW.kind = 'http') IS NOT (SELECT http = 1 FROM unit_ports WHERE id = NEW.port_id)
+  `CREATE TRIGGER domain_claim_insert_kind BEFORE INSERT ON domain_claim
+   WHEN (NEW.kind = 'http') IS NOT (SELECT http = 1 FROM unit_port WHERE id = NEW.port_id)
    BEGIN SELECT RAISE (ABORT, 'a domain''s kind must match its port'); END`,
-  `CREATE TRIGGER domain_claims_move_kind BEFORE UPDATE OF port_id ON domain_claims
-   WHEN (NEW.kind = 'http') IS NOT (SELECT http = 1 FROM unit_ports WHERE id = NEW.port_id)
+  `CREATE TRIGGER domain_claim_move_kind BEFORE UPDATE OF port_id ON domain_claim
+   WHEN (NEW.kind = 'http') IS NOT (SELECT http = 1 FROM unit_port WHERE id = NEW.port_id)
    BEGIN SELECT RAISE (ABORT, 'a domain''s kind must match its port'); END`,
-  `CREATE TRIGGER unit_ports_http_fixed BEFORE UPDATE OF http ON unit_ports
-   WHEN OLD.http <> NEW.http AND EXISTS (SELECT 1 FROM domain_claims WHERE port_id = OLD.id)
+  `CREATE TRIGGER unit_port_http_fixed BEFORE UPDATE OF http ON unit_port
+   WHEN OLD.http <> NEW.http AND EXISTS (SELECT 1 FROM domain_claim WHERE port_id = OLD.id)
    BEGIN SELECT RAISE (ABORT, 'a port with domains keeps its http flag'); END`,
-  `CREATE TRIGGER domain_claims_fixed BEFORE UPDATE OF kind, hostname ON domain_claims
+  `CREATE TRIGGER domain_claim_fixed BEFORE UPDATE OF kind, hostname ON domain_claim
    BEGIN SELECT RAISE (ABORT, 'a domain keeps its kind and hostname'); END`,
   // Every record alloco created at Cloudflare, kept until it is gone there: its domain may be
   // deleted first, so domain_id has no foreign key. record_id stays NULL between committing the
   // row and Cloudflare answering the create.
-  `CREATE TABLE dns_records (
+  `CREATE TABLE dns_record (
     id TEXT PRIMARY KEY CHECK (id GLOB 'dnr_*'),
     domain_id TEXT NOT NULL CHECK (domain_id GLOB 'dom_*'),
-    integration_id TEXT NOT NULL REFERENCES integrations (id),
+    integration_id TEXT NOT NULL REFERENCES integration (id),
     zone_id TEXT NOT NULL,
     record_id TEXT,
     type TEXT NOT NULL CHECK (type IN ('A', 'AAAA', 'TXT')),
@@ -414,21 +414,21 @@ const statements: ReadonlyArray<string> = [
     created_at INTEGER NOT NULL,
     UNIQUE (domain_id, integration_id, type, name)
   ) STRICT`,
-  `CREATE UNIQUE INDEX dns_records_record ON dns_records (zone_id, record_id)
+  `CREATE UNIQUE INDEX dns_record_record ON dns_record (zone_id, record_id)
    WHERE record_id IS NOT NULL`,
-  `CREATE INDEX dns_records_integration ON dns_records (integration_id)`,
+  `CREATE INDEX dns_record_integration ON dns_record (integration_id)`,
   // Tracks recently removed/moved active hostnames and bridge IPs until Caddy applies a config at `revision` or later.
-  `CREATE TABLE gateway_fences (
+  `CREATE TABLE gateway_fence (
     kind TEXT NOT NULL CHECK (kind IN ('address', 'hostname')),
     value TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK (revision >= 1),
     PRIMARY KEY (kind, value)
   ) STRICT`,
 
-  `CREATE TABLE effective_specs (
+  `CREATE TABLE effective_spec (
     id TEXT PRIMARY KEY CHECK (id GLOB 'spc_*'),
-    unit_id TEXT NOT NULL REFERENCES units (id),
-    recipe_revision_id TEXT REFERENCES recipe_revisions (id),
+    unit_id TEXT NOT NULL REFERENCES unit (id),
+    recipe_revision_id TEXT REFERENCES recipe_revision (id),
     -- The image the spec names, and the digest it resolved to.
     image_ref TEXT NOT NULL,
     image_digest TEXT NOT NULL,
@@ -437,34 +437,34 @@ const statements: ReadonlyArray<string> = [
     created_at INTEGER NOT NULL,
     UNIQUE (unit_id, hash)
   ) STRICT`,
-  immutable("effective_specs"),
+  immutable("effective_spec"),
 
-  `CREATE TABLE backup_policies (
+  `CREATE TABLE backup_policy (
     id TEXT PRIMARY KEY CHECK (id GLOB 'bpl_*'),
-    organisation_id TEXT NOT NULL REFERENCES organisations (id),
+    organisation_id TEXT NOT NULL REFERENCES organisation (id),
     name TEXT NOT NULL,
     tiers_json TEXT NOT NULL CHECK (json_valid(tiers_json)),
     destination_json TEXT NOT NULL CHECK (json_valid(destination_json)),
     -- The S3 integration destination_json names, while the policy lives: a deleted policy lets go.
     destination_integration_id TEXT GENERATED ALWAYS AS (
       CASE WHEN deleted_at IS NULL THEN destination_json ->> '$.integrationId' END
-    ) STORED REFERENCES integrations (id),
+    ) STORED REFERENCES integration (id),
     revision INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER
   ) STRICT`,
-  `CREATE UNIQUE INDEX backup_policies_name ON backup_policies (organisation_id, name)
+  `CREATE UNIQUE INDEX backup_policy_name ON backup_policy (organisation_id, name)
    WHERE deleted_at IS NULL`,
-  `CREATE INDEX backup_policies_integration ON backup_policies (destination_integration_id)
+  `CREATE INDEX backup_policy_integration ON backup_policy (destination_integration_id)
    WHERE destination_integration_id IS NOT NULL`,
 
-  `CREATE TABLE volumes (
+  `CREATE TABLE volume (
     id TEXT PRIMARY KEY CHECK (id GLOB 'vol_*'),
-    project_id TEXT NOT NULL REFERENCES projects (id),
+    project_id TEXT NOT NULL REFERENCES project (id),
     name TEXT NOT NULL,
     cap_bytes INTEGER NOT NULL CHECK (cap_bytes >= 0),
-    backup_policy_id TEXT REFERENCES backup_policies (id),
+    backup_policy_id TEXT REFERENCES backup_policy (id),
     -- Its backups hold the managed files alloco writes into it, rendered secrets included.
     backup_managed_files INTEGER NOT NULL DEFAULT 0 CHECK (backup_managed_files IN (0, 1)),
     owner_uid INTEGER CHECK (owner_uid >= 0),
@@ -472,50 +472,50 @@ const statements: ReadonlyArray<string> = [
     share_group_gid INTEGER CHECK (share_group_gid >= 0),
     -- The safety backup taken before a restore that began to change the volume and that no
     -- restore has succeeded since: retention never deletes it.
-    restore_safety_id TEXT REFERENCES backups (id) ON DELETE SET NULL,
+    restore_safety_id TEXT REFERENCES backup (id) ON DELETE SET NULL,
     revision INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER,
     CHECK ((owner_uid IS NULL) = (owner_gid IS NULL))
   ) STRICT`,
-  `CREATE UNIQUE INDEX volumes_name ON volumes (project_id, name) WHERE deleted_at IS NULL`,
+  `CREATE UNIQUE INDEX volume_name ON volume (project_id, name) WHERE deleted_at IS NULL`,
 
-  `CREATE TABLE volume_allocations (
+  `CREATE TABLE volume_allocation (
     id TEXT PRIMARY KEY CHECK (id GLOB 'val_*'),
-    volume_id TEXT NOT NULL REFERENCES volumes (id),
+    volume_id TEXT NOT NULL REFERENCES volume (id),
     directory TEXT NOT NULL,
     quota_project_id INTEGER CHECK (quota_project_id >= 1),
     preparation_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(preparation_json)),
     created_at INTEGER NOT NULL,
     released_at INTEGER
   ) STRICT`,
-  `CREATE UNIQUE INDEX volume_allocations_volume ON volume_allocations (volume_id)
+  `CREATE UNIQUE INDEX volume_allocation_volume ON volume_allocation (volume_id)
    WHERE released_at IS NULL`,
-  `CREATE UNIQUE INDEX volume_allocations_quota_project ON volume_allocations (quota_project_id)
+  `CREATE UNIQUE INDEX volume_allocation_quota_project ON volume_allocation (quota_project_id)
    WHERE released_at IS NULL AND quota_project_id IS NOT NULL`,
 
-  `CREATE TABLE mounts (
-    unit_id TEXT NOT NULL REFERENCES units (id),
-    volume_id TEXT NOT NULL REFERENCES volumes (id),
+  `CREATE TABLE mount (
+    unit_id TEXT NOT NULL REFERENCES unit (id),
+    volume_id TEXT NOT NULL REFERENCES volume (id),
     target TEXT NOT NULL,
     read_only INTEGER NOT NULL DEFAULT 0 CHECK (read_only IN (0, 1)),
     PRIMARY KEY (unit_id, volume_id),
     UNIQUE (unit_id, target)
   ) STRICT`,
-  `CREATE INDEX mounts_volume ON mounts (volume_id)`,
-  `CREATE TRIGGER mounts_same_project BEFORE INSERT ON mounts
-   WHEN (SELECT project_id FROM units WHERE id = NEW.unit_id)
-     IS NOT (SELECT project_id FROM volumes WHERE id = NEW.volume_id)
+  `CREATE INDEX mount_volume ON mount (volume_id)`,
+  `CREATE TRIGGER mount_same_project BEFORE INSERT ON mount
+   WHEN (SELECT project_id FROM unit WHERE id = NEW.unit_id)
+     IS NOT (SELECT project_id FROM volume WHERE id = NEW.volume_id)
    BEGIN SELECT RAISE (ABORT, 'a unit mounts only its own project''s volumes'); END`,
-  `CREATE TRIGGER mounts_same_project_update BEFORE UPDATE OF unit_id, volume_id ON mounts
-   WHEN (SELECT project_id FROM units WHERE id = NEW.unit_id)
-     IS NOT (SELECT project_id FROM volumes WHERE id = NEW.volume_id)
+  `CREATE TRIGGER mount_same_project_update BEFORE UPDATE OF unit_id, volume_id ON mount
+   WHEN (SELECT project_id FROM unit WHERE id = NEW.unit_id)
+     IS NOT (SELECT project_id FROM volume WHERE id = NEW.volume_id)
    BEGIN SELECT RAISE (ABORT, 'a unit mounts only its own project''s volumes'); END`,
 
-  `CREATE TABLE managed_files (
+  `CREATE TABLE managed_file (
     id TEXT PRIMARY KEY CHECK (id GLOB 'mfl_*'),
-    unit_id TEXT NOT NULL REFERENCES units (id),
+    unit_id TEXT NOT NULL REFERENCES unit (id),
     target TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('text', 'binary')),
     executable INTEGER NOT NULL DEFAULT 0 CHECK (executable IN (0, 1)),
@@ -531,19 +531,19 @@ const statements: ReadonlyArray<string> = [
     CHECK ((kind = 'binary') = (blob_ref IS NOT NULL))
   ) STRICT`,
   // Queues secret-bearing managed files that stopped being managed so their on-disk copies are overwritten with redacted templates.
-  `CREATE TABLE file_redactions (
+  `CREATE TABLE file_redaction (
     id INTEGER PRIMARY KEY,
-    unit_id TEXT NOT NULL REFERENCES units (id),
-    volume_id TEXT NOT NULL REFERENCES volumes (id),
+    unit_id TEXT NOT NULL REFERENCES unit (id),
+    volume_id TEXT NOT NULL REFERENCES volume (id),
     rel_path TEXT NOT NULL CHECK (rel_path <> ''),
     redacted_content TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     UNIQUE (unit_id, volume_id, rel_path)
   ) STRICT`,
-  `CREATE INDEX file_redactions_volume ON file_redactions (volume_id)`,
+  `CREATE INDEX file_redaction_volume ON file_redaction (volume_id)`,
 
-  `CREATE TABLE key_patches (
-    unit_id TEXT NOT NULL REFERENCES units (id),
+  `CREATE TABLE key_patch (
+    unit_id TEXT NOT NULL REFERENCES unit (id),
     target TEXT NOT NULL,
     format TEXT NOT NULL,
     entries_json TEXT NOT NULL CHECK (json_valid(entries_json)),
@@ -552,20 +552,20 @@ const statements: ReadonlyArray<string> = [
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (unit_id, target)
   ) STRICT`,
-  `CREATE TRIGGER key_patches_not_managed_file BEFORE INSERT ON key_patches
-   WHEN EXISTS (SELECT 1 FROM managed_files WHERE unit_id = NEW.unit_id AND target = NEW.target)
+  `CREATE TRIGGER key_patch_not_managed_file BEFORE INSERT ON key_patch
+   WHEN EXISTS (SELECT 1 FROM managed_file WHERE unit_id = NEW.unit_id AND target = NEW.target)
    BEGIN SELECT RAISE (ABORT, 'target is already a managed file'); END`,
-  `CREATE TRIGGER key_patches_not_managed_file_update BEFORE UPDATE OF unit_id, target ON key_patches
-   WHEN EXISTS (SELECT 1 FROM managed_files WHERE unit_id = NEW.unit_id AND target = NEW.target)
+  `CREATE TRIGGER key_patch_not_managed_file_update BEFORE UPDATE OF unit_id, target ON key_patch
+   WHEN EXISTS (SELECT 1 FROM managed_file WHERE unit_id = NEW.unit_id AND target = NEW.target)
    BEGIN SELECT RAISE (ABORT, 'target is already a managed file'); END`,
-  `CREATE TRIGGER managed_files_not_key_patch BEFORE INSERT ON managed_files
-   WHEN EXISTS (SELECT 1 FROM key_patches WHERE unit_id = NEW.unit_id AND target = NEW.target)
+  `CREATE TRIGGER managed_file_not_key_patch BEFORE INSERT ON managed_file
+   WHEN EXISTS (SELECT 1 FROM key_patch WHERE unit_id = NEW.unit_id AND target = NEW.target)
    BEGIN SELECT RAISE (ABORT, 'target is already a key patch'); END`,
-  `CREATE TRIGGER managed_files_not_key_patch_update BEFORE UPDATE OF unit_id, target ON managed_files
-   WHEN EXISTS (SELECT 1 FROM key_patches WHERE unit_id = NEW.unit_id AND target = NEW.target)
+  `CREATE TRIGGER managed_file_not_key_patch_update BEFORE UPDATE OF unit_id, target ON managed_file
+   WHEN EXISTS (SELECT 1 FROM key_patch WHERE unit_id = NEW.unit_id AND target = NEW.target)
    BEGIN SELECT RAISE (ABORT, 'target is already a key patch'); END`,
 
-  `CREATE TABLE secret_versions (
+  `CREATE TABLE secret_version (
     id TEXT PRIMARY KEY CHECK (id GLOB 'scv_*'),
     scope TEXT NOT NULL CHECK (scope = 'node' OR scope GLOB 'org:org_*'),
     key_name TEXT NOT NULL,
@@ -573,16 +573,16 @@ const statements: ReadonlyArray<string> = [
     digest TEXT NOT NULL,
     created_at INTEGER NOT NULL
   ) STRICT`,
-  immutable("secret_versions"),
+  immutable("secret_version"),
 
-  `CREATE TABLE variables (
+  `CREATE TABLE variable (
     id TEXT PRIMARY KEY CHECK (id GLOB 'var_*'),
-    project_id TEXT REFERENCES projects (id),
-    unit_id TEXT REFERENCES units (id),
+    project_id TEXT REFERENCES project (id),
+    unit_id TEXT REFERENCES unit (id),
     key TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('value', 'secret')),
     value TEXT,
-    secret_version_id TEXT REFERENCES secret_versions (id),
+    secret_version_id TEXT REFERENCES secret_version (id),
     revision INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
@@ -590,10 +590,10 @@ const statements: ReadonlyArray<string> = [
     CHECK ((kind = 'value') = (value IS NOT NULL)),
     CHECK ((kind = 'secret') = (secret_version_id IS NOT NULL))
   ) STRICT`,
-  `CREATE UNIQUE INDEX variables_project_key ON variables (project_id, key)
+  `CREATE UNIQUE INDEX variable_project_key ON variable (project_id, key)
    WHERE project_id IS NOT NULL`,
-  `CREATE UNIQUE INDEX variables_unit_key ON variables (unit_id, key) WHERE unit_id IS NOT NULL`,
-  `CREATE INDEX variables_secret_version ON variables (secret_version_id)
+  `CREATE UNIQUE INDEX variable_unit_key ON variable (unit_id, key) WHERE unit_id IS NOT NULL`,
+  `CREATE INDEX variable_secret_version ON variable (secret_version_id)
    WHERE secret_version_id IS NOT NULL`,
   // Monotonic per-project/unit counter ensures variable revisions never repeat across delete-and-recreate.
   ...(
@@ -602,20 +602,20 @@ const statements: ReadonlyArray<string> = [
       ["update", "UPDATE OF key, kind, value, secret_version_id"],
     ] as const
   ).map(
-    ([name, event]) => `CREATE TRIGGER variables_revision_${name} AFTER ${event} ON variables
+    ([name, event]) => `CREATE TRIGGER variable_revision_${name} AFTER ${event} ON variable
      BEGIN
-       UPDATE projects SET variables_seq = variables_seq + 1 WHERE id = NEW.project_id;
-       UPDATE units SET variables_seq = variables_seq + 1 WHERE id = NEW.unit_id;
-       UPDATE variables SET revision = coalesce(
-         (SELECT variables_seq FROM projects WHERE id = NEW.project_id),
-         (SELECT variables_seq FROM units WHERE id = NEW.unit_id))
+       UPDATE project SET variables_seq = variables_seq + 1 WHERE id = NEW.project_id;
+       UPDATE unit SET variables_seq = variables_seq + 1 WHERE id = NEW.unit_id;
+       UPDATE variable SET revision = coalesce(
+         (SELECT variables_seq FROM project WHERE id = NEW.project_id),
+         (SELECT variables_seq FROM unit WHERE id = NEW.unit_id))
        WHERE id = NEW.id;
      END`,
   ),
 
-  `CREATE TABLE runs (
+  `CREATE TABLE run (
     id TEXT PRIMARY KEY CHECK (id GLOB 'run_*'),
-    unit_id TEXT NOT NULL REFERENCES units (id),
+    unit_id TEXT NOT NULL REFERENCES unit (id),
     container_id TEXT NOT NULL,
     generation INTEGER NOT NULL CHECK (generation >= 0),
     started_at INTEGER NOT NULL,
@@ -628,22 +628,22 @@ const statements: ReadonlyArray<string> = [
     last_seq INTEGER CHECK (last_seq >= 0),
     UNIQUE (container_id, engine_started_at)
   ) STRICT`,
-  `CREATE INDEX runs_unit ON runs (unit_id, started_at, id)`,
-  `CREATE INDEX runs_exited ON runs (exited_at) WHERE exited_at IS NOT NULL`,
+  `CREATE INDEX run_unit ON run (unit_id, started_at, id)`,
+  `CREATE INDEX run_exited ON run (exited_at) WHERE exited_at IS NOT NULL`,
 
-  `CREATE TABLE stop_intents (
+  `CREATE TABLE stop_intent (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    unit_id TEXT NOT NULL REFERENCES units (id),
+    unit_id TEXT NOT NULL REFERENCES unit (id),
     container_id TEXT NOT NULL,
     reason TEXT NOT NULL,
     recorded_at INTEGER NOT NULL,
     ended_at INTEGER
   ) STRICT`,
-  `CREATE INDEX stop_intents_open ON stop_intents (unit_id) WHERE ended_at IS NULL`,
-  `CREATE INDEX stop_intents_ended ON stop_intents (ended_at) WHERE ended_at IS NOT NULL`,
+  `CREATE INDEX stop_intent_open ON stop_intent (unit_id) WHERE ended_at IS NULL`,
+  `CREATE INDEX stop_intent_ended ON stop_intent (ended_at) WHERE ended_at IS NOT NULL`,
 
-  `CREATE TABLE metric_rollups (
-    unit_id TEXT NOT NULL REFERENCES units (id),
+  `CREATE TABLE metric_rollup (
+    unit_id TEXT NOT NULL REFERENCES unit (id),
     bucket INTEGER NOT NULL,
     cpu_nanos INTEGER NOT NULL,
     memory_bytes_max INTEGER NOT NULL,
@@ -653,13 +653,13 @@ const statements: ReadonlyArray<string> = [
     written_bytes INTEGER NOT NULL,
     PRIMARY KEY (unit_id, bucket)
   ) STRICT, WITHOUT ROWID`,
-  `CREATE INDEX metric_rollups_bucket ON metric_rollups (bucket)`,
+  `CREATE INDEX metric_rollup_bucket ON metric_rollup (bucket)`,
 
-  `CREATE TABLE operations (
+  `CREATE TABLE operation (
     id TEXT PRIMARY KEY CHECK (id GLOB 'op_*'),
     kind TEXT NOT NULL,
     actor TEXT NOT NULL,
-    request_id TEXT REFERENCES approval_requests (id),
+    request_id TEXT REFERENCES approval_request (id),
     state TEXT NOT NULL
       CHECK (state IN ('running', 'needs_attention', 'done', 'failed', 'cancelled')),
     -- Where the operation's events and history are filed.
@@ -677,21 +677,21 @@ const statements: ReadonlyArray<string> = [
     finished_at INTEGER,
     CHECK ((state IN ('done', 'failed', 'cancelled')) = (finished_at IS NOT NULL))
   ) STRICT`,
-  `CREATE INDEX operations_active ON operations (state) WHERE finished_at IS NULL`,
-  `CREATE INDEX operations_scope ON operations (scope, created_at, id)`,
-  `CREATE INDEX operations_scope_state ON operations (scope, state, created_at, id)`,
-  `CREATE INDEX operations_finished ON operations (finished_at) WHERE finished_at IS NOT NULL`,
-  `CREATE INDEX operations_request ON operations (request_id)`,
-  `CREATE INDEX operations_request_key ON operations (request_key)
+  `CREATE INDEX operation_active ON operation (state) WHERE finished_at IS NULL`,
+  `CREATE INDEX operation_scope ON operation (scope, created_at, id)`,
+  `CREATE INDEX operation_scope_state ON operation (scope, state, created_at, id)`,
+  `CREATE INDEX operation_finished ON operation (finished_at) WHERE finished_at IS NOT NULL`,
+  `CREATE INDEX operation_request ON operation (request_id)`,
+  `CREATE INDEX operation_request_key ON operation (request_key)
    WHERE finished_at IS NULL AND request_key IS NOT NULL`,
-  `CREATE INDEX operations_source_backup ON operations (source_backup_id)
+  `CREATE INDEX operation_source_backup ON operation (source_backup_id)
    WHERE finished_at IS NULL AND source_backup_id IS NOT NULL`,
-  `CREATE INDEX operations_failed_scheduled_backup ON operations (
+  `CREATE INDEX operation_failed_scheduled_backup ON operation (
      volume_id, coalesce(finished_at, created_at)
    ) WHERE kind = 'volume.backup' AND state = 'failed' AND actor = 'system'`,
 
-  `CREATE TABLE operation_steps (
-    operation_id TEXT NOT NULL REFERENCES operations (id),
+  `CREATE TABLE operation_step (
+    operation_id TEXT NOT NULL REFERENCES operation (id),
     idx INTEGER NOT NULL CHECK (idx >= 0),
     tag TEXT NOT NULL,
     state TEXT NOT NULL
@@ -704,42 +704,42 @@ const statements: ReadonlyArray<string> = [
     finished_at INTEGER,
     PRIMARY KEY (operation_id, idx)
   ) STRICT`,
-  `CREATE INDEX operation_steps_writers ON operation_steps (operation_id)
+  `CREATE INDEX operation_step_writers ON operation_step (operation_id)
    WHERE writer_states_json <> '[]'`,
 
-  `CREATE TABLE operation_locks (
+  `CREATE TABLE operation_lock (
     resource_key TEXT PRIMARY KEY
       CHECK (resource_key GLOB 'unit:unt_*' OR resource_key GLOB 'vol:vol_*'
         OR resource_key = 'node:builds'),
-    operation_id TEXT NOT NULL REFERENCES operations (id),
+    operation_id TEXT NOT NULL REFERENCES operation (id),
     acquired_at INTEGER NOT NULL
   ) STRICT`,
-  `CREATE INDEX operation_locks_operation ON operation_locks (operation_id)`,
+  `CREATE INDEX operation_lock_operation ON operation_lock (operation_id)`,
 
-  `CREATE TABLE shares (
+  `CREATE TABLE share (
     id TEXT PRIMARY KEY CHECK (id GLOB 'shr_*'),
-    source_organisation_id TEXT NOT NULL REFERENCES organisations (id),
+    source_organisation_id TEXT NOT NULL REFERENCES organisation (id),
     scope TEXT NOT NULL CHECK ${SCOPE},
-    receiving_organisation_id TEXT NOT NULL REFERENCES organisations (id),
+    receiving_organisation_id TEXT NOT NULL REFERENCES organisation (id),
     created_at INTEGER NOT NULL,
     revoked_at INTEGER
   ) STRICT`,
-  `CREATE UNIQUE INDEX shares_receiver ON shares (scope, receiving_organisation_id)
+  `CREATE UNIQUE INDEX share_receiver ON share (scope, receiving_organisation_id)
    WHERE revoked_at IS NULL`,
 
-  `CREATE TABLE backups (
+  `CREATE TABLE backup (
     id TEXT PRIMARY KEY CHECK (id GLOB 'bak_*'),
-    project_id TEXT NOT NULL REFERENCES projects (id),
-    backup_policy_id TEXT REFERENCES backup_policies (id),
+    project_id TEXT NOT NULL REFERENCES project (id),
+    backup_policy_id TEXT REFERENCES backup_policy (id),
     -- The volume backed up, and its name then: it may be gone since.
-    volume_id TEXT NOT NULL REFERENCES volumes (id),
+    volume_id TEXT NOT NULL REFERENCES volume (id),
     volume_name TEXT NOT NULL,
     destination_json TEXT NOT NULL CHECK (json_valid(destination_json)),
     -- The S3 integration destination_json names: the archive is reached through it until the row
     -- goes, so the integration stays until then.
     destination_integration_id TEXT GENERATED ALWAYS AS (
       destination_json ->> '$.integrationId'
-    ) STORED REFERENCES integrations (id),
+    ) STORED REFERENCES integration (id),
     kind TEXT NOT NULL CHECK (kind IN ('scheduled', 'manual', 'safety')),
     object_key TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('running', 'done', 'failed', 'deleting', 'missing')),
@@ -754,65 +754,65 @@ const statements: ReadonlyArray<string> = [
     finished_at INTEGER,
     CHECK (state NOT IN ('done', 'missing') OR (size_bytes IS NOT NULL AND sha256 IS NOT NULL))
   ) STRICT`,
-  `CREATE INDEX backups_project ON backups (project_id, created_at)`,
-  `CREATE INDEX backups_volume ON backups (volume_id, seq)`,
-  `CREATE INDEX backups_integration ON backups (destination_integration_id)
+  `CREATE INDEX backup_project ON backup (project_id, created_at)`,
+  `CREATE INDEX backup_volume ON backup (volume_id, seq)`,
+  `CREATE INDEX backup_integration ON backup (destination_integration_id)
    WHERE destination_integration_id IS NOT NULL`,
-  `CREATE TRIGGER backups_seq AFTER INSERT ON backups WHEN NEW.seq IS NULL
+  `CREATE TRIGGER backup_seq AFTER INSERT ON backup WHEN NEW.seq IS NULL
    BEGIN
      UPDATE installation SET backup_seq = backup_seq + 1;
-     UPDATE backups SET seq = (SELECT backup_seq FROM installation) WHERE id = NEW.id;
+     UPDATE backup SET seq = (SELECT backup_seq FROM installation) WHERE id = NEW.id;
    END`,
   // Pin active restore source backups in 'done' state; serialized writes prevent a race between admission and deletion.
-  `CREATE TRIGGER backups_restore_source BEFORE INSERT ON operations
+  `CREATE TRIGGER backup_restore_source BEFORE INSERT ON operation
    WHEN NEW.source_backup_id IS NOT NULL AND NOT EXISTS (
-     SELECT 1 FROM backups WHERE id = NEW.source_backup_id AND state = 'done'
+     SELECT 1 FROM backup WHERE id = NEW.source_backup_id AND state = 'done'
    )
    BEGIN SELECT RAISE (ABORT, 'only a finished backup is restored'); END`,
-  `CREATE TRIGGER backups_pinned BEFORE UPDATE OF state ON backups
+  `CREATE TRIGGER backup_pinned BEFORE UPDATE OF state ON backup
    WHEN OLD.state = 'done' AND NEW.state <> 'done' AND EXISTS (
-     SELECT 1 FROM operations WHERE finished_at IS NULL AND source_backup_id = OLD.id
+     SELECT 1 FROM operation WHERE finished_at IS NULL AND source_backup_id = OLD.id
    )
    BEGIN SELECT RAISE (ABORT, 'a restore still reads this backup'); END`,
-  `CREATE TRIGGER volumes_keep_backups BEFORE UPDATE OF deleted_at ON volumes
+  `CREATE TRIGGER volume_keep_backups BEFORE UPDATE OF deleted_at ON volume
    WHEN OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL AND EXISTS (
-     SELECT 1 FROM backups
+     SELECT 1 FROM backup
      WHERE volume_id = OLD.id AND state NOT IN ('failed', 'deleting')
    )
    BEGIN SELECT RAISE (ABORT, 'the volume still has backups'); END`,
 
-  `CREATE TABLE health_findings (
+  `CREATE TABLE health_finding (
     id TEXT PRIMARY KEY CHECK (id GLOB '[a-z]*'),
     check_json TEXT NOT NULL CHECK (json_valid(check_json))
   ) STRICT`,
 
-  `CREATE TABLE integrations (
+  `CREATE TABLE integration (
     id TEXT PRIMARY KEY CHECK (id GLOB 'int_*'),
-    organisation_id TEXT NOT NULL REFERENCES organisations (id),
+    organisation_id TEXT NOT NULL REFERENCES organisation (id),
     name TEXT NOT NULL,
     kind TEXT NOT NULL,
     address TEXT NOT NULL,
     access_key_id TEXT CHECK ((kind = 's3') = (access_key_id IS NOT NULL)),
-    credential_secret_version_id TEXT REFERENCES secret_versions (id),
+    credential_secret_version_id TEXT REFERENCES secret_version (id),
     revision INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     UNIQUE (organisation_id, name)
   ) STRICT`,
-  `CREATE INDEX integrations_secret_version ON integrations (credential_secret_version_id)
+  `CREATE INDEX integration_secret_version ON integration (credential_secret_version_id)
    WHERE credential_secret_version_id IS NOT NULL`,
 
   // Inserted before its operation row exists, so `operation_id` has no foreign key.
-  `CREATE TABLE builds (
+  `CREATE TABLE build (
     id TEXT PRIMARY KEY CHECK (id GLOB 'bld_*'),
-    project_id TEXT NOT NULL REFERENCES projects (id),
+    project_id TEXT NOT NULL REFERENCES project (id),
     repository TEXT NOT NULL CHECK (repository GLOB 'https://?*' AND length(repository) <= 2048),
     ref TEXT NOT NULL CHECK (length(ref) BETWEEN 1 AND 255),
     context TEXT NOT NULL DEFAULT '.' CHECK (length(context) <= 255 AND context NOT GLOB '/*'
       AND context NOT GLOB '*..*'),
     dockerfile TEXT NOT NULL DEFAULT 'Dockerfile' CHECK (length(dockerfile) BETWEEN 1 AND 255
       AND dockerfile NOT GLOB '/*' AND dockerfile NOT GLOB '*..*'),
-    integration_id TEXT REFERENCES integrations (id) ON DELETE SET NULL,
+    integration_id TEXT REFERENCES integration (id) ON DELETE SET NULL,
     operation_id TEXT NOT NULL UNIQUE CHECK (operation_id GLOB 'op_*'),
     actor TEXT NOT NULL,
     commit_sha TEXT CHECK (commit_sha IS NULL OR (length(commit_sha) IN (40, 64)
@@ -833,14 +833,14 @@ const statements: ReadonlyArray<string> = [
       AND image_bytes IS NOT NULL)),
     CHECK (image_removed_at IS NULL OR outcome = 'succeeded')
   ) STRICT`,
-  `CREATE INDEX builds_project ON builds (project_id, created_at)`,
-  `CREATE INDEX builds_image ON builds (image_id)
+  `CREATE INDEX build_project ON build (project_id, created_at)`,
+  `CREATE INDEX build_image ON build (image_id)
    WHERE image_id IS NOT NULL AND image_removed_at IS NULL`,
 
-  `CREATE TABLE uploads (
+  `CREATE TABLE upload (
     id TEXT PRIMARY KEY CHECK (id GLOB 'upl_*'),
-    volume_id TEXT NOT NULL REFERENCES volumes (id),
-    unit_id TEXT NOT NULL REFERENCES units (id),
+    volume_id TEXT NOT NULL REFERENCES volume (id),
+    unit_id TEXT NOT NULL REFERENCES unit (id),
     path TEXT NOT NULL,
     offset_bytes INTEGER NOT NULL DEFAULT 0 CHECK (offset_bytes >= 0),
     total_bytes INTEGER CHECK (total_bytes >= 0),
@@ -851,9 +851,9 @@ const statements: ReadonlyArray<string> = [
     expires_at INTEGER NOT NULL,
     completed_at INTEGER
   ) STRICT`,
-  `CREATE INDEX uploads_expires ON uploads (expires_at)`,
+  `CREATE INDEX upload_expires ON upload (expires_at)`,
 
-  `CREATE TABLE history_entries (
+  `CREATE TABLE history_entry (
     id TEXT PRIMARY KEY CHECK (id GLOB 'aud_*'),
     at INTEGER NOT NULL,
     organisation_id TEXT,
@@ -872,36 +872,36 @@ const statements: ReadonlyArray<string> = [
       WHEN organisation_id IS NOT NULL THEN 'org:' || organisation_id
       ELSE 'node' END) VIRTUAL
   ) STRICT`,
-  `CREATE INDEX history_entries_place ON history_entries (place, at, id)`,
-  `CREATE INDEX history_entries_at ON history_entries (at)`,
-  immutable("history_entries"),
+  `CREATE INDEX history_entry_place ON history_entry (place, at, id)`,
+  `CREATE INDEX history_entry_at ON history_entry (at)`,
+  immutable("history_entry"),
 
   // Cascade-delete configuration rows when retiring a unit, keeping history, runs, specs, and allocations.
-  `CREATE TRIGGER units_retire AFTER UPDATE OF deleted_at ON units
+  `CREATE TRIGGER unit_retire AFTER UPDATE OF deleted_at ON unit
    WHEN OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL
    BEGIN
-     DELETE FROM port_claims WHERE port_id IN (SELECT id FROM unit_ports WHERE unit_id = NEW.id);
-     DELETE FROM domain_claims WHERE port_id IN (SELECT id FROM unit_ports WHERE unit_id = NEW.id);
-     DELETE FROM unit_ports WHERE unit_id = NEW.id;
-     DELETE FROM unit_dependencies WHERE unit_id = NEW.id OR starts_after_unit_id = NEW.id;
-     DELETE FROM variables WHERE unit_id = NEW.id;
-     DELETE FROM mounts WHERE unit_id = NEW.id;
-     DELETE FROM managed_files WHERE unit_id = NEW.id;
-     DELETE FROM key_patches WHERE unit_id = NEW.id;
+     DELETE FROM port_claim WHERE port_id IN (SELECT id FROM unit_port WHERE unit_id = NEW.id);
+     DELETE FROM domain_claim WHERE port_id IN (SELECT id FROM unit_port WHERE unit_id = NEW.id);
+     DELETE FROM unit_port WHERE unit_id = NEW.id;
+     DELETE FROM unit_dependency WHERE unit_id = NEW.id OR starts_after_unit_id = NEW.id;
+     DELETE FROM variable WHERE unit_id = NEW.id;
+     DELETE FROM mount WHERE unit_id = NEW.id;
+     DELETE FROM managed_file WHERE unit_id = NEW.id;
+     DELETE FROM key_patch WHERE unit_id = NEW.id;
    END`,
   // Bump `gateway_revision` on any route-affecting change so Caddy always reconciles.
-  `CREATE TRIGGER domain_claims_gateway_insert AFTER INSERT ON domain_claims
+  `CREATE TRIGGER domain_claim_gateway_insert AFTER INSERT ON domain_claim
    WHEN NEW.kind = 'http'
    BEGIN UPDATE installation SET gateway_revision = gateway_revision + 1; END`,
-  `CREATE TRIGGER domain_claims_gateway_delete AFTER DELETE ON domain_claims
+  `CREATE TRIGGER domain_claim_gateway_delete AFTER DELETE ON domain_claim
    WHEN OLD.kind = 'http'
    BEGIN
      UPDATE installation SET gateway_revision = gateway_revision + 1;
      ${fenceRoute("OLD.acme_state = 'active'")}
    END`,
-  `CREATE TRIGGER domain_claims_gateway_update
+  `CREATE TRIGGER domain_claim_gateway_update
    AFTER UPDATE OF port_id, hostname, acme_state, dns_integration_id, origin_lock
-   ON domain_claims
+   ON domain_claim
    WHEN NEW.kind = 'http'
    BEGIN
      UPDATE installation SET gateway_revision = gateway_revision + 1;
@@ -910,41 +910,41 @@ const statements: ReadonlyArray<string> = [
          OR NEW.hostname <> OLD.hostname OR NEW.port_id <> OLD.port_id)`,
      )}
    END`,
-  `CREATE TRIGGER integrations_gateway_update
-   AFTER UPDATE OF address, credential_secret_version_id ON integrations
-   WHEN EXISTS (SELECT 1 FROM domain_claims WHERE dns_integration_id = NEW.id AND kind = 'http')
+  `CREATE TRIGGER integration_gateway_update
+   AFTER UPDATE OF address, credential_secret_version_id ON integration
+   WHEN EXISTS (SELECT 1 FROM domain_claim WHERE dns_integration_id = NEW.id AND kind = 'http')
    BEGIN UPDATE installation SET gateway_revision = gateway_revision + 1; END`,
-  `CREATE TRIGGER projects_retire AFTER UPDATE OF deleted_at ON projects
+  `CREATE TRIGGER project_retire AFTER UPDATE OF deleted_at ON project
    WHEN OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL
-   BEGIN DELETE FROM variables WHERE project_id = NEW.id; END`,
-  `CREATE TRIGGER port_ranges_release_in_use BEFORE UPDATE OF released_at ON port_ranges
+   BEGIN DELETE FROM variable WHERE project_id = NEW.id; END`,
+  `CREATE TRIGGER port_range_release_in_use BEFORE UPDATE OF released_at ON port_range
    WHEN OLD.released_at IS NULL AND NEW.released_at IS NOT NULL AND EXISTS (
-     SELECT 1 FROM port_claims c
-     JOIN unit_ports p ON p.id = c.port_id
-     JOIN units u ON u.id = p.unit_id AND u.deleted_at IS NULL
-     JOIN projects j ON j.id = u.project_id AND j.organisation_id = OLD.organisation_id
+     SELECT 1 FROM port_claim c
+     JOIN unit_port p ON p.id = c.port_id
+     JOIN unit u ON u.id = p.unit_id AND u.deleted_at IS NULL
+     JOIN project j ON j.id = u.project_id AND j.organisation_id = OLD.organisation_id
      WHERE c.host_port BETWEEN OLD.from_port AND OLD.to_port
    )
    BEGIN SELECT RAISE (ABORT, 'port range still publishes claimed ports'); END`,
 
-  `CREATE VIEW active_secret_refs (id) AS
+  `CREATE VIEW active_secret_ref (id) AS
    SELECT id FROM (
-     SELECT secret_version_id AS id FROM variables
+     SELECT secret_version_id AS id FROM variable
      UNION ALL
-     SELECT credential_secret_version_id FROM integrations
+     SELECT credential_secret_version_id FROM integration
      UNION ALL
-     SELECT ref.value FROM operations, json_tree(operations.input_json) AS ref
-     WHERE ref.type = 'text' AND operations.finished_at IS NULL
+     SELECT ref.value FROM operation, json_tree(operation.input_json) AS ref
+     WHERE ref.type = 'text' AND operation.finished_at IS NULL
      UNION ALL
-     SELECT ref.value FROM operation_steps AS step
-       JOIN operations ON operations.id = step.operation_id,
+     SELECT ref.value FROM operation_step AS step
+       JOIN operation ON operation.id = step.operation_id,
        json_tree(step.checkpoint_json) AS ref
-     WHERE ref.type = 'text' AND operations.finished_at IS NULL
+     WHERE ref.type = 'text' AND operation.finished_at IS NULL
      UNION ALL
-     SELECT ref.value FROM effective_specs
-       JOIN units ON units.deleted_at IS NULL
-         AND effective_specs.id IN (units.desired_spec_id, units.applied_spec_id),
-       json_tree(effective_specs.spec_json) AS ref
+     SELECT ref.value FROM effective_spec
+       JOIN unit ON unit.deleted_at IS NULL
+         AND effective_spec.id IN (unit.desired_spec_id, unit.applied_spec_id),
+       json_tree(effective_spec.spec_json) AS ref
      WHERE ref.type = 'text'
    )
    WHERE id GLOB 'scv_*'`,
@@ -965,7 +965,7 @@ const MIGRATIONS = {
     `;
     // Hardcoded migration-1 built-in roles (never import live constants) so fresh and upgraded DBs match.
     yield* sql`
-      INSERT INTO roles
+      INSERT INTO role
         (id, organisation_id, name, console_level, power_level, data_level, configuration_level,
           network_level, access_level, created_at, updated_at)
       VALUES

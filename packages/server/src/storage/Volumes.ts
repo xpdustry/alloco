@@ -189,7 +189,7 @@ const unitNames = (units: ReadonlyArray<Ids.UnitId>) =>
   units.length === 0
     ? Effect.succeed(new Map<Ids.UnitId, string>())
     : SqlClient.SqlClient.use((sql) =>
-        sql`SELECT id, name FROM units WHERE ${sql.in("id", units)}`.pipe(
+        sql`SELECT id, name FROM unit WHERE ${sql.in("id", units)}`.pipe(
           Rows.all(Schema.Struct({ id: Ids.UnitId, name: Schema.String })),
           Effect.map((rows) => new Map(Arr.map(rows, (row) => [row.id, row.name] as const))),
         ),
@@ -213,7 +213,7 @@ const claimForDelete = Effect.fn("Volumes.claimForDelete")(function* (
   }
   const lock = Locks.volumeLock(current.id);
   const locked = yield* sql`
-    SELECT count(*) AS count FROM operation_locks WHERE resource_key = ${lock}
+    SELECT count(*) AS count FROM operation_lock WHERE resource_key = ${lock}
   `.pipe(Rows.count);
   if (locked > 0) return yield* OperationBusy.make({ locks: [lock] });
   const backups = yield* backupsHolding(current.id);
@@ -326,7 +326,7 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
         yield* checkSizes(input);
         yield* checkOwner(input);
         const owning = yield* sql`
-          SELECT organisation_id FROM projects WHERE id = ${target} AND deleted_at IS NULL
+          SELECT organisation_id FROM project WHERE id = ${target} AND deleted_at IS NULL
         `.pipe(Rows.oneOr(OrgRow, () => NotFound.make({ resource: target })));
         yield* refuseTakenName(target, input.name);
         yield* checkBudget(owning.organisation_id, input.capBytes, null);
@@ -335,14 +335,14 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
         const quotaProject = yield* VolumeQuota.nextQuotaProject;
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
-          INSERT INTO volumes
+          INSERT INTO volume
             (id, project_id, name, cap_bytes, owner_uid, owner_gid, share_group_gid, created_at,
               updated_at)
           VALUES (${id}, ${target}, ${input.name}, ${input.capBytes}, ${input.ownerUid ?? null},
             ${input.ownerGid ?? null}, ${input.shareGroupGid ?? null}, ${now}, ${now})
         `;
         yield* sql`
-          INSERT INTO volume_allocations (id, volume_id, directory, quota_project_id, created_at)
+          INSERT INTO volume_allocation (id, volume_id, directory, quota_project_id, created_at)
           VALUES (${allocation}, ${id}, ${`${volumesDir}/${id}.${allocation}`}, ${quotaProject},
             ${now})
         `;
@@ -425,7 +425,7 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
       const writable = yield* readDb.read(
         SqlClient.SqlClient.use((sql) =>
           sql`
-            SELECT m.volume_id AS id FROM mounts m JOIN volumes v ON v.id = m.volume_id
+            SELECT m.volume_id AS id FROM mount m JOIN volume v ON v.id = m.volume_id
             WHERE m.unit_id = ${unit} AND m.read_only = 0 AND v.deleted_at IS NULL
             ORDER BY v.name
           `.pipe(Rows.all(VolumeIdRow)),
@@ -500,7 +500,7 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
           if (policy !== null) {
             // Treat another organization's policy as not found to avoid leaking its existence.
             const owning = yield* sql`
-            SELECT organisation_id FROM backup_policies WHERE id = ${policy} AND deleted_at IS NULL
+            SELECT organisation_id FROM backup_policy WHERE id = ${policy} AND deleted_at IS NULL
           `.pipe(Rows.oneOption(OrgRow));
             if (Option.isNone(owning) || owning.value.organisation_id !== current.organisationId) {
               return yield* NotFound.make({ resource: policy });
@@ -524,7 +524,7 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     readDb
       .read(
         SqlClient.SqlClient.use((sql) =>
-          sql`SELECT project_id FROM volumes WHERE id = ${volume}`.pipe(Rows.all(ProjectRow)),
+          sql`SELECT project_id FROM volume WHERE id = ${volume}`.pipe(Rows.all(ProjectRow)),
         ),
       )
       .pipe(
@@ -592,7 +592,7 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
       SqlClient.SqlClient.use((sql) =>
         Effect.as(
           sql`
-            UPDATE volume_allocations SET released_at = ${now}
+            UPDATE volume_allocation SET released_at = ${now}
             WHERE id = ${allocation.id} AND released_at IS NULL
           `,
           { result: undefined },
@@ -617,7 +617,7 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
           const now = yield* Clock.currentTimeMillis;
           const claims = yield* claimForDelete(current, input.deleteBackups, now);
           yield* sql`
-            UPDATE volumes SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${current.id}
+            UPDATE volume SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${current.id}
           `;
           return {
             result: claims.ids,
@@ -654,7 +654,7 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     const pending = yield* readDb.read(
       SqlClient.SqlClient.use((sql) =>
         sql`
-          SELECT v.id FROM volumes v JOIN volume_allocations a ON a.volume_id = v.id
+          SELECT v.id FROM volume v JOIN volume_allocation a ON a.volume_id = v.id
           WHERE v.deleted_at IS NOT NULL AND a.released_at IS NULL ORDER BY v.id
         `.pipe(Rows.all(VolumeIdRow)),
       ),

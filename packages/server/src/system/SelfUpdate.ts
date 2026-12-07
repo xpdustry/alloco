@@ -151,7 +151,7 @@ const UnfinishedOperation = Schema.Struct({ id: Ids.OperationId });
 const decodeUnfinished = Schema.decodeUnknownEffect(Schema.Array(UnfinishedOperation));
 
 const unfinishedOperations = SqlClient.SqlClient.use(
-  (sql) => sql`SELECT id FROM operations WHERE finished_at IS NULL ORDER BY created_at, id`,
+  (sql) => sql`SELECT id FROM operation WHERE finished_at IS NULL ORDER BY created_at, id`,
 ).pipe(Effect.flatMap(decodeUnfinished), Effect.orDie);
 
 const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {

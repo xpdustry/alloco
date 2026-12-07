@@ -67,16 +67,16 @@ const accepted = Effect.fn("accepted")(function* (sent: Sent) {
 /** Everything a refused create could have left behind, to compare before and after. */
 const footprint = Effect.gen(function* () {
   return {
-    units: yield* TestAccess.select`SELECT name FROM units WHERE deleted_at IS NULL ORDER BY name`,
+    units: yield* TestAccess.select`SELECT name FROM unit WHERE deleted_at IS NULL ORDER BY name`,
     volumes:
-      yield* TestAccess.select`SELECT name FROM volumes WHERE deleted_at IS NULL ORDER BY name`,
-    ports: yield* TestAccess.select`SELECT container_port, protocol FROM unit_ports ORDER BY 1`,
-    claims: yield* TestAccess.select`SELECT host_port, protocol FROM port_claims ORDER BY 1`,
-    mounts: yield* TestAccess.select`SELECT unit_id, volume_id FROM mounts ORDER BY 1, 2`,
-    variables: yield* TestAccess.select`SELECT key FROM variables ORDER BY key`,
-    secrets: yield* TestAccess.select`SELECT count(*) FROM secret_versions`,
+      yield* TestAccess.select`SELECT name FROM volume WHERE deleted_at IS NULL ORDER BY name`,
+    ports: yield* TestAccess.select`SELECT container_port, protocol FROM unit_port ORDER BY 1`,
+    claims: yield* TestAccess.select`SELECT host_port, protocol FROM port_claim ORDER BY 1`,
+    mounts: yield* TestAccess.select`SELECT unit_id, volume_id FROM mount ORDER BY 1, 2`,
+    variables: yield* TestAccess.select`SELECT key FROM variable ORDER BY key`,
+    secrets: yield* TestAccess.select`SELECT count(*) FROM secret_version`,
     budget: yield* TestOps.budgetHolds,
-    operations: yield* TestAccess.select`SELECT count(*) FROM operations`,
+    operations: yield* TestAccess.select`SELECT count(*) FROM operation`,
   };
 });
 
@@ -361,7 +361,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct unit changes", (it) =>
         assert.strictEqual(removed.state, "done");
         const gone = yield* unitNamed(node, "base");
         assert.isTrue(Option.isNone(gone));
-        const volumes = yield* TestAccess.select`SELECT name FROM volumes WHERE deleted_at IS NULL`;
+        const volumes = yield* TestAccess.select`SELECT name FROM volume WHERE deleted_at IS NULL`;
         assert.deepStrictEqual(volumes, [["world"]], "its volumes stay");
       }),
     ),
@@ -395,14 +395,14 @@ layer(TestStore.platform, { buildPerTest: true })("direct unit changes", (it) =>
         );
         assert.strictEqual(ids[0], ids[1], "the second click answers the first's operation");
         const runs =
-          yield* TestAccess.select`SELECT count(*) FROM operations WHERE kind = 'unit.install'`;
+          yield* TestAccess.select`SELECT count(*) FROM operation WHERE kind = 'unit.install'`;
         assert.deepStrictEqual(runs, [[1]]);
         const installId = yield* Effect.fromNullishOr(ids[0]);
         yield* (yield* OperationRunner).awaitOperation(installId);
 
         // The same edit twice: answered with its running operation, or stale once it ended.
         const before =
-          yield* TestAccess.select`SELECT count(*) FROM operations WHERE kind = 'unit.update'`;
+          yield* TestAccess.select`SELECT count(*) FROM operation WHERE kind = 'unit.update'`;
         const edits = yield* Effect.forEach(
           [0, 1],
           () => edit(node, game.id, { revision: game.revision, limits: limits(700) }),
@@ -412,7 +412,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct unit changes", (it) =>
         assert.include([1, 2], answered.length);
         assert.isTrue(Arr.every(edits, ({ status }) => status === 200 || status === 409));
         const after =
-          yield* TestAccess.select`SELECT count(*) FROM operations WHERE kind = 'unit.update'`;
+          yield* TestAccess.select`SELECT count(*) FROM operation WHERE kind = 'unit.update'`;
         assert.strictEqual(Number(after[0]?.[0]) - Number(before[0]?.[0]), 1, "the edit ran once");
         const creates = yield* Effect.all([create(node, app("once")), create(node, app("once"))], {
           concurrency: 2,

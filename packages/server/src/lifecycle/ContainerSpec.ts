@@ -133,7 +133,7 @@ const notStartable = (reason: string) =>
 
 const readSpec = (specId: Ids.SpecId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`SELECT id, hash, image_digest, spec_json FROM effective_specs WHERE id = ${specId}`.pipe(
+    sql`SELECT id, hash, image_digest, spec_json FROM effective_spec WHERE id = ${specId}`.pipe(
       Rows.oneOption(SpecRow),
     ),
   );
@@ -154,14 +154,14 @@ export const readInputs = Effect.fn("ContainerSpec.readInputs")(function* (
   if (Option.isNone(spec)) return yield* notStartable(`Spec ${specId} is missing.`);
   const mounts = yield* sql`
     SELECT m.volume_id, m.target, m.read_only, v.share_group_gid, a.preparation_json
-    FROM mounts m
-    JOIN volumes v ON v.id = m.volume_id AND v.deleted_at IS NULL
-    JOIN volume_allocations a ON a.volume_id = v.id AND a.released_at IS NULL
+    FROM mount m
+    JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
+    JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
     WHERE m.unit_id = ${unitId} ORDER BY m.target
   `.pipe(Rows.all(MountRow));
   const ports = yield* sql`
     SELECT p.container_port, p.protocol, c.host_port
-    FROM unit_ports p LEFT JOIN port_claims c ON c.port_id = p.id
+    FROM unit_port p LEFT JOIN port_claim c ON c.port_id = p.id
     WHERE p.unit_id = ${unitId} ORDER BY p.container_port, p.protocol
   `.pipe(Rows.all(PortRow));
   const environment = yield* Environment.read(unitId);

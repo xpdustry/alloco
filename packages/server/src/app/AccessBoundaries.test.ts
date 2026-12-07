@@ -79,7 +79,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
             const commits = yield* CommitCoordinator;
             yield* commits.commit(
               SqlClient.SqlClient.use((sql) =>
-                sql`UPDATE sessions SET expires_at = ${now + 10_000} WHERE id = ${session.sessionId}`.pipe(
+                sql`UPDATE session SET expires_at = ${now + 10_000} WHERE id = ${session.sessionId}`.pipe(
                   Effect.as({ result: undefined }),
                 ),
               ),
@@ -158,8 +158,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
           results.map(({ status }) => status),
           Order.Number,
         );
-        const persons = yield* select`SELECT count(*) FROM persons`;
-        const organisations = yield* select`SELECT count(*) FROM organisations`;
+        const persons = yield* select`SELECT count(*) FROM person`;
+        const organisations = yield* select`SELECT count(*) FROM organisation`;
         assert.deepStrictEqual([statuses, persons, organisations], [[201, 409], [[1]], [[1]]]);
       }),
     ),
@@ -184,8 +184,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
         const results = yield* Effect.all(posts, { concurrency: 2 });
         assert.strictEqual(results.filter(({ status }) => status === 201).length, 1);
         assert.strictEqual(results.filter(({ status }) => status >= 400 && status < 500).length, 1);
-        const persons = yield* select`SELECT count(*) FROM persons`;
-        const memberships = yield* select`SELECT count(*) FROM memberships`;
+        const persons = yield* select`SELECT count(*) FROM person`;
+        const memberships = yield* select`SELECT count(*) FROM membership`;
         assert.deepStrictEqual([persons, memberships], [[[2]], [[2]]]);
       }),
     ),
@@ -255,12 +255,12 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
           const buildId = yield* TestBuilds.built(project.id, "succeeded");
           const buildLog = yield* send(`/v1/builds/${buildId}/log`, { cookie });
           assert.strictEqual(buildLog.status, 200);
-          const operations = yield* select`SELECT * FROM operations`;
-          const steps = yield* select`SELECT * FROM operation_steps`;
+          const operations = yield* select`SELECT * FROM operation`;
+          const steps = yield* select`SELECT * FROM operation_step`;
           assert.isNotEmpty(operations);
           assert.isNotEmpty(steps);
-          const rows = yield* select`SELECT * FROM variables`;
-          const sealed = yield* select`SELECT * FROM secret_versions`;
+          const rows = yield* select`SELECT * FROM variable`;
+          const sealed = yield* select`SELECT * FROM secret_version`;
 
           const authenticator = yield* Authenticator;
           const http = HttpClient.make((request, url) =>
@@ -450,7 +450,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
         const { project, first } = yield* seed(send, cookie, org);
         const unit = `/v1/units/${first.id}`;
         const projects = `/v1/projects/${project.id}/units`;
-        const operations = yield* select`SELECT count(*) FROM operations`;
+        const operations = yield* select`SELECT count(*) FROM operation`;
         yield* TestLifecycle.engineDown;
         yield* answersProblem(
           send(projects, {
@@ -476,7 +476,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
         for (const action of ["start", "stop", "restart", "install", "update", "reinstall"]) {
           yield* answersProblem(send(`${unit}/actions/${action}`, { method: "POST", cookie }), 503);
         }
-        const after = yield* select`SELECT count(*) FROM operations`;
+        const after = yield* select`SELECT count(*) FROM operation`;
         assert.deepStrictEqual(after, operations);
         yield* answers(
           send(projects, { method: "POST", cookie, json: { name: "declared", kind: "app" } }),

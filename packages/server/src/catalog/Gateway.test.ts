@@ -228,8 +228,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             assert.notInclude(GatewayConfig.canonical(listed.value), TOKEN);
             assert.notInclude(GatewayConfig.canonical(listed.value), "scv_");
             const [sealed] = yield* select`
-              SELECT i.credential_secret_version_id, s.scope, s.key_name FROM integrations i
-              JOIN secret_versions s ON s.id = i.credential_secret_version_id
+              SELECT i.credential_secret_version_id, s.scope, s.key_name FROM integration i
+              JOIN secret_version s ON s.id = i.credential_secret_version_id
             `;
             const [first, scope, keyName] = sealed ?? [];
             assert.match(String(first), /^scv_/u);
@@ -243,7 +243,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
               credential: Redacted.make(`${TOKEN}-2`),
             });
             assert.strictEqual(rotated.revision, 2);
-            const [resealed] = yield* select`SELECT credential_secret_version_id FROM integrations`;
+            const [resealed] = yield* select`SELECT credential_secret_version_id FROM integration`;
             const second = resealed?.[0];
             assert.notStrictEqual(second, first, "a new token is a new immutable version");
             const stale = yield* refusal(

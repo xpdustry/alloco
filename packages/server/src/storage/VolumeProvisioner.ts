@@ -120,7 +120,7 @@ const decodePinned = Schema.decodeUnknownOption(PinnedState);
 const recordedImageOf = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT s.image_digest FROM units u JOIN effective_specs s ON s.id = u.desired_spec_id
+      SELECT s.image_digest FROM unit u JOIN effective_spec s ON s.id = u.desired_spec_id
       WHERE u.id = ${unit} AND u.deleted_at IS NULL
     `.pipe(Rows.oneOption(ImageRow), Effect.map(Option.map((row) => row.image_digest))),
   );

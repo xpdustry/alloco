@@ -130,14 +130,14 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
           }
           assert.isTrue(events.some((frame) => frame.includes("history.appended")));
           assert.isNotEmpty(direct);
-          const approvals = yield* select`SELECT * FROM approval_requests`;
+          const approvals = yield* select`SELECT * FROM approval_request`;
           assert.isNotEmpty(approvals);
-          const operations = yield* select`SELECT * FROM operations`;
-          const steps = yield* select`SELECT * FROM operation_steps`;
+          const operations = yield* select`SELECT * FROM operation`;
+          const steps = yield* select`SELECT * FROM operation_step`;
           assert.isNotEmpty(operations);
           assert.isNotEmpty(steps);
-          const rows = yield* select`SELECT * FROM variables`;
-          const sealed = yield* select`SELECT * FROM secret_versions`;
+          const rows = yield* select`SELECT * FROM variable`;
+          const sealed = yield* select`SELECT * FROM secret_version`;
 
           const authenticator = yield* Authenticator;
           const http = HttpClient.make((request, url) =>
@@ -217,11 +217,11 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
             Effect.as(
               Effect.andThen(
                 sql`
-                  INSERT INTO secret_versions (id, scope, key_name, envelope, digest, created_at)
+                  INSERT INTO secret_version (id, scope, key_name, envelope, digest, created_at)
                   SELECT ${FOREIGN}, scope, key_name, ${new Uint8Array(64)}, digest, created_at
-                  FROM secret_versions
+                  FROM secret_version
                 `,
-                sql`UPDATE variables SET secret_version_id = ${FOREIGN} WHERE key = 'RCON_PASSWORD'`,
+                sql`UPDATE variable SET secret_version_id = ${FOREIGN} WHERE key = 'RCON_PASSWORD'`,
               ),
               { result: undefined },
             ),

@@ -82,9 +82,9 @@ const fetchShares = (where: Statement.Fragment) =>
     (sql) => sql`
       SELECT s.id, s.source_organisation_id, o.name AS source_organisation_name, s.scope, u.name,
         s.receiving_organisation_id, s.created_at, s.revoked_at
-      FROM shares s
-      JOIN organisations o ON o.id = s.source_organisation_id
-      JOIN units u ON s.scope = 'unit:' || u.id
+      FROM share s
+      JOIN organisation o ON o.id = s.source_organisation_id
+      JOIN unit u ON s.scope = 'unit:' || u.id
       WHERE ${where} ORDER BY s.created_at, s.id
     `,
   ).pipe(Rows.all(ShareRow), Effect.map(Arr.map(shareOf)));
@@ -123,7 +123,7 @@ const make = Effect.gen(function* () {
         const id = yield* Ids.make("shr");
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
-          INSERT INTO shares
+          INSERT INTO share
             (id, source_organisation_id, scope, receiving_organisation_id, created_at)
           VALUES (${id}, ${place.org}, ${shared}, ${receiver}, ${now})
         `;
@@ -164,7 +164,7 @@ const make = Effect.gen(function* () {
         const { resource } = proof.targets;
         const now = yield* Clock.currentTimeMillis;
         const revoked = yield* sql`
-          UPDATE shares SET revoked_at = ${now}
+          UPDATE share SET revoked_at = ${now}
           WHERE id = ${resource} AND revoked_at IS NULL
           RETURNING id, scope, receiving_organisation_id
         `.pipe(Rows.oneOr(RevokedShareRow, () => NotFound.make({ resource })));

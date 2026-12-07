@@ -156,7 +156,7 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
               authorizer.read(principal, (viewer) =>
                 SqlClient.SqlClient.use((sql) =>
                   sql`
-                  SELECT id AS person_id, username, node_admin FROM persons
+                  SELECT id AS person_id, username, node_admin FROM person
                   WHERE id = ${viewer.actor.personId}
                 `.pipe(
                     Rows.all(Users.PersonRow),

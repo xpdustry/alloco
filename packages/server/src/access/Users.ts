@@ -45,7 +45,7 @@ export const insert = Effect.fn("Users.insert")(function* (person: {
 }) {
   const sql = yield* SqlClient.SqlClient;
   const taken = yield* sql`
-    SELECT id FROM persons WHERE username = ${person.username} AND deactivated_at IS NULL
+    SELECT id FROM person WHERE username = ${person.username} AND deactivated_at IS NULL
   `.pipe(Rows.ids);
   if (taken.length > 0) {
     return yield* Conflict.make({
@@ -54,7 +54,7 @@ export const insert = Effect.fn("Users.insert")(function* (person: {
     });
   }
   yield* sql`
-    INSERT INTO persons (id, username, password_hash, node_admin, created_at, updated_at)
+    INSERT INTO person (id, username, password_hash, node_admin, created_at, updated_at)
     VALUES (${person.id}, ${person.username}, ${person.passwordHash},
       ${person.nodeAdmin ? 1 : 0}, ${person.now}, ${person.now})
   `;
@@ -130,9 +130,9 @@ const peopleWhere = (now: number, person?: Ids.PersonId) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
       SELECT p.id AS person_id, p.username, p.node_admin, p.disabled_at, p.created_at,
-        (SELECT count(*) FROM sessions s
+        (SELECT count(*) FROM session s
           WHERE s.person_id = p.id AND s.revoked_at IS NULL AND s.expires_at > ${now}) AS sessions
-      FROM persons p
+      FROM person p
       WHERE p.deactivated_at IS NULL AND ${person === undefined ? sql`1 = 1` : sql`p.id = ${person}`}
       ORDER BY p.created_at, p.id
     `,
@@ -149,7 +149,7 @@ const onePerson = (now: number, person: Ids.PersonId) =>
 
 const activeAdmins = SqlClient.SqlClient.use(
   (sql) => sql`
-    SELECT count(*) AS count FROM persons
+    SELECT count(*) AS count FROM person
     WHERE node_admin = 1 AND disabled_at IS NULL AND deactivated_at IS NULL
   `,
 ).pipe(Rows.count);
@@ -165,7 +165,7 @@ export const appendNodeHistory = Effect.fn("Users.appendNodeHistory")(function* 
   const id = yield* Ids.make("aud");
   const detail = yield* Effect.orDie(encodeDetail(entry.detail));
   yield* sql`
-    INSERT INTO history_entries (id, at, actor, verb, detail_json)
+    INSERT INTO history_entry (id, at, actor, verb, detail_json)
     VALUES (${id}, ${entry.at}, ${PrincipalLoader.actorKey(entry.actor)}, ${entry.verb}, ${detail})
   `;
   const appended: Events.EventDraft = {
@@ -219,7 +219,7 @@ const make = Effect.gen(function* () {
   const signOut = Effect.fn("Users.signOut")(function* (person: Ids.PersonId, now: number) {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
-      UPDATE sessions SET revoked_at = ${now}, user_agent = NULL, ip = NULL
+      UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
       WHERE person_id = ${person} AND revoked_at IS NULL
     `;
     return yield* authorizer.invalidateAllowances({
@@ -292,7 +292,7 @@ const make = Effect.gen(function* () {
       });
     }
     yield* sql`
-      UPDATE tokens SET revoked_at = ${now} WHERE person_id = ${person} AND revoked_at IS NULL
+      UPDATE token SET revoked_at = ${now} WHERE person_id = ${person} AND revoked_at IS NULL
     `;
     return yield* signOut(person, now);
   });
@@ -314,7 +314,7 @@ const make = Effect.gen(function* () {
     }
     if (change.unchanged) return { result: before };
     yield* sql`
-      UPDATE persons
+      UPDATE person
       SET node_admin = ${change.nodeAdmin ? 1 : 0},
         disabled_at = CASE WHEN ${change.disabled ? 1 : 0} = 1 THEN coalesce(disabled_at, ${now}) END,
         revision = revision + 1, updated_at = ${now}
@@ -355,7 +355,7 @@ const make = Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;
           yield* onePerson(now, proof.targets.resource);
           yield* sql`
-            UPDATE persons
+            UPDATE person
             SET password_hash = ${passwordHash}, revision = revision + 1, updated_at = ${now}
             WHERE id = ${proof.targets.resource}
           `;

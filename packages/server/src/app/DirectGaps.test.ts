@@ -86,16 +86,16 @@ const succeededBuild = Effect.fn("succeededBuild")(function* (node: Node) {
 /** Everything a create could leave behind, but its operation and History. */
 const footprint = Effect.gen(function* () {
   return {
-    units: yield* TestAccess.select`SELECT name FROM units WHERE deleted_at IS NULL ORDER BY name`,
+    units: yield* TestAccess.select`SELECT name FROM unit WHERE deleted_at IS NULL ORDER BY name`,
     volumes:
-      yield* TestAccess.select`SELECT name FROM volumes WHERE deleted_at IS NULL ORDER BY name`,
+      yield* TestAccess.select`SELECT name FROM volume WHERE deleted_at IS NULL ORDER BY name`,
     allocations:
-      yield* TestAccess.select`SELECT count(*) FROM volume_allocations WHERE released_at IS NULL`,
+      yield* TestAccess.select`SELECT count(*) FROM volume_allocation WHERE released_at IS NULL`,
     owners:
-      yield* TestAccess.select`SELECT id, owner_uid, owner_gid FROM volumes WHERE deleted_at IS NULL ORDER BY id`,
-    ports: yield* TestAccess.select`SELECT container_port, protocol FROM unit_ports ORDER BY 1`,
-    mounts: yield* TestAccess.select`SELECT unit_id, volume_id FROM mounts ORDER BY 1, 2`,
-    variables: yield* TestAccess.select`SELECT key FROM variables ORDER BY key`,
+      yield* TestAccess.select`SELECT id, owner_uid, owner_gid FROM volume WHERE deleted_at IS NULL ORDER BY id`,
+    ports: yield* TestAccess.select`SELECT container_port, protocol FROM unit_port ORDER BY 1`,
+    mounts: yield* TestAccess.select`SELECT unit_id, volume_id FROM mount ORDER BY 1, 2`,
+    variables: yield* TestAccess.select`SELECT key FROM variable ORDER BY key`,
     budget: yield* TestOps.budgetHolds,
   };
 });

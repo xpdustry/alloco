@@ -97,15 +97,15 @@ export const resolvePlaces = Effect.fn("PrincipalLoader.resolvePlaces")(function
       CASE WHEN po.id IS NOT NULL THEN p.id WHEN uo.id IS NOT NULL THEN up.id ELSE NULL END AS project,
       CASE WHEN uo.id IS NOT NULL THEN u.id ELSE NULL END AS unit
     FROM json_each(${wanted}) AS wanted
-    LEFT JOIN organisations o
+    LEFT JOIN organisation o
       ON wanted.value GLOB 'org:org_*' AND o.id = substr(wanted.value, 5) AND o.deleted_at IS NULL
-    LEFT JOIN projects p
+    LEFT JOIN project p
       ON wanted.value GLOB 'project:prj_*' AND p.id = substr(wanted.value, 9) AND p.deleted_at IS NULL
-    LEFT JOIN organisations po ON po.id = p.organisation_id AND po.deleted_at IS NULL
-    LEFT JOIN units u
+    LEFT JOIN organisation po ON po.id = p.organisation_id AND po.deleted_at IS NULL
+    LEFT JOIN unit u
       ON wanted.value GLOB 'unit:unt_*' AND u.id = substr(wanted.value, 6) AND u.deleted_at IS NULL
-    LEFT JOIN projects up ON up.id = u.project_id AND up.deleted_at IS NULL
-    LEFT JOIN organisations uo ON uo.id = up.organisation_id AND uo.deleted_at IS NULL
+    LEFT JOIN project up ON up.id = u.project_id AND up.deleted_at IS NULL
+    LEFT JOIN organisation uo ON uo.id = up.organisation_id AND uo.deleted_at IS NULL
   `.pipe(Rows.all(PlaceRow));
   return new Map(
     Arr.flatMap(rows, (row) => {
@@ -116,7 +116,7 @@ export const resolvePlaces = Effect.fn("PrincipalLoader.resolvePlaces")(function
 });
 
 const grantsOf = Effect.fn("PrincipalLoader.grantsOf")(function* (
-  holder: { readonly table: "memberships" | "token_grants"; readonly column: string },
+  holder: { readonly table: "membership" | "token_grant"; readonly column: string },
   id: string,
 ) {
   const sql = yield* SqlClient.SqlClient;
@@ -124,7 +124,7 @@ const grantsOf = Effect.fn("PrincipalLoader.grantsOf")(function* (
     SELECT held.scope, r.console_level, r.power_level, r.data_level, r.configuration_level,
       r.network_level, r.access_level
     FROM ${sql(holder.table)} AS held
-    JOIN roles r ON r.id = held.role_id AND r.deleted_at IS NULL
+    JOIN role r ON r.id = held.role_id AND r.deleted_at IS NULL
     WHERE held.${sql(holder.column)} = ${id}
   `.pipe(Rows.all(GrantRow));
   const places = yield* resolvePlaces(Arr.map(rows, (row) => row.scope));
@@ -134,18 +134,18 @@ const grantsOf = Effect.fn("PrincipalLoader.grantsOf")(function* (
   });
 });
 
-const MEMBERSHIPS = { table: "memberships", column: "person_id" } as const;
-const TOKEN_GRANTS = { table: "token_grants", column: "token_id" } as const;
+const MEMBERSHIPS = { table: "membership", column: "person_id" } as const;
+const TOKEN_GRANTS = { table: "token_grant", column: "token_id" } as const;
 
 const sessionHolder = (sql: SqlClient.SqlClient, id: Ids.SessionId, now: number) => sql`
-  SELECT s.person_id, p.node_admin, s.secret_hash FROM sessions s
-  JOIN persons p ON p.id = s.person_id AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
+  SELECT s.person_id, p.node_admin, s.secret_hash FROM session s
+  JOIN person p ON p.id = s.person_id AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
   WHERE s.id = ${id} AND s.revoked_at IS NULL AND s.expires_at > ${now}
 `;
 
 const tokenHolder = (sql: SqlClient.SqlClient, id: Ids.TokenId, now: number) => sql`
-  SELECT t.person_id, p.node_admin, t.secret_hash FROM tokens t
-  JOIN persons p ON p.id = t.person_id AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
+  SELECT t.person_id, p.node_admin, t.secret_hash FROM token t
+  JOIN person p ON p.id = t.person_id AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
   WHERE t.id = ${id} AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ${now})
 `;
 
@@ -197,7 +197,7 @@ export const loadPerson = Effect.fn("PrincipalLoader.loadPerson")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const row = yield* sql`
-    SELECT node_admin FROM persons
+    SELECT node_admin FROM person
     WHERE id = ${personId} AND deactivated_at IS NULL AND disabled_at IS NULL
   `.pipe(Rows.oneOption(Schema.Struct({ node_admin: SqliteBoolean })));
   if (Option.isNone(row)) return undefined;
@@ -218,7 +218,7 @@ const roleOf = (id: Ids.RoleId) =>
     (sql) => sql`
       SELECT organisation_id, console_level, power_level, data_level, configuration_level,
         network_level, access_level
-      FROM roles WHERE id = ${id} AND deleted_at IS NULL
+      FROM role WHERE id = ${id} AND deleted_at IS NULL
     `,
   ).pipe(
     Rows.oneOption(RoleRow),
@@ -234,14 +234,14 @@ const roleOf = (id: Ids.RoleId) =>
 const heldOn = (role: Ids.RoleId, now: number) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      SELECT scope FROM memberships WHERE role_id = ${role}
+      SELECT scope FROM membership WHERE role_id = ${role}
       UNION
-      SELECT g.scope FROM token_grants g
-      JOIN tokens t ON t.id = g.token_id AND t.revoked_at IS NULL
+      SELECT g.scope FROM token_grant g
+      JOIN token t ON t.id = g.token_id AND t.revoked_at IS NULL
         AND (t.expires_at IS NULL OR t.expires_at > ${now})
       WHERE g.role_id = ${role}
       UNION
-      SELECT scope FROM invites
+      SELECT scope FROM invite
       WHERE role_id = ${role} AND used_at IS NULL AND withdrawn_at IS NULL AND expires_at > ${now}
     `,
   ).pipe(Rows.all(ScopeRow), Effect.map(Arr.map((row) => row.scope)));
@@ -257,7 +257,7 @@ const targetScope = Effect.fn("PrincipalLoader.targetScope")(function* (targets:
   if (targets.volume !== undefined) {
     const sql = yield* SqlClient.SqlClient;
     const volume = yield* sql`
-      SELECT project_id FROM volumes WHERE id = ${targets.volume} AND deleted_at IS NULL
+      SELECT project_id FROM volume WHERE id = ${targets.volume} AND deleted_at IS NULL
     `.pipe(Rows.oneOption(Schema.Struct({ project_id: Ids.ProjectId })));
     if (Option.isNone(volume)) return null;
     scopes.push(Access.projectScope(volume.value.project_id));
@@ -282,7 +282,7 @@ const resolveMembershipUpdate = Effect.fn("PrincipalLoader.resolveMembershipUpda
   resource: string,
 ): Effect.fn.Return<ResourceResolution | null, SqlError.SqlError, SqlClient.SqlClient> {
   const sql = yield* SqlClient.SqlClient;
-  const found = yield* sql`SELECT scope, role_id FROM memberships WHERE id = ${resource}`.pipe(
+  const found = yield* sql`SELECT scope, role_id FROM membership WHERE id = ${resource}`.pipe(
     Rows.oneOption(Schema.Struct({ scope: Access.Scope, role_id: Ids.RoleId })),
   );
   const row = Option.getOrUndefined(found);
@@ -313,7 +313,7 @@ const resolveShareRevoke = Effect.fn("PrincipalLoader.resolveShareRevoke")(funct
 ): Effect.fn.Return<ResourceResolution | null, SqlError.SqlError, SqlClient.SqlClient> {
   const sql = yield* SqlClient.SqlClient;
   const found = yield* sql`
-    SELECT scope, receiving_organisation_id FROM shares
+    SELECT scope, receiving_organisation_id FROM share
     WHERE id = ${resource} AND revoked_at IS NULL
   `.pipe(
     Rows.oneOption(Schema.Struct({ scope: Access.Scope, receiving_organisation_id: Ids.OrgId })),
@@ -348,12 +348,12 @@ const scopedResolver =
 const RESOURCE_RESOLVERS: Readonly<Partial<Record<Access.Action, ResourceResolver>>> = {
   "member.update": resolveMembershipUpdate,
   "member.remove": scopedResolver((resource) =>
-    SqlClient.SqlClient.use((sql) => sql`SELECT scope FROM memberships WHERE id = ${resource}`),
+    SqlClient.SqlClient.use((sql) => sql`SELECT scope FROM membership WHERE id = ${resource}`),
   ),
   "invite.withdraw": scopedResolver((resource) =>
     SqlClient.SqlClient.use(
       (sql) => sql`
-      SELECT scope FROM invites
+      SELECT scope FROM invite
       WHERE id = ${resource} AND used_at IS NULL AND withdrawn_at IS NULL
     `,
     ),
@@ -379,7 +379,7 @@ const mountersOf = (volume: Ids.VolumeId | undefined) =>
   volume === undefined
     ? Effect.succeed([])
     : SqlClient.SqlClient.use(
-        (sql) => sql`SELECT unit_id FROM mounts WHERE volume_id = ${volume}`,
+        (sql) => sql`SELECT unit_id FROM mount WHERE volume_id = ${volume}`,
       ).pipe(
         Rows.all(Schema.Struct({ unit_id: Ids.UnitId })),
         Effect.map(Arr.map((row) => Access.unitScope(row.unit_id))),
@@ -460,7 +460,7 @@ export const ownsToken = (person: Ids.PersonId, token: string, now: number, live
       sql`revoked_at IS NULL`,
       ...(live ? [unexpired] : []),
     ]);
-    return sql`SELECT count(*) AS count FROM tokens WHERE ${where}`;
+    return sql`SELECT count(*) AS count FROM token WHERE ${where}`;
   }).pipe(
     Rows.count,
     Effect.map((count) => count > 0),
@@ -486,7 +486,7 @@ export const ownsTarget = (
 
 const recipesOnlyIn = (org: Ids.OrgId) =>
   SqlClient.SqlClient.use(
-    (sql) => sql`SELECT recipes_only FROM organisations WHERE id = ${org}`,
+    (sql) => sql`SELECT recipes_only FROM organisation WHERE id = ${org}`,
   ).pipe(
     Rows.oneOption(Schema.Struct({ recipes_only: SqliteBoolean })),
     Effect.map((row) => Option.isSome(row) && row.value.recipes_only === 1),
@@ -494,7 +494,7 @@ const recipesOnlyIn = (org: Ids.OrgId) =>
 
 const runsNoRecipe = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use(
-    (sql) => sql`SELECT count(*) AS count FROM units WHERE id = ${unit} AND recipe_id IS NULL`,
+    (sql) => sql`SELECT count(*) AS count FROM unit WHERE id = ${unit} AND recipe_id IS NULL`,
   ).pipe(
     Rows.count,
     Effect.map((count) => count > 0),

@@ -63,7 +63,7 @@ const secretIds = Effect.gen(function* () {
   const readDb = yield* ReadDb;
   const rows = yield* readDb.read(
     SqlClient.SqlClient.use((sql) =>
-      sql`SELECT id FROM secret_versions ORDER BY id`.pipe(Effect.flatMap(decodeIds)),
+      sql`SELECT id FROM secret_version ORDER BY id`.pipe(Effect.flatMap(decodeIds)),
     ),
   );
   return Arr.map(rows, (row) => row.id);
@@ -115,7 +115,7 @@ const readOnlyLayer = (directory: string) =>
     Layer.provideMerge(TestStore.database(directory)),
   );
 
-const AAD: Aad = { table: "secret_versions", rowId: "scv_1", scope: "org:org_1", keyName: "TOKEN" };
+const AAD: Aad = { table: "secret_version", rowId: "scv_1", scope: "org:org_1", keyName: "TOKEN" };
 
 layer(TestStore.platform, { buildPerTest: true })("store/KeyRing", (it) => {
   it.effect("creates a private key on first boot, records it, and keeps it on the next", () =>
@@ -155,7 +155,7 @@ layer(TestStore.platform, { buildPerTest: true })("store/KeyRing", (it) => {
 
         const refusals = yield* Effect.forEach(
           [
-            { ...AAD, table: "integrations" },
+            { ...AAD, table: "integration" },
             { ...AAD, rowId: "scv_2" },
             { ...AAD, scope: "org:org_2" },
             { ...AAD, keyName: "PASSWORD" },
@@ -447,7 +447,7 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
         const readDb = yield* ReadDb;
         const id = yield* createSecret("DB_PASSWORD", "correct horse", `org:${org}`);
         const rows = yield* readDb.read(
-          SqlClient.SqlClient.use((sql) => sql`SELECT * FROM secret_versions`),
+          SqlClient.SqlClient.use((sql) => sql`SELECT * FROM secret_version`),
         );
         const atRest = yield* encodeJson(rows);
         const opened = yield* secrets.decryptVersion(id);
@@ -456,9 +456,7 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
         yield* createSecret("DB_PASSWORD", "battery staple", `org:${org}`);
         const [digest, sameDigest, otherDigest] = yield* readDb
           .read(
-            SqlClient.SqlClient.use(
-              (sql) => sql`SELECT digest FROM secret_versions ORDER BY rowid`,
-            ),
+            SqlClient.SqlClient.use((sql) => sql`SELECT digest FROM secret_version ORDER BY rowid`),
           )
           .pipe(Effect.flatMap(decodeDigests), Effect.map(Arr.map((row) => row.digest)));
         const missing = yield* Effect.flip(secrets.decryptVersion(unknownId));
@@ -487,16 +485,16 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
 
         const edited = yield* write(
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE secret_versions SET key_name = 'OTHER' WHERE id = ${first}`,
+            (sql) => sql`UPDATE secret_version SET key_name = 'OTHER' WHERE id = ${first}`,
           ),
         ).pipe(Effect.flip);
         const transplantedId = yield* Ids.make("scv");
         yield* write(
           SqlClient.SqlClient.use(
             (sql) => sql`
-            INSERT INTO secret_versions (id, scope, key_name, envelope, digest, created_at)
+            INSERT INTO secret_version (id, scope, key_name, envelope, digest, created_at)
             SELECT ${transplantedId}, scope, key_name, envelope, digest, created_at
-            FROM secret_versions WHERE id = ${second}
+            FROM secret_version WHERE id = ${second}
           `,
           ),
         );
@@ -554,43 +552,43 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
             Effect.gen(function* () {
               yield* TestStore.insertOrganisation(org, "acme");
               yield* sql`
-              INSERT INTO projects (id, organisation_id, name, subnet, created_at, updated_at)
+              INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
               VALUES (${project}, ${org}, 'web', '10.42.1.0/24', 0, 0)
             `;
               yield* sql`
-              INSERT INTO units
+              INSERT INTO unit
                 (id, project_id, name, kind, bridge_ip, limits_json, wanted_state, created_at, updated_at)
               VALUES (${unit}, ${project}, 'api', 'app', '10.42.1.2', '{}', 'stopped', 0, 0)
             `;
               yield* sql`
-              INSERT INTO variables (id, project_id, key, kind, secret_version_id, created_at, updated_at)
+              INSERT INTO variable (id, project_id, key, kind, secret_version_id, created_at, updated_at)
               VALUES ('var_1', ${project}, 'DB_PASSWORD', 'secret', ${kept.variable}, 0, 0)
             `;
               yield* sql`
-              INSERT INTO integrations
+              INSERT INTO integration
                 (id, organisation_id, name, kind, address, credential_secret_version_id, created_at, updated_at)
               VALUES ('int_1', ${org}, 'registry', 'registry', 'ghcr.io', ${kept.integration}, 0, 0)
             `;
               yield* sql`
-              INSERT INTO operations
+              INSERT INTO operation
                 (id, kind, actor, state, scope, input_json, created_at, finished_at)
               VALUES
                 ('op_running', 'apply', 'per_1', 'running', 'node', ${refs.operation}, 0, NULL),
                 ('op_done', 'apply', 'per_1', 'done', 'node', ${refs.finishedOperation}, 0, 1)
             `;
               yield* sql`
-              INSERT INTO operation_steps (operation_id, idx, tag, state, checkpoint_json)
+              INSERT INTO operation_step (operation_id, idx, tag, state, checkpoint_json)
               VALUES ('op_running', 0, 'create', 'running', ${refs.step})
             `;
               yield* sql`
-              INSERT INTO effective_specs
+              INSERT INTO effective_spec
                 (id, unit_id, image_ref, image_digest, spec_json, hash, created_at)
               VALUES
                 ('spc_1', ${unit}, 'paper', 'sha256:0', ${refs.spec}, 'h', 0),
                 ('spc_0', ${unit}, 'paper', 'sha256:0', ${refs.historicalSpec}, 'h0', 0)
             `;
               // Only the spec the unit runs or is meant to run keeps its secrets alive.
-              yield* sql`UPDATE units SET desired_spec_id = 'spc_1' WHERE id = ${unit}`;
+              yield* sql`UPDATE unit SET desired_spec_id = 'spc_1' WHERE id = ${unit}`;
             }),
           ),
         );
@@ -608,7 +606,7 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
         assert.deepStrictEqual(purgedAgain, []);
 
         yield* write(
-          SqlClient.SqlClient.use((sql) => sql`DELETE FROM variables WHERE id = 'var_1'`),
+          SqlClient.SqlClient.use((sql) => sql`DELETE FROM variable WHERE id = 'var_1'`),
         );
         const purgedLater = yield* secrets.purgeUnreferenced;
         const gone = yield* Effect.flip(secrets.decryptVersion(kept.variable));

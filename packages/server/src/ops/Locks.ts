@@ -42,14 +42,14 @@ export const acquire = Effect.fn("Locks.acquire")(function* (
   const wanted = Arr.dedupe(keys);
   if (wanted.length === 0) return;
   const held = yield* sql`
-    SELECT resource_key, operation_id FROM operation_locks WHERE ${sql.in("resource_key", wanted)}
+    SELECT resource_key, operation_id FROM operation_lock WHERE ${sql.in("resource_key", wanted)}
   `.pipe(Rows.all(HeldRow));
   const conflicts = Arr.filter(held, (row) => row.operation_id !== operationId);
   if (conflicts.length > 0) return yield* busy(conflicts);
   yield* Effect.forEach(
     wanted,
     (key) => sql`
-      INSERT INTO operation_locks (resource_key, operation_id, acquired_at)
+      INSERT INTO operation_lock (resource_key, operation_id, acquired_at)
       VALUES (${key}, ${operationId}, ${now})
       ON CONFLICT (resource_key) DO NOTHING
     `,
@@ -59,19 +59,19 @@ export const acquire = Effect.fn("Locks.acquire")(function* (
 
 export const releaseForOperation = (operationId: Ids.OperationId) =>
   SqlClient.SqlClient.use(
-    (sql) => sql`DELETE FROM operation_locks WHERE operation_id = ${operationId}`,
+    (sql) => sql`DELETE FROM operation_lock WHERE operation_id = ${operationId}`,
   ).pipe(Effect.asVoid);
 
 export const listForOperation = (operationId: Ids.OperationId) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      SELECT resource_key FROM operation_locks WHERE operation_id = ${operationId}
+      SELECT resource_key FROM operation_lock WHERE operation_id = ${operationId}
       ORDER BY resource_key
     `,
   ).pipe(Rows.all(KeyRow), Effect.map(keysOf));
 
 export const heldKeys = SqlClient.SqlClient.use(
-  (sql) => sql`SELECT resource_key FROM operation_locks ORDER BY resource_key`,
+  (sql) => sql`SELECT resource_key FROM operation_lock ORDER BY resource_key`,
 ).pipe(Rows.all(KeyRow), Effect.map(keysOf));
 
 /** Fails with `OperationBusy` if any key is held by an active operation. */
@@ -82,7 +82,7 @@ export const assertUnlocked = Effect.fn("Locks.assertUnlocked")(function* (
   const wanted = Arr.dedupe(keys);
   if (wanted.length === 0) return;
   const held = yield* sql`
-    SELECT resource_key, operation_id FROM operation_locks WHERE ${sql.in("resource_key", wanted)}
+    SELECT resource_key, operation_id FROM operation_lock WHERE ${sql.in("resource_key", wanted)}
   `.pipe(Rows.all(HeldRow));
   if (held.length > 0) return yield* busy(held);
 });

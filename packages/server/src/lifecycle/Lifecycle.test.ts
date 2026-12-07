@@ -110,7 +110,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           yield* write(
             SqlClient.SqlClient.use(
               (sql) =>
-                sql`UPDATE organisations SET budget_cpu_millis = 1500, budget_memory_bytes = ${1536 * MiB} WHERE id = ${org}`,
+                sql`UPDATE organisation SET budget_cpu_millis = 1500, budget_memory_bytes = ${1536 * MiB} WHERE id = ${org}`,
             ),
           );
           // Docker stops both as it goes down, then the host reboots.
@@ -798,7 +798,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         yield* write(
           SqlClient.SqlClient.use(
             (sql) =>
-              sql`UPDATE organisations SET budget_cpu_millis = 1000, budget_memory_bytes = ${1024 * MiB} WHERE id = ${scene.org}`,
+              sql`UPDATE organisation SET budget_cpu_millis = 1000, budget_memory_bytes = ${1024 * MiB} WHERE id = ${scene.org}`,
           ),
         );
         const ready = yield* Deferred.make<void>();
@@ -870,7 +870,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         );
         yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, []));
         yield* check(
-          TestAccess.select`SELECT count(*) FROM stop_intents WHERE ended_at IS NULL`,
+          TestAccess.select`SELECT count(*) FROM stop_intent WHERE ended_at IS NULL`,
           (actual) => assert.deepStrictEqual(actual, [[0]]),
         );
         yield* check(runtimeOf(paper.id), (actual) =>
@@ -913,8 +913,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           yield* write(
             SqlClient.SqlClient.use((sql) =>
               Effect.andThen(
-                sql`INSERT INTO unit_ports (id, unit_id, container_port, protocol, created_at) VALUES (${portId}, ${paper.id}, 25565, 'tcp', 0)`,
-                sql`INSERT INTO port_claims (host_port, protocol, port_id, created_at) VALUES (25565, 'tcp', ${portId}, 0)`,
+                sql`INSERT INTO unit_port (id, unit_id, container_port, protocol, created_at) VALUES (${portId}, ${paper.id}, 25565, 'tcp', 0)`,
+                sql`INSERT INTO port_claim (host_port, protocol, port_id, created_at) VALUES (25565, 'tcp', ${portId}, 0)`,
               ),
             ),
           );
@@ -1054,10 +1054,10 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
             SqlClient.SqlClient.use((sql) =>
               Effect.all(
                 [
-                  sql`INSERT INTO unit_ports (id, unit_id, container_port, protocol, created_at) VALUES (${tcpPortId}, ${paper.id}, 25565, 'tcp', 0)`,
-                  sql`INSERT INTO port_claims (host_port, protocol, port_id, created_at) VALUES (25565, 'tcp', ${tcpPortId}, 0)`,
-                  sql`INSERT INTO unit_ports (id, unit_id, container_port, protocol, created_at) VALUES (${udpPortId}, ${paper.id}, 19132, 'udp', 0)`,
-                  sql`INSERT INTO port_claims (host_port, protocol, port_id, created_at) VALUES (19132, 'udp', ${udpPortId}, 0)`,
+                  sql`INSERT INTO unit_port (id, unit_id, container_port, protocol, created_at) VALUES (${tcpPortId}, ${paper.id}, 25565, 'tcp', 0)`,
+                  sql`INSERT INTO port_claim (host_port, protocol, port_id, created_at) VALUES (25565, 'tcp', ${tcpPortId}, 0)`,
+                  sql`INSERT INTO unit_port (id, unit_id, container_port, protocol, created_at) VALUES (${udpPortId}, ${paper.id}, 19132, 'udp', 0)`,
+                  sql`INSERT INTO port_claim (host_port, protocol, port_id, created_at) VALUES (19132, 'udp', ${udpPortId}, 0)`,
                 ],
                 { concurrency: 1, discard: true },
               ),
@@ -1227,7 +1227,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         yield* write(
           SqlClient.SqlClient.use(
             (sql) => sql`
-              UPDATE volume_allocations
+              UPDATE volume_allocation
               SET preparation_json = json_set(preparation_json, '$.quota', 'hard'),
                 quota_project_id = 4242
               WHERE volume_id = ${world.id} AND released_at IS NULL
@@ -1297,7 +1297,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         const { cause } = yield* runtimeOf(paper.id);
         assert.include(cause, `${MANAGED}/${paper.id} failed: not a directory`);
         const stored =
-          yield* TestAccess.select`SELECT observed_cause FROM units WHERE id = ${paper.id}`;
+          yield* TestAccess.select`SELECT observed_cause FROM unit WHERE id = ${paper.id}`;
         assert.deepStrictEqual(stored, [[cause]]);
       }),
     ),
@@ -1314,10 +1314,10 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           SqlClient.SqlClient.use((sql) =>
             Effect.andThen(
               sql`
-              INSERT INTO operations (id, kind, actor, state, scope, input_json, created_at)
+              INSERT INTO operation (id, kind, actor, state, scope, input_json, created_at)
               VALUES (${operation}, 'files', 'system', 'running', 'node', '{"input":null}', 0)
             `,
-              sql`INSERT INTO operation_locks (resource_key, operation_id, acquired_at) VALUES (${`vol:${world.id}`}, ${operation}, 0)`,
+              sql`INSERT INTO operation_lock (resource_key, operation_id, acquired_at) VALUES (${`vol:${world.id}`}, ${operation}, 0)`,
             ),
           ),
         );
@@ -1394,7 +1394,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         yield* reconciler.cancelWait(scene.admin, web.id);
         yield* unitIs(web.id, (unit) => unit.state === "running");
         const who = yield* TestAccess.select`
-          SELECT actor FROM history_entries WHERE unit_id = ${web.id} AND verb = 'unit.start.now'
+          SELECT actor FROM history_entry WHERE unit_id = ${web.id} AND verb = 'unit.start.now'
         `;
         assert.lengthOf(who, 1);
         assert.notStrictEqual(who[0]?.[0], "system", "History names who asked");
@@ -1588,7 +1588,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
             assert.include(actual, "unit.restarted.applied"),
           );
           yield* check(
-            TestAccess.select`SELECT applied_spec_id = desired_spec_id FROM units WHERE id = ${paper.id}`,
+            TestAccess.select`SELECT applied_spec_id = desired_spec_id FROM unit WHERE id = ${paper.id}`,
             (actual) => assert.deepStrictEqual(actual, [[1]]),
           );
         }),
@@ -1733,7 +1733,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, []));
           yield* check(historyOf(paper.id), (actual) => assert.include(actual, "unit.halted"));
           const states =
-            yield* TestAccess.select`SELECT wanted_state, observed_state FROM units WHERE id = ${paper.id}`;
+            yield* TestAccess.select`SELECT wanted_state, observed_state FROM unit WHERE id = ${paper.id}`;
           assert.deepStrictEqual(states, [["running", "halted"]]);
         }),
       ),
@@ -1850,7 +1850,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           );
           yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, []));
           const intents =
-            yield* TestAccess.select`SELECT reason, ended_at IS NOT NULL FROM stop_intents`;
+            yield* TestAccess.select`SELECT reason, ended_at IS NOT NULL FROM stop_intent`;
           assert.deepStrictEqual(intents, [["Stopped.", 1]]);
           const control = yield* FakeEngineControl;
           const calls = yield* control.calls;
@@ -2046,7 +2046,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
             yield* write(
               SqlClient.SqlClient.use(
                 (sql) => sql`
-            INSERT INTO metric_rollups (unit_id, bucket, cpu_nanos, memory_bytes_max, rx_bytes, tx_bytes, read_bytes, written_bytes)
+            INSERT INTO metric_rollup (unit_id, bucket, cpu_nanos, memory_bytes_max, rx_bytes, tx_bytes, read_bytes, written_bytes)
             VALUES (${paper.id}, ${old}, 1, 1, 1, 1, 1, 1)
           `,
               ),
@@ -2054,7 +2054,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
             yield* TestClock.adjust(60_000);
             yield* metrics.flushRollups;
             const rollups =
-              yield* TestAccess.select`SELECT bucket, cpu_nanos, memory_bytes_max, read_bytes FROM metric_rollups`;
+              yield* TestAccess.select`SELECT bucket, cpu_nanos, memory_bytes_max, read_bytes FROM metric_rollup`;
             assert.deepStrictEqual(rollups, [[minute, 1_000_000_000, 300 * MiB, 4096]]);
 
             const read = yield* metrics.readMetrics(scene.admin, paper.id);
@@ -2142,7 +2142,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           yield* write(
             SqlClient.SqlClient.use(
               (sql) => sql`
-              UPDATE units SET limits_json = json_set(limits_json, '$.memoryMiB', 2048)
+              UPDATE unit SET limits_json = json_set(limits_json, '$.memoryMiB', 2048)
               WHERE id = ${paper.id}
             `,
             ),

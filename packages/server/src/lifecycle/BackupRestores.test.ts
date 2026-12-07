@@ -253,7 +253,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         const after = yield* statesOf([app]);
         assert.deepStrictEqual(after, ["running"]);
         const writers =
-          yield* TestAccess.select`SELECT writer_states_json FROM operation_steps WHERE operation_id = ${operation.id}`;
+          yield* TestAccess.select`SELECT writer_states_json FROM operation_step WHERE operation_id = ${operation.id}`;
         assert.deepStrictEqual(writers, [["[]"], ["[]"]]);
       }),
     ),
@@ -274,7 +274,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           Arr.map(operation.steps, (step) => step.state),
           ["failed", "cancelled"],
         );
-        const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+        const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
         assert.deepStrictEqual(locks, []);
         const scratch = yield* Effect.flatMap(Host, (host) =>
           host.listDir(`${scene.volumesDir}/.scratch`, "", { limit: 100 }),
@@ -312,7 +312,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         const operationRunner = yield* OperationRunner;
         const id = yield* backups.backup(scene.admin, scene.volume.id);
         yield* Deferred.await(uploading);
-        const held = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+        const held = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
         assert.deepStrictEqual(held, [], "the upload holds no lock");
         yield* TestLifecycle.stopNow(game);
         const states = yield* statesOf([game]);
@@ -356,7 +356,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         assert.strictEqual(operation.state, "done");
         const rows = yield* TestAccess.select`
           SELECT kind, state, project_id, volume_id, volume_name
-          FROM backups
+          FROM backup
         `;
         assert.deepStrictEqual(rows, [
           ["manual", "done", scene.project.id, scene.volume.id, "world"],
@@ -381,7 +381,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         yield* write(
           SqlClient.SqlClient.use(
             (sql) =>
-              sql`UPDATE volumes SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
+              sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
           ),
         );
         const backups = yield* Backups;
@@ -424,7 +424,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         yield* Deferred.succeed(upload, undefined);
         const stored = yield* operationRunner.awaitOperation(newer);
         assert.strictEqual(stored.state, "done");
-        const kept = yield* TestAccess.select`SELECT state FROM backups WHERE id = ${source.id}`;
+        const kept = yield* TestAccess.select`SELECT state FROM backup WHERE id = ${source.id}`;
         assert.deepStrictEqual(kept, [["done"]], "the restore's source outlives the prune");
         const refused = yield* Effect.flip(backups.delete(scene.admin, source.id));
         assert.strictEqual(refused._tag, "Conflict");
@@ -451,7 +451,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           Arr.map(failed.steps, (step) => step.state),
           ["done", "failed"],
         );
-        const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+        const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
         assert.deepStrictEqual(locks, []);
         const rows = yield* backupRows;
         assert.deepStrictEqual(rows, [["scheduled", "failed", 0]]);
@@ -497,7 +497,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         assert.deepStrictEqual(seen, ["exited", "paused"]);
         const states = yield* statesOf([game, app]);
         assert.deepStrictEqual(states, ["running", "running"]);
-        const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+        const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
         assert.deepStrictEqual(locks, []);
         const rows = yield* backupRows;
         assert.deepStrictEqual(rows, []);
@@ -552,7 +552,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         yield* write(
           SqlClient.SqlClient.use(
             (sql) =>
-              sql`UPDATE volumes SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
+              sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
           ),
         );
         const backups = yield* Backups;
@@ -707,7 +707,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           yield* write(
             SqlClient.SqlClient.use(
               (sql) => sql`
-              INSERT INTO file_redactions (unit_id, volume_id, rel_path, redacted_content, created_at)
+              INSERT INTO file_redaction (unit_id, volume_id, rel_path, redacted_content, created_at)
               VALUES (${unit}, ${scene.volume.id}, 'gone.txt', '', 0)
             `,
             ),
@@ -948,7 +948,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           );
           const resumed = yield* statesOf([game]);
           assert.deepStrictEqual(resumed, ["running"]);
-          const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+          const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
           assert.deepStrictEqual(locks, []);
           const host = yield* Host;
           const scratch = yield* host.listDir(`${scene.volumesDir}/.scratch`, "", { limit: 100 });
@@ -1002,10 +1002,10 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           );
           const observed11 = yield* statesOf([writer]);
           assert.deepStrictEqual(observed11, ["running"]);
-          const safety = yield* TestAccess.select`SELECT state FROM backups WHERE kind = 'safety'`;
+          const safety = yield* TestAccess.select`SELECT state FROM backup WHERE kind = 'safety'`;
           assert.deepStrictEqual(safety, [["done"]]);
           // The volume is as its server left it: no copy of it is pinned.
-          const pinned = yield* TestAccess.select`SELECT restore_safety_id FROM volumes`;
+          const pinned = yield* TestAccess.select`SELECT restore_safety_id FROM volume`;
           assert.deepStrictEqual(pinned, [[null]]);
         }),
       ),
@@ -1076,7 +1076,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
             assert.deepStrictEqual(states, ["running", "running", "exited"], error);
             const restores = yield* Ref.get(scene.script.restores);
             assert.strictEqual(restores, 0, "nothing was restored");
-            const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+            const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
             assert.deepStrictEqual(locks, []);
           }
 
@@ -1121,7 +1121,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           );
           assert.strictEqual(restored.state, "done");
           const digests =
-            yield* TestAccess.select`SELECT sha256 FROM backups WHERE id = ${record.id}`;
+            yield* TestAccess.select`SELECT sha256 FROM backup WHERE id = ${record.id}`;
           const jobs = yield* Ref.get(scene.script.restoreJobs);
           assert.deepStrictEqual(jobs, [
             {
@@ -1219,14 +1219,14 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         const record = yield* firstRecord(scene.admin, scene.project.id);
         yield* write(
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE backups SET state = 'running' WHERE id = ${record.id}`,
+            (sql) => sql`UPDATE backup SET state = 'running' WHERE id = ${record.id}`,
           ),
         );
         const running = yield* TestAccess.refusal(backups.delete(scene.admin, record.id));
         assert.strictEqual(running, "Conflict");
         yield* write(
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE backups SET state = 'done' WHERE id = ${record.id}`,
+            (sql) => sql`UPDATE backup SET state = 'done' WHERE id = ${record.id}`,
           ),
         );
 
@@ -1272,7 +1272,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         yield* write(
           SqlClient.SqlClient.use(
             (sql) =>
-              sql`UPDATE volumes SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
+              sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
           ),
         );
         const backups = yield* Backups;
@@ -1502,9 +1502,9 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           ["running"],
           "the restore changed nothing and ended, yet its server stays stopped",
         );
-        const pinned = yield* TestAccess.select`SELECT restore_safety_id FROM volumes`;
+        const pinned = yield* TestAccess.select`SELECT restore_safety_id FROM volume`;
         assert.deepStrictEqual(pinned, [[null]], "nothing changed, so nothing is pinned");
-        const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+        const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
         assert.deepStrictEqual(locks, []);
       }),
     ),
@@ -1553,7 +1553,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
             [],
             "the refused backup left its scratch copy",
           );
-          const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+          const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
           assert.deepStrictEqual(locks, []);
         }),
       ),
@@ -1589,7 +1589,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           assert.include(restore.error ?? "", "Not enough disk space for this restore");
           const restores = yield* Ref.get(scene.script.restores);
           assert.strictEqual(restores, 0, "nothing was restored");
-          const pinned = yield* TestAccess.select`SELECT restore_safety_id FROM volumes`;
+          const pinned = yield* TestAccess.select`SELECT restore_safety_id FROM volume`;
           assert.deepStrictEqual(pinned, [[null]], "nothing changed, so nothing is pinned");
         }),
       ),

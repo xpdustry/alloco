@@ -606,26 +606,26 @@ const imageStore = (stores: ReadonlyArray<ImageStore>): Check => {
   };
 };
 
-type OwnerTable = "units" | "operations" | "builds" | "volumes";
+type OwnerTable = "unit" | "operation" | "build" | "volume";
 
 interface Owner {
   readonly label: string;
   readonly table: OwnerTable;
 }
 
-const OPERATION: Owner = { label: Label.operation, table: "operations" };
-const BUILD: Owner = { label: Label.build, table: "builds" };
+const OPERATION: Owner = { label: Label.operation, table: "operation" };
+const BUILD: Owner = { label: Label.build, table: "build" };
 
 /**
  * Maps installation-labeled Docker object kinds to their owning DB table. Excludes installation-level
  * objects (gateway/volumes) and ephemeral probe containers (which carry no row ID label).
  */
 const OWNERS: ReadonlyMap<string, ReadonlyArray<Owner>> = new Map<Kind, ReadonlyArray<Owner>>([
-  ["server", [{ label: Label.unit, table: "units" }]],
+  ["server", [{ label: Label.unit, table: "unit" }]],
   ["installer", [OPERATION, BUILD]],
   ["helper", [OPERATION, BUILD]],
   ["builder", [OPERATION, BUILD]],
-  ["volume", [{ label: Label.volume, table: "volumes" }]],
+  ["volume", [{ label: Label.volume, table: "volume" }]],
   ["build-scratch", [BUILD]],
 ]);
 
@@ -826,7 +826,7 @@ const readBudgets = SqlClient.SqlClient.use(
       count(*) - count(budget_cpu_millis) AS unlimited_cpu,
       count(*) - count(budget_memory_bytes) AS unlimited_memory,
       count(*) - count(budget_disk_bytes) AS unlimited_disk
-    FROM organisations
+    FROM organisation
     WHERE deleted_at IS NULL
   `,
 ).pipe(
@@ -904,10 +904,10 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     const known = yield* readDb.read(
       SqlClient.SqlClient.use((sql) =>
         sql`
-          SELECT 'units' AS owner, id FROM units WHERE ${sql.in("id", ids)}
-          UNION ALL SELECT 'operations', id FROM operations WHERE ${sql.in("id", ids)}
-          UNION ALL SELECT 'builds', id FROM builds WHERE ${sql.in("id", ids)}
-          UNION ALL SELECT 'volumes', id FROM volumes WHERE ${sql.in("id", ids)}
+          SELECT 'unit' AS owner, id FROM unit WHERE ${sql.in("id", ids)}
+          UNION ALL SELECT 'operation', id FROM operation WHERE ${sql.in("id", ids)}
+          UNION ALL SELECT 'build', id FROM build WHERE ${sql.in("id", ids)}
+          UNION ALL SELECT 'volume', id FROM volume WHERE ${sql.in("id", ids)}
         `.pipe(Rows.all(KnownRow)),
       ),
     );

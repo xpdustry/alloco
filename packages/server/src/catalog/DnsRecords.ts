@@ -234,16 +234,16 @@ const load = Effect.fn("DnsRecords.load")(function* (addresses: Addresses) {
   const owners = yield* sql`
       SELECT d.id, p.unit_id, d.hostname, d.verification_token,
         d.dns_integration_id AS integration_id, d.dns_proxied AS proxied, d.dns_state, d.dns_detail
-      FROM domain_claims d JOIN unit_ports p ON p.id = d.port_id
+      FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
       WHERE d.dns_provision = 1
       ORDER BY d.id
     `.pipe(Rows.all(OwnerRow));
   const tracked = yield* sql`
       SELECT id, domain_id, integration_id, zone_id, record_id, type, name, content, proxied
-      FROM dns_records ORDER BY id
+      FROM dns_record ORDER BY id
     `.pipe(Rows.all(TrackedRow));
   const integrations = yield* sql`
-      SELECT id, address, credential_secret_version_id AS credential, revision FROM integrations
+      SELECT id, address, credential_secret_version_id AS credential, revision FROM integration
       WHERE kind = 'cloudflare'
     `.pipe(Rows.all(IntegrationRow));
   return {
@@ -330,15 +330,15 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
       "DNS record about to be created",
       SqlClient.SqlClient.use((sql) =>
         sql`
-          INSERT INTO dns_records
+          INSERT INTO dns_record
             (id, domain_id, integration_id, zone_id, type, name, content, proxied, created_at)
           SELECT ${id}, ${wanted.owner}, ${wanted.integration}, ${zoneId}, ${wanted.type},
             ${wanted.name}, ${wanted.content}, ${wanted.proxied ? 1 : 0}, ${now}
           WHERE EXISTS (
-              SELECT 1 FROM integrations WHERE id = ${wanted.integration} AND revision = ${revision}
+              SELECT 1 FROM integration WHERE id = ${wanted.integration} AND revision = ${revision}
             )
             AND EXISTS (
-              SELECT 1 FROM domain_claims
+              SELECT 1 FROM domain_claim
               WHERE id = ${wanted.owner} AND dns_provision = 1
                 AND dns_integration_id = ${wanted.integration}
             )
@@ -354,7 +354,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
       "DNS record written at Cloudflare",
       SqlClient.SqlClient.use(
         (sql) => sql`
-          UPDATE dns_records
+          UPDATE dns_record
           SET record_id = ${recordId}, content = ${wanted.content},
             proxied = ${wanted.proxied ? 1 : 0}
           WHERE id = ${row}
@@ -367,14 +367,14 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
     commit(
       "DNS record found at Cloudflare",
       SqlClient.SqlClient.use(
-        (sql) => sql`UPDATE dns_records SET record_id = ${recordId} WHERE id = ${row}`,
+        (sql) => sql`UPDATE dns_record SET record_id = ${recordId} WHERE id = ${row}`,
       ),
     );
 
   const forgetRow = (row: Ids.DnsRecordId) =>
     commit(
       "DNS record gone at Cloudflare",
-      SqlClient.SqlClient.use((sql) => sql`DELETE FROM dns_records WHERE id = ${row}`),
+      SqlClient.SqlClient.use((sql) => sql`DELETE FROM dns_record WHERE id = ${row}`),
     );
 
   /** One pass's view of each integration: its token and zone, looked up at most once. */
@@ -632,7 +632,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
         const sql = yield* SqlClient.SqlClient;
         const now = yield* Clock.currentTimeMillis;
         const moved = yield* sql`
-          UPDATE domain_claims SET dns_state = ${settled.state}, dns_detail = ${settled.detail}
+          UPDATE domain_claim SET dns_state = ${settled.state}, dns_detail = ${settled.detail}
           WHERE id = ${owner.id} AND dns_provision = 1
             AND dns_integration_id = ${owner.integration} AND dns_proxied = ${owner.proxied ? 1 : 0}
           RETURNING kind, hostname, acme_state, route_revision

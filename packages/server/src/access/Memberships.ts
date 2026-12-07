@@ -156,7 +156,7 @@ const fetch = (where: (sql: SqlClient.SqlClient) => Statement.Fragment) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
       SELECT m.id, m.role_id, m.scope, m.created_at, p.id AS person_id, p.username, p.node_admin
-      FROM memberships m JOIN persons p ON p.id = m.person_id
+      FROM membership m JOIN person p ON p.id = m.person_id
       WHERE ${where(sql)} ORDER BY p.username, m.scope
     `,
   ).pipe(Rows.all(MembershipRow), Effect.map(Arr.map(membershipOf)));
@@ -177,7 +177,7 @@ export const put = Effect.fn("Memberships.put")(function* (held: {
   const sql = yield* SqlClient.SqlClient;
   const id = yield* Ids.make("mem");
   const row = yield* sql`
-    INSERT INTO memberships (id, person_id, role_id, scope, created_at)
+    INSERT INTO membership (id, person_id, role_id, scope, created_at)
     VALUES (${id}, ${held.person}, ${held.role}, ${held.scope}, ${held.now})
     ON CONFLICT (person_id, scope) DO UPDATE SET role_id = excluded.role_id
     RETURNING id, person_id
@@ -222,18 +222,18 @@ const offer = (invite: string, now: number) =>
         CASE
           WHEN i.scope GLOB 'org:*' THEN o.name
           WHEN i.scope GLOB 'project:*' THEN (
-            SELECT o.name || ' / ' || p.name FROM projects p
+            SELECT o.name || ' / ' || p.name FROM project p
             WHERE p.id = substr(i.scope, 9) AND p.deleted_at IS NULL
           )
           ELSE (
-            SELECT o.name || ' / ' || p.name || ' / ' || u.name FROM units u
-            JOIN projects p ON p.id = u.project_id AND p.deleted_at IS NULL
+            SELECT o.name || ' / ' || p.name || ' / ' || u.name FROM unit u
+            JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
             WHERE u.id = substr(i.scope, 6) AND u.deleted_at IS NULL
           )
         END AS scope_name
-      FROM invites i
-      JOIN organisations o ON o.id = i.organisation_id AND o.deleted_at IS NULL
-      JOIN roles r ON r.id = i.role_id AND r.deleted_at IS NULL
+      FROM invite i
+      JOIN organisation o ON o.id = i.organisation_id AND o.deleted_at IS NULL
+      JOIN role r ON r.id = i.role_id AND r.deleted_at IS NULL
       WHERE i.id = ${invite} AND i.used_at IS NULL AND i.withdrawn_at IS NULL
         AND i.expires_at > ${now}
     `,
@@ -286,11 +286,11 @@ const make = Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const { resource: person, role, scope } = proof.targets;
         const now = yield* Clock.currentTimeMillis;
-        yield* sql`SELECT id FROM persons WHERE id = ${person} AND deactivated_at IS NULL`.pipe(
+        yield* sql`SELECT id FROM person WHERE id = ${person} AND deactivated_at IS NULL`.pipe(
           Rows.orNotFound(person),
         );
         const held = yield* sql`
-          SELECT id FROM memberships WHERE person_id = ${person} AND scope = ${scope}
+          SELECT id FROM membership WHERE person_id = ${person} AND scope = ${scope}
         `.pipe(Rows.ids);
         if (held.length > 0) {
           return yield* Conflict.make({
@@ -318,17 +318,17 @@ const make = Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const { resource: membership } = proof.targets;
     const held = yield* sql`
-      SELECT scope, role_id FROM memberships WHERE id = ${membership}
+      SELECT scope, role_id FROM membership WHERE id = ${membership}
     `.pipe(Rows.oneOr(HeldRow, () => NotFound.make({ resource: membership })));
     const scope = proof.targets.scope ?? held.scope;
     const role = proof.targets.role ?? held.role_id;
     const moved = yield* sql`
-      UPDATE memberships SET scope = ${scope}, role_id = ${role}
+      UPDATE membership SET scope = ${scope}, role_id = ${role}
       WHERE id = ${membership}
         AND NOT EXISTS (
-          SELECT 1 FROM memberships other
-          WHERE other.person_id = memberships.person_id AND other.scope = ${scope}
-            AND other.id <> memberships.id
+          SELECT 1 FROM membership other
+          WHERE other.person_id = membership.person_id AND other.scope = ${scope}
+            AND other.id <> membership.id
         )
       RETURNING id, person_id
     `.pipe(Rows.oneOption(MembershipIdRow));
@@ -370,7 +370,7 @@ const make = Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const { resource } = proof.targets;
         const removed = yield* sql`
-          DELETE FROM memberships WHERE id = ${resource}
+          DELETE FROM membership WHERE id = ${resource}
           RETURNING id, person_id, scope
         `.pipe(Rows.oneOr(RemovedMembershipRow, () => NotFound.make({ resource })));
         const rights = yield* authorizer.invalidateAllowances({
@@ -391,7 +391,7 @@ const make = Effect.gen(function* () {
         yield* viewer.require("invite.list", { org });
         const now = yield* Clock.currentTimeMillis;
         const rows = yield* sql`
-          SELECT ${sql.literal(INVITE_COLUMNS)} FROM invites
+          SELECT ${sql.literal(INVITE_COLUMNS)} FROM invite
           WHERE organisation_id = ${org} ORDER BY created_at DESC, id DESC
         `.pipe(Rows.all(InviteRow));
         return Arr.map(rows, (row) => inviteOf(row, now));
@@ -415,7 +415,7 @@ const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const minted = yield* credentials.mint("invite", id);
         const row = yield* sql`
-          INSERT INTO invites
+          INSERT INTO invite
             (id, organisation_id, role_id, scope, code_hash, created_by_person_id, created_at,
               expires_at)
           VALUES (${id}, ${place.org}, ${role}, ${scope}, ${minted.hash},
@@ -480,7 +480,7 @@ const make = Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = yield* Clock.currentTimeMillis;
     yield* sql`
-      UPDATE invites SET used_at = ${now}, used_by_person_id = ${person}
+      UPDATE invite SET used_at = ${now}, used_by_person_id = ${person}
       WHERE id = ${invite} AND used_at IS NULL
     `;
     const id = yield* put({ person, role: row.role_id, scope: row.scope, now });
@@ -548,7 +548,7 @@ const make = Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
-          UPDATE invites SET withdrawn_at = ${now}
+          UPDATE invite SET withdrawn_at = ${now}
           WHERE id = ${proof.targets.resource} AND used_at IS NULL AND withdrawn_at IS NULL
           RETURNING id
         `.pipe(Rows.orNotFound(proof.targets.resource));

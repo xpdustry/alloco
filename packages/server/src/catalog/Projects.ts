@@ -103,7 +103,7 @@ const projectOf = (row: typeof ProjectRow.Type): Catalog.Project => ({
 const selectProjects = (where: ReturnType<SqlClient.SqlClient["and"]>) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT id, organisation_id, name, subnet, revision, created_at FROM projects
+      SELECT id, organisation_id, name, subnet, revision, created_at FROM project
       WHERE deleted_at IS NULL AND ${where} ORDER BY name
     `.pipe(Rows.all(ProjectRow), Effect.map(Arr.map(projectOf))),
   );
@@ -124,7 +124,7 @@ export const fencedAddresses = Effect.fn("Projects.fencedAddresses")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql`
-    SELECT value FROM gateway_fences WHERE kind = 'address'
+    SELECT value FROM gateway_fence WHERE kind = 'address'
       AND ${network === null ? sql`1 = 1` : sql`value GLOB ${`${network}.*`}`}
   `.pipe(Rows.all(ValueRow));
   return Arr.map(rows, (row) => row.value);
@@ -139,7 +139,7 @@ type Held = Option.Option<ReadonlySet<string>>;
 
 const freeSlot = Effect.fn("Projects.freeSlot")(function* (held: Held) {
   const sql = yield* SqlClient.SqlClient;
-  const live = yield* sql`SELECT subnet FROM projects WHERE deleted_at IS NULL`.pipe(
+  const live = yield* sql`SELECT subnet FROM project WHERE deleted_at IS NULL`.pipe(
     Rows.all(SubnetRow),
   );
   const fencedRows = yield* fencedAddresses(null);
@@ -147,7 +147,7 @@ const freeSlot = Effect.fn("Projects.freeSlot")(function* (held: Held) {
   // If Docker is offline, conservatively treat all deleted projects' subnets as still bridged.
   const bridged = Option.isSome(held)
     ? held.value
-    : yield* sql`SELECT subnet FROM projects WHERE deleted_at IS NOT NULL`.pipe(
+    : yield* sql`SELECT subnet FROM project WHERE deleted_at IS NOT NULL`.pipe(
         Rows.all(SubnetRow),
         Effect.map((rows) => new Set(Arr.map(rows, (row) => row.subnet))),
       );
@@ -181,7 +181,7 @@ const refuseTakenName = Effect.fn("Projects.refuseTakenName")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const taken = yield* sql`
-    SELECT id FROM projects
+    SELECT id FROM project
     WHERE organisation_id = ${org} AND name = ${name} AND deleted_at IS NULL AND id IS NOT ${except}
   `.pipe(Rows.ids);
   if (taken.length > 0) {
@@ -208,7 +208,7 @@ const make = Effect.gen(function* () {
         : yield* readDb.read(
             SqlClient.SqlClient.use((sql) =>
               sql`
-                SELECT id FROM projects WHERE deleted_at IS NULL AND ${sql.in("id", projects)}
+                SELECT id FROM project WHERE deleted_at IS NULL AND ${sql.in("id", projects)}
               `.pipe(Rows.ids, Effect.map(Arr.map((row) => row.id))),
             ),
           ),
@@ -257,7 +257,7 @@ const make = Effect.gen(function* () {
           const slot = yield* freeSlot(held);
           const subnet = subnetOf(slot);
           yield* sql`
-          INSERT INTO projects (id, organisation_id, name, subnet, created_at, updated_at)
+          INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
           VALUES (${id}, ${target}, ${input.name}, ${subnet}, ${now}, ${now})
         `;
           const created = yield* fetchProject(id);
@@ -296,7 +296,7 @@ const make = Effect.gen(function* () {
         yield* refuseTakenName(current.organisationId, input.name, current.id);
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
-          UPDATE projects SET name = ${input.name}, revision = revision + 1, updated_at = ${now}
+          UPDATE project SET name = ${input.name}, revision = revision + 1, updated_at = ${now}
           WHERE id = ${current.id}
         `;
         const updated = yield* fetchProject(current.id);
@@ -326,10 +326,10 @@ const make = Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const target = yield* fetchProject(proof.targets.project);
         const units = yield* sql`
-          SELECT count(*) AS count FROM units WHERE project_id = ${target.id} AND deleted_at IS NULL
+          SELECT count(*) AS count FROM unit WHERE project_id = ${target.id} AND deleted_at IS NULL
         `.pipe(Rows.count);
         const volumes = yield* sql`
-          SELECT count(*) AS count FROM volumes
+          SELECT count(*) AS count FROM volume
           WHERE project_id = ${target.id} AND deleted_at IS NULL
         `.pipe(Rows.count);
         if (units > 0 || volumes > 0) {
@@ -340,10 +340,10 @@ const make = Effect.gen(function* () {
         }
         // Backups outlive their volumes, and unfinished ops may still write to the project.
         const backups = yield* sql`
-          SELECT count(*) AS count FROM backups WHERE project_id = ${target.id}
+          SELECT count(*) AS count FROM backup WHERE project_id = ${target.id}
         `.pipe(Rows.count);
         const unfinished = yield* sql`
-          SELECT count(*) AS count FROM operations
+          SELECT count(*) AS count FROM operation
           WHERE scope = ${Access.projectScope(target.id)} AND finished_at IS NULL
             AND kind IN ('volume.backup', 'volume.restore', 'build')
         `.pipe(Rows.count);
@@ -362,10 +362,10 @@ const make = Effect.gen(function* () {
           });
         }
         const now = yield* Clock.currentTimeMillis;
-        yield* sql`UPDATE projects SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${target.id}`;
+        yield* sql`UPDATE project SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${target.id}`;
         // Mark succeeded build images eligible for cleanup now that no unit in the project remains.
         yield* sql`
-          UPDATE builds SET image_removed_at = ${now}
+          UPDATE build SET image_removed_at = ${now}
           WHERE project_id = ${target.id} AND outcome = 'succeeded' AND image_removed_at IS NULL
         `;
         const rights = yield* endScope(

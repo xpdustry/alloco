@@ -62,7 +62,7 @@ const made = Effect.fn("made")(function* (node: Node, json: unknown) {
 const holds = (unit: Ids.UnitId, expected: ReadonlyArray<readonly [string, string]>) =>
   Effect.map(
     TestAccess.select`
-      SELECT key, value FROM variables WHERE unit_id = ${unit} AND kind = 'value' ORDER BY key
+      SELECT key, value FROM variable WHERE unit_id = ${unit} AND kind = 'value' ORDER BY key
     `,
     (rows) => assert.deepStrictEqual(rows, expected),
   );

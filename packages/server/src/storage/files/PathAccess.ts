@@ -88,8 +88,8 @@ export const resolve = Effect.fn("Files.resolve")(function* (unit: Ids.UnitId, p
   if (!isNormalizedTarget(path)) return yield* refused(path, "not a plain absolute path");
   const sql = yield* SqlClient.SqlClient;
   const mounts = yield* sql`
-    SELECT m.volume_id, m.target, m.read_only FROM mounts m
-    JOIN volumes v ON v.id = m.volume_id AND v.deleted_at IS NULL
+    SELECT m.volume_id, m.target, m.read_only FROM mount m
+    JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
     WHERE m.unit_id = ${unit}
   `.pipe(Rows.all(MountRow));
   const covering = Arr.filter(mounts, (row) => row.target === path || isBelow(path, row.target));

@@ -207,14 +207,14 @@ export const desire = Effect.fn("TestLifecycle.desire")(function* (
       Effect.as(
         Effect.andThen(
           sql`
-          INSERT INTO effective_specs
+          INSERT INTO effective_spec
             (id, unit_id, image_ref, image_digest, spec_json, hash, recipe_revision_id,
               created_at)
           VALUES (${id}, ${unitId}, 'registry.example/paper:1.21', ${IMAGE}, ${json},
             ${`hash-${id}`},
             ${recipeRevision}, 0)
         `,
-          sql`UPDATE units SET desired_spec_id = ${id} WHERE id = ${unitId}`,
+          sql`UPDATE unit SET desired_spec_id = ${id} WHERE id = ${unitId}`,
         ),
         { result: undefined },
       ),
@@ -344,7 +344,7 @@ export const containerOf = Effect.fn("TestLifecycle.containerOf")(function* (uni
   const readDb = yield* ReadDb;
   const row = yield* readDb.read(
     SqlClient.SqlClient.use((sql) =>
-      sql`SELECT applied_container_id AS id FROM units WHERE id = ${unitId}`.pipe(
+      sql`SELECT applied_container_id AS id FROM unit WHERE id = ${unitId}`.pipe(
         Rows.one(Schema.Struct({ id: Schema.NullOr(Schema.String) })),
       ),
     ),
@@ -448,11 +448,11 @@ export const recipeRevision = Effect.fn("TestLifecycle.recipeRevision")(function
     SqlClient.SqlClient.use((sql) =>
       Effect.gen(function* () {
         yield* sql`
-          INSERT INTO recipes (id, slug, name, created_at, updated_at)
+          INSERT INTO recipe (id, slug, name, created_at, updated_at)
           VALUES (${recipe}, ${recipe.replace("_", "-")}, 'Graceful', 0, 0)
         `;
         yield* sql`
-          INSERT INTO recipe_revisions (id, recipe_id, number, yaml, hash, created_at)
+          INSERT INTO recipe_revision (id, recipe_id, number, yaml, hash, created_at)
           VALUES (${revision}, ${recipe}, 1, ${yaml}, ${`hash-${revision}`}, 0)
         `;
         return { result: undefined };
@@ -498,7 +498,7 @@ export const backedUp = Effect.fn("TestLifecycle.backedUp")(function* (volumeId:
     SqlClient.SqlClient.use((sql) =>
       Effect.as(
         sql`
-        INSERT INTO backups
+        INSERT INTO backup
           (id, project_id, backup_policy_id, volume_id, volume_name, destination_json, kind,
             object_key, state, size_bytes, sha256, created_at, finished_at)
         VALUES (${id}, ${volume.projectId}, NULL, ${volume.id}, ${volume.name}, '{"kind":"local"}',

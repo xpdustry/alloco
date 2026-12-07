@@ -114,14 +114,14 @@ export const readOperation = Effect.fn("Journal.readOperation")(function* (
   const sql = yield* SqlClient.SqlClient;
   const found = yield* sql`
     SELECT id, kind, actor, request_id, state, scope, input_json, error, created_at, finished_at
-    FROM operations WHERE id = ${operationId}
+    FROM operation WHERE id = ${operationId}
   `.pipe(Rows.oneOption(OperationRow));
   if (Option.isNone(found)) return Option.none<OperationRecord>();
   const row = found.value;
   const steps = yield* sql`
     SELECT idx, tag, state, checkpoint_json, writer_states_json, attempts, deadline_at,
       started_at, finished_at
-    FROM operation_steps WHERE operation_id = ${operationId} ORDER BY idx
+    FROM operation_step WHERE operation_id = ${operationId} ORDER BY idx
   `.pipe(Rows.all(StepRow));
   return Option.some<OperationRecord>({
     id: row.id,
@@ -140,7 +140,7 @@ export const readOperation = Effect.fn("Journal.readOperation")(function* (
 });
 
 export const listActive = SqlClient.SqlClient.use(
-  (sql) => sql`SELECT id FROM operations WHERE finished_at IS NULL ORDER BY id`,
+  (sql) => sql`SELECT id FROM operation WHERE finished_at IS NULL ORDER BY id`,
 ).pipe(Rows.all(IdRow), Effect.map(Arr.map((row) => row.id)));
 
 export interface OperationRefs {
@@ -167,7 +167,7 @@ export const insertOperation = Effect.fn("Journal.insertOperation")(function* (o
   );
   const refs = operation.refs ?? {};
   yield* sql`
-    INSERT INTO operations
+    INSERT INTO operation
       (id, kind, actor, request_id, state, scope, volume_id, source_backup_id, request_key,
         input_json, created_at)
     VALUES (${operation.id}, ${operation.kind}, ${operation.actor}, ${operation.requestId ?? null},
@@ -180,7 +180,7 @@ export const insertOperation = Effect.fn("Journal.insertOperation")(function* (o
       Effect.flatMap(
         encodeCheckpoint({ input: step.input }),
         (checkpoint) => sql`
-          INSERT INTO operation_steps (operation_id, idx, tag, state, checkpoint_json)
+          INSERT INTO operation_step (operation_id, idx, tag, state, checkpoint_json)
           VALUES (${operation.id}, ${idx}, ${step.tag}, 'waiting', ${checkpoint})
         `,
       ),
@@ -200,7 +200,7 @@ export const setOperationState = (
 ) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      UPDATE operations
+      UPDATE operation
       SET state = ${state}, error = ${error}, finished_at = ${isFinal(state) ? now : null}
       WHERE id = ${operationId} AND finished_at IS NULL
     `,
@@ -209,7 +209,7 @@ export const setOperationState = (
 export const markStepRunning = (operationId: Ids.OperationId, idx: number, now: number) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      UPDATE operation_steps
+      UPDATE operation_step
       SET state = 'running', attempts = attempts + 1, started_at = ${now}, finished_at = NULL
       WHERE operation_id = ${operationId} AND idx = ${idx}
     `,
@@ -223,7 +223,7 @@ export const setStepState = (
 ) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      UPDATE operation_steps SET state = ${state}, finished_at = ${isFinal(state) ? now : null}
+      UPDATE operation_step SET state = ${state}, finished_at = ${isFinal(state) ? now : null}
       WHERE operation_id = ${operationId} AND idx = ${idx}
     `,
   ).pipe(Effect.asVoid);
@@ -236,7 +236,7 @@ export const markStepFailed = (
 ) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      UPDATE operation_steps
+      UPDATE operation_step
       SET state = 'failed', finished_at = ${now},
         checkpoint_json = json_set(checkpoint_json, '$.failure', ${failure})
       WHERE operation_id = ${operationId} AND idx = ${idx}
@@ -246,7 +246,7 @@ export const markStepFailed = (
 export const cancelOpenSteps = (operationId: Ids.OperationId, now: number) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      UPDATE operation_steps SET state = 'cancelled', finished_at = ${now}
+      UPDATE operation_step SET state = 'cancelled', finished_at = ${now}
       WHERE operation_id = ${operationId} AND state NOT IN ('done', 'failed')
     `,
   ).pipe(Effect.asVoid);
@@ -263,7 +263,7 @@ export const writeCheckpoint = Effect.fn("Journal.writeCheckpoint")(function* (
       ? checkpoint.worker.deadlineAt
       : null;
   yield* sql`
-    UPDATE operation_steps SET checkpoint_json = ${json}, deadline_at = ${deadlineAt}
+    UPDATE operation_step SET checkpoint_json = ${json}, deadline_at = ${deadlineAt}
     WHERE operation_id = ${operationId} AND idx = ${idx}
   `;
 });
@@ -276,7 +276,7 @@ export const writeWriters = Effect.fn("Journal.writeWriters")(function* (
   const sql = yield* SqlClient.SqlClient;
   const json = yield* encodeWriters(writers);
   yield* sql`
-    UPDATE operation_steps SET writer_states_json = ${json}
+    UPDATE operation_step SET writer_states_json = ${json}
     WHERE operation_id = ${operationId} AND idx = ${idx}
   `;
 });
@@ -290,7 +290,7 @@ const StateRow = Schema.Struct({ checkpoint_json: CheckpointJson });
 export const writeStepStateInTx = (operationId: Ids.OperationId, idx: number, stateJson: string) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      UPDATE operation_steps
+      UPDATE operation_step
       SET checkpoint_json = json_set(checkpoint_json, '$.state', json(${stateJson}))
       WHERE operation_id = ${operationId} AND idx = ${idx}
     `,
@@ -300,7 +300,7 @@ export const writeStepStateInTx = (operationId: Ids.OperationId, idx: number, st
 export const stepStateByTag = (operationId: Ids.OperationId, tag: string) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT checkpoint_json FROM operation_steps
+      SELECT checkpoint_json FROM operation_step
       WHERE operation_id = ${operationId} AND tag = ${tag}
       ORDER BY idx LIMIT 1
     `.pipe(

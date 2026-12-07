@@ -174,7 +174,7 @@ const mountersOf = (volume: Ids.VolumeId, writableOnly: boolean) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
       SELECT m.unit_id, u.name AS unit_name, u.project_id, m.target, m.read_only
-      FROM mounts m JOIN units u ON u.id = m.unit_id AND u.deleted_at IS NULL
+      FROM mount m JOIN unit u ON u.id = m.unit_id AND u.deleted_at IS NULL
       WHERE m.volume_id = ${volume} ${writableOnly ? sql`AND m.read_only = 0` : sql``}
       ORDER BY u.name, m.target
     `.pipe(
@@ -198,7 +198,7 @@ export const affectedMountersOf = (volume: Ids.VolumeId) => mountersOf(volume, f
 export const activeAllocation = (volume: Ids.VolumeId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT id, directory, quota_project_id, preparation_json, created_at FROM volume_allocations
+      SELECT id, directory, quota_project_id, preparation_json, created_at FROM volume_allocation
       WHERE volume_id = ${volume} AND released_at IS NULL
     `.pipe(
       Rows.oneOption(AllocationRow),
@@ -224,11 +224,11 @@ export const recordPreparation = Effect.fn("Volumes.recordPreparation")(function
 ) {
   const sql = yield* SqlClient.SqlClient;
   const row = yield* sql`
-    SELECT preparation_json FROM volume_allocations WHERE id = ${allocation}
+    SELECT preparation_json FROM volume_allocation WHERE id = ${allocation}
   `.pipe(Rows.oneOption(PreparationRow));
   const recorded = Option.match(row, { onNone: () => ({}), onSome: (r) => r.preparation_json });
   const merged = yield* Effect.orDie(encodePreparation({ ...recorded, ...done }));
-  yield* sql`UPDATE volume_allocations SET preparation_json = ${merged} WHERE id = ${allocation}`;
+  yield* sql`UPDATE volume_allocation SET preparation_json = ${merged} WHERE id = ${allocation}`;
 });
 
 export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
@@ -238,7 +238,7 @@ export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
   const rows = yield* sql`
     SELECT v.id, v.project_id, p.organisation_id, v.name, v.cap_bytes, v.owner_uid, v.owner_gid,
       v.share_group_gid, v.backup_policy_id, v.backup_managed_files, v.revision, v.created_at
-    FROM volumes v JOIN projects p ON p.id = v.project_id AND p.deleted_at IS NULL
+    FROM volume v JOIN project p ON p.id = v.project_id AND p.deleted_at IS NULL
     WHERE v.deleted_at IS NULL AND ${where} ORDER BY v.name
   `.pipe(Rows.all(VolumeRow));
   return yield* Effect.forEach(
@@ -295,7 +295,7 @@ export const bumpVolume = Effect.fn("Volumes.bumpVolume")(function* (
   const sql = yield* SqlClient.SqlClient;
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
-    UPDATE volumes SET ${change}, revision = revision + 1, updated_at = ${now}
+    UPDATE volume SET ${change}, revision = revision + 1, updated_at = ${now}
     WHERE id = ${current.id}
   `;
   const updated = yield* fetchVolume(current.id);
@@ -312,13 +312,13 @@ export const checkBudget = Effect.fn("Volumes.checkBudget")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const found = yield* sql`
-    SELECT budget_disk_bytes AS budget FROM organisations WHERE id = ${org}
+    SELECT budget_disk_bytes AS budget FROM organisation WHERE id = ${org}
   `.pipe(Rows.oneOption(BudgetRow));
   const budget = Option.match(found, { onNone: () => 0, onSome: (row) => row.budget });
   if (budget === null) return;
   const held = yield* sql`
     SELECT coalesce(sum(v.cap_bytes >> 20), 0) AS mib, coalesce(sum(v.cap_bytes & 1048575), 0) AS rest
-    FROM volumes v JOIN projects p ON p.id = v.project_id
+    FROM volume v JOIN project p ON p.id = v.project_id
     WHERE p.organisation_id = ${org} AND p.deleted_at IS NULL AND v.deleted_at IS NULL
       AND v.id IS NOT ${except}
   `.pipe(Rows.one(HeldRow));
@@ -338,7 +338,7 @@ export const refuseTakenName = Effect.fn("Volumes.refuseTakenName")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const taken = yield* sql`
-    SELECT count(*) AS count FROM volumes
+    SELECT count(*) AS count FROM volume
     WHERE project_id = ${project} AND name = ${name} AND deleted_at IS NULL
   `.pipe(Rows.count);
   if (taken > 0) {

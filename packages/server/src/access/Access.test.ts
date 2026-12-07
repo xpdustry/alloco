@@ -140,7 +140,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           [[done.organisationId, Access.UNLIMITED_BUDGET]],
         );
         const stored = yield* TestAccess.select`
-          SELECT budget_cpu_millis, budget_memory_bytes, budget_disk_bytes FROM organisations`;
+          SELECT budget_cpu_millis, budget_memory_bytes, budget_disk_bytes FROM organisation`;
         assert.deepStrictEqual(stored, [[null, null, null]]);
       }),
     ),
@@ -161,14 +161,14 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         const wrong = yield* refusal(
           authenticator.bootstrap({ ...TestAccess.ADMIN, token: Redacted.make("boot.guess") }),
         );
-        const nobody = yield* TestAccess.select`SELECT count(*) FROM persons`;
+        const nobody = yield* TestAccess.select`SELECT count(*) FROM person`;
         const done = yield* authenticator.bootstrap({ ...TestAccess.ADMIN, token });
         const again = yield* refusal(
           authenticator.bootstrap({ ...TestAccess.ADMIN, username: "intruder", token }),
         );
         const reissued = yield* refusal(authenticator.createBootstrapToken);
         const stored =
-          yield* TestAccess.select`SELECT code_hash, used_at IS NOT NULL FROM bootstrap_tokens`;
+          yield* TestAccess.select`SELECT code_hash, used_at IS NOT NULL FROM bootstrap_token`;
 
         const session = yield* authenticator.login("piper", TestAccess.PASSWORD);
         const { value: all } = yield* organisations.list(session.principal);
@@ -230,7 +230,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         );
         const asBearer = yield* refusal(authenticator.authenticateBearer(first.secret));
         const stored =
-          yield* TestAccess.select`SELECT secret_hash FROM sessions WHERE id = ${first.principal.id}`;
+          yield* TestAccess.select`SELECT secret_hash FROM session WHERE id = ${first.principal.id}`;
 
         const stranger = yield* refusal(authenticator.revokeSession(lena, first.principal.id));
         yield* authenticator.revokeSession(second.principal, first.principal.id);
@@ -282,7 +282,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
       Effect.gen(function* () {
         const authenticator = yield* Authenticator;
         const from = (id: string) =>
-          TestAccess.select`SELECT user_agent, ip FROM sessions WHERE id = ${id}`;
+          TestAccess.select`SELECT user_agent, ip FROM session WHERE id = ${id}`;
         const old = yield* authenticator.login("piper", TestAccess.PASSWORD, {
           userAgent: "Old",
           ip: "198.51.100.23",
@@ -364,8 +364,8 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           });
           yield* organisations.delete(admin, doomed.id);
           const left = yield* TestAccess.select`
-            SELECT (SELECT withdrawn_at IS NOT NULL FROM invites WHERE id = ${invite.invite.id}),
-              (SELECT revoked_at IS NOT NULL FROM shares WHERE id = ${share.id})
+            SELECT (SELECT withdrawn_at IS NOT NULL FROM invite WHERE id = ${invite.invite.id}),
+              (SELECT revoked_at IS NOT NULL FROM share WHERE id = ${share.id})
           `;
 
           assert.strictEqual(stale, "Conflict");
@@ -846,7 +846,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         );
         const { value: listed } = yield* memberships.invites(mia, org);
         const sent = [first.id, second.id, third.id, fourth.id];
-        const accounts = yield* TestAccess.select`SELECT username FROM persons ORDER BY username`;
+        const accounts = yield* TestAccess.select`SELECT username FROM person ORDER BY username`;
 
         assert.strictEqual(aboveCeiling, "GrantCeilingExceeded");
         assert.deepStrictEqual(
@@ -981,7 +981,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           { concurrency: 1 },
         );
         const stored =
-          yield* TestAccess.select`SELECT secret_hash FROM tokens WHERE id = ${created.token.id}`;
+          yield* TestAccess.select`SELECT secret_hash FROM token WHERE id = ${created.token.id}`;
         const beyond = yield* Effect.all(
           [
             refusal(
@@ -1010,7 +1010,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
             grants: [grant(Access.unitScope(paper), OWNER)],
           }),
         );
-        const asked = yield* TestAccess.select`SELECT count(*) FROM approval_requests`;
+        const asked = yield* TestAccess.select`SELECT count(*) FROM approval_request`;
         const { value: listed } = yield* tokens.list(lena);
         const listedByToken = yield* refusal(tokens.list(bearer));
 

@@ -108,7 +108,7 @@ const isOpen = (row: Option.Option<typeof StateRow.Type>) =>
 
 const stillOpen = (operation: Ids.OperationId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`SELECT state FROM operations WHERE id = ${operation}`.pipe(
+    sql`SELECT state FROM operation WHERE id = ${operation}`.pipe(
       Rows.oneOption(StateRow),
       Effect.map(isOpen),
     ),
@@ -116,7 +116,7 @@ const stillOpen = (operation: Ids.OperationId) =>
 
 const buildOperation = (build: Ids.BuildId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`SELECT o.state FROM builds b JOIN operations o ON o.id = b.operation_id WHERE b.id = ${build}`.pipe(
+    sql`SELECT o.state FROM build b JOIN operation o ON o.id = b.operation_id WHERE b.id = ${build}`.pipe(
       Rows.oneOption(StateRow),
       Effect.map(isOpen),
     ),

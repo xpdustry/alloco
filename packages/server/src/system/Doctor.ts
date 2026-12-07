@@ -106,8 +106,8 @@ const volumeDirectories = (file: string) =>
         Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
       );
       return yield* sql`
-        SELECT a.volume_id, a.directory FROM volume_allocations a
-        JOIN volumes v ON v.id = a.volume_id
+        SELECT a.volume_id, a.directory FROM volume_allocation a
+        JOIN volume v ON v.id = a.volume_id
         WHERE a.released_at IS NULL AND v.deleted_at IS NULL
       `.pipe(Effect.flatMap(decodeDirectories));
     }),

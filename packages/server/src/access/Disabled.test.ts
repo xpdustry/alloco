@@ -52,7 +52,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Disabled", (it) => {
           Effect.as(
             Effect.orDie(
               SqlClient.SqlClient.use(
-                (sql) => sql`UPDATE persons SET disabled_at = 1 WHERE id = ${person.id}`,
+                (sql) => sql`UPDATE person SET disabled_at = 1 WHERE id = ${person.id}`,
               ),
             ),
             { result: undefined },
