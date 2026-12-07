@@ -11,7 +11,6 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -620,32 +619,6 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("engine/Live", (it) => {
         memTotalBytes: 16 * 1024 ** 3,
         daemonStartedAt: "2026-12-04T01:47:42.604053843Z",
       });
-    }),
-  );
-
-  it.effect("sizes a plain volume as the daemon's disk usage walk reports it", () =>
-    Effect.gen(function* () {
-      const { engine, seen } = yield* against(
-        either(rootful, (call) =>
-          call.path.startsWith("/v1.54/system/df")
-            ? {
-                json: {
-                  VolumeUsage: {
-                    Items: [
-                      { Name: "scratch", UsageData: { RefCount: 1, Size: 6 * 1024 ** 3 } },
-                      { Name: "remote", UsageData: { RefCount: 0, Size: -1 } },
-                    ],
-                  },
-                },
-              }
-            : undefined,
-        ),
-      );
-      const sized = yield* Effect.forEach(["scratch", "remote", "bound"], engine.volumeSize, {
-        concurrency: 1,
-      });
-      assert.deepStrictEqual(sized, [Option.some(6 * 1024 ** 3), Option.none(), Option.none()]);
-      assert.include(paths(seen), "GET /v1.54/system/df?type=volume&verbose=true");
     }),
   );
 

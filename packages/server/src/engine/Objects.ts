@@ -1,6 +1,5 @@
 import type { FileMode, Ownership } from "@alloco/contract";
 import type * as Effect from "effect/Effect";
-import type * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -310,8 +309,6 @@ export interface EngineShape {
   readonly inspectVolume: (name: string) => Call<VolumeInspect>;
   readonly listVolumes: (labels?: Labels) => Call<ReadonlyArray<VolumeInspect>>;
   readonly removeVolume: (name: string) => Call<void>;
-  /** Reads plain local volume byte size via `/system/df`; returns `None` for volumes Docker cannot size (e.g. bind-backed). */
-  readonly volumeSize: (name: string) => Call<Option.Option<number>>;
 
   readonly pullImage: (ref: string) => Call<ImageInspect>;
   readonly inspectImage: (ref: string) => Call<ImageInspect>;

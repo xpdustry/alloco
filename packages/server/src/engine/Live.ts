@@ -63,7 +63,6 @@ const BASE = `http://docker/v${API_VERSION}`;
 const PATH_STAT_HEADER = "x-docker-container-path-stat";
 const STOP_TIMEOUT_SECONDS = 10;
 const CONTROL_TIMEOUT = Duration.seconds(30);
-const VOLUME_SIZE_TIMEOUT = Duration.minutes(2);
 const STOP_SLACK = Duration.seconds(15);
 const UNPACK_FAILED = "Error unpacking image ";
 
@@ -824,22 +823,6 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
         ),
         Effect.asVoid,
         bounded("remove volume"),
-      ),
-    volumeSize: (name) =>
-      node.pipe(
-        Effect.andThen(
-          get("size volumes", dockerPath`/system/df`, {
-            query: { type: "volume", verbose: "true" },
-          }),
-        ),
-        Effect.flatMap(decoded("size volumes", Wire.VolumeUsage)),
-        Effect.map((usage) =>
-          Arr.findFirst(usage.VolumeUsage?.Items ?? [], (item) => item.Name === name).pipe(
-            Option.flatMapNullishOr((item) => item.UsageData?.Size),
-            Option.filter((size) => size >= 0),
-          ),
-        ),
-        bounded("size volumes", VOLUME_SIZE_TIMEOUT),
       ),
 
     pullImage,

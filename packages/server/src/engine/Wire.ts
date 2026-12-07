@@ -61,18 +61,6 @@ export const Volume = Schema.Struct({
 
 export const VolumeList = Schema.Struct({ Volumes: Volume.pipe(Schema.Array, Schema.NullOr) });
 
-/** `GET /system/df?type=volume&verbose=true`; Docker reports `Size: -1` when unsized. */
-export const VolumeUsage = Schema.Struct({
-  VolumeUsage: Schema.Struct({
-    Items: Schema.Array(
-      Schema.Struct({
-        Name: Schema.String,
-        UsageData: Schema.Struct({ Size: Schema.Int }).pipe(Schema.NullOr, Schema.optionalKey),
-      }),
-    ).pipe(Schema.NullOr, Schema.optionalKey),
-  }).pipe(Schema.NullOr, Schema.optionalKey),
-});
-
 export const ImageList = Schema.Array(
   Schema.Struct({
     Id: Schema.String,
