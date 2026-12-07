@@ -183,6 +183,7 @@ export const cleanWipeSet = Effect.fn("RecipeRunner.cleanWipeSet")(function* (
     const failed = (error: Failure) =>
       refuse(entry, error._tag === "SymlinkRefused" ? "a symlink is on the way" : error.message);
     const outcome = yield* host.removeTreeAt(root, entry.path).pipe(Effect.mapError(failed));
+    if (outcome === "kept") return yield* refuse(entry, "something wrote into it while it went");
     if (outcome === "removed") yield* host.invalidateDiskUsageCache(root);
     reports.push({ volume: entry.volume, path: entry.path, outcome });
   }

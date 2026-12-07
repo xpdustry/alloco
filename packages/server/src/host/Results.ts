@@ -250,10 +250,13 @@ export interface HostShape {
   ) => Effect.Effect<Removal, SymlinkRefused | HostFsError>;
   /** Recursively removes `path` via pinned handles, unlinking inner symlinks and refusing a symlink at `path` itself. */
   readonly removeTree: (path: string) => Effect.Effect<void, SymlinkRefused | HostFsError>;
-  /** Recursively removes `relPath` under `root` via pinned `O_NOFOLLOW` handles, refusing symlinks at any component. */
+  /**
+   * Recursively removes `relPath` under `root` via pinned `O_NOFOLLOW` handles, refusing symlinks at
+   * any component; `kept` when a concurrent writer refilled it before its own `rmdir`.
+   */
   readonly removeTreeAt: (
     root: string,
     relPath: string,
-  ) => Effect.Effect<"removed" | "missing", SymlinkRefused | HostFsError>;
+  ) => Effect.Effect<Removal, SymlinkRefused | HostFsError>;
   readonly readCgroupMetrics: (cgroupPath: string) => Effect.Effect<CgroupMetrics, CgroupNotFound>;
 }

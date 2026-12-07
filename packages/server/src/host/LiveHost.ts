@@ -758,8 +758,7 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     const opened = libc.openDirAt(parentFd, name);
     if (opened.ok) {
       yield* Walks.clear(opened.value, target);
-      yield* unlinkIn(libc, parentFd, name, Native.AT_REMOVEDIR, target);
-      return "removed" as const;
+      return yield* unlinkIn(libc, parentFd, name, Native.AT_REMOVEDIR, target);
     }
     if (opened.errno === Native.ENOENT) return "missing" as const;
     if (opened.errno !== Native.ENOTDIR && opened.errno !== Native.ELOOP) {
@@ -771,8 +770,7 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     if (Option.isSome(found) && found.value.type === "SymbolicLink") {
       return yield* SymlinkRefused.make({ root, path: target });
     }
-    const unlinked = yield* unlinkIn(libc, parentFd, name, 0, target);
-    return unlinked === "missing" ? ("missing" as const) : ("removed" as const);
+    return yield* unlinkIn(libc, parentFd, name, 0, target);
   });
 
   const removeTree: HostShape["removeTree"] = Effect.fn("Host.removeTree")(function* (target) {
