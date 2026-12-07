@@ -120,6 +120,4 @@ exit "$status"
 EOF
 
 ENV ALLOCO_LAB_DOCKERD_CONTROL=/usr/local/bin/lab-dockerd
-# Without systemd, dockerd runs its own containerd under /var/lib/docker, not /var/lib/containerd.
-ENV ALLOCO_LAB_IMAGE_STORES=/var/lib/docker
 ENTRYPOINT ["alloco-integration"]

@@ -230,8 +230,6 @@ describe("alloco install", () => {
   it.effect("installs a node: private directories, launch.json, the container, then words", () =>
     run(
       Effect.fn(function* (w) {
-        const fs = yield* FileSystem.FileSystem;
-        yield* fs.makeDirectory(w.at("/var/lib/containerd"), { recursive: true });
         const done = yield* w.alloco([
           "--image",
           IMAGE,
@@ -266,7 +264,6 @@ describe("alloco install", () => {
           ALLOCO_DOCKER_SOCKET: "/host/docker-sock/docker.sock",
           ALLOCO_GATEWAY_IMAGE: GATEWAY_PINNED,
           ALLOCO_NODE_ADDRESSES: "203.0.113.7",
-          ALLOCO_IMAGE_STORES: "/var/lib/docker,/var/lib/containerd",
         });
         assert.deepStrictEqual(launch.binds, [
           `${ROOT}/data:/data`,
@@ -277,8 +274,6 @@ describe("alloco install", () => {
           "/var/log/alloco:/var/log/alloco",
           "/sys/fs/cgroup:/host/sys/fs/cgroup:ro",
           "/run:/host/docker-sock:ro",
-          "/var/lib/docker:/var/lib/docker:ro,rslave",
-          "/var/lib/containerd:/var/lib/containerd:ro,rslave",
         ]);
 
         const node = w.control.byName("alloco");
@@ -373,7 +368,6 @@ describe("alloco install", () => {
           [["--node-addresses", "203.0.113.7,example.com"], "'example.com' is not an IPv4"],
           [["--userns-offset", "-1"], "--userns-offset is not a subordinate id"],
           [["--userns-offset", "4294901760"], "whose range fits 32 bits"],
-          [["--containerd-root", "/var/lib/a,b"], "--containerd-root is not an absolute path"],
           [["--manifest", "/nonexistent/manifest.json"], "cannot read it"],
           [[], "--image or --manifest"],
         ] as const;
@@ -453,7 +447,6 @@ describe("alloco install", () => {
         const mapped = yield* w.alloco(["--image", IMAGE, "--dry-run"]);
         const launch = yield* decodeLaunch(mapped.out);
         assert.strictEqual(launch.env["ALLOCO_USERNS_OFFSET"], "231072");
-        assert.strictEqual(launch.env["ALLOCO_IMAGE_STORES"], "/var/lib/docker/100000.100000");
         const given = yield* w.alloco(["--image", IMAGE, "--dry-run", "--userns-offset", "5"]);
         assert.strictEqual((yield* decodeLaunch(given.out)).env["ALLOCO_USERNS_OFFSET"], "5");
 
@@ -893,28 +886,6 @@ describe("alloco install", () => {
           assert.strictEqual((yield* w.launch).env["ALLOCO_GATEWAY_IMAGE"], privateDigest);
         }),
       ),
-  );
-
-  it.effect("checks the disk of the containerd root it is given", () =>
-    run(
-      Effect.fn(function* (w) {
-        const fs = yield* FileSystem.FileSystem;
-        yield* fs.makeDirectory(w.at("/var/lib/containerd"), { recursive: true });
-        yield* fs.makeDirectory(w.at("/data/containerd"), { recursive: true });
-        const custom = yield* w.alloco([
-          "--image",
-          IMAGE,
-          "--containerd-root",
-          "/data/containerd",
-          "--dry-run",
-        ]);
-        expect(custom, 0);
-        const launch = yield* decodeLaunch(custom.out);
-        assert.strictEqual(launch.env["ALLOCO_IMAGE_STORES"], "/var/lib/docker,/data/containerd");
-        assert.include(launch.binds, "/data/containerd:/data/containerd:ro,rslave");
-        assert.notInclude(launch.binds, "/var/lib/containerd:/var/lib/containerd:ro,rslave");
-      }),
-    ),
   );
 
   it.effect("refuses a root install.sh did not bind", () =>

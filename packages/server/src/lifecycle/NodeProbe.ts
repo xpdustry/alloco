@@ -28,7 +28,6 @@ import {
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { BuildKit, type Probe } from "#builds/BuildKit.ts";
-import { DEFAULT_IMAGE_STORES } from "#builds/BuildSteps.ts";
 import { NodeHealth, unknownBecause } from "#catalog/NodeHealth.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { EngineError, EngineOffline } from "#engine/Errors.ts";
@@ -41,7 +40,7 @@ import { CaddySync, NOT_OURS } from "#gateway/CaddySync.ts";
 import * as Identity from "#gateway/Identity.ts";
 import { Host } from "#host/Host.ts";
 import type { SubordinateRange } from "#host/Proc.ts";
-import { hasPublicIpv6, type NodeProbe as HostProbe, type Storage } from "#host/Results.ts";
+import { hasPublicIpv6, type NodeProbe as HostProbe } from "#host/Results.ts";
 import { QuotaGuard } from "#storage/QuotaGuard.ts";
 import { DEFAULT_VOLUMES_DIR } from "#storage/VolumeRows.ts";
 import type { CommitFailure } from "#store/Commit.ts";
@@ -566,46 +565,6 @@ export const organisationBudgets = (
   };
 };
 
-interface ImageStore {
-  readonly path: string;
-  readonly storage: Option.Option<Storage>;
-}
-
-const imageStore = (stores: ReadonlyArray<ImageStore>): Check => {
-  const unseen = Arr.filter(stores, (store) => Option.isNone(store.storage));
-  const base = { id: "image-store", title: "Image store" };
-  if (stores.length === 0 || unseen.length > 0) {
-    return {
-      ...base,
-      status: "degraded",
-      found:
-        stores.length === 0
-          ? "no image store is configured"
-          : `alloco cannot see ${Arr.join(
-              Arr.map(unseen, (store) => store.path),
-              " or ",
-            )}`,
-      effect: "Git builds fail before loading their image: alloco cannot tell whether it fits.",
-      fix: "Bind each image store into the node container read-only, as install.sh --reconfigure does, or set ALLOCO_IMAGE_STORES to where the engine keeps images.",
-    };
-  }
-  return {
-    ...base,
-    status: "pass",
-    found: Arr.join(
-      Arr.map(stores, ({ path, storage }) =>
-        Option.match(storage, {
-          onNone: () => path,
-          onSome: (seen) => `${path}: ${(seen.availableBytes / GiB).toFixed(1)} GiB free`,
-        }),
-      ),
-      ", ",
-    ),
-    effect: "A build's image is refused before Docker unpacks it when it may not fit.",
-    fix: null,
-  };
-};
-
 type OwnerTable = "unit" | "operation" | "build" | "volume";
 
 interface Owner {
@@ -738,7 +697,6 @@ const findLostOrNone = (engine: EngineShape, readDb: ReadDb["Service"]) =>
 
 interface Found {
   readonly probe: HostProbe;
-  readonly imageStores: ReadonlyArray<ImageStore>;
   readonly builder: Probe;
   readonly info: EngineInfo;
   readonly seccompGuard: SeccompGuardVerdict;
@@ -756,7 +714,6 @@ interface Found {
 const checksOf = (
   {
     probe,
-    imageStores,
     builder,
     info,
     seccompGuard,
@@ -790,7 +747,6 @@ const checksOf = (
       memoryBytes: info.memTotalBytes,
       diskBytes: probe.storageHeadroom.totalBytes,
     }),
-    imageStore(imageStores),
     orphanedObjects(orphans),
     imageSpaceCheck(imageSpace),
     strayServers(strays),
@@ -846,7 +802,6 @@ const readBudgets = SqlClient.SqlClient.use(
 export interface Options {
   readonly volumesDir?: string;
   readonly usernsRemapOffset?: number;
-  readonly imageStores?: ReadonlyArray<string>;
   readonly workerImage?: string | undefined;
 }
 
@@ -864,7 +819,6 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
   const probeSeq = yield* Ref.make(0);
   const volumesDir = options.volumesDir ?? DEFAULT_VOLUMES_DIR;
   const usernsRemapOffset = options.usernsRemapOffset ?? 0;
-  const imageStorePaths = options.imageStores ?? DEFAULT_IMAGE_STORES;
   const workerImage = options.workerImage;
   const startedAt = yield* Clock.currentTimeMillis;
   const probeRun = String(startedAt);
@@ -1036,11 +990,6 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
 
   const probe = Effect.gen(function* () {
     const found = yield* host.probeNode({ volumesDir });
-    const imageStores = yield* Effect.forEach(
-      imageStorePaths,
-      (path) => Effect.map(Effect.option(host.storageOf(path)), (storage) => ({ path, storage })),
-      { concurrency: 1 },
-    );
     const info = yield* engine.info;
     const builder = yield* buildKit.probe.pipe(
       Effect.catch((error) => Effect.succeed({ usable: false, detail: error.message })),
@@ -1062,7 +1011,6 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     const checks = checksOf(
       {
         probe: found,
-        imageStores,
         builder,
         info,
         seccompGuard,

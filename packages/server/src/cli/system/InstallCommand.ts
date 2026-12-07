@@ -63,11 +63,6 @@ const flags = {
     "userns-remap subordinate id start",
     "ALLOCO_USERNS_OFFSET",
   ),
-  containerdRoot: valued(
-    "containerd-root",
-    "DIR",
-    "containerd's root, for disk checks (set by install.sh; default: /var/lib/containerd)",
-  ).pipe(Flag.withDefault("/var/lib/containerd")),
   root: valued("root", "DIR", `Node data root (default: ${InstallSettings.DEFAULT_ROOT})`).pipe(
     Flag.withDefault(InstallSettings.DEFAULT_ROOT),
   ),

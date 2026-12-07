@@ -12,7 +12,6 @@ const VALUES: InstallSettings.Values = {
   s3LoopbackOrigins: "",
   nodeAddresses: "",
   usernsOffset: undefined,
-  containerdRoot: "/var/lib/containerd",
 };
 
 describe("install settings", () => {
@@ -96,7 +95,6 @@ describe("install settings", () => {
         s3LoopbackOrigins: "",
         nodeAddresses: "203.0.113.7,,example.com",
         usernsOffset: "1e5",
-        containerdRoot: "/var/lib/../containerd",
       }),
       [
         "--root must not hold ., .. or empty segments: /srv/../etc",
@@ -106,7 +104,6 @@ describe("install settings", () => {
         "--node-addresses: '' is not an IPv4 or IPv6 address",
         "--node-addresses: 'example.com' is not an IPv4 or IPv6 address",
         "--userns-offset is not a subordinate id whose range fits 32 bits: 1e5",
-        "--containerd-root is not an absolute path without .., a colon or a comma: /var/lib/../containerd",
       ],
     );
   });
@@ -131,7 +128,6 @@ describe("install settings", () => {
       nodeAddresses: "",
       origins: "",
       s3LoopbackOrigins: "",
-      imageStores: ["/var/lib/docker"],
       usernsOffset: undefined,
     });
     assert.deepStrictEqual(Object.keys(launch.env).toSorted(), [
@@ -139,7 +135,6 @@ describe("install settings", () => {
       "ALLOCO_CGROUP_ROOT",
       "ALLOCO_DATA_DIR",
       "ALLOCO_DOCKER_SOCKET",
-      "ALLOCO_IMAGE_STORES",
       "ALLOCO_MANAGED_DIR",
       "ALLOCO_PORT",
       "ALLOCO_VOLUMES_DIR",

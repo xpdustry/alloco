@@ -22,7 +22,6 @@ export interface Values {
   readonly s3LoopbackOrigins: string;
   readonly nodeAddresses: string;
   readonly usernsOffset: string | undefined;
-  readonly containerdRoot: string;
 }
 
 const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -91,11 +90,6 @@ export const problemsOf = (values: Values): ReadonlyArray<string> => [
   ...(values.usernsOffset === undefined || isUsernsOffset(values.usernsOffset)
     ? []
     : [`--userns-offset is not a subordinate id whose range fits 32 bits: ${values.usernsOffset}`]),
-  ...(isStorePath(values.containerdRoot)
-    ? []
-    : [
-        `--containerd-root is not an absolute path without .., a colon or a comma: ${values.containerdRoot}`,
-      ]),
 ];
 
 export const isUsernsOffset = (text: string) =>
@@ -147,8 +141,6 @@ export interface Node {
   readonly nodeAddresses: string;
   readonly origins: string;
   readonly s3LoopbackOrigins: string;
-  /** Docker and containerd image roots, bind-mounted read-only so builds can check free disk space. */
-  readonly imageStores: ReadonlyArray<string>;
   readonly usernsOffset: string | undefined;
 }
 
@@ -167,7 +159,6 @@ export const launchSettingsOf = (node: Node): UpdateRecord.LaunchSettings => {
     ALLOCO_NODE_ADDRESSES: node.nodeAddresses,
     ALLOCO_ORIGINS: node.origins,
     ALLOCO_S3_LOOPBACK_ORIGINS: node.s3LoopbackOrigins,
-    ALLOCO_IMAGE_STORES: node.imageStores.join(","),
     ALLOCO_USERNS_OFFSET: node.usernsOffset,
   };
   return {
@@ -187,8 +178,6 @@ export const launchSettingsOf = (node: Node): UpdateRecord.LaunchSettings => {
       `/sys/fs/cgroup:${CGROUP_ROOT}:ro`,
       // Mount the socket's parent directory so recreating the Docker socket does not pin the container to a stale inode.
       `${dirname(node.dockerSocket)}:${DOCKER_SOCKET_MOUNT}:ro`,
-      // Bind read-only for statfs; rslave propagates host container unmounts beneath the store.
-      ...node.imageStores.map((store) => `${store}:${store}:ro,rslave`),
     ],
     networkMode: "host",
     usernsMode: "host",
@@ -211,12 +200,6 @@ export const holdsControl = (settings: UpdateRecord.LaunchSettings) =>
     ...Object.keys(settings.env),
     ...Object.values(settings.env),
   ].some(isControl);
-
-export const isStorePath = (path: string) =>
-  path.startsWith("/") &&
-  !path.includes(",") &&
-  !path.includes(":") &&
-  !path.split("/").includes("..");
 
 export const shellQuote = (word: string) =>
   /^[\w@%+=:,./-]+$/u.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;

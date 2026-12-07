@@ -45,8 +45,6 @@ export interface InstallOptions {
   readonly origins: string;
   readonly s3LoopbackOrigins: string;
   readonly usernsOffset: string | undefined;
-  /** Host path to containerd's root directory as detected by `install.sh`. */
-  readonly containerdRoot: string;
   readonly root: string;
   readonly name: string;
   readonly port: number;
@@ -149,21 +147,6 @@ const usernsOffsetOf = Effect.fn("Installer.usernsOffsetOf")(function* (
     return undefined;
   }
   return found;
-});
-
-const imageStoresOf = Effect.fn("Installer.imageStoresOf")(function* (
-  run: Run,
-  dockerRoot: string | undefined,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const containerd = run.containerdRoot;
-  const stores = [
-    dockerRoot ?? "/var/lib/docker",
-    ...((yield* fs.exists(run.at(containerd))) ? [containerd] : []),
-  ];
-  const unusable = stores.find((store) => !InstallSettings.isStorePath(store));
-  if (unusable !== undefined) return yield* refuse(`unusable image store path: ${unusable}`);
-  return stores;
 });
 
 /** Refuses to proceed while an update is in progress or `update.json` is unreadable. */
@@ -621,7 +604,6 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   if (run.dryRun) yield* say("dry run: every step is only shown");
   const info = yield* checkHost(run);
   const usernsOffset = yield* usernsOffsetOf(run, info?.securityOptions ?? []);
-  const imageStores = yield* imageStoresOf(run, info?.rootDir);
   const found = yield* existingNode(run);
   const dataDirs = yield* dataDirsOf(run, found);
   yield* lockUpdates(run, dataDirs);
@@ -640,7 +622,6 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
     ...run,
     builderImage,
     gatewayImage,
-    imageStores,
     usernsOffset,
   });
   if (InstallSettings.holdsControl(launch)) return yield* refuse("control character in a setting");

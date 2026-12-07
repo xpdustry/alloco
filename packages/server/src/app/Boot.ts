@@ -114,7 +114,6 @@ const Node = Config.all({
   backupsDir: Config.String("ALLOCO_BACKUPS_DIR").pipe(Config.withDefault("/srv/alloco/backups")),
   builderImage: Config.option(Config.NonEmptyString("ALLOCO_BUILDER_IMAGE")),
   workerImage: Config.NonEmptyString("ALLOCO_IMAGE"),
-  imageStores: Config.option(Config.NonEmptyString("ALLOCO_IMAGE_STORES")),
   systemBackupsDir: Config.option(Config.NonEmptyString("ALLOCO_SYSTEM_BACKUPS_DIR")),
   keepSystemBackups: Config.Int("ALLOCO_SYSTEM_BACKUPS_KEEP").pipe(Config.withDefault(7)),
   updateId: Config.option(Config.NonEmptyString("ALLOCO_UPDATE_ID")),
@@ -255,9 +254,6 @@ const Domain = Layer.unwrap(
         backupsDir: node.backupsDir,
         consoleDir: `${dataDir}/console`,
         workerImage: node.workerImage,
-        imageStores: Option.getOrUndefined(
-          Option.map(node.imageStores, (list) => Arr.filter(Str.split(list, ","), Str.isNonEmpty)),
-        ),
         s3LoopbackOrigins: node.s3LoopbackOrigins,
         systemBackupsDir: Option.getOrUndefined(node.systemBackupsDir),
         keepSystemBackups: node.keepSystemBackups,

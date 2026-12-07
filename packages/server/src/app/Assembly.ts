@@ -63,7 +63,6 @@ export interface NodeOptions {
   readonly consoleDir: string;
   /** Pinned alloco image used by contained archive workers, recipe install steps, and build git fetches. */
   readonly workerImage: string;
-  readonly imageStores?: ReadonlyArray<string> | undefined;
   readonly s3LoopbackOrigins?: ReadonlyArray<string> | undefined;
   readonly passwordHash?: Credentials.PasswordHash | undefined;
   /** Port alloco listens on; excluded from organisation port ranges. */
@@ -120,12 +119,10 @@ export const buildDomain = <
     readonly releases: Layer.Layer<HttpClient.HttpClient, RE, RR>;
   },
 ) => {
-  const imageStores = node.imageStores ?? BuildSteps.DEFAULT_IMAGE_STORES;
   const lifecycle = {
     volumesDir: node.volumesDir,
     cgroupRoot: node.cgroupRoot,
     usernsRemapOffset: node.usernsRemapOffset,
-    imageStores,
     workerImage: node.workerImage,
     ...(node.metrics === undefined ? {} : { metrics: node.metrics }),
   };
@@ -156,7 +153,6 @@ export const buildDomain = <
     UnitSteps.layer,
     BuildSteps.layer({
       workerImage: node.workerImage,
-      imageStores,
       lookup: node.gitLookup,
       nodeAddresses: node.nodeAddresses,
     }),

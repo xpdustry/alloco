@@ -16,10 +16,9 @@ afterAll(() => NodeFS.rmSync(scratch, { recursive: true, force: true }));
 let runs = 0;
 
 /**
- * `docker`, `curl`, `id` and `containerd` stand-ins: each says what it was asked in `calls`,
- * `docker run` keeps its arguments one a line in `run` and answers as `alloco install` would,
- * `curl` downloads `$MANIFEST_BODY`, `containerd` has its root at `$CONTAINERD_ROOT` (or prints
- * `$CONTAINERD_LINE` as its top-level root line).
+ * `docker`, `curl` and `id` stand-ins: each says what it was asked in `calls`, `docker run` keeps
+ * its arguments one a line in `run` and answers as `alloco install` would, `curl` downloads
+ * `$MANIFEST_BODY`.
  */
 const STUBS = {
   docker: `#!/bin/bash
@@ -34,11 +33,6 @@ printf 'curl %s\\n' "$*" >>"$STUB/calls"
 while [[ $# -gt 0 ]]; do [[ $1 == -o ]] && printf '%s' "$MANIFEST_BODY" >"$2"; shift; done`,
   id: `#!/bin/bash
 printf '%s\\n' "\${UID_STUB:-0}"`,
-  containerd: `#!/bin/bash
-printf 'containerd %s\\n' "$*" >>"$STUB/calls"
-q=\${CONTAINERD_QUOTE:-'"'}
-line=\${CONTAINERD_LINE-"root = $q\${CONTAINERD_ROOT:-/var/lib/containerd}$q"}
-printf 'version = 2\\n%s\\nstate = "/run/containerd"\\n\\n[plugins]\\nroot = "/nested"\\n' "$line"`,
 };
 
 /** Shared default stub executables, written once for runs that do not override a stub. */
@@ -163,18 +157,11 @@ const SHIM_CONCURRENCY = 8;
 const bindsOf = (run: ReadonlyArray<string>) =>
   run.flatMap((arg, index) => (run[index - 1] === "-v" ? [arg] : []));
 
-/** The containerd root `docker run` hands `alloco install`. */
-const containerdRootOf = (run: ReadonlyArray<string>) => {
+/** What `docker run` hands `alloco install` past the host prefix, socket and root. */
+const installArgs = (run: ReadonlyArray<string>) => {
   const args = run.slice(run.indexOf("install") + 1);
   assert.deepStrictEqual(args.slice(0, 3), ["--host-prefix", "/host", "--docker-socket"]);
-  assert.strictEqual(args[4], "--containerd-root");
-  return args[5];
-};
-
-/** What `docker run` hands `alloco install` past the host prefix, socket, containerd and root. */
-const installArgs = (run: ReadonlyArray<string>) => {
-  containerdRootOf(run);
-  const rest = run.slice(run.indexOf("install") + 7);
+  const rest = args.slice(4);
   const root = rest.indexOf("--root");
   const ended = rest.indexOf("--");
   return root < 0 || (ended >= 0 && ended < root) ? rest : rest.toSpliced(root, 2);
@@ -260,7 +247,7 @@ describe("install.sh", () => {
   });
 
   it("refuses an empty value rather than falling back to the latest release", () => {
-    for (const flag of ["--image", "--manifest", "--root", "--containerd-root"]) {
+    for (const flag of ["--image", "--manifest", "--root"]) {
       const empty = shim([flag, "", "--node-addresses", "203.0.113.7"], { MANIFEST_BODY: PRETTY });
       assert.strictEqual(empty.status, 1, flag);
       assert.include(empty.stderr, `${flag} takes a value`);
@@ -299,7 +286,7 @@ describe("install.sh", () => {
               ["--manifest", "m.json"],
               {},
               (dir) => NodeFS.writeFileSync(`${dir}/m.json`, manifest),
-              [...others, "containerd"],
+              others,
             );
           const valid = [
             '{"metadata": {"alloco": "evil.example/x:1"}, "images": {"alloco": "good.example/x:1"}}',
@@ -384,7 +371,7 @@ describe("install.sh", () => {
       assert.isFalse(NodeFS.existsSync(root));
       assert.isTrue(bindsOf(dry.run).every((bind) => bind.endsWith(":ro")));
       assert.strictEqual(dry.run[dry.run.indexOf("install") - 2], "registry.example/alloco:2");
-      assert.deepStrictEqual(dry.run.slice(dry.run.indexOf("install") + 7), [
+      assert.deepStrictEqual(dry.run.slice(dry.run.indexOf("install") + 5), [
         "--dry-run",
         "--root",
         root,
@@ -440,47 +427,6 @@ describe("install.sh", () => {
       ]);
     }),
   );
-
-  it("finds containerd's root and binds it for the disk checks, refusing one it cannot bind", () => {
-    const standard = shim(["--image", "x"]);
-    assert.include(standard.calls, "containerd config dump");
-    assert.strictEqual(containerdRootOf(standard.run), "/var/lib/containerd");
-
-    const custom = `${scratch}/containerd root`;
-    NodeFS.mkdirSync(custom, { recursive: true });
-    const found = shim(["--image", "x"], { CONTAINERD_ROOT: custom, CONTAINERD_QUOTE: "'" });
-    assert.strictEqual(found.status, 0, found.stderr);
-    assert.strictEqual(containerdRootOf(found.run), custom);
-    assert.include(bindsOf(found.run), `${custom}:/host${custom}:ro`);
-    // Each string by its own delimiter: the other quote is a character in it.
-    const quoted = shim(["--image", "x"], { CONTAINERD_LINE: `root = "/mnt/it's-containerd"` });
-    assert.strictEqual(quoted.status, 0, quoted.stderr);
-    assert.strictEqual(containerdRootOf(quoted.run), "/mnt/it's-containerd");
-    // A root it cannot read is never taken for the default.
-    const unread = shim(["--image", "x"], { CONTAINERD_LINE: 'root = "/mnt/a" # comment' });
-    assert.strictEqual(unread.status, 1);
-    assert.include(unread.stderr, "cannot read containerd's root from");
-    assert.include(unread.stderr, "pass --containerd-root PATH");
-    assert.deepStrictEqual(unread.run, []);
-    const rootless = shim(["--image", "x"], { CONTAINERD_LINE: 'state = "/run/x"' });
-    assert.strictEqual(rootless.status, 0, rootless.stderr);
-    assert.strictEqual(containerdRootOf(rootless.run), "/var/lib/containerd");
-
-    const given = shim(["--image", "x", `--containerd-root=${custom}`], {
-      CONTAINERD_ROOT: "/x",
-    });
-    assert.strictEqual(containerdRootOf(given.run), custom);
-    assert.isFalse(given.calls.some((call) => call.startsWith("containerd")));
-
-    const none = shim(["--image", "x"], {}, undefined, ["containerd"]);
-    assert.strictEqual(none.status, 0, none.stderr);
-    assert.strictEqual(containerdRootOf(none.run), "/var/lib/containerd");
-
-    const bad = shim(["--image", "x"], { CONTAINERD_ROOT: "/srv/../etc" });
-    assert.strictEqual(bad.status, 1);
-    assert.include(bad.stderr, "containerd's root must be an absolute path");
-    assert.deepStrictEqual(bad.run, []);
-  });
 
   it("pulls the image only when Docker does not have it", () => {
     const missing = shim(["--image", "registry.example/alloco:1"], { IMAGE_MISSING: "1" });

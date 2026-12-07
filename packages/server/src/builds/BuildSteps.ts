@@ -19,7 +19,6 @@ import * as Str from "effect/String";
 
 import { Engine } from "#engine/Engine.ts";
 import { Label } from "#engine/Labels.ts";
-import { Host } from "#host/Host.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import { StepFailed, StepRefused } from "#ops/Errors.ts";
 import * as Journal from "#ops/Journal.ts";
@@ -52,8 +51,6 @@ const LoadDeadline = Schema.Struct({ attempt: Schema.Int, deadline: Schema.Int }
 export interface Options {
   /** Pinned alloco worker image used for scratch ownership handover and git fetch. */
   readonly workerImage: string;
-  /** Filesystem paths checked for free disk headroom before `docker load`; defaults to `DEFAULT_IMAGE_STORES`. */
-  readonly imageStores?: ReadonlyArray<string> | undefined;
   readonly cancelPoll?: Duration.Input | undefined;
   readonly lookup?: GitReach.Lookup | undefined;
   /** Node public addresses blocked from git fetch to prevent SSRF to local ports/gateway. */
@@ -72,15 +69,8 @@ export const stepsOf = (
   { tag: BUILD_STEPS.cleanup, input: { buildId } },
 ];
 
-export const DEFAULT_IMAGE_STORES: ReadonlyArray<string> = [
-  "/var/lib/docker",
-  "/var/lib/containerd",
-];
-
 const GiB = 1024 ** 3;
 const TAIL_LINES = 6;
-/** Minimum fraction of each image-store filesystem kept free during `docker load`. */
-const STORE_RESERVE = 0.1;
 
 const tail = (logs: string) =>
   Arr.join(
@@ -181,9 +171,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   const secrets = yield* Secrets;
   const buildKit = yield* BuildKit;
   const logs = yield* BuildLogs;
-  const host = yield* Host;
   const commits = yield* CommitCoordinator;
-  const imageStores = options.imageStores ?? DEFAULT_IMAGE_STORES;
   const cancelPoll = options.cancelPoll ?? "250 millis";
   const lookup = options.lookup ?? GitReach.systemLookup;
   const interfaceAddresses = options.interfaceAddresses ?? GitReach.interfaceAddresses;
@@ -517,27 +505,6 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
 
   const IMAGE_ID = /^sha256:[0-9a-f]{64}$/u;
 
-  /** Checks that every image-store filesystem retains at least `STORE_RESERVE` free after loading `imageBytes`. */
-  const roomOf = Effect.fn("BuildSteps.roomOf")(function* (imageBytes: number) {
-    if (imageStores.length === 0) {
-      return Result.fail("alloco knows no image store to check: see Node › Health.");
-    }
-    let room = Infinity;
-    for (const path of imageStores) {
-      const store = yield* host.storageOf(path).pipe(Effect.option);
-      if (Option.isNone(store)) {
-        return Result.fail(`alloco cannot see the image store ${path}: see Node › Health.`);
-      }
-      const { availableBytes, totalBytes } = store.value;
-      room = Math.min(room, Math.floor(availableBytes - STORE_RESERVE * totalBytes));
-    }
-    return room >= imageBytes
-      ? Result.succeed(room)
-      : Result.fail(
-          `The node's image store has ${(Math.max(0, room) / GiB).toFixed(1)} GiB to spare, a tenth of it kept free; this image's archive alone is ${(imageBytes / GiB).toFixed(1)} GiB.`,
-        );
-  });
-
   const cancelRequested = Effect.fn("BuildSteps.cancelRequested")(function* (build: Ids.BuildId) {
     while ((yield* readDb.read(BuildRows.rowOf(build))).cancel_requested_at === null) {
       yield* Effect.sleep(cancelPoll);
@@ -574,8 +541,6 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       const now = yield* Clock.currentTimeMillis;
       const deadline = yield* loadDeadline(context, checkpoint, input.limits.timeoutMinutes);
       if (now >= deadline) return yield* timedOut;
-      const room = yield* roomOf(imageBytes);
-      if (Result.isFailure(room)) return yield* fail(context, row, room.failure);
       // Closing the scope aborts the HTTP upload and removes the reader; Docker discards partial loads.
       const loading = Effect.scoped(
         Effect.flatMap(
