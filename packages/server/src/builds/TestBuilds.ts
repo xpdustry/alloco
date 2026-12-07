@@ -1,0 +1,106 @@
+import { Ids } from "@alloco/contract";
+import type * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import { SqlClient } from "effect/sql";
+
+import * as TestAccess from "#access/TestAccess.ts";
+import { Engine } from "#engine/Engine.ts";
+import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import type { CreateBody } from "#engine/Hardening.ts";
+import type { EngineShape } from "#engine/Objects.ts";
+import * as FakeHost from "#host/FakeHost.ts";
+import * as VolumeStartLocks from "#locks/VolumeStartLocks.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
+import * as TestOps from "#ops/TestOps.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
+import * as Secrets from "#store/Secrets.ts";
+
+import * as BuildLogs from "./BuildLogs.ts";
+import * as Builds from "./Builds.ts";
+import * as BuildSteps from "./BuildSteps.ts";
+import * as FakeBuildKit from "./FakeBuildKit.ts";
+import * as GitReach from "./GitReach.ts";
+
+export const REPOSITORY = "https://github.com/acme/app";
+const WORKER = "alloco/alloco:test";
+
+export const built = Effect.fn("TestBuilds.built")(function* (
+  project: Ids.ProjectId,
+  outcome?: "succeeded",
+) {
+  const id = yield* Ids.make("bld");
+  const operation = yield* Ids.make("op");
+  const commits = yield* CommitCoordinator;
+  const done = outcome === "succeeded";
+  yield* commits.commit(
+    SqlClient.SqlClient.use((sql) =>
+      Effect.as(
+        sql`
+          INSERT INTO builds
+            (id, project_id, repository, ref, operation_id, actor, commit_sha, image_id,
+              image_bytes, outcome, created_at, finished_at)
+          VALUES (${id}, ${project}, ${REPOSITORY}, 'main', ${operation}, 'system',
+            ${done ? "a".repeat(40) : null}, ${done ? `sha256:${"b".repeat(64)}` : null},
+            ${done ? 1024 : null}, ${done ? "succeeded" : null}, 0, ${done ? 1 : null})
+        `,
+        { result: undefined },
+      ),
+    ),
+  );
+  return id;
+});
+
+export type Script = (
+  body: CreateBody,
+) => Effect.Effect<Option.Option<{ readonly exitCode: number; readonly logs: string }>>;
+
+const nothing: Script = () => Effect.succeedNone;
+
+export type Decorate = (engine: EngineShape) => Effect.Effect<EngineShape>;
+
+const zone = (script: Script, decorate: Decorate, cancelPoll: Duration.Input | undefined) =>
+  Builds.layer.pipe(
+    Layer.provideMerge(
+      TestOps.operationRunner(
+        Effect.map(BuildSteps.BuildSteps, (steps) => ({ steps: steps.steps })),
+      ),
+    ),
+    Layer.provideMerge(
+      BuildSteps.layer({ workerImage: WORKER, cancelPoll, lookup: GitReach.fakeLookup }),
+    ),
+    Layer.provideMerge(Layer.merge(FakeBuildKit.layer, BuildLogs.layer)),
+    Layer.provideMerge(Layer.mergeAll(Secrets.layer, VolumeStartLocks.layer, FakeHost.layer)),
+    Layer.provideMerge(Layer.fresh(TestOps.workersOn)),
+    Layer.provideMerge(Layer.effect(Engine, Effect.flatMap(Engine, decorate))),
+    Layer.provideMerge(
+      TestOps.scriptedWorkers((body) =>
+        Effect.map(script(body), (scripted) =>
+          Option.getOrElse(
+            Option.orElse(scripted, () => FakeBuildKit.succeeded(body)),
+            () => ({ exitCode: 0, logs: "" }),
+          ),
+        ),
+      ),
+    ),
+  );
+
+/** Boots the builds zone over a bootstrapped test world; pass a coarser `cancelPoll` when advancing `TestClock` by minutes. */
+export const world = <A, E, R>(
+  test: (world: TestAccess.World) => Effect.Effect<A, E, R>,
+  script: Script = nothing,
+  decorate: Decorate = Effect.succeed,
+  cancelPoll?: Duration.Input,
+) =>
+  TestAccess.world((seeded) =>
+    Effect.gen(function* () {
+      yield* (yield* FakeEngineControl).addImage(WORKER);
+      return yield* test(seeded);
+      // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the per-test entry point over the seeded access world.
+    }).pipe(Effect.provide(zone(script, decorate, cancelPoll))),
+  );
+
+export const settled = Effect.fn("TestBuilds.settled")(function* (operation: Ids.OperationId) {
+  return yield* (yield* OperationRunner).awaitOperation(operation);
+});

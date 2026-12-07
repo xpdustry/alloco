@@ -1,0 +1,194 @@
+import * as Schema from "effect/Schema";
+
+import { MAX_WALK_DEPTH, MAX_WALK_ENTRIES } from "#host/Walks.ts";
+
+/** Re-exported host faults so `api/` can map storage errors without importing `host/`. */
+export type { HostFsError, QuotaError, SymlinkRefused } from "#host/Errors.ts";
+
+export class VolumeBudgetExceeded extends Schema.TaggedError<VolumeBudgetExceeded>()(
+  "VolumeBudgetExceeded",
+  {
+    requestedBytes: Schema.Int,
+    availableBytes: Schema.Int,
+    budgetBytes: Schema.Int,
+  },
+) {
+  override get message() {
+    return `disk: ${this.requestedBytes} bytes requested, ${this.availableBytes} of ${this.budgetBytes} available`;
+  }
+}
+
+export class VolumeHasBackups extends Schema.TaggedError<VolumeHasBackups>()("VolumeHasBackups", {
+  backups: Schema.Int,
+}) {
+  override get message() {
+    return `The volume has ${this.backups} backup${this.backups === 1 ? "" : "s"}. Delete ${this.backups === 1 ? "the backup" : "the backups"} first, or set deleteBackups to delete both together.`;
+  }
+}
+
+export class VolumeOwnershipConflict extends Schema.TaggedError<VolumeOwnershipConflict>()(
+  "VolumeOwnershipConflict",
+  {
+    volumeId: Schema.String,
+    owner: Schema.String,
+    requested: Schema.String,
+  },
+) {
+  override get message() {
+    return `The volume belongs to ${this.owner}. The server runs as ${this.requested}. Use ${this.owner} or declare the same share group in both recipes.`;
+  }
+}
+
+export class NestedMountInvalid extends Schema.TaggedError<NestedMountInvalid>()(
+  "NestedMountInvalid",
+  { target: Schema.String, reason: Schema.String },
+) {
+  override get message() {
+    return `${this.target}: ${this.reason}`;
+  }
+}
+
+export class SeedFailed extends Schema.TaggedError<SeedFailed>()("SeedFailed", {
+  path: Schema.String,
+  reason: Schema.String,
+}) {
+  override get message() {
+    return `seeding ${this.path}: ${this.reason}`;
+  }
+}
+
+export class SeedCapExceeded extends Schema.TaggedError<SeedCapExceeded>()("SeedCapExceeded", {
+  resource: Schema.Literals(["bytes", "entries"]),
+  cap: Schema.Int,
+}) {
+  override get message() {
+    return this.resource === "bytes"
+      ? "The image's files exceed the volume cap"
+      : "The image's files exceed the volume's file count cap";
+  }
+}
+
+export class TemplateError extends Schema.TaggedError<TemplateError>()("TemplateError", {
+  reason: Schema.Literals(["syntax", "unknown", "missing_builtin", "secret", "value"]),
+  variable: Schema.String,
+  detail: Schema.String,
+}) {
+  override get message() {
+    return this.detail;
+  }
+}
+
+export class KeyPatchError extends Schema.TaggedError<KeyPatchError>()("KeyPatchError", {
+  target: Schema.String,
+  key: Schema.String,
+  detail: Schema.String,
+}) {
+  override get message() {
+    return `${this.target} ${this.key}: ${this.detail}`;
+  }
+}
+
+export class FilesPathRefused extends Schema.TaggedError<FilesPathRefused>()("FilesPathRefused", {
+  path: Schema.String,
+  reason: Schema.String,
+}) {
+  override get message() {
+    return `${this.path}: ${this.reason}`;
+  }
+}
+
+export class FilesExist extends Schema.TaggedError<FilesExist>()("FilesExist", {
+  path: Schema.String,
+  entries: Schema.Int,
+}) {
+  override get message() {
+    return this.entries === 1
+      ? `1 entry already exists in ${this.path}.`
+      : `${this.entries} entries already exist in ${this.path}.`;
+  }
+}
+
+export class FilesNotFound extends Schema.TaggedError<FilesNotFound>()("FilesNotFound", {
+  path: Schema.String,
+}) {
+  override get message() {
+    return `${this.path} does not exist`;
+  }
+}
+
+const Unmeasured = Schema.Struct({
+  reason: Schema.Literals(["depth", "entries", "time"]),
+  path: Schema.String,
+});
+export type Unmeasured = typeof Unmeasured.Type;
+
+const unmeasuredMessage = (unmeasured: Unmeasured) => {
+  switch (unmeasured.reason) {
+    case "depth": {
+      const parts = unmeasured.path.split("/");
+      const shown = parts.length > 3 ? `${parts.slice(0, 3).join("/")}/…` : unmeasured.path;
+      return `Can't measure this volume: ${shown} exceeds ${MAX_WALK_DEPTH} levels of folders. Move its contents to a shallower folder or remove them.`;
+    }
+    case "entries":
+      return `Can't measure this volume: it contains more than ${MAX_WALK_ENTRIES.toLocaleString("en")} files and folders. Remove some and try again.`;
+    case "time":
+      return "Can't measure this volume: counting its files took over a minute. Remove some files and try again.";
+  }
+};
+
+export class VolumeUnmeasurable extends Schema.TaggedError<VolumeUnmeasurable>()(
+  "VolumeUnmeasurable",
+  { volumeId: Schema.String, unmeasured: Unmeasured },
+) {
+  override get message() {
+    return unmeasuredMessage(this.unmeasured);
+  }
+}
+
+export const OverLimit = {
+  resource: Schema.optionalKey(Schema.Literals(["disk", "inodes"])),
+  bytesUsed: Schema.Int,
+  incomingBytes: Schema.Int,
+  capBytes: Schema.Int,
+  inodesUsed: Schema.optionalKey(Schema.Int),
+  incomingInodes: Schema.optionalKey(Schema.Int),
+  inodesCap: Schema.optionalKey(Schema.Int),
+  unmeasured: Schema.optionalKey(Unmeasured),
+};
+
+export class FilesOverDiskLimit extends Schema.TaggedError<FilesOverDiskLimit>()(
+  "FilesOverDiskLimit",
+  { volumeId: Schema.String, ...OverLimit },
+) {
+  override get message() {
+    if (this.unmeasured !== undefined) return unmeasuredMessage(this.unmeasured);
+    if (
+      this.resource === "inodes" &&
+      this.inodesUsed !== undefined &&
+      this.incomingInodes !== undefined &&
+      this.inodesCap !== undefined
+    ) {
+      return `The volume uses ${this.inodesUsed} of ${this.inodesCap} entries. Adding ${this.incomingInodes} would exceed the cap. Remove files or increase the cap.`;
+    }
+    return `The volume uses ${this.bytesUsed} of ${this.capBytes} bytes. Adding ${this.incomingBytes} would exceed the cap. Remove files or increase the cap.`;
+  }
+}
+
+export class FilesHelperFailed extends Schema.TaggedError<FilesHelperFailed>()(
+  "FilesHelperFailed",
+  { exitCode: Schema.Int, detail: Schema.String },
+) {
+  override get message() {
+    return `file helper exited with ${this.exitCode}: ${this.detail}`;
+  }
+}
+
+export class UploadRejected extends Schema.TaggedError<UploadRejected>()("UploadRejected", {
+  uploadId: Schema.String,
+  offset: Schema.Int,
+  reason: Schema.String,
+}) {
+  override get message() {
+    return `upload ${this.uploadId} at ${this.offset}: ${this.reason}`;
+  }
+}

@@ -1,0 +1,133 @@
+import { RecipeVariables } from "@alloco/contract/pure";
+import { parseDocument } from "yaml";
+
+export interface RecipeVariable extends RecipeVariables.Typed {
+  readonly key: string;
+  readonly description: string;
+  /** In `VariableValue` escaping, like the values the panel sends. */
+  readonly defaultValue: string | null;
+  readonly secret: boolean;
+}
+
+export interface RecipeFacts {
+  readonly variables: ReadonlyArray<RecipeVariable>;
+  readonly volumes: ReadonlyArray<{
+    readonly name: string;
+    readonly target: string;
+    readonly sizeGiB: number;
+  }>;
+  readonly ports: ReadonlyArray<{ readonly containerPort: number; readonly protocol: string }>;
+  readonly limits: { readonly cpuMillis: number | null; readonly memoryMiB: number | null };
+  readonly owner: { readonly uid: number; readonly gid: number } | null;
+  readonly installs: boolean;
+}
+
+const DEFAULT_VOLUME_GIB = 10;
+
+/** Matches the node's YAML alias limit (`recipe-format/Parser.ts`). */
+const MAX_ALIASES = 100;
+
+type Fields = Readonly<Record<string, unknown>>;
+
+const isFields = (value: unknown): value is Fields =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const fieldsOf = (value: unknown): Fields => (isFields(value) ? value : {});
+
+const listOf = (value: unknown): ReadonlyArray<Fields> =>
+  Array.isArray(value) ? value.map(fieldsOf) : [];
+
+const textOf = (value: unknown) => (typeof value === "string" ? value : null);
+
+const intOf = (value: unknown) =>
+  typeof value === "number" && Number.isInteger(value) ? value : null;
+
+const rootOf = (yaml: string): Fields => {
+  try {
+    const document = parseDocument(yaml, { uniqueKeys: true });
+    return document.errors.length > 0
+      ? {}
+      : fieldsOf(document.toJS({ maxAliasCount: MAX_ALIASES }));
+  } catch {
+    return {};
+  }
+};
+
+const typeOf = (value: unknown): RecipeVariables.Type =>
+  RecipeVariables.TYPES.find((type) => type === value) ?? "string";
+
+const textsOf = (value: unknown) =>
+  Array.isArray(value) ? value.filter((each) => typeof each === "string") : undefined;
+
+const variablesOf = (root: Fields): ReadonlyArray<RecipeVariable> =>
+  Object.entries(fieldsOf(root["variables"])).map(([key, value]) => {
+    const fields = fieldsOf(value);
+    return {
+      key,
+      description: textOf(fields["description"]) ?? "",
+      defaultValue: textOf(fields["default"]),
+      required: fields["required"] === true,
+      secret: fields["secret"] === true,
+      type: typeOf(fields["type"]),
+      min: intOf(fields["min"]) ?? undefined,
+      max: intOf(fields["max"]) ?? undefined,
+      options: textsOf(fields["options"]),
+    };
+  });
+
+/** The words beside a boolean variable's checkbox. */
+export const checkLabelOf = (variable: RecipeVariable) =>
+  variable.description === "" ? variable.key : variable.description;
+
+const boundsOf = ({ min, max }: RecipeVariable) => {
+  if (min !== undefined && max !== undefined) return `, ${min} to ${max}`;
+  if (min !== undefined) return `, at least ${min}`;
+  return max === undefined ? "" : `, at most ${max}`;
+};
+
+const TYPE_WORDS: Readonly<Record<RecipeVariables.Type, string>> = {
+  string: "Recipe text",
+  boolean: "Recipe true or false",
+  integer: "Recipe whole number",
+  choice: "Recipe choice",
+};
+
+/** What the recipe expects: its type and bounds, and its description unless a checkbox shows it. */
+export const recipeHintOf = (variable: RecipeVariable) => ({
+  type: `${TYPE_WORDS[variable.type]}${boundsOf(variable)}`,
+  description:
+    variable.type === "boolean" || variable.description === "" ? null : variable.description,
+});
+
+const ownerOf = (root: Fields): RecipeFacts["owner"] => {
+  const user = fieldsOf(fieldsOf(root["runtime"])["user"]);
+  const uid = intOf(user["uid"]);
+  const gid = intOf(user["gid"]);
+  return uid === null || gid === null ? null : { uid, gid };
+};
+
+export const recipeFactsOf = (yaml: string): RecipeFacts => {
+  const root = rootOf(yaml);
+  const limits = fieldsOf(root["limits"]);
+  return {
+    variables: variablesOf(root),
+    volumes: listOf(root["volumes"]).flatMap((volume) => {
+      const name = textOf(volume["name"]);
+      const target = textOf(volume["target"]);
+      const size = intOf(volume["sizeGiB"]);
+      const sizeGiB = size !== null && size > 0 ? size : DEFAULT_VOLUME_GIB;
+      return name === null || target === null ? [] : [{ name, target, sizeGiB }];
+    }),
+    ports: listOf(root["ports"]).flatMap((port) => {
+      const containerPort = intOf(port["containerPort"]);
+      return containerPort === null
+        ? []
+        : [{ containerPort, protocol: textOf(port["protocol"]) ?? "tcp" }];
+    }),
+    limits: { cpuMillis: intOf(limits["cpuMillis"]), memoryMiB: intOf(limits["memoryMiB"]) },
+    owner: ownerOf(root),
+    installs: listOf(root["install"]).length > 0,
+  };
+};
+
+export const recipeOwnerOf = (yaml: string) => recipeFactsOf(yaml).owner;

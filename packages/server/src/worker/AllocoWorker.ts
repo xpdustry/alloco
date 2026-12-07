@@ -1,0 +1,77 @@
+/**
+ * Host-side protocol for the contained Node worker (`contained/`): invokes jobs as `[job, json]`,
+ * reads the final `alloco-result {json}` line on stderr, and maps exit codes (`0` ok, `2` refused,
+ * `3` disk full).
+ */
+import * as Arr from "effect/Array";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
+
+import { canonicalJson } from "#engine/CanonicalJson.ts";
+
+import type { JOBS, JobName } from "./contained/Jobs.ts";
+import {
+  EXIT_DISK_FULL,
+  EXIT_REFUSED,
+  JOURNAL_KEY_ENV,
+  RESULT_PREFIX,
+} from "./contained/Protocol.ts";
+
+export const WORKER_ENTRYPOINT = [
+  "node",
+  "/app/packages/server/src/worker/contained/Main.ts",
+] as const;
+
+export const isWorker = (entrypoint: ReadonlyArray<string> | null | undefined) =>
+  entrypoint?.length === WORKER_ENTRYPOINT.length &&
+  WORKER_ENTRYPOINT.every((part, index) => entrypoint[index] === part);
+
+export { EXIT_DISK_FULL, EXIT_REFUSED, JOURNAL_KEY_ENV, RESULT_PREFIX };
+
+const GiB = 1024 * 1024 * 1024;
+
+/** Resource limits for archive workers (~250 bytes/path tracked in memory). */
+export const ARCHIVE_LIMITS = { cpuMillis: 1000, memoryBytes: GiB, pidsLimit: 64 };
+
+export const commandOf = <J extends JobName>(
+  job: J,
+  input: (typeof JOBS)[J]["Encoded"],
+): ReadonlyArray<string> => [job, canonicalJson(input)];
+
+const Footprint = Schema.Struct({
+  entries: Schema.Int,
+  bytes: Schema.Int,
+  inodes: Schema.Int,
+  contents: Schema.Int,
+});
+
+const Skipped = Schema.Struct({ sockets: Schema.Int, devices: Schema.Int });
+
+export const Result = Schema.Struct({
+  status: Schema.Literals(["ok", "refused", "disk_full", "failed"]),
+  detail: Schema.optional(Schema.String),
+  footprint: Schema.optional(Footprint),
+  skipped: Schema.optional(Skipped),
+  /** For failed restores: whether the volume was already emptied. */
+  deleted: Schema.optional(Schema.Boolean),
+  /** For seeds: false when an optional seed path was absent from the image. */
+  seeded: Schema.optional(Schema.Boolean),
+  bytes: Schema.optional(Schema.Int),
+  user: Schema.optional(Schema.Struct({ uid: Schema.Int, gid: Schema.Int })),
+  /** Refusal reason: target path does not exist. */
+  missing: Schema.optional(Schema.Boolean),
+  /** Refusal reason: destination entry already exists. */
+  exists: Schema.optional(Schema.Boolean),
+  /** With `exists`: number of existing entries counted at the destination. */
+  entries: Schema.optional(Schema.Int),
+});
+export type Result = typeof Result.Type;
+
+const decodeResult = Schema.decodeUnknownOption(Schema.fromJsonString(Result));
+
+export const resultOf = (output: string): Option.Option<Result> =>
+  Option.flatMap(
+    Arr.findLast(Arr.map(Str.split(output, "\n"), Str.trim), Str.startsWith(RESULT_PREFIX)),
+    (line) => decodeResult(line.slice(RESULT_PREFIX.length)),
+  );

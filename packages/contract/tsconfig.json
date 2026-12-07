@@ -1,0 +1,8 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // Only src/exportOpenApi.ts may touch Node; .oxlintrc.json bans node: imports everywhere else.
+    "types": ["node"]
+  },
+  "include": ["src"]
+}

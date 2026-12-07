@@ -1,0 +1,201 @@
+import { type Access, type Events, Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
+import * as Ref from "effect/Ref";
+import { SqlClient, type SqlError } from "effect/sql";
+import * as Str from "effect/String";
+
+import * as EventBus from "#events/EventBus.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
+import * as KeyRing from "#store/KeyRing.ts";
+import { ReadDb } from "#store/ReadDb.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import * as AccessLayer from "./AccessLayer.ts";
+import { Authenticator } from "./Authenticator.ts";
+import type * as Credentials from "./Credentials.ts";
+import { Memberships } from "./Memberships.ts";
+import { Organisations } from "./Organisations.ts";
+import type { Principal } from "./PrincipalLoader.ts";
+import { Tokens } from "./Tokens.ts";
+
+/** Minimum Argon2id cost (8 KiB, 1 pass) to keep test runs fast. */
+export const CHEAP_PASSWORD_HASH: Credentials.PasswordHash = {
+  memoryKiB: 8,
+  passes: 1,
+  parallelism: 1,
+};
+
+export const ALLOCO_PORT = 4180;
+
+export const PASSWORD = Redacted.make("correct horse battery staple");
+
+export const BUDGET = {
+  cpuMillis: 8000,
+  memoryMiB: 16_384,
+  diskMiB: 102_400,
+} satisfies Access.Budget;
+
+export const setBudget = Effect.fn("TestAccess.setBudget")(function* (
+  admin: Principal,
+  org: Ids.OrgId,
+  budget: Access.Budget,
+) {
+  const organisations = yield* Organisations;
+  const { value: read } = yield* organisations.get(admin, org);
+  return yield* organisations.setBudget(admin, org, { ...budget, revision: read.revision });
+});
+
+const zone = (
+  directory: string,
+  onEvents: (events: ReadonlyArray<Events.SequencedEvent>) => Effect.Effect<void>,
+) =>
+  AccessLayer.layer({ passwordHash: CHEAP_PASSWORD_HASH, allocoPort: ALLOCO_PORT }).pipe(
+    Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
+    Layer.provideMerge(TestStore.database(directory, TestStore.recording(onEvents))),
+    Layer.provideMerge(EventBus.layer()),
+  );
+
+export interface World {
+  readonly admin: Principal;
+  readonly org: Ids.OrgId;
+  /** Published events formatted as `seq:type:resourceId` in publication order. */
+  readonly published: Effect.Effect<ReadonlyArray<string>>;
+}
+
+export const bare = Effect.fn("TestAccess.bare")(function* <A, E, R>(
+  test: (published: World["published"]) => Effect.Effect<A, E, R>,
+) {
+  const directory = yield* TestStore.dataDir;
+  const events = yield* Ref.make<ReadonlyArray<string>>([]);
+  const record = (batch: ReadonlyArray<Events.SequencedEvent>) =>
+    Ref.update(events, (all) => [
+      ...all,
+      ...Arr.map(batch, ({ draft, eventSeq }) => `${eventSeq}:${draft.type}:${draft.resourceId}`),
+    ]);
+  return yield* test(Ref.get(events)).pipe(TestStore.boot(zone(directory, record)));
+});
+
+export const ADMIN = {
+  username: "piper",
+  password: PASSWORD,
+  organisationName: "xpdustry",
+  budget: BUDGET,
+};
+
+export const bootstrapped = Effect.gen(function* () {
+  const authenticator = yield* Authenticator;
+  const token = yield* authenticator.createBootstrapToken;
+  const { organisationId } = yield* authenticator.bootstrap({ ...ADMIN, token });
+  const session = yield* authenticator.login(ADMIN.username, ADMIN.password);
+  return { admin: session.principal, org: organisationId };
+});
+
+export const world = <A, E, R>(test: (world: World) => Effect.Effect<A, E, R>) =>
+  bare((published) => Effect.flatMap(bootstrapped, (seeded) => test({ ...seeded, published })));
+
+export const NOWHERE = Str.repeat(26)("0");
+
+export const refusal = <A, E extends { readonly _tag: string }, R>(call: Effect.Effect<A, E, R>) =>
+  Effect.map(Effect.flip(call), (error) => error._tag);
+
+export const since = (before: ReadonlyArray<string>, after: ReadonlyArray<string>) =>
+  Arr.map(Arr.drop(after, before.length), (event) =>
+    Arr.join(Arr.drop(Str.split(event, ":"), 1), ":"),
+  );
+
+export const select = (strings: TemplateStringsArray, ...args: ReadonlyArray<unknown>) =>
+  ReadDb.use((readDb) =>
+    readDb.read(SqlClient.SqlClient.use((sql) => sql(strings, ...args).values)),
+  );
+
+const write = Effect.fn("TestAccess.write")(function* (
+  statement: Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>,
+) {
+  const commits = yield* CommitCoordinator;
+  yield* commits.commit(Effect.as(statement, { result: undefined }));
+});
+
+export const project = Effect.fn("TestAccess.project")(function* (org: Ids.OrgId, name: string) {
+  const id = yield* Ids.make("prj");
+  yield* write(
+    SqlClient.SqlClient.use(
+      (sql) => sql`
+      INSERT INTO projects (id, organisation_id, name, subnet, created_at, updated_at)
+      VALUES (${id}, ${org}, ${name}, ${`subnet of ${id}`}, 0, 0)
+    `,
+    ),
+  );
+  return id;
+});
+
+export const unit = Effect.fn("TestAccess.unit")(function* (owner: Ids.ProjectId, name: string) {
+  const id = yield* Ids.make("unt");
+  yield* write(
+    SqlClient.SqlClient.use(
+      (sql) => sql`
+      INSERT INTO units
+        (id, project_id, name, kind, bridge_ip, limits_json, wanted_state, created_at, updated_at)
+      VALUES (${id}, ${owner}, ${name}, 'game', ${`address of ${id}`}, '{}', 'stopped', 0, 0)
+    `,
+    ),
+  );
+  return id;
+});
+
+export const volume = Effect.fn("TestAccess.volume")(function* (
+  owner: Ids.ProjectId,
+  name: string,
+  mounters: ReadonlyArray<Ids.UnitId>,
+) {
+  const id = yield* Ids.make("vol");
+  yield* write(
+    SqlClient.SqlClient.use((sql) =>
+      Effect.andThen(
+        sql`
+        INSERT INTO volumes
+          (id, project_id, name, cap_bytes, owner_uid, owner_gid, created_at, updated_at)
+        VALUES (${id}, ${owner}, ${name}, 0, 1000, 1000, 0, 0)
+      `,
+        Effect.forEach(
+          mounters,
+          (mounter) => sql`
+          INSERT INTO mounts (unit_id, volume_id, target) VALUES (${mounter}, ${id}, '/data')
+        `,
+          { concurrency: 1, discard: true },
+        ),
+      ),
+    ),
+  );
+  return id;
+});
+
+export const join = Effect.fn("TestAccess.join")(function* (
+  inviter: Principal,
+  username: string,
+  scope: Access.Scope,
+  role: Ids.RoleId,
+) {
+  const memberships = yield* Memberships;
+  const authenticator = yield* Authenticator;
+  const { code } = yield* memberships.createInvite(inviter, { scope, role });
+  const membership = yield* memberships.acceptInvite(Redacted.make(code), {
+    kind: "new",
+    username,
+    password: PASSWORD,
+  });
+  const session = yield* authenticator.login(username, PASSWORD);
+  return { principal: session.principal, person: membership.person, membership };
+});
+
+export const agent = Effect.fn("TestAccess.agent")(function* (
+  owner: Principal,
+  grants: ReadonlyArray<Access.TokenGrant>,
+) {
+  const tokens = yield* Tokens;
+  const { token } = yield* tokens.mint(owner, { name: "agent", grants });
+  const principal: Principal = { kind: "token", id: token.id };
+  return principal;
+});

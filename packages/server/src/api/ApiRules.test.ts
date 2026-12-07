@@ -1,0 +1,151 @@
+/**
+ * Boundary rules of the API a mutation run found loose: the content security policy every answer
+ * carries, a request judged by its Authorization alone on routes and streams, the order refusals
+ * come in (who may not see, then who may not act, then the engine), and what a problem says.
+ */
+import { Access, Errors } from "@alloco/contract";
+import { assert, describe, it, layer } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import { HttpServerResponse } from "effect/http";
+import * as Schema from "effect/Schema";
+
+import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import { FilesOverDiskLimit } from "#storage/Errors.ts";
+import * as TestStore from "#store/TestStore.ts";
+import { LoginThrottled } from "#system/Errors.ts";
+
+import { problems } from "./ProblemMap.ts";
+import { normalizeProblem } from "./Security.ts";
+import { answersProblem, elsewhere, harness, inviteBob, seed, signIn } from "./TestHttp.ts";
+
+const decoder = new TextDecoder();
+const isConflict = Schema.is(Errors.Conflict);
+const decodeBody = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+
+/** The policy's directives, each to its sources. */
+const directivesOf = (policy: string | undefined) =>
+  Object.fromEntries(
+    (policy ?? "").split(";").map((directive) => {
+      const [name = "", ...sources] = directive.trim().split(/\s+/u);
+      return [name, sources.join(" ")];
+    }),
+  );
+
+layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
+  it.effect("lets a page run only its own script and style, framed by no one", () =>
+    TestLifecycle.world(() =>
+      Effect.gen(function* () {
+        const { send } = yield* harness;
+        const health = yield* send("/v1/healthz");
+        const { "connect-src": connect, ...fixed } = directivesOf(
+          health.headers["content-security-policy"],
+        );
+        assert.deepStrictEqual(fixed, {
+          "default-src": "'none'",
+          "script-src": "'self'",
+          "style-src": "'self'",
+          "style-src-attr": "'unsafe-inline'",
+          "img-src": "'self' data:",
+          "font-src": "'self'",
+          "manifest-src": "'self'",
+          "base-uri": "'none'",
+          "form-action": "'self'",
+          "frame-ancestors": "'none'",
+        });
+        assert.match(connect ?? "", /^'self'( ws:\/\/\S+)*$/u);
+      }),
+    ),
+  );
+
+  it.effect("judges a request sending any Authorization by it alone, on routes and streams", () =>
+    TestLifecycle.world(({ org }) =>
+      Effect.gen(function* () {
+        const { send } = yield* harness;
+        const cookie = yield* signIn(send);
+        const basic = { cookie, headers: { authorization: "Basic YWRhOmFkYQ==" } };
+        const answered = yield* Effect.forEach(
+          ["/v1/me", `/v1/events?scope=org:${org}`],
+          (path) => Effect.map(send(path, basic), (sent) => sent.status),
+          { concurrency: 1 },
+        );
+        assert.deepStrictEqual(answered, [401, 401]);
+      }),
+    ),
+  );
+
+  it.effect("tells a stranger a project does not exist before reading what it was sent", () =>
+    TestLifecycle.world(({ org }) =>
+      Effect.gen(function* () {
+        const { send } = yield* harness;
+        const cookie = yield* signIn(send);
+        const { project } = yield* seed(send, cookie, org);
+        const away = yield* elsewhere(send, cookie);
+        yield* inviteBob(send, cookie, Access.orgScope(away.org.id), Access.OWNER_ROLE_ID);
+        const bob = yield* signIn(send, "bob");
+        // A start with nothing to start: what the project's own members are told is invalid.
+        yield* answersProblem(
+          send(`/v1/projects/${project.id}/units`, {
+            method: "POST",
+            cookie: bob,
+            json: { name: "probe", kind: "game", start: true },
+          }),
+          404,
+        );
+      }),
+    ),
+  );
+});
+
+describe("api problems", () => {
+  it.effect("reports an inode cap as inodes, not bytes", () =>
+    Effect.gen(function* () {
+      const full = FilesOverDiskLimit.make({
+        volumeId: "vol_0000000000aaaaaaaaaaaaaaaa",
+        resource: "inodes",
+        bytesUsed: 10,
+        incomingBytes: 1,
+        capBytes: 100,
+        inodesUsed: 5,
+        incomingInodes: 1,
+        inodesCap: 5,
+      });
+      const error = yield* Effect.flip(full.pipe(Effect.fail, problems));
+      assert.isTrue(isConflict(error));
+      assert.deepInclude(isConflict(error) ? error.capacity?.[0] : {}, {
+        resource: "inodes",
+        requested: 6,
+        limit: 5,
+      });
+    }),
+  );
+
+  it.effect("keeps an outage an endpoint does not declare a fault", () =>
+    Effect.gen(function* () {
+      const throttled = LoginThrottled.make({ retryAfterSeconds: 30 });
+      const exit = yield* Effect.exit(throttled.pipe(Effect.fail, problems));
+      assert.isTrue(Exit.isFailure(exit) && exit.cause.reasons.every((r) => r._tag === "Die"));
+    }),
+  );
+
+  it.effect("names a refusal's text, never a fault's", () =>
+    Effect.gen(function* () {
+      const bodyOf = (status: number) => {
+        const normalized = normalizeProblem(
+          HttpServerResponse.text("at /srv/alloco/data: EACCES", { status }),
+        );
+        return normalized.body._tag === "Uint8Array"
+          ? decodeBody(decoder.decode(normalized.body.body))
+          : Effect.succeed<Record<string, unknown>>({});
+      };
+      const [refusal, fault, outage] = yield* Effect.forEach([404, 500, 503], bodyOf, {
+        concurrency: 1,
+      });
+      assert.strictEqual(refusal?.["detail"], "at /srv/alloco/data: EACCES");
+      assert.notProperty(fault, "detail");
+      assert.notProperty(outage, "detail");
+    }),
+  );
+});

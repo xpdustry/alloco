@@ -1,0 +1,113 @@
+/** Endpoint group for Node People, System, and Logs: accounts, `alloco.db` backups, node state, updates, and server logs. */
+import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
+import * as Schema from "effect/Schema";
+
+import * as Ids from "../Ids.ts";
+import * as System from "../System.ts";
+import { Authentication } from "./Authentication.ts";
+import { Approved, Query, Refusals, UpstreamRefusals } from "./Endpoints.ts";
+
+const PersonParams = { personId: Ids.PersonId };
+
+/**
+ * Node-admin endpoints: agent tokens cannot act as node admin, so calls never return
+ * `ApprovalPending`. Backup routes return `unavailable` when the backup directory is inaccessible.
+ */
+export class SystemGroup extends HttpApiGroup.make("system")
+  .add(
+    HttpApiEndpoint.get("listPeople", "/people", {
+      success: System.PersonList,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.post("createPerson", "/people", {
+      headers: Approved,
+      payload: System.PersonCreate,
+      success: System.Person.pipe(HttpApiSchema.status(201)),
+      error: Refusals,
+    }),
+    HttpApiEndpoint.patch("updatePerson", "/people/:personId", {
+      params: PersonParams,
+      headers: Approved,
+      payload: System.PersonUpdate,
+      success: System.Person,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.post("resetPassword", "/people/:personId/reset-password", {
+      params: PersonParams,
+      headers: Approved,
+      payload: System.PasswordReset,
+      success: HttpApiSchema.NoContent,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.delete("revokePersonSessions", "/people/:personId/sessions", {
+      params: PersonParams,
+      headers: Approved,
+      success: HttpApiSchema.NoContent,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.get("getSystem", "/system/status", {
+      success: System.SystemStatus,
+      error: UpstreamRefusals,
+    }),
+    HttpApiEndpoint.get("getSystemUpdate", "/system/update", {
+      success: System.SystemUpdateStatus,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.post("checkSystemUpdate", "/system/update/check", {
+      success: System.SystemUpdateStatus,
+      error: UpstreamRefusals,
+    }),
+    HttpApiEndpoint.post("startSystemUpdate", "/system/update", {
+      headers: Approved,
+      payload: System.SystemUpdateStart,
+      success: System.SystemUpdateStarted.pipe(HttpApiSchema.status(202)),
+      error: UpstreamRefusals,
+    }),
+    HttpApiEndpoint.get("readSystemLogs", "/system/logs", {
+      query: {
+        limit: Schema.optional(
+          Query.logLimit.annotate({ description: "Lines a page holds: 100 unless asked." }),
+        ),
+        levels: Schema.optional(
+          Query.logLevels.annotate({
+            description: "The severity buckets kept, as `INFO,WARN`: every one unless asked.",
+          }),
+        ),
+        search: Schema.optional(
+          Schema.String.annotate({
+            description:
+              "Kept only where the line's message, annotations, cause or text holds it, case aside.",
+          }),
+        ),
+        before: Schema.optional(System.SystemLogCursor),
+      },
+      success: System.SystemLogsResponse,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.get("getBuildSettings", "/system/builds", {
+      success: System.RevisedBuildSettings,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.put("updateBuildSettings", "/system/builds", {
+      headers: Approved,
+      payload: System.RevisedBuildSettings,
+      success: System.RevisedBuildSettings,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.get("listSystemBackups", "/system/backups", {
+      success: System.SystemBackupList,
+      error: UpstreamRefusals,
+    }),
+    HttpApiEndpoint.post("createSystemBackup", "/system/backups", {
+      headers: Approved,
+      success: System.SystemBackup.pipe(HttpApiSchema.status(201)),
+      error: UpstreamRefusals,
+    }),
+    HttpApiEndpoint.delete("deleteSystemBackup", "/system/backups/:backupId", {
+      params: { backupId: Ids.SystemBackupId },
+      headers: Approved,
+      success: HttpApiSchema.NoContent,
+      error: UpstreamRefusals,
+    }),
+  )
+  .middleware(Authentication) {}

@@ -1,0 +1,89 @@
+import type { ReactNode } from "react";
+
+import { ScrollArea } from "./ScrollArea.tsx";
+import {
+  Dialog as Root,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./shadcn/dialog.tsx";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "./shadcn/sheet.tsx";
+
+const WIDTHS = { center: "sm:max-w-lg", wide: "sm:max-w-3xl" } as const;
+
+interface DialogProps {
+  readonly open: boolean;
+  readonly onClose: () => void;
+  readonly title: ReactNode;
+  readonly description?: ReactNode;
+  readonly children: ReactNode;
+  readonly footer?: ReactNode;
+  readonly side?: keyof typeof WIDTHS | "right";
+  readonly dismissible?: boolean;
+}
+
+function Drawer({ title, description, children, footer, dismissible }: DialogProps) {
+  return (
+    <SheetContent
+      showCloseButton={dismissible !== false}
+      className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
+    >
+      <SheetHeader className="border-b pr-12">
+        <SheetTitle className="break-words">{title}</SheetTitle>
+        {description === undefined ? null : <SheetDescription>{description}</SheetDescription>}
+      </SheetHeader>
+      <ScrollArea className="min-h-0 flex-1" viewportClassName="p-4">
+        {children}
+      </ScrollArea>
+      {footer === undefined ? null : (
+        <SheetFooter className="flex-row flex-wrap justify-end border-t">{footer}</SheetFooter>
+      )}
+    </SheetContent>
+  );
+}
+
+function Modal({ title, description, children, footer, dismissible, side }: DialogProps) {
+  return (
+    <DialogContent
+      showCloseButton={dismissible !== false}
+      className={`flex max-h-11/12 flex-col ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
+    >
+      <DialogHeader className="pr-8">
+        <DialogTitle className="leading-snug break-words">{title}</DialogTitle>
+        {description === undefined ? null : <DialogDescription>{description}</DialogDescription>}
+      </DialogHeader>
+      <ScrollArea className="-mx-4 -my-2 min-h-0 flex-1" viewportClassName="px-4 py-2">
+        {children}
+      </ScrollArea>
+      {footer === undefined ? null : (
+        <DialogFooter className="flex-wrap items-center">{footer}</DialogFooter>
+      )}
+    </DialogContent>
+  );
+}
+
+export function Dialog(props: DialogProps) {
+  const { open, onClose, side = "center", dismissible = true } = props;
+  const onOpenChange = (next: boolean) => {
+    if (!next && dismissible) onClose();
+  };
+  const body = { ...props, side, dismissible };
+  return side === "right" ? (
+    <Sheet open={open} onOpenChange={onOpenChange} disablePointerDismissal={!dismissible}>
+      <Drawer {...body} />
+    </Sheet>
+  ) : (
+    <Root open={open} onOpenChange={onOpenChange} disablePointerDismissal={!dismissible}>
+      <Modal {...body} />
+    </Root>
+  );
+}

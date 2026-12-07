@@ -1,0 +1,794 @@
+/**
+ * `alloco` end to end: the unified CLI and its MCP server against the seeded fake node, over
+ * real loopback HTTP, the way a person, a script or an agent drives it.
+ */
+import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
+
+import { Access, Catalog, System, VERSION } from "@alloco/contract";
+import { FileMode } from "@alloco/contract";
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Console from "effect/Console";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
+import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
+
+import { CHEAP_PASSWORD_HASH } from "#access/TestAccess.ts";
+import { capturing, exitCode } from "#cli/api/TestOutput.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import * as Cli from "./Cli.ts";
+import * as FakeNode from "./FakeNode.ts";
+
+/** A loopback port free a moment ago: the API checks `Host` against the port it was given. */
+const freePort = Effect.callback<number>((resume) => {
+  const probe = NodeNet.createServer();
+  probe.listen(0, "127.0.0.1", () => {
+    const address = probe.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    probe.close(() => resume(Effect.succeed(port)));
+  });
+});
+
+/** Where the file's fake node listens, once it booted. */
+const Origin = Context.Reference<string>("alloco/app/Cli.test/Origin", { defaultValue: () => "" });
+
+/** The seeded fake node, once for the file, on its own loopback port. */
+const node = Layer.effect(
+  Origin,
+  Effect.gen(function* () {
+    const port = yield* freePort;
+    const dataDir = yield* FakeNode.tempDataDir;
+    yield* Layer.build(
+      FakeNode.layer({ port, dataDir, panelDir: dataDir, passwordHash: CHEAP_PASSWORD_HASH }),
+    );
+    return `http://127.0.0.1:${port}`;
+  }),
+).pipe(Layer.provide(TestStore.platform));
+
+interface Ran {
+  readonly code: number;
+  readonly out: string;
+  readonly err: string;
+}
+
+const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+/** One `alloco` run: its exit code and what it printed, with `env` as its whole environment. */
+const alloco = Effect.fn("alloco")(function* (
+  argv: ReadonlyArray<string>,
+  env: Readonly<Record<string, string>>,
+  stdio: Layer.Layer<Stdio.Stdio> = Stdio.layerTest({}),
+) {
+  const printed = capturing();
+  const exit = yield* Cli.run(argv).pipe(
+    Effect.provideService(Console.Console, printed.console),
+    Effect.provide(stdio),
+    Effect.provide([
+      ConfigProvider.layer(ConfigProvider.fromEnvRecord(env)),
+      NodeServices.layer,
+      NodeHttpClient.layerNodeHttp,
+    ]),
+    Effect.exit,
+  );
+  const code = exitCode(exit);
+  const ran: Ran = { code, out: Arr.join(printed.out, "\n"), err: Arr.join(printed.err, "\n") };
+  return ran;
+});
+
+/** Runs and expects `code`, saying what was printed when it is not. */
+const expect = Effect.fn("expect")(function* (
+  code: number,
+  argv: ReadonlyArray<string>,
+  env: Readonly<Record<string, string>>,
+) {
+  const ran = yield* alloco(argv, env);
+  assert.strictEqual(ran.code, code, `alloco ${Arr.join(argv, " ")}\n${ran.out}\n${ran.err}`);
+  return ran;
+});
+
+/** The `--json` answer of a run expected to succeed. */
+const answer = <S extends Schema.Top>(schema: S) => {
+  const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(schema));
+  return Effect.fn("answer")(function* (
+    argv: ReadonlyArray<string>,
+    env: Readonly<Record<string, string>>,
+  ) {
+    const ran = yield* expect(0, [...argv, "--json"], env);
+    return yield* decode(ran.out);
+  });
+};
+
+/** A fresh, empty config directory and the environment a run sees. */
+const environment = Effect.fn("environment")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const home = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-cli-" });
+  const origin = yield* Origin;
+  const env: Record<string, string> = {
+    HOME: home,
+    ALLOCO_CONFIG_DIR: `${home}/alloco`,
+    ALLOCO_URL: origin,
+  };
+  return env;
+});
+
+const ApprovalJson = Schema.Struct({
+  status: Schema.Literal("approval_required"),
+  requestId: Schema.String,
+  expiresAt: Schema.NullOr(Schema.String),
+});
+const decodeApproval = Schema.decodeEffect(Schema.fromJsonString(ApprovalJson));
+const Minted = Schema.Struct({ secret: Schema.String });
+const Accepted = Schema.Struct({ operationId: Schema.String });
+const decodeUtf8Read = Schema.decodeUnknownEffect(
+  Schema.Struct({ encoding: Schema.Literal("utf8"), content: Schema.String }),
+);
+
+const orgs = answer(Access.OrganisationList);
+const projects = answer(Catalog.ProjectList);
+const units = answer(Catalog.UnitList);
+const minted = answer(Minted);
+const requests = answer(Access.RequestList);
+const people = answer(System.PersonList);
+const person = answer(System.Person);
+
+/** Signs `env` in as the seeded admin, and the survival project's paper game. */
+const signedIn = Effect.fn("signedIn")(function* (env: Readonly<Record<string, string>>) {
+  yield* expect(
+    0,
+    ["auth", "login", "--username", "admin", "--password", "alloco-fake-admin"],
+    env,
+  );
+  const listedProjects = yield* projects(["project", "list"], env);
+  const [project] = listedProjects.projects;
+  assert.isDefined(project);
+  const listed = yield* units(["unit", "list", "--project", project.id], env);
+  const paper = Arr.findFirst(listed.units, (unit) => unit.name === "paper");
+  if (paper._tag === "None") return assert.fail("the fake node seeds a paper game");
+  return { project: project.id, org: project.organisationId, paper: paper.value.id };
+});
+
+/** A Viewer token on `project`: it may read, and every change it makes asks the admin first. */
+const viewerToken = Effect.fn("viewerToken")(function* (
+  env: Readonly<Record<string, string>>,
+  project: string,
+) {
+  const token = yield* minted(
+    ["auth", "tokens", "mint", "--name", "agent", "--grant", `project:${project}=viewer`],
+    env,
+  );
+  return token.secret;
+});
+
+const MISSING_UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
+
+layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: true })(
+  "app/Cli",
+  (it) => {
+    describe("alloco over /v1", () => {
+      it.effect("answers health without a credential and exits 3 on a read without one", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const health = yield* expect(0, ["health"], env);
+          assert.match(health.out, /^alloco \S+: ok$/u);
+          const refused = yield* expect(3, ["org", "list"], env);
+          assert.match(refused.err, /\(401\)/u);
+          const wire = yield* expect(3, ["org", "list", "--json"], env);
+          const problem = yield* decodeJson(wire.out);
+          // The answer also names its request, as `instance`.
+          assert.containSubset(problem, {
+            error: {
+              type: "https://alloco.dev/problems/unauthenticated",
+              status: 401,
+              title: "Sign in or use a valid token",
+            },
+          });
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("stores a login owner-only and reads through it, in wire shape under --json", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const fs = yield* FileSystem.FileSystem;
+          const seeded = yield* signedIn(env);
+          const stat = yield* fs.stat(`${env["ALLOCO_CONFIG_DIR"]}/config.json`);
+          assert.strictEqual(
+            FileMode.fromStat(stat.mode),
+            FileMode.of({ owner: { r: true, w: true } }),
+          );
+
+          const listed = yield* orgs(["org", "list"], env);
+          assert.deepStrictEqual(
+            Arr.map(listed.organisations, (org) => org.name),
+            ["Fake Games"],
+          );
+          const whoami = yield* expect(0, ["auth", "whoami"], env);
+          assert.match(whoami.out, /person: +admin/u);
+          const table = yield* expect(0, ["unit", "list", "--project", seeded.project], env);
+          assert.match(table.out, /^UNIT +NAME +KIND +STATE +LIMITS$/mu);
+          // Limits as the table writes them: another row edits paper's on the file's shared node.
+          assert.match(
+            table.out,
+            /paper +game +running \(wants running\) +\d+ mCPU, \d+ [MG]iB$/mu,
+          );
+          const volumes = yield* expect(0, ["volume", "list", "--project", seeded.project], env);
+          assert.match(volumes.out, /world +2 GiB +1000:1000 +paper/u);
+
+          const badId = yield* expect(2, ["unit", "get", "paper"], env);
+          assert.include(badId.err, "Expected a string matching the RegExp ^unt_");
+          const missing = yield* expect(4, ["unit", "get", MISSING_UNIT], env);
+          assert.match(missing.err, /Resource not found \(404\)/u);
+          const taken = yield* expect(
+            5,
+            ["project", "create", "--org", seeded.org, "--name", "survival"],
+            env,
+          );
+          assert.match(taken.err, /code: name_taken/u);
+
+          yield* expect(0, ["auth", "logout"], env);
+          const kept = yield* fs.exists(`${env["ALLOCO_CONFIG_DIR"]}/config.json`);
+          assert.isFalse(kept);
+          yield* expect(3, ["org", "list"], env);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("never sends a stored login to another node", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          yield* signedIn(env);
+          const elsewhere = { ...env, ALLOCO_URL: "http://127.0.0.1:9" };
+          const unreachable = yield* expect(1, ["auth", "whoami"], elsewhere);
+          assert.match(unreachable.err, /cannot reach node/u);
+          const origin = yield* Origin;
+          yield* expect(0, ["auth", "whoami", "--server", origin], elsewhere);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("powers a unit, types into its console and reads the echo back", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const { paper } = yield* signedIn(env);
+          const restarted = yield* expect(0, ["unit", "restart", paper], env);
+          assert.match(restarted.out, /^restart: unt_\S+ is /u);
+          const sent = yield* answer(Schema.Struct({ seq: Schema.Int }))(
+            ["unit", "console", "send", paper, "say", "hello", "there"],
+            env,
+          );
+          const output = yield* expect(
+            0,
+            ["unit", "console", "output", paper, "--after", String(sent.seq - 1)],
+            env,
+          );
+          assert.include(output.out, `${sent.seq} > say hello there`);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect(
+        "edits a server from a file and runs its recipe, the operation readable after",
+        () =>
+          Effect.gen(function* () {
+            const env = yield* environment();
+            const fs = yield* FileSystem.FileSystem;
+            const { paper } = yield* signedIn(env);
+            const current = yield* answer(Catalog.UnitSnapshot)(["unit", "get", paper], env);
+            const file = `${env["HOME"]}/edit.json`;
+            yield* fs.writeFileString(
+              file,
+              `{"revision":${current.unit.revision},"limits":{"cpuMillis":700,"memoryMiB":512,"pidsLimit":256}}`,
+            );
+            const edited = yield* answer(Catalog.UnitChange)(["unit", "edit", paper, file], env);
+            assert.strictEqual(edited.unit.limits.cpuMillis, 700);
+            const stale = yield* expect(5, ["unit", "edit", paper, file], env);
+            assert.match(stale.err, /code: stale_revision/u);
+
+            const accepted = yield* answer(Accepted)(["unit", "install", paper], env);
+            const read = yield* expect(0, ["operation", "get", accepted.operationId], env);
+            assert.include(read.out, `operation: ${accepted.operationId}`);
+            yield* expect(0, ["operation", "log", accepted.operationId], env);
+
+            yield* fs.writeFileString(file, `{"limits":{"cpuMillis":700}}`);
+            const invalid = yield* expect(2, ["unit", "edit", paper, file], env);
+            assert.include(invalid.err, file);
+          }).pipe(Effect.scoped),
+      );
+
+      it.effect("a token's change waits for approval, then runs once under it", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const { project, paper } = yield* signedIn(env);
+          const token = yield* viewerToken(env, project);
+          const asToken = { ...env, ALLOCO_TOKEN: token };
+
+          const read = yield* expect(0, ["unit", "get", paper], asToken);
+          assert.include(read.out, "name:     paper");
+
+          const pending = yield* expect(6, ["unit", "restart", paper, "--json"], asToken);
+          const approval = yield* decodeApproval(pending.out);
+
+          const asked = yield* requests(["approval", "list"], env);
+          const filed = Arr.findFirst(
+            asked.requests,
+            (request) => request.id === approval.requestId,
+          );
+          assert.isTrue(filed._tag === "Some" && filed.value.action === "power.restart");
+          yield* expect(0, ["approval", "decide", approval.requestId, "allow_once"], env);
+
+          const retried = yield* expect(
+            0,
+            ["unit", "restart", paper, "--approval", approval.requestId],
+            asToken,
+          );
+          assert.match(retried.out, /^restart: /u);
+          yield* expect(3, ["unit", "restart", paper, "--approval", approval.requestId], asToken);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("manages people, never echoing a password, and keeps the last node admin", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          yield* signedIn(env);
+          const PASSWORD = "bobs-first-password";
+          const NEXT = "bobs-second-password";
+          const withStdin = (line: string) =>
+            Stdio.layerTest({ stdin: Stream.make(new TextEncoder().encode(`${line}\n`)) });
+          /** A run that must succeed, the password it was handed printed nowhere. */
+          const quietly = Effect.fn("quietly")(function* (
+            argv: ReadonlyArray<string>,
+            as: Readonly<Record<string, string>>,
+            stdin = "",
+          ) {
+            const ran = yield* alloco(argv, as, withStdin(stdin));
+            assert.strictEqual(ran.code, 0, `alloco ${Arr.join(argv, " ")}\n${ran.err}`);
+            for (const secret of [PASSWORD, NEXT]) {
+              assert.notInclude(ran.out, secret);
+              assert.notInclude(ran.err, secret);
+            }
+            return ran;
+          });
+
+          const listed = yield* people(["people", "list"], env);
+          const admin = Arr.findFirst(listed.people, (person) => person.username === "admin");
+          if (admin._tag === "None") return assert.fail("the fake node seeds its admin");
+          const adminId = admin.value.id;
+          const demoted = yield* expect(5, ["people", "update", adminId, "--no-admin"], env);
+          assert.match(demoted.err, /code: last_node_admin/u);
+          yield* expect(2, ["people", "update", adminId], env);
+
+          const created = yield* quietly(
+            ["people", "create", "--username", "bob", "--password-stdin"],
+            env,
+            PASSWORD,
+          );
+          assert.match(
+            created.out,
+            /^PERSON +USERNAME +NODE ADMIN +DISABLED +SESSIONS +CREATED$/mu,
+          );
+          assert.match(created.out, /^per_\S+ +bob +no +no +0 /mu);
+          yield* expect(
+            2,
+            ["people", "create", "--username", "carol", "--password", "shortsecret"],
+            env,
+          );
+          const carol = yield* person(
+            ["people", "create", "--username", "carol", "--password", PASSWORD, "--admin"],
+            env,
+          );
+          assert.deepInclude(carol, { username: "carol", nodeAdmin: true, disabled: false });
+
+          const all = yield* people(["people", "list"], env);
+          const bob = Arr.findFirst(all.people, (each) => each.username === "bob");
+          if (bob._tag === "None") return assert.fail("bob was created");
+          const bobId = bob.value.id;
+          const promoted = yield* person(["people", "update", bobId, "--admin"], env);
+          assert.isTrue(promoted.nodeAdmin);
+          const off = yield* person(["people", "update", bobId, "--no-admin", "--disable"], env);
+          assert.deepInclude(off, { nodeAdmin: false, disabled: true });
+          const on = yield* person(["people", "update", bobId, "--enable"], env);
+          assert.isFalse(on.disabled);
+
+          yield* expect(
+            2,
+            ["people", "reset-password", bobId, "--password", NEXT, "--password-stdin"],
+            env,
+          );
+          const reset = yield* quietly(
+            ["people", "reset-password", bobId, "--password-stdin", "--json"],
+            env,
+            NEXT,
+          );
+          const resetJson = yield* decodeJson(reset.out);
+          assert.deepStrictEqual(resetJson, { ok: true, personId: bobId });
+
+          const asBob = yield* environment();
+          yield* quietly(["auth", "login", "--username", "bob", "--password", NEXT], asBob);
+          const seen = yield* people(["people", "list"], env);
+          assert.isTrue(
+            seen.people.some((each) => each.id === bobId && each.activeSessionCount === 1),
+          );
+          const revoked = yield* expect(0, ["people", "revoke-sessions", bobId], env);
+          assert.strictEqual(revoked.out, `revoked all sessions for ${bobId}`);
+          yield* expect(3, ["auth", "whoami"], asBob);
+          yield* expect(0, ["auth", "login", "--username", "bob", "--password", NEXT], asBob);
+          const notAdmin = yield* expect(3, ["people", "list"], asBob);
+          assert.match(notAdmin.err, /missing: node admin/u);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("reads the node's own status and keeps alloco.db backups", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          yield* expect(3, ["system", "status"], env);
+          yield* signedIn(env);
+
+          const human = yield* expect(0, ["system", "status"], env);
+          assert.match(human.out, /^version: +\S+$/mu);
+          assert.match(human.out, /^uptime: +\d+[dhms]/mu);
+          assert.match(human.out, /^gateway container: +\S+/mu);
+          const status = yield* answer(System.SystemStatus)(["system", "status"], env);
+          assert.strictEqual(status.version, VERSION);
+
+          const made = yield* answer(System.SystemBackup)(["system", "backups", "create"], env);
+          assert.strictEqual(made.kind, "manual");
+          assert.match(made.sha256, /^[0-9a-f]{64}$/u);
+          const listed = yield* answer(System.SystemBackupList)(["system", "backups", "list"], env);
+          assert.strictEqual(listed.backups[0]?.id, made.id);
+          const table = yield* expect(0, ["system", "backups", "list"], env);
+          assert.match(table.out, /^BACKUP +KIND +SIZE +SHA-256 +CREATED$/mu);
+          assert.include(table.out, `${made.id}  manual`);
+          const after = yield* answer(System.SystemStatus)(["system", "status"], env);
+          assert.strictEqual(after.lastBackup?.id, made.id);
+
+          yield* expect(2, ["system", "backups", "delete", "bak_01m83gn9e8ef7bz15dxksj99sv"], env);
+          const deleted = yield* expect(0, ["system", "backups", "delete", made.id], env);
+          assert.strictEqual(deleted.out, `deleted ${made.id}`);
+          yield* expect(4, ["system", "backups", "delete", made.id], env);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("checks for a release, starts the update, and refuses a second one", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          yield* expect(3, ["system", "update", "status"], env);
+          yield* signedIn(env);
+
+          const human = yield* expect(0, ["system", "update", "status"], env);
+          assert.match(human.out, new RegExp(`^version: +${VERSION}$`, "mu"));
+          assert.match(human.out, /^self-update: +supported$/mu);
+          const checked = yield* answer(System.SystemUpdateStatus)(
+            ["system", "update", "check"],
+            env,
+          );
+          const release = checked.available?.version ?? "";
+          assert.notStrictEqual(release, VERSION);
+          assert.isFalse(checked.available?.upToDate);
+          const shown = yield* expect(0, ["system", "update", "status"], env);
+          assert.match(
+            shown.out,
+            new RegExp(`^latest release: +${release} \\(newer\\), checked `, "mu"),
+          );
+          const started = yield* answer(System.SystemUpdateStarted)(
+            ["system", "update", "start"],
+            env,
+          );
+          assert.strictEqual(started.targetVersion, release);
+          const running = yield* answer(System.SystemUpdateStatus)(
+            ["system", "update", "status"],
+            env,
+          );
+          assert.isTrue(running.inProgress);
+          assert.strictEqual(running.record?.updateId, started.updateId);
+          const refused = yield* expect(5, ["system", "update", "start"], env);
+          assert.include(refused.err, "already");
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("keeps the offline recipe test under the same root and exit codes", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const help = yield* expect(0, ["recipe", "test", "--help"], env);
+          assert.strictEqual(help.err, "");
+          yield* expect(2, ["recipe", "test"], env);
+          yield* expect(2, ["no-such-command"], env);
+        }).pipe(Effect.scoped),
+      );
+    });
+
+    describe("alloco mcp", () => {
+      const decoder = new TextDecoder();
+      const encoder = new TextEncoder();
+
+      const Message = Schema.fromJsonString(
+        Schema.Struct({
+          id: Schema.Int.pipe(Schema.NullOr, Schema.optionalKey),
+          result: Schema.optionalKey(Schema.Unknown),
+          error: Schema.optionalKey(Schema.Struct({ code: Schema.Int, message: Schema.String })),
+        }),
+      );
+      const decodeMessage = Schema.decodeEffect(Message);
+      const errorCode = (message: typeof Message.Type) => message.error?.code;
+      const ToolResult = Schema.Struct({
+        isError: Schema.optionalKey(Schema.Boolean),
+        structuredContent: Schema.optionalKey(Schema.Unknown),
+        content: Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.String })),
+      });
+      const decodeToolResult = Schema.decodeUnknownEffect(ToolResult);
+      const ToolList = Schema.Struct({
+        tools: Schema.Array(
+          Schema.Struct({
+            name: Schema.String,
+            description: Schema.String,
+            annotations: Schema.Struct({ readOnlyHint: Schema.Boolean }),
+          }),
+        ),
+      });
+      const decodeToolList = Schema.decodeUnknownEffect(ToolList);
+      const Problem = Schema.fromJsonString(
+        Schema.Struct({ status: Schema.Int, hint: Schema.String }),
+      );
+      const decodeProblem = Schema.decodeUnknownEffect(Problem);
+      const Changed = Schema.Struct({
+        status: Schema.Literals(["done", "approval_required"]),
+        requestId: Schema.optionalKey(Schema.String),
+      });
+      const decodeChanged = Schema.decodeUnknownEffect(Changed);
+
+      /** `alloco mcp` on a pipe: lines in, lines out, until stdin closes. */
+      const session = Effect.fn("session")(function* (
+        env: Readonly<Record<string, string>>,
+        argv: ReadonlyArray<string> = ["mcp"],
+      ) {
+        const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+        const output = yield* Queue.unbounded<string>();
+        const stdio = Stdio.layerTest({
+          stdin: Stream.fromQueue(input),
+          stdout: () =>
+            Sink.forEach((chunk: string | Uint8Array) =>
+              Queue.offerAll(
+                output,
+                Arr.filter(
+                  (typeof chunk === "string" ? chunk : decoder.decode(chunk)).split("\n"),
+                  (line) => line !== "",
+                ),
+              ),
+            ),
+        });
+        const running = yield* Effect.forkChild(alloco(argv, env, stdio));
+        const sendBytes = (bytes: Uint8Array) => Queue.offer(input, bytes);
+        const send = (line: string) => sendBytes(encoder.encode(`${line}\n`));
+        const next = Effect.flatMap(Queue.take(output), decodeMessage);
+        let id = 0;
+        const request = Effect.fn("request")(function* (method: string, params: object = {}) {
+          id += 1;
+          const line = yield* encodeJson({ jsonrpc: "2.0", id, method, params });
+          yield* send(line);
+          const answered = yield* next;
+          assert.strictEqual(answered.id, id, `answered ${String(answered.id)} to ${method}`);
+          return answered;
+        });
+        const call = Effect.fn("call")(function* (name: string, args: object) {
+          const answered = yield* request("tools/call", { name, arguments: args });
+          const result = yield* decodeToolResult(answered.result);
+          return { ...result, text: result.content[0]?.text ?? "" };
+        });
+        const close = Effect.andThen(Queue.end(input), Fiber.join(running));
+
+        const initialized = yield* request("initialize", {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "Cli.test", version: "1" },
+        });
+        assert.deepInclude(initialized.result, {
+          serverInfo: { name: "alloco", version: "0.0.0" },
+        });
+        yield* send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`);
+        return { send, sendBytes, next, request, call, close };
+      });
+
+      it.effect("speaks JSON-RPC on stdout only: tools, reads, refusals and bad input", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const { project, paper } = yield* signedIn(env);
+          const token = yield* viewerToken(env, project);
+          const mcp = yield* session({ ...env, ALLOCO_TOKEN: token });
+
+          const tools = yield* mcp.request("tools/list");
+          const listed = yield* decodeToolList(tools.result);
+          const names = Arr.map(listed.tools, (tool) => tool.name);
+          assert.includeMembers(names, [
+            "alloco_overview",
+            "alloco_unit_power",
+            "alloco_unit_create",
+            "alloco_capabilities_check",
+          ]);
+          assert.strictEqual(names.length, 40);
+          const changing = Arr.filter(listed.tools, (tool) => !tool.annotations.readOnlyHint);
+          assert.isTrue(Arr.every(changing, (tool) => tool.description.includes("`approval`")));
+          assert.includeMembers(
+            Arr.map(changing, (tool) => tool.name),
+            ["alloco_unit_power", "alloco_files_write", "alloco_unit_edit"],
+          );
+
+          const overview = yield* mcp.call("alloco_overview", {});
+          assert.notStrictEqual(overview.isError, true);
+          assert.include(overview.text, '"name":"Fake Games"');
+
+          const unit = yield* mcp.call("alloco_unit_get", { unitId: paper });
+          assert.include(unit.text, '"containerPort":25565');
+
+          const hidden = yield* mcp.call("alloco_unit_get", { unitId: MISSING_UNIT });
+          assert.isTrue(hidden.isError);
+          const problem = yield* decodeProblem(hidden.text);
+          assert.strictEqual(problem.status, 404);
+
+          const invalid = yield* mcp.request("tools/call", {
+            name: "alloco_unit_get",
+            arguments: { unitId: "paper" },
+          });
+          assert.strictEqual(errorCode(invalid), -32602);
+
+          yield* mcp.send("this is not json");
+          const parse = yield* mcp.next;
+          assert.deepStrictEqual(parse.id, null);
+          assert.strictEqual(errorCode(parse), -32700);
+          yield* mcp.sendBytes(Uint8Array.of(0xff, 0x0a));
+          const notUtf8 = yield* mcp.next;
+          assert.strictEqual(errorCode(notUtf8), -32700);
+          yield* mcp.send("null");
+          const notMessage = yield* mcp.next;
+          assert.deepStrictEqual(notMessage.id, null);
+          assert.strictEqual(errorCode(notMessage), -32600);
+          const pong = yield* mcp.request("ping");
+          assert.deepStrictEqual(pong.result, {});
+
+          const ran = yield* mcp.close;
+          assert.strictEqual(ran.code, 0);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("MCP files_write preserves approval_required and UTF-8 BOM round trips", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const { project, paper } = yield* signedIn(env);
+          const token = yield* viewerToken(env, project);
+          const mcp = yield* session({ ...env, ALLOCO_TOKEN: token });
+
+          const bomContent = "\uFEFFhello-bom\n";
+          const asked = yield* mcp.call("alloco_files_write", {
+            unitId: paper,
+            path: "/data/bom.txt",
+            version: "new",
+            content: bomContent,
+          });
+          assert.notStrictEqual(asked.isError, true);
+          const pending = yield* decodeChanged(asked.structuredContent);
+          assert.strictEqual(pending.status, "approval_required");
+          assert.isDefined(pending.requestId);
+
+          yield* expect(0, ["approval", "decide", pending.requestId ?? "", "allow_once"], env);
+
+          const retried = yield* mcp.call("alloco_files_write", {
+            unitId: paper,
+            path: "/data/bom.txt",
+            version: "new",
+            content: bomContent,
+            approval: pending.requestId,
+          });
+          const done = yield* decodeChanged(retried.structuredContent);
+          assert.strictEqual(done.status, "done");
+
+          const readBack = yield* mcp.call("alloco_files_read", {
+            unitId: paper,
+            path: "/data/bom.txt",
+          });
+          assert.notStrictEqual(readBack.isError, true);
+          const decoded = yield* decodeUtf8Read(readBack.structuredContent);
+          assert.strictEqual(decoded.content, bomContent);
+
+          const ran = yield* mcp.close;
+          assert.strictEqual(ran.code, 0);
+          assert.strictEqual(ran.out, "");
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("serves an agent token only, unless a person session is opted into loudly", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const anonymous = yield* alloco(["mcp"], env);
+          assert.strictEqual(anonymous.code, 3);
+          assert.strictEqual(anonymous.out, "");
+          assert.include(anonymous.err, "ALLOCO_TOKEN=<secret> alloco mcp");
+
+          yield* signedIn(env);
+          const refused = yield* alloco(["mcp"], env);
+          assert.strictEqual(refused.code, 3);
+          assert.strictEqual(refused.out, "");
+          assert.include(refused.err, "refuses to serve on your person session");
+          assert.include(refused.err, "alloco auth tokens mint");
+          assert.include(refused.err, "--unsafe-person-session");
+
+          const mcp = yield* session(env, ["mcp", "--unsafe-person-session"]);
+          const overview = yield* mcp.call("alloco_overview", {});
+          assert.notStrictEqual(overview.isError, true);
+          const ran = yield* mcp.close;
+          assert.strictEqual(ran.code, 0);
+          assert.strictEqual(ran.out, "");
+          assert.include(ran.err, "warning: alloco mcp is serving on your person session");
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("routes malformed config startup failures to stderr with clean stdout", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const fs = yield* FileSystem.FileSystem;
+          const configDir = env["ALLOCO_CONFIG_DIR"] ?? "";
+          yield* fs.makeDirectory(configDir, { recursive: true, mode: 0o700 });
+          yield* fs.writeFileString(`${configDir}/config.json`, "{");
+
+          const health = yield* alloco(["health", "--json"], env);
+          assert.strictEqual(health.code, 1);
+          assert.strictEqual(health.out, "");
+          assert.include(health.err, "error:");
+
+          const mcp = yield* alloco(["mcp"], env);
+          assert.strictEqual(mcp.code, 1);
+          assert.strictEqual(mcp.out, "");
+          assert.include(mcp.err, "error:");
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("refuses redirects during password login instead of forwarding credentials", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          let stolen = 0;
+          const redirector = NodeHttp.createServer((request, response) => {
+            if (request.url === "/steal") {
+              stolen += 1;
+              response.writeHead(200, { "content-type": "application/json" });
+              response.end("{}");
+              return;
+            }
+            response.writeHead(307, { location: "/steal" });
+            response.end();
+          });
+          const redirectorPort = yield* Effect.acquireRelease(
+            Effect.callback<number>((resume) => {
+              redirector.listen(0, "127.0.0.1", () => {
+                const address = redirector.address();
+                resume(
+                  Effect.succeed(
+                    typeof address === "object" && address !== null ? address.port : 0,
+                  ),
+                );
+              });
+            }),
+            () =>
+              Effect.callback<void>((resume) => {
+                redirector.closeAllConnections();
+                redirector.close(() => resume(Effect.void));
+              }),
+          );
+
+          const ran = yield* alloco(
+            ["auth", "login", "--username", "admin", "--password", "secret-password"],
+            { ...env, ALLOCO_URL: `http://127.0.0.1:${redirectorPort}` },
+          );
+          assert.strictEqual(ran.code, 1);
+          assert.strictEqual(stolen, 0);
+        }).pipe(Effect.scoped),
+      );
+    });
+  },
+);

@@ -1,0 +1,167 @@
+import { assert, describe, it } from "@effect/vitest";
+
+import { RESULT_PREFIX } from "#worker/AllocoWorker.ts";
+
+import { inodeCapOf } from "../VolumeRows.ts";
+import { archiveOutcomeOf, roomOf } from "./WorkerSteps.ts";
+
+const walked = { bytesUsed: 900, inodesUsed: 10, capBytes: 1000, source: "walk" } as const;
+
+describe("WorkerSteps", () => {
+  it("gives an archive job the cap and inode cap less what stays, however usage was counted", () => {
+    const capBytes = 16 * 1024 * 1024;
+    const inodeCap = inodeCapOf(capBytes);
+    assert.deepStrictEqual(roomOf({ ...walked, capBytes }, 0, 4096), {
+      bytes: capBytes - 900,
+      inodes: inodeCap - 10,
+      blockBytes: 4096,
+    });
+    assert.strictEqual(
+      roomOf({ ...walked, capBytes, source: "quota" }, 0, 4096).inodes,
+      inodeCap - 10,
+    );
+    assert.strictEqual(roomOf(walked, 300, 4096).bytes, 400);
+    assert.strictEqual(roomOf({ ...walked, bytesUsed: 1200 }, 0, 4096).bytes, 0);
+    assert.strictEqual(roomOf({ ...walked, inodesUsed: inodeCap + 5 }, 0, 4096).inodes, 0);
+  });
+
+  it("reads the worker's result line, never its exit code alone", () => {
+    const room = roomOf(walked, 0, 4096);
+    const line = (result: string) => `noise\n${RESULT_PREFIX}${result}\n`;
+    assert.deepStrictEqual(
+      archiveOutcomeOf({ exitCode: 0, output: line('{"status":"ok"}') }, walked, room),
+      { outcome: "ok" },
+    );
+    assert.deepStrictEqual(
+      archiveOutcomeOf(
+        {
+          exitCode: 3,
+          output: line(
+            '{"status":"disk_full","detail":"d","footprint":{"entries":1,"bytes":8192,"inodes":1,"contents":5000}}',
+          ),
+        },
+        walked,
+        room,
+      ),
+      { outcome: "over_limit", bytesUsed: 900, incomingBytes: 8192, capBytes: 1000 },
+    );
+    assert.deepStrictEqual(
+      archiveOutcomeOf(
+        { exitCode: 3, output: line('{"status":"disk_full","detail":"EDQUOT"}') },
+        walked,
+        room,
+      ),
+      { outcome: "over_limit", bytesUsed: 900, incomingBytes: 101, capBytes: 1000 },
+    );
+    const inodeCap = inodeCapOf(walked.capBytes);
+    assert.deepStrictEqual(
+      archiveOutcomeOf(
+        {
+          exitCode: 3,
+          output: line(
+            '{"status":"disk_full","detail":"too many entries","footprint":{"entries":5000,"bytes":0,"inodes":5000,"contents":0}}',
+          ),
+        },
+        walked,
+        room,
+      ),
+      {
+        outcome: "over_limit",
+        resource: "inodes",
+        bytesUsed: 900,
+        incomingBytes: 0,
+        capBytes: 1000,
+        inodesUsed: 10,
+        incomingInodes: 5000,
+        inodesCap: inodeCap,
+      },
+    );
+    assert.deepStrictEqual(
+      archiveOutcomeOf(
+        {
+          exitCode: 3,
+          output: line(
+            '{"status":"disk_full","detail":"EDQUOT","footprint":{"entries":1014,"bytes":0,"inodes":1014,"contents":0}}',
+          ),
+        },
+        walked,
+        room,
+      ),
+      {
+        outcome: "over_limit",
+        resource: "inodes",
+        bytesUsed: 900,
+        incomingBytes: 0,
+        capBytes: 1000,
+        inodesUsed: 10,
+        incomingInodes: inodeCap - 10 + 1,
+        inodesCap: inodeCap,
+      },
+    );
+    const fullInodes = { ...walked, inodesUsed: inodeCap };
+    assert.deepStrictEqual(
+      archiveOutcomeOf(
+        { exitCode: 3, output: line('{"status":"disk_full","detail":"EDQUOT"}') },
+        fullInodes,
+        roomOf(fullInodes, 0, 4096),
+      ),
+      {
+        outcome: "over_limit",
+        resource: "inodes",
+        bytesUsed: 900,
+        incomingBytes: 0,
+        capBytes: 1000,
+        inodesUsed: inodeCap,
+        incomingInodes: 1,
+        inodesCap: inodeCap,
+      },
+    );
+    assert.deepStrictEqual(
+      archiveOutcomeOf(
+        {
+          exitCode: 3,
+          output: line(
+            '{"status":"disk_full","detail":"EDQUOT","footprint":{"entries":0,"bytes":0,"inodes":0,"contents":0}}',
+          ),
+        },
+        fullInodes,
+        roomOf(fullInodes, 0, 4096),
+      ),
+      {
+        outcome: "over_limit",
+        resource: "inodes",
+        bytesUsed: 900,
+        incomingBytes: 0,
+        capBytes: 1000,
+        inodesUsed: inodeCap,
+        incomingInodes: 1,
+        inodesCap: inodeCap,
+      },
+    );
+    assert.deepStrictEqual(
+      archiveOutcomeOf(
+        { exitCode: 2, output: line('{"status":"refused","detail":"a FIFO"}') },
+        walked,
+        room,
+      ),
+      { outcome: "refused", detail: "a FIFO" },
+    );
+    assert.deepStrictEqual(
+      archiveOutcomeOf(
+        { exitCode: 1, output: line('{"status":"failed","detail":"permission denied"}') },
+        walked,
+        room,
+      ),
+      { outcome: "failed", exitCode: 1, output: "permission denied" },
+    );
+    assert.deepStrictEqual(
+      archiveOutcomeOf({ exitCode: 1, output: `${RESULT_PREFIX}{broken json\n` }, walked, room),
+      { outcome: "failed", exitCode: 1, output: "archive worker failed" },
+    );
+    assert.deepStrictEqual(archiveOutcomeOf({ exitCode: 137, output: "killed" }, walked, room), {
+      outcome: "failed",
+      exitCode: 137,
+      output: "killed",
+    });
+  });
+});

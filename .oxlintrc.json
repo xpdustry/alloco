@@ -1,0 +1,502 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["eslint", "typescript", "unicorn", "oxc", "import"],
+  "jsPlugins": [
+    {
+      "name": "alloco",
+      "specifier": "./oxlint/plugin.ts"
+    },
+    "@shadcn/lint"
+  ],
+  "options": {
+    "typeAware": true
+  },
+  "categories": {
+    "correctness": "error"
+  },
+  "ignorePatterns": [
+    "**/dist/**",
+    "packages/contract/openapi.json",
+    "packages/panel/src/api/schema.d.ts"
+  ],
+  "rules": {
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/await-thenable": "error",
+    "alloco/require-suppression-reason": "error",
+    "alloco/namespace-node-imports": "error"
+  },
+  "overrides": [
+    {
+      "files": ["packages/contract/**/*.ts", "packages/server/**/*.ts"],
+      "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "effecttsgo"],
+      "rules": {
+        "effecttsgo/abort-controller-in-effect": "error",
+        "effecttsgo/acquire-release-disposable": "error",
+        "effecttsgo/all-of-map-to-for-each": "error",
+        "effecttsgo/any-unknown-in-error-context": "error",
+        "effecttsgo/async-function": "warn",
+        "effecttsgo/catch-all-tag-dispatch-to-catch-tag": "error",
+        "effecttsgo/catch-all-to-map-error": "error",
+        "effecttsgo/catch-chain-to-first-success-of": "error",
+        "effecttsgo/catch-conditional-refail-to-catch-if": "error",
+        "effecttsgo/catch-die-to-or-die": "error",
+        "effecttsgo/catch-if-tag-to-catch-tag": "error",
+        "effecttsgo/catch-refail-to-tap-error": "error",
+        "effecttsgo/catch-tag-to-catch-reason": "error",
+        "effecttsgo/catch-to-ignore": "error",
+        "effecttsgo/catch-to-or-else-succeed": "error",
+        "effecttsgo/catch-unfailable-effect": "error",
+        "effecttsgo/class-self-mismatch": "error",
+        "effecttsgo/crypto-random-uuid": "warn",
+        "effecttsgo/crypto-random-uuid-in-effect": "warn",
+        "effecttsgo/deterministic-keys": "off",
+        "effecttsgo/duplicate-package": "error",
+        "effecttsgo/effect-do-notation": "warn",
+        "effecttsgo/effect-fn-iife": "error",
+        "effecttsgo/effect-fn-implicit-any": "error",
+        "effecttsgo/effect-fn-opportunity": "error",
+        "effecttsgo/effect-gen-uses-adapter": "error",
+        "effecttsgo/effect-in-failure": "error",
+        "effecttsgo/effect-in-void-success": "error",
+        "effecttsgo/effect-map-flatten": "error",
+        "effecttsgo/effect-map-void": "error",
+        "effecttsgo/effect-sleep-zero-to-yield-now": "error",
+        "effecttsgo/effect-succeed-with-undefined": "error",
+        "effecttsgo/effect-succeed-with-void": "error",
+        "effecttsgo/effect-try-without-catch": "warn",
+        "effecttsgo/error-payload-shadows-name": "error",
+        "effecttsgo/experimental-api-usage": "error",
+        "effecttsgo/extends-native-error": "warn",
+        "effecttsgo/fail-cause-to-constructor": "error",
+        "effecttsgo/flat-map-conditional-to-filter-or-fail": "error",
+        "effecttsgo/flat-map-identity-to-flatten": "error",
+        "effecttsgo/flat-map-ignored-param-to-and-then": "error",
+        "effecttsgo/flat-map-map-to-zip-with": "error",
+        "effecttsgo/flat-map-provide-service-to-provide-service-effect": "error",
+        "effecttsgo/flat-map-to-map": "error",
+        "effecttsgo/flat-map-to-tap": "error",
+        "effecttsgo/floating-effect": "error",
+        "effecttsgo/floating-effect-in-vitest": "error",
+        "effecttsgo/for-loop-push-to-for-each": "warn",
+        "effecttsgo/generic-effect-services": "error",
+        "effecttsgo/global-console": "warn",
+        "effecttsgo/global-console-in-effect": "warn",
+        "effecttsgo/global-date": "warn",
+        "effecttsgo/global-date-in-effect": "warn",
+        "effecttsgo/global-error-in-effect-catch": "error",
+        "effecttsgo/global-error-in-effect-failure": "error",
+        "effecttsgo/global-fetch": "warn",
+        "effecttsgo/global-fetch-in-effect": "warn",
+        "effecttsgo/global-json": "warn",
+        "effecttsgo/global-json-in-effect": "warn",
+        "effecttsgo/global-random": "warn",
+        "effecttsgo/global-random-in-effect": "warn",
+        "effecttsgo/global-timers": "warn",
+        "effecttsgo/global-timers-in-effect": "warn",
+        "effecttsgo/instance-of-schema": "warn",
+        "effecttsgo/layer-merge-all-with-dependencies": "error",
+        "effecttsgo/lazy-effect": "error",
+        "effecttsgo/lazy-promise-in-effect-sync": "error",
+        "effecttsgo/leaking-requirements": "error",
+        "effecttsgo/manual-metric-tap-to-track": "error",
+        "effecttsgo/map-const-to-as": "error",
+        "effecttsgo/map-map-error-to-map-both": "warn",
+        "effecttsgo/map-some-catch-no-such-element": "error",
+        "effecttsgo/map-some-to-as-some": "error",
+        "effecttsgo/match-boolean-to-is-success": "error",
+        "effecttsgo/match-effect-to-map-both": "error",
+        "effecttsgo/match-effect-to-match": "error",
+        "effecttsgo/match-to-result-or-option": "error",
+        "effecttsgo/missed-pipeable-opportunity": "warn",
+        "effecttsgo/missing-concurrency-option": "warn",
+        "effecttsgo/missing-effect-context": "error",
+        "effecttsgo/missing-effect-error": "error",
+        "effecttsgo/missing-effect-service-dependency": "warn",
+        "effecttsgo/missing-layer-context": "error",
+        "effecttsgo/missing-pipeable-signature": "off",
+        "effecttsgo/missing-return-yield-star": "error",
+        "effecttsgo/missing-star-in-yield-effect-gen": "error",
+        "effecttsgo/multiple-catch-tag": "error",
+        "effecttsgo/multiple-effect-provide": "error",
+        "effecttsgo/nested-effect-gen-yield": "warn",
+        "effecttsgo/new-promise": "warn",
+        "effecttsgo/new-schema-class": "warn",
+        "effecttsgo/node-builtin-import": "warn",
+        "effecttsgo/non-object-effect-service-type": "error",
+        "effecttsgo/obsolete-match-import": "error",
+        "effecttsgo/obsolete-schema-import": "error",
+        "effecttsgo/on-exit-failure-to-on-error": "error",
+        "effecttsgo/option-match-to-from-option": "error",
+        "effecttsgo/outdated-api": "error",
+        "effecttsgo/overridden-schema-constructor": "error",
+        "effecttsgo/prefer-barrel-import": "warn",
+        "effecttsgo/prefer-effect-array": "off",
+        "effecttsgo/prefer-effect-record": "off",
+        "effecttsgo/prefer-effect-string": "off",
+        "effecttsgo/prefer-namespace-import": "warn",
+        "effecttsgo/prefer-schema-tagged-error": "warn",
+        "effecttsgo/prefer-schema-type-property": "warn",
+        "effecttsgo/prefer-succeed-some-or-none": "error",
+        "effecttsgo/prefer-typed-schema-decoder": "error",
+        "effecttsgo/prefer-unsafe-constructor": "error",
+        "effecttsgo/process-env": "warn",
+        "effecttsgo/process-env-in-effect": "warn",
+        "effecttsgo/promise-all-in-effect": "warn",
+        "effecttsgo/promise-in-effect-success": "error",
+        "effecttsgo/promise-race-in-effect": "warn",
+        "effecttsgo/provide-layer-succeed-to-provide-service": "error",
+        "effecttsgo/provide-merge-all-to-array": "warn",
+        "effecttsgo/race-first-with-sleep-to-timeout": "error",
+        "effecttsgo/redundant-map-error": "error",
+        "effecttsgo/redundant-or-die": "error",
+        "effecttsgo/redundant-schema-tag-identifier": "error",
+        "effecttsgo/result-match-to-from-result": "error",
+        "effecttsgo/return-effect-in-gen": "error",
+        "effecttsgo/run-effect-inside-effect": "error",
+        "effecttsgo/run-of-exit-to-run-exit": "error",
+        "effecttsgo/schema-class-missing-brand": "error",
+        "effecttsgo/schema-class-object-literal": "error",
+        "effecttsgo/schema-literal-non-finite": "error",
+        "effecttsgo/schema-number": "error",
+        "effecttsgo/schema-opaque-instance-member": "error",
+        "effecttsgo/schema-struct-with-tag": "error",
+        "effecttsgo/schema-sync": "warn",
+        "effecttsgo/schema-sync-in-effect": "error",
+        "effecttsgo/schema-union-of-literals": "warn",
+        "effecttsgo/scope-in-layer-effect": "error",
+        "effecttsgo/service-not-as-class": "warn",
+        "effecttsgo/strict-boolean-expressions": "warn",
+        "effecttsgo/strict-effect-provide": "warn",
+        "effecttsgo/suspend-fail-to-fail-sync": "error",
+        "effecttsgo/sync-to-succeed": "error",
+        "effecttsgo/timeout-catch-tag-to-timeout-or-else": "error",
+        "effecttsgo/try-catch-in-effect-gen": "error",
+        "effecttsgo/type-union-to-schema-union": "warn",
+        "effecttsgo/unknown-in-effect-catch": "error",
+        "effecttsgo/unnecessary-arrow-block": "warn",
+        "effecttsgo/unnecessary-effect-gen": "error",
+        "effecttsgo/unnecessary-fail-yieldable-error": "error",
+        "effecttsgo/unnecessary-pipe": "error",
+        "effecttsgo/unnecessary-pipe-chain": "error",
+        "effecttsgo/unnecessary-typeof-type": "error",
+        "effecttsgo/unsafe-effect-type-assertion": "error",
+        "effecttsgo/unstable-api-usage": "off",
+        "effecttsgo/yield-in-call-argument": "warn",
+        "typescript/no-explicit-any": "error",
+        "typescript/no-non-null-assertion": "error",
+        "typescript/switch-exhaustiveness-check": "error",
+        "typescript/consistent-type-assertions": [
+          "error",
+          {
+            "assertionStyle": "never"
+          }
+        ],
+        "oxc/no-accumulating-spread": "error",
+        "import/no-cycle": "error",
+        "import/no-default-export": "error",
+        "eslint/func-style": ["error", "expression"],
+        "eslint/no-console": "error",
+        "alloco/namespace-effect-imports": "error",
+        "alloco/namespace-library-imports": "error",
+        "alloco/loopback-servers": "error",
+        "alloco/prefer-effect-fn": "error",
+        "alloco/prefer-catch-tags": "error",
+        "alloco/no-inline-schema-compile": "error",
+        "alloco/no-global-process-runtime": "error",
+        "alloco/no-unredacted-secret-log": "error",
+        "alloco/no-authorized-assertion": "error"
+      }
+    },
+    {
+      "files": ["packages/server/src/**/*.ts"],
+      "rules": {
+        "alloco/service-module-shape": "error",
+        "alloco/no-raw-write-tx": "error",
+        "alloco/no-direct-caddy-load": "error"
+      }
+    },
+    {
+      "files": ["packages/server/src/**/*.ts"],
+      "excludeFiles": ["packages/server/src/**/*.test.ts"],
+      "rules": {
+        "alloco/no-callback-into-tx": "error"
+      }
+    },
+    {
+      "files": ["packages/server/src/**/*.ts"],
+      "excludeFiles": [
+        "packages/server/src/**/*.test.ts",
+        "packages/server/src/host/Native.ts",
+        "packages/server/src/worker/contained/Modes.ts",
+        "packages/server/src/worker/contained/TestFuzz.ts",
+        "packages/server/src/worker/contained/TestTrees.ts"
+      ],
+      "rules": {
+        "alloco/no-raw-file-mode": "error"
+      }
+    },
+    {
+      "files": ["packages/server/src/**/*.ts"],
+      "excludeFiles": ["packages/server/src/locks/KeyedLock.ts"],
+      "rules": {
+        "alloco/no-map-semaphore": "error"
+      }
+    },
+    {
+      "files": ["packages/server/src/**/*.ts"],
+      "excludeFiles": ["packages/server/src/**/*.test.ts", "packages/server/src/events/Drafts.ts"],
+      "rules": {
+        "alloco/no-raw-resource-event": "error"
+      }
+    },
+    {
+      "files": ["packages/server/src/engine/Live.ts"],
+      "rules": {
+        "alloco/no-raw-engine-url": "error"
+      }
+    },
+    {
+      "files": ["packages/server/src/host/**/*.ts"],
+      "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "effecttsgo"],
+      "rules": {
+        "effecttsgo/node-builtin-import": "off"
+      }
+    },
+    {
+      "files": ["packages/server/src/host/**/*.ts"],
+      "excludeFiles": ["packages/server/src/host/**/*.test.ts"],
+      "rules": {
+        "alloco/no-pathname-fs-security-ops": "error"
+      }
+    },
+    {
+      "files": ["packages/contract/src/**/*.ts"],
+      "excludeFiles": ["packages/contract/src/exportOpenApi.ts"],
+      "rules": {
+        "alloco/wire-schema-identifier": "error",
+        "eslint/no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["node:*", "@effect/platform-node", "@effect/platform-node/*"],
+                "message": "The contract runs in the browser too: no Node."
+              },
+              {
+                "group": ["@alloco/server", "@alloco/server/*", "#*"],
+                "message": "The contract imports nothing from the server."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/contract/src/pure/**/*.ts"],
+      "rules": {
+        "effecttsgo/abort-controller-in-effect": "off",
+        "effecttsgo/async-function": "off",
+        "effecttsgo/crypto-random-uuid": "off",
+        "effecttsgo/crypto-random-uuid-in-effect": "off",
+        "effecttsgo/extends-native-error": "off",
+        "effecttsgo/global-console": "off",
+        "effecttsgo/global-console-in-effect": "off",
+        "effecttsgo/global-date": "off",
+        "effecttsgo/global-date-in-effect": "off",
+        "effecttsgo/global-fetch": "off",
+        "effecttsgo/global-fetch-in-effect": "off",
+        "effecttsgo/global-json": "off",
+        "effecttsgo/global-json-in-effect": "off",
+        "effecttsgo/global-random": "off",
+        "effecttsgo/global-random-in-effect": "off",
+        "effecttsgo/global-timers": "off",
+        "effecttsgo/global-timers-in-effect": "off",
+        "effecttsgo/instance-of-schema": "off",
+        "effecttsgo/new-promise": "off",
+        "effecttsgo/node-builtin-import": "off",
+        "effecttsgo/process-env": "off",
+        "effecttsgo/process-env-in-effect": "off",
+        "effecttsgo/promise-all-in-effect": "off",
+        "effecttsgo/promise-race-in-effect": "off",
+        "effecttsgo/schema-sync": "off",
+        "alloco/wire-schema-identifier": "off",
+        "eslint/no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["effect", "effect/*", "@effect/*", "node:*"],
+                "message": "contract/pure stays free of Effect and Node: the panel bundles it."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/server/src/worker/contained/**/*.ts"],
+      "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "effecttsgo"],
+      "rules": {
+        "effecttsgo/async-function": "off",
+        "effecttsgo/extends-native-error": "off",
+        "effecttsgo/global-date": "off",
+        "effecttsgo/global-json": "off",
+        "effecttsgo/new-promise": "off",
+        "effecttsgo/node-builtin-import": "off"
+      }
+    },
+    {
+      "files": ["oxlint/**/*.ts"],
+      "rules": {
+        "alloco/namespace-effect-imports": "error",
+        "alloco/namespace-library-imports": "error"
+      }
+    },
+    {
+      "files": ["**/*.test.ts", "**/*.test.tsx"],
+      "rules": {
+        "alloco/no-module-mocking": "error",
+        "alloco/no-manual-effect-runtime-in-tests": "error",
+        "alloco/no-real-time-wait-in-tests": "error",
+        "alloco/no-shared-test-clock": "error",
+        "alloco/no-wall-clock-in-tests": "error",
+        "alloco/no-polling-loop-in-tests": "error",
+        "alloco/no-privilege-check-in-tests": "error",
+        "alloco/no-test-in-loop": "error",
+        "alloco/no-test-timeout-or-unreasoned-skip": "error",
+        "alloco/no-dom-test-environment": "error"
+      }
+    },
+    {
+      "files": ["packages/contract/**/*.test.ts", "packages/server/**/*.test.ts"],
+      "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "effecttsgo"],
+      "rules": {
+        "effecttsgo/strict-effect-provide": "off",
+        "effecttsgo/node-builtin-import": "off"
+      }
+    },
+    {
+      "files": ["oxlint/**/*.test.ts"],
+      "rules": {
+        "alloco/no-test-in-loop": "off"
+      }
+    },
+    {
+      "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
+      "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "react", "jsx-a11y"],
+      "rules": {
+        "react/purity": "error",
+        "react/refs": "error",
+        "react/immutability": "error",
+        "react/set-state-in-effect": "error",
+        "react/exhaustive-effect-dependencies": "error",
+        "react/memo-dependencies": "error",
+        "react/static-components": "error",
+        "react/capitalized-calls": "error",
+        "react/incompatible-library": "error",
+        "react/globals": "error",
+        "react/void-use-memo": "error",
+        "react/jsx-key": "error",
+        "react/rules-of-hooks": "error",
+        "react/error-boundaries": "error",
+        "react/no-unstable-nested-components": [
+          "error",
+          {
+            "allowAsProps": true
+          }
+        ],
+        "react/no-array-index-key": "warn",
+        "react/exhaustive-deps": "off",
+        "jsx-a11y/no-autofocus": "off",
+        "jsx-a11y/control-has-associated-label": "off",
+        "jsx-a11y/prefer-tag-over-role": "off",
+        "jsx-a11y/label-has-associated-control": "off",
+        "alloco/no-manual-memo": "error",
+        "alloco/no-unreasoned-state-sync": "error",
+        "alloco/no-hookless-use-function": "error",
+        "alloco/no-unscoped-has": "error",
+        "alloco/no-em-dash-copy": "error",
+        "alloco/no-middle-dot-copy": "error",
+        "alloco/no-empty-query-fallback": "error",
+        "alloco/no-direct-fetch-in-ui": "error",
+        "alloco/no-raw-bytes-units": "error",
+        "alloco/panel-function-style": "error",
+        "alloco/seen-revision": "error",
+        "shadcn/no-unknown-classes": "error",
+        "shadcn/no-arbitrary-values": "error",
+        "typescript/no-explicit-any": "error",
+        "typescript/no-non-null-assertion": "error",
+        "typescript/switch-exhaustiveness-check": "error",
+        "typescript/consistent-type-assertions": [
+          "error",
+          {
+            "assertionStyle": "never"
+          }
+        ],
+        "import/no-cycle": "error",
+        "eslint/no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@alloco/contract",
+                "message": "The main contract entry pulls in Effect: import @alloco/contract/pure, and wire types from src/api/schema.d.ts."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["effect", "effect/*", "@effect/*"],
+                "message": "The panel stays free of the Effect runtime: use the typed client in src/api/ and @alloco/contract/pure."
+              },
+              {
+                "group": ["@alloco/contract/*", "!@alloco/contract/pure"],
+                "message": "Only @alloco/contract/pure is bundled into the panel; wire types come from src/api/schema.d.ts."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/panel/src/ui/shadcn/**", "packages/panel/src/ui/reui/**"],
+      "rules": {
+        "shadcn/no-arbitrary-values": "off"
+      }
+    },
+    {
+      "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
+      "excludeFiles": ["packages/panel/src/ui/**"],
+      "rules": {
+        "alloco/no-native-title-tooltip": "error",
+        "alloco/no-raw-resize-observer": "error",
+        "eslint/no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@alloco/contract",
+                "message": "The main contract entry pulls in Effect: import @alloco/contract/pure, and wire types from src/api/schema.d.ts."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["**/ui/*"],
+                "importNames": ["buttonVariants", "badgeVariants", "toggleVariants"],
+                "message": "Render <Button>, <Badge> or <Toggle> instead of borrowing their variants."
+              },
+              {
+                "group": ["effect", "effect/*", "@effect/*"],
+                "message": "The panel stays free of the Effect runtime: use the typed client in src/api/ and @alloco/contract/pure."
+              },
+              {
+                "group": ["@alloco/contract/*", "!@alloco/contract/pure"],
+                "message": "Only @alloco/contract/pure is bundled into the panel; wire types come from src/api/schema.d.ts."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

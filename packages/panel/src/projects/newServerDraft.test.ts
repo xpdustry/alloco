@@ -1,0 +1,404 @@
+import { Bytes, TestRecipeVariables } from "@alloco/contract/pure";
+import { describe, expect, it } from "vitest";
+
+import { presetOf, randomSecret } from "./AppPresets.ts";
+import {
+  draftFrom,
+  EMPTY,
+  createOf,
+  ownerWarning,
+  stepProblem,
+  stepsOf,
+  storedOf,
+  withBuild,
+  withPreset,
+  withRecipe,
+  newMount,
+  recipeValueProblem,
+  type Draft,
+  type MountDraft,
+} from "./newServerDraft.ts";
+import { budgetOf } from "./newServerSummary.ts";
+import { recipeFactsOf, recipeHintOf, recipeOwnerOf } from "./recipeFacts.ts";
+
+const NO_PORTS = { ranges: [], claims: [] };
+
+/** A row mounting one of the project's volumes. */
+const existing = (volume: string, target: string): MountDraft => ({
+  ...newMount(target),
+  mode: "existing",
+  volume,
+});
+const app: Draft = { ...EMPTY, name: " web ", image: " ghcr.io/acme/web:1 " };
+
+describe("a new server's create request", () => {
+  it("runs an app as its image's user by default, with no mount or port", () => {
+    expect(createOf(app, NO_PORTS)).toEqual({
+      name: "web",
+      kind: "app",
+      limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
+      start: true,
+      process: { image: "ghcr.io/acme/web:1" },
+    });
+  });
+
+  it("runs an app as the uid typed, for its gid too", () => {
+    expect(createOf({ ...app, user: "1001" }, NO_PORTS)).toMatchObject({
+      process: { image: "ghcr.io/acme/web:1", user: { uid: 1001, gid: 1001 } },
+    });
+    expect(createOf({ ...app, user: "-1" }, NO_PORTS)).toBe(
+      "UID must be a whole number (0 or higher).",
+    );
+  });
+
+  it("mounts every volume, new ones with their disk limit, and expands Both into TCP and UDP", () => {
+    const draft: Draft = {
+      ...app,
+      source: "recipe",
+      recipe: "rrv_1",
+      mounts: [newMount("/srv/", "data", 2), existing("vol_2", "/backups")],
+      ports: [{ container: "25565", protocol: "both", exposure: "public", host: "25565" }],
+    };
+    const body = createOf(draft, { ranges: [{ fromPort: 25565, toPort: 25570 }], claims: [] });
+    expect(body).toMatchObject({
+      recipeRevisionId: "rrv_1",
+      mounts: [
+        { create: { name: "web_data", capBytes: 2 * Bytes.GiB }, target: "/srv" },
+        { volumeId: "vol_2", target: "/backups" },
+      ],
+      ports: [
+        { containerPort: 25565, protocol: "tcp", hostPort: 25565 },
+        { containerPort: 25565, protocol: "udp", hostPort: 25565 },
+      ],
+    });
+    expect(body).not.toHaveProperty("process");
+  });
+
+  it("sends entrypoint, working directory, console, scratch paths and start order", () => {
+    const draft: Draft = {
+      ...app,
+      entrypoint: "/bin/sh\n-c",
+      command: "exec web",
+      workingDir: " /srv ",
+      console: true,
+      tmpfs: "/var/cache/nginx\n\n/run/app",
+      startsAfter: ["unt_db"],
+    };
+    expect(createOf(draft, NO_PORTS)).toMatchObject({
+      process: {
+        image: "ghcr.io/acme/web:1",
+        entrypoint: ["/bin/sh", "-c"],
+        cmd: ["exec web"],
+        workingDir: "/srv",
+        console: true,
+        tmpfs: [{ path: "/var/cache/nginx" }, { path: "/run/app" }],
+      },
+      startsAfter: ["unt_db"],
+    });
+  });
+
+  it("runs a Git build's image, never an image name", () => {
+    const draft = withBuild(EMPTY, { id: "bld_1", repository: "https://github.com/acme/web.git" });
+    expect(createOf(draft, NO_PORTS)).toMatchObject({ name: "web", process: { buildId: "bld_1" } });
+    expect(createOf(draft, NO_PORTS)).not.toHaveProperty("process.image");
+  });
+});
+
+describe("a volume's owner", () => {
+  it("is the recipe's uid and gid, distinct and in either order", () => {
+    expect(recipeOwnerOf("runtime:\n  image: x\n  user: { uid: 1000, gid: 1000 }\n")).toEqual({
+      uid: 1000,
+      gid: 1000,
+    });
+    expect(
+      recipeOwnerOf(
+        "runtime:\n  user:\n    gid: 2000\n    uid: 1000\n  image: x\nvolumes:\n  - shareGroup: { name: mc, gid: 5000 }\n",
+      ),
+    ).toEqual({ uid: 1000, gid: 2000 });
+    expect(recipeOwnerOf("runtime:\n  image: x\n")).toBeNull();
+  });
+
+  it("warns when it differs from the server's, once both are known", () => {
+    const volume = { ownerUid: 1000, ownerGid: 1000, shareGroupGid: null };
+    const owner = { uid: 1000, gid: 2000 };
+    expect(ownerWarning(volume, owner)).toContain("runs as 1000:2000");
+    expect(ownerWarning({ ...volume, ownerGid: 2000 }, owner)).toBeUndefined();
+    expect(ownerWarning({ ...volume, shareGroupGid: 5000 }, owner)).toBeUndefined();
+    expect(ownerWarning(volume, null)).toBeUndefined();
+  });
+});
+
+const PAPER = `# A Paper server.
+slug: paper
+runtime:
+  image: eclipse-temurin:25-jre
+  user: { uid: 1000, gid: 1000 }
+limits: { cpuMillis: 2000, memoryMiB: 4096 }
+ports:
+  - { name: game, containerPort: 25565 }
+volumes:
+  - { name: data, target: /data }
+variables:
+  MC_VERSION:
+    description: >-
+      The Minecraft version,
+      such as 26.3.
+    default: "26.3"
+  ACCEPT_EULA:
+    description: Accept the EULA.
+    type: boolean
+    required: true # asked for on install
+  RCON_PASSWORD: { secret: true, required: true }
+install:
+  - { name: Accept the EULA, shell: { script: "echo eula=true > eula.txt" } }
+`;
+
+const MINDUSTRY_PORTS = `ports:
+  - { name: game, containerPort: 6567, protocol: tcp }
+  - { name: game-udp, containerPort: 6567, protocol: udp }
+  - { name: admin, containerPort: 6859 }
+`;
+
+describe("a recipe's YAML", () => {
+  it("reads variables, volumes, ports and limits", () => {
+    const facts = recipeFactsOf(PAPER);
+    expect(facts.variables).toEqual([
+      {
+        key: "MC_VERSION",
+        description: "The Minecraft version, such as 26.3.",
+        defaultValue: "26.3",
+        required: false,
+        secret: false,
+        type: "string",
+        min: undefined,
+        max: undefined,
+        options: undefined,
+      },
+      {
+        key: "ACCEPT_EULA",
+        description: "Accept the EULA.",
+        defaultValue: null,
+        required: true,
+        secret: false,
+        type: "boolean",
+        min: undefined,
+        max: undefined,
+        options: undefined,
+      },
+      {
+        key: "RCON_PASSWORD",
+        description: "",
+        defaultValue: null,
+        required: true,
+        secret: true,
+        type: "string",
+        min: undefined,
+        max: undefined,
+        options: undefined,
+      },
+    ]);
+    expect(facts.volumes).toEqual([{ name: "data", target: "/data", sizeGiB: 10 }]);
+    expect(facts.ports).toEqual([{ containerPort: 25565, protocol: "tcp" }]);
+    expect(facts.limits).toEqual({ cpuMillis: 2000, memoryMiB: 4096 });
+    expect(facts.installs).toBe(true);
+  });
+
+  it("reads types as declared, never from a description or default", () => {
+    const variables = recipeFactsOf(`variables:
+  PVP: { description: Set to true to let players fight, default: "false" }
+  HARD: { type: boolean, default: "true" }
+  SLOTS: { type: integer, min: 1, max: 20, default: "10" }
+  MODE: { type: choice, options: [survival, creative] }
+  ODD: { type: number }
+`).variables;
+    expect(variables.map(({ key, type }) => `${key}:${type}`)).toEqual([
+      "PVP:string",
+      "HARD:boolean",
+      "SLOTS:integer",
+      "MODE:choice",
+      "ODD:string",
+    ]);
+    expect(variables[2]).toMatchObject({ min: 1, max: 20, defaultValue: "10" });
+    expect(variables[3]?.options).toEqual(["survival", "creative"]);
+    expect(variables.map(recipeHintOf)).toEqual([
+      { type: "Recipe text", description: "Set to true to let players fight" },
+      { type: "Recipe true or false", description: null },
+      { type: "Recipe whole number, 1 to 20", description: null },
+      { type: "Recipe choice", description: null },
+      { type: "Recipe text", description: null },
+    ]);
+  });
+
+  it("reads nothing from YAML the node would refuse", () => {
+    const nothing = {
+      variables: [],
+      volumes: [],
+      ports: [],
+      limits: { cpuMillis: null, memoryMiB: null },
+      owner: null,
+      installs: false,
+    };
+    expect(recipeFactsOf("slug: [unclosed\n")).toEqual(nothing);
+    expect(recipeFactsOf("slug: x\nslug: y\n")).toEqual(nothing);
+  });
+
+  it("prefills a game's limits and mounts, then sends only the values changed from their defaults", () => {
+    const facts = recipeFactsOf(PAPER);
+    const context = { ...NO_PORTS, recipeVariables: facts.variables };
+    const draft = withRecipe({ ...EMPTY, name: "mc" }, "rrv_1", facts, NO_PORTS);
+    expect(draft).toMatchObject({
+      cores: "2",
+      memoryGiB: "4",
+      recipeSecrets: ["RCON_PASSWORD"],
+      mounts: [{ mode: "create", name: null, suffix: "data", target: "/data" }],
+    });
+    expect(stepProblem("basics", draft, context)).toBe("Tick “Accept the EULA.” to continue.");
+    const required = { ACCEPT_EULA: "true", RCON_PASSWORD: "pw" };
+    const body = (values: Record<string, string>) => createOf({ ...draft, values }, context);
+    expect(body({ ...required, MC_VERSION: "26.3" })).toMatchObject({
+      kind: "game",
+      recipeRevisionId: "rrv_1",
+      values: required,
+      limits: { cpuMillis: 2000, memoryMiB: 4096, pidsLimit: 512 },
+    });
+    expect(body({ ...required, MC_VERSION: "" })).toHaveProperty("values", required);
+    expect(body({ ...required, MC_VERSION: "1.21.11" })).toHaveProperty("values", {
+      ...required,
+      MC_VERSION: "1.21.11",
+    });
+  });
+
+  it("refuses a boolean holding anything but true or false", () => {
+    const facts = recipeFactsOf(PAPER);
+    const context = { ...NO_PORTS, recipeVariables: facts.variables };
+    const draft = withRecipe({ ...EMPTY, name: "mc" }, "rrv_1", facts, NO_PORTS);
+    const values = { ACCEPT_EULA: "yes", RCON_PASSWORD: "pw" };
+    expect(stepProblem("basics", { ...draft, values }, context)).toBe(
+      "ACCEPT_EULA must be true or false.",
+    );
+  });
+
+  it.each(TestRecipeVariables.VALUE_CASES)(
+    "judges an install value as the node does: $variable.type $value",
+    ({ variable, value, problem }) => {
+      const declared = {
+        ...variable,
+        key: "V",
+        description: "",
+        defaultValue: null,
+        secret: false,
+      };
+      const missing =
+        variable.type === "boolean" ? "Tick “V” to continue." : "Enter a value for V.";
+      const expected = value === "" && variable.required ? missing : problem && `${problem}.`;
+      expect(recipeValueProblem(declared, value)).toBe(expected ?? null);
+    },
+  );
+
+  it("publishes each port on the next free public port, both protocols on one", () => {
+    const facts = recipeFactsOf(MINDUSTRY_PORTS);
+    const room = {
+      ranges: [{ fromPort: 30000, toPort: 30010 }],
+      claims: [{ hostPort: 30000, protocol: "udp" as const }],
+    };
+    expect(withRecipe(EMPTY, "rrv_1", facts, room).ports).toEqual([
+      { container: "6567", protocol: "both", exposure: "public", host: "30001" },
+      { container: "6859", protocol: "tcp", exposure: "public", host: "30000" },
+    ]);
+  });
+
+  it("keeps ports private when the organisation has no free public port", () => {
+    const facts = recipeFactsOf(MINDUSTRY_PORTS);
+    const full = { ranges: [{ fromPort: 30000, toPort: 30000 }], claims: [] };
+    expect(withRecipe(EMPTY, "rrv_1", facts, NO_PORTS).ports.map((port) => port.exposure)).toEqual([
+      "private",
+      "private",
+    ]);
+    expect(withRecipe(EMPTY, "rrv_1", facts, full).ports).toMatchObject([
+      { container: "6567", exposure: "public", host: "30000" },
+      { container: "6859", exposure: "private", host: "" },
+    ]);
+  });
+
+  it("skips resources and network until asked to customize them", () => {
+    const game = withRecipe(EMPTY, "rrv_1", recipeFactsOf(PAPER), NO_PORTS);
+    const ids = (draft: Draft) => stepsOf(draft).map((step) => step.id);
+    expect(ids(game)).toEqual(["source", "basics", "summary"]);
+    expect(ids({ ...game, customize: true })).toHaveLength(5);
+    expect(ids(app)).toHaveLength(5);
+  });
+
+  it("offers only recipes to someone who may run nothing else", () => {
+    const only = { ...NO_PORTS, recipesOnly: true, offered: ["rrv_1"] };
+    expect(stepProblem("source", app, only)).toBe("Select a recipe.");
+    const game = withRecipe(EMPTY, "rrv_1", recipeFactsOf(PAPER), NO_PORTS);
+    expect(stepProblem("source", game, only)).toBeNull();
+    expect(stepProblem("source", { ...game, recipe: "rrv_gone" }, only)).toBe("Select a recipe.");
+  });
+
+  it("holds CPU and memory from creation when the recipe installs, even left stopped", () => {
+    const body = {
+      name: "mc",
+      kind: "game" as const,
+      limits: { cpuMillis: 2000, memoryMiB: 4096, pidsLimit: 512 },
+      start: false,
+    };
+    expect(budgetOf(body, false)).toMatchObject({ cpuMillis: 0, memoryBytes: 0 });
+    expect(budgetOf(body, true)).toMatchObject({ cpuMillis: 2000, memoryBytes: 4096 * Bytes.MiB });
+  });
+});
+
+describe("a preset's secrets", () => {
+  it("are generated, and keep a name already typed", () => {
+    const postgres = presetOf("postgres");
+    if (postgres === undefined) throw new Error("No PostgreSQL preset.");
+    const draft = withPreset({ ...EMPTY, name: "db" }, postgres);
+    expect(draft.name).toBe("db");
+    const password = draft.variables.find((row) => row.key === "POSTGRES_PASSWORD");
+    expect(password?.secret).toBe(true);
+    expect(password?.value).toHaveLength(24);
+  });
+
+  it("are sent as secrets beside the preset's volume and ports", () => {
+    const grafana = presetOf("grafana");
+    if (grafana === undefined) throw new Error("No Grafana preset.");
+    expect(createOf(withPreset(EMPTY, grafana), NO_PORTS)).toMatchObject({
+      process: { image: "grafana/grafana:12.3.0" },
+      mounts: [
+        { create: { name: "grafana_data", capBytes: 2 * Bytes.GiB }, target: "/var/lib/grafana" },
+      ],
+      ports: [{ containerPort: 3000, protocol: "tcp", http: true }],
+      variables: expect.arrayContaining([
+        { key: "GF_LOG_MODE", kind: "value", value: "console" },
+        expect.objectContaining({ key: "GF_SECURITY_ADMIN_PASSWORD", kind: "secret" }),
+      ]),
+    });
+  });
+
+  it("are drawn from a 64-character alphabet", () => {
+    expect(randomSecret(64)).toMatch(/^[A-Za-z0-9_-]{64}$/u);
+    expect(randomSecret()).not.toBe(randomSecret());
+  });
+});
+
+describe("a stored draft", () => {
+  it("never stores a secret value, and restores the rest", () => {
+    const draft: Draft = {
+      ...withRecipe({ ...EMPTY, name: "mc" }, "rrv_1", recipeFactsOf(PAPER), NO_PORTS),
+      values: { RCON_PASSWORD: "hunter2", ACCEPT_EULA: "true" },
+      variables: [
+        { key: "MODE", value: "prod", secret: false },
+        { key: "TOKEN", value: "hunter2", secret: true },
+      ],
+    };
+    const stored = storedOf(draft);
+    expect(JSON.stringify(stored)).not.toContain("hunter2");
+    expect(draftFrom(JSON.parse(JSON.stringify(stored)))).toMatchObject({
+      values: { ACCEPT_EULA: "true" },
+      variables: [
+        { key: "MODE", value: "prod", secret: false },
+        { key: "TOKEN", value: "", secret: true },
+      ],
+    });
+  });
+});

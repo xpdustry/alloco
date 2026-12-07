@@ -1,0 +1,326 @@
+import { Access, Events, Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql";
+
+import { type RecordedCheck, recorded } from "#access/Authorizer.ts";
+import * as Rows from "#store/Rows.ts";
+import { WorkerCheckpoint } from "#worker/WorkerRunner.ts";
+
+/** Shared-volume writer quiesced by a step and the target state cleanup restores it to. */
+export const WriterState = Schema.Struct({
+  writer: Ids.UnitId,
+  quiesced: Schema.Literals(["stopped", "paused"]),
+  resumeTo: Schema.Literals(["running", "paused", "stopped"]),
+});
+export type WriterState = typeof WriterState.Type;
+
+const StepCheckpoint = Schema.Struct({
+  input: Schema.Unknown,
+  state: Schema.optionalKey(Schema.Unknown),
+  worker: Schema.optionalKey(WorkerCheckpoint),
+  failure: Schema.optionalKey(Schema.String),
+});
+export type StepCheckpoint = typeof StepCheckpoint.Type;
+
+const Envelope = Schema.Struct({
+  input: Schema.Unknown,
+  requiredChecks: Access.Check.pipe(Schema.Array, Schema.optionalKey),
+});
+
+const CheckpointJson = Schema.fromJsonString(StepCheckpoint);
+const WritersJson = WriterState.pipe(Schema.Array, Schema.fromJsonString);
+const EnvelopeJson = Schema.fromJsonString(Envelope);
+const encodeCheckpointJson = Schema.encodeEffect(CheckpointJson);
+const encodeWritersJson = Schema.encodeEffect(WritersJson);
+const encodeEnvelopeJson = Schema.encodeEffect(EnvelopeJson);
+
+const encodeCheckpoint = (checkpoint: StepCheckpoint) =>
+  Effect.orDie(encodeCheckpointJson(checkpoint));
+const encodeWriters = (writers: ReadonlyArray<WriterState>) =>
+  Effect.orDie(encodeWritersJson(writers));
+
+const OperationRow = Schema.Struct({
+  id: Ids.OperationId,
+  kind: Schema.String,
+  actor: Access.Actor,
+  request_id: Schema.NullOr(Ids.RequestId),
+  state: Events.OperationState,
+  scope: Events.EventScope,
+  input_json: EnvelopeJson,
+  error: Schema.NullOr(Schema.String),
+  created_at: Schema.Int,
+  finished_at: Schema.NullOr(Schema.Int),
+});
+const StepRow = Schema.Struct({
+  idx: Schema.Int,
+  tag: Schema.String,
+  state: Events.StepState,
+  checkpoint_json: CheckpointJson,
+  writer_states_json: WritersJson,
+  attempts: Schema.Int,
+  deadline_at: Schema.NullOr(Schema.Int),
+  started_at: Schema.NullOr(Schema.Int),
+  finished_at: Schema.NullOr(Schema.Int),
+});
+const IdRow = Schema.Struct({ id: Ids.OperationId });
+
+export interface StepRecord {
+  readonly idx: number;
+  readonly tag: string;
+  readonly state: Events.StepState;
+  readonly checkpoint: StepCheckpoint;
+  readonly writers: ReadonlyArray<WriterState>;
+  readonly attempts: number;
+  readonly deadlineAt: number | null;
+  readonly startedAt: number | null;
+  readonly finishedAt: number | null;
+}
+
+export interface OperationRecord {
+  readonly id: Ids.OperationId;
+  readonly kind: string;
+  readonly actor: Access.Actor;
+  readonly requestId: Ids.RequestId | null;
+  readonly state: Events.OperationState;
+  readonly scope: Events.EventScope;
+  readonly input: unknown;
+  /** Immutable rights persisted at submit time and re-enforced on recovery. */
+  readonly requiredChecks: ReadonlyArray<RecordedCheck>;
+  readonly error: string | null;
+  readonly createdAt: number;
+  readonly finishedAt: number | null;
+  readonly steps: ReadonlyArray<StepRecord>;
+}
+
+const toStep = (row: typeof StepRow.Type): StepRecord => ({
+  idx: row.idx,
+  tag: row.tag,
+  state: row.state,
+  checkpoint: row.checkpoint_json,
+  writers: row.writer_states_json,
+  attempts: row.attempts,
+  deadlineAt: row.deadline_at,
+  startedAt: row.started_at,
+  finishedAt: row.finished_at,
+});
+
+export const readOperation = Effect.fn("Journal.readOperation")(function* (
+  operationId: Ids.OperationId,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const found = yield* sql`
+    SELECT id, kind, actor, request_id, state, scope, input_json, error, created_at, finished_at
+    FROM operations WHERE id = ${operationId}
+  `.pipe(Rows.oneOption(OperationRow));
+  if (Option.isNone(found)) return Option.none<OperationRecord>();
+  const row = found.value;
+  const steps = yield* sql`
+    SELECT idx, tag, state, checkpoint_json, writer_states_json, attempts, deadline_at,
+      started_at, finished_at
+    FROM operation_steps WHERE operation_id = ${operationId} ORDER BY idx
+  `.pipe(Rows.all(StepRow));
+  return Option.some<OperationRecord>({
+    id: row.id,
+    kind: row.kind,
+    actor: row.actor,
+    requestId: row.request_id,
+    state: row.state,
+    scope: row.scope,
+    input: row.input_json.input,
+    requiredChecks: Arr.map(row.input_json.requiredChecks ?? [], recorded),
+    error: row.error,
+    createdAt: row.created_at,
+    finishedAt: row.finished_at,
+    steps: Arr.map(steps, toStep),
+  });
+});
+
+export const listActive = SqlClient.SqlClient.use(
+  (sql) => sql`SELECT id FROM operations WHERE finished_at IS NULL ORDER BY id`,
+).pipe(Rows.all(IdRow), Effect.map(Arr.map((row) => row.id)));
+
+export interface OperationRefs {
+  readonly volumeId?: Ids.VolumeId | undefined;
+  readonly sourceBackupId?: Ids.BackupId | undefined;
+  readonly requestKey?: string | undefined;
+}
+
+export const insertOperation = Effect.fn("Journal.insertOperation")(function* (operation: {
+  readonly id: Ids.OperationId;
+  readonly kind: string;
+  readonly actor: Access.Actor;
+  readonly requestId?: Ids.RequestId | undefined;
+  readonly scope: Events.EventScope;
+  readonly refs?: OperationRefs | undefined;
+  readonly input: unknown;
+  readonly requiredChecks?: ReadonlyArray<Access.Check> | undefined;
+  readonly steps: ReadonlyArray<{ readonly tag: string; readonly input: unknown }>;
+  readonly now: number;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+  const envelope = yield* Effect.orDie(
+    encodeEnvelopeJson({ input: operation.input, requiredChecks: operation.requiredChecks ?? [] }),
+  );
+  const refs = operation.refs ?? {};
+  yield* sql`
+    INSERT INTO operations
+      (id, kind, actor, request_id, state, scope, volume_id, source_backup_id, request_key,
+        input_json, created_at)
+    VALUES (${operation.id}, ${operation.kind}, ${operation.actor}, ${operation.requestId ?? null},
+      'running', ${operation.scope}, ${refs.volumeId ?? null}, ${refs.sourceBackupId ?? null},
+      ${refs.requestKey ?? null}, ${envelope}, ${operation.now})
+  `;
+  yield* Effect.forEach(
+    operation.steps,
+    (step, idx) =>
+      Effect.flatMap(
+        encodeCheckpoint({ input: step.input }),
+        (checkpoint) => sql`
+          INSERT INTO operation_steps (operation_id, idx, tag, state, checkpoint_json)
+          VALUES (${operation.id}, ${idx}, ${step.tag}, 'waiting', ${checkpoint})
+        `,
+      ),
+    { concurrency: 1, discard: true },
+  );
+});
+
+const isFinal = (state: Events.OperationState | Events.StepState) =>
+  state === "done" || state === "failed" || state === "cancelled";
+
+/** Updates operation state only while `finished_at IS NULL` so terminal states cannot be reopened. */
+export const setOperationState = (
+  operationId: Ids.OperationId,
+  state: Events.OperationState,
+  error: string | null,
+  now: number,
+) =>
+  SqlClient.SqlClient.use(
+    (sql) => sql`
+      UPDATE operations
+      SET state = ${state}, error = ${error}, finished_at = ${isFinal(state) ? now : null}
+      WHERE id = ${operationId} AND finished_at IS NULL
+    `,
+  ).pipe(Effect.asVoid);
+
+export const markStepRunning = (operationId: Ids.OperationId, idx: number, now: number) =>
+  SqlClient.SqlClient.use(
+    (sql) => sql`
+      UPDATE operation_steps
+      SET state = 'running', attempts = attempts + 1, started_at = ${now}, finished_at = NULL
+      WHERE operation_id = ${operationId} AND idx = ${idx}
+    `,
+  ).pipe(Effect.asVoid);
+
+export const setStepState = (
+  operationId: Ids.OperationId,
+  idx: number,
+  state: Events.StepState,
+  now: number,
+) =>
+  SqlClient.SqlClient.use(
+    (sql) => sql`
+      UPDATE operation_steps SET state = ${state}, finished_at = ${isFinal(state) ? now : null}
+      WHERE operation_id = ${operationId} AND idx = ${idx}
+    `,
+  ).pipe(Effect.asVoid);
+
+export const markStepFailed = (
+  operationId: Ids.OperationId,
+  idx: number,
+  failure: string,
+  now: number,
+) =>
+  SqlClient.SqlClient.use(
+    (sql) => sql`
+      UPDATE operation_steps
+      SET state = 'failed', finished_at = ${now},
+        checkpoint_json = json_set(checkpoint_json, '$.failure', ${failure})
+      WHERE operation_id = ${operationId} AND idx = ${idx}
+    `,
+  ).pipe(Effect.asVoid);
+
+export const cancelOpenSteps = (operationId: Ids.OperationId, now: number) =>
+  SqlClient.SqlClient.use(
+    (sql) => sql`
+      UPDATE operation_steps SET state = 'cancelled', finished_at = ${now}
+      WHERE operation_id = ${operationId} AND state NOT IN ('done', 'failed')
+    `,
+  ).pipe(Effect.asVoid);
+
+export const writeCheckpoint = Effect.fn("Journal.writeCheckpoint")(function* (
+  operationId: Ids.OperationId,
+  idx: number,
+  checkpoint: StepCheckpoint,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const json = yield* encodeCheckpoint(checkpoint);
+  const deadlineAt =
+    checkpoint.worker?.phase === "started" || checkpoint.worker?.phase === "timed_out"
+      ? checkpoint.worker.deadlineAt
+      : null;
+  yield* sql`
+    UPDATE operation_steps SET checkpoint_json = ${json}, deadline_at = ${deadlineAt}
+    WHERE operation_id = ${operationId} AND idx = ${idx}
+  `;
+});
+
+export const writeWriters = Effect.fn("Journal.writeWriters")(function* (
+  operationId: Ids.OperationId,
+  idx: number,
+  writers: ReadonlyArray<WriterState>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const json = yield* encodeWriters(writers);
+  yield* sql`
+    UPDATE operation_steps SET writer_states_json = ${json}
+    WHERE operation_id = ${operationId} AND idx = ${idx}
+  `;
+});
+
+const StateRow = Schema.Struct({ checkpoint_json: CheckpointJson });
+
+/**
+ * Writes `stateJson` into `checkpoint_json.state` inside the caller's transaction so domain data
+ * and step progress commit atomically (making a step crash-idempotent across replays).
+ */
+export const writeStepStateInTx = (operationId: Ids.OperationId, idx: number, stateJson: string) =>
+  SqlClient.SqlClient.use(
+    (sql) => sql`
+      UPDATE operation_steps
+      SET checkpoint_json = json_set(checkpoint_json, '$.state', json(${stateJson}))
+      WHERE operation_id = ${operationId} AND idx = ${idx}
+    `,
+  ).pipe(Effect.asVoid);
+
+/** Returns the encoded `checkpoint_json.state` of the first step matching `tag` in `operationId`. */
+export const stepStateByTag = (operationId: Ids.OperationId, tag: string) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT checkpoint_json FROM operation_steps
+      WHERE operation_id = ${operationId} AND tag = ${tag}
+      ORDER BY idx LIMIT 1
+    `.pipe(
+      Rows.oneOption(StateRow),
+      Effect.map(Option.flatMap((row) => Option.fromNullishOr(row.checkpoint_json.state))),
+    ),
+  );
+
+export const currentStep = (operation: OperationRecord) =>
+  Arr.findFirst(operation.steps, (step) => step.state !== "done");
+
+export const changedEvent = (operation: OperationRecord, now: number): Events.EventDraft => ({
+  type: "operation.changed",
+  at: DateTime.makeUnsafe(now),
+  scope: operation.scope,
+  resourceId: operation.id,
+  revision: null,
+  data: {
+    state: operation.state,
+    currentStep: Option.getOrNull(Option.map(currentStep(operation), (step) => step.tag)),
+    steps: Arr.map(operation.steps, (step) => ({ index: step.idx, state: step.state })),
+  },
+});

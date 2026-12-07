@@ -1,0 +1,185 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- O_CREAT | O_EXCL | O_NOFOLLOW constants for safe private credential writes; FileSystem does not expose them.
+import * as NodeFS from "node:fs";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- lstat ownership/mode verification and exclusive O_NOFOLLOW opens for private credential writes.
+import * as NodeFSP from "node:fs/promises";
+
+import { FileMode } from "@alloco/contract";
+import * as Config from "effect/Config";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+
+import * as Crypto from "#crypto/Crypto.ts";
+
+import * as Exit from "./Exit.ts";
+import * as Settings from "./Settings.ts";
+
+const DEFAULT_SERVER = "http://127.0.0.1:4180";
+
+const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
+const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
+const GROUP_OR_OTHER_WRITE = FileMode.of({ owner: {}, group: { w: true }, other: { w: true } });
+
+const StoredCredential = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("session"), secret: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("token"), secret: Schema.String }),
+]);
+
+const Stored = Schema.Struct({
+  server: Schema.String,
+  username: Schema.optionalKey(Schema.String),
+  credential: StoredCredential,
+});
+export type Stored = typeof Stored.Type;
+
+const StoredJson = Schema.fromJsonString(Stored);
+const decodeStored = Schema.decodeUnknownEffect(StoredJson);
+const encodeStored = Schema.encodeEffect(StoredJson);
+
+export type Credential =
+  | { readonly kind: "token"; readonly secret: Redacted.Redacted<string> }
+  | { readonly kind: "session"; readonly secret: Redacted.Redacted<string> };
+
+export interface Connection {
+  readonly server: URL;
+  readonly credential: Option.Option<Credential>;
+}
+
+const directory = Effect.gen(function* () {
+  const path = yield* Path.Path;
+  const explicit = yield* Config.option(Config.NonEmptyString("ALLOCO_CONFIG_DIR"));
+  if (Option.isSome(explicit)) return explicit.value;
+  const xdg = yield* Config.option(Config.NonEmptyString("XDG_CONFIG_HOME"));
+  if (Option.isSome(xdg)) return path.join(xdg.value, "alloco");
+  const home = yield* Config.NonEmptyString("HOME");
+  return path.join(home, ".config", "alloco");
+});
+
+const file = Effect.map(Effect.zip(directory, Path.Path), ([dir, path]) =>
+  path.join(dir, "config.json"),
+);
+
+export const read = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const at = yield* file;
+  if (!(yield* fs.exists(at))) return Option.none<Stored>();
+  const text = yield* fs.readFileString(at);
+  const stored = yield* decodeStored(text);
+  return Option.some(stored);
+});
+
+const { O_CREAT, O_EXCL, O_NOFOLLOW, O_WRONLY } = NodeFS.constants;
+
+const describe = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
+
+const fileIo = <A>(operation: string, target: string, run: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: run,
+    catch: (cause) => describe(cause),
+  }).pipe(
+    Effect.catch((detail) =>
+      Exit.stop(Exit.EXIT.failed, `error: cannot ${operation} ${target}: ${detail}`),
+    ),
+  );
+
+/** Refuses symlinks, foreign owners, or group/world-writable config directories; tightens to 0700. */
+const ensurePrivateDirectory = Effect.fn("Credentials.ensurePrivateDirectory")(function* (
+  dir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(dir, { recursive: true, mode: PRIVATE_DIRECTORY });
+  const stats = yield* fileIo("inspect", dir, () => NodeFSP.lstat(dir));
+  if (!stats.isDirectory()) {
+    return yield* Exit.stop(
+      Exit.EXIT.failed,
+      `error: ${dir} must be a regular directory, not a symlink or file`,
+    );
+  }
+  const uid = process.getuid?.();
+  if (uid !== undefined && stats.uid !== uid) {
+    return yield* Exit.stop(Exit.EXIT.failed, `error: ${dir} is not owned by the current user`);
+  }
+  const mode = FileMode.fromStat(stats.mode);
+  if ((mode & GROUP_OR_OTHER_WRITE) !== 0) {
+    return yield* Exit.stop(
+      Exit.EXIT.failed,
+      `error: ${dir} is writable by group or others; restrict permissions to 0700`,
+    );
+  }
+  if (!FileMode.isPrivate(mode)) {
+    yield* fileIo("secure", dir, () => NodeFSP.chmod(dir, PRIVATE_DIRECTORY));
+  }
+});
+
+export const write = Effect.fn("Credentials.write")(function* (stored: Stored) {
+  const dir = yield* directory;
+  const at = yield* file;
+  yield* ensurePrivateDirectory(dir);
+  const text = yield* encodeStored(stored);
+  const temporary = `${at}.${Crypto.randomHex(12)}.tmp`;
+  yield* Effect.acquireUseRelease(
+    fileIo("create", at, () =>
+      NodeFSP.open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, PRIVATE_FILE),
+    ),
+    (handle) =>
+      fileIo("write", at, () => handle.writeFile(`${text}\n`, "utf8")).pipe(
+        Effect.andThen(fileIo("chmod", at, () => handle.chmod(PRIVATE_FILE))),
+        Effect.andThen(fileIo("sync", at, () => handle.sync())),
+      ),
+    (handle) => Effect.ignore(fileIo("close", at, () => handle.close())),
+  ).pipe(
+    Effect.andThen(fileIo("replace", at, () => NodeFSP.rename(temporary, at))),
+    Effect.onError(() => Effect.ignore(fileIo("unlink", at, () => NodeFSP.unlink(temporary)))),
+  );
+  return at;
+});
+
+export const remove = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const at = yield* file;
+  if (yield* fs.exists(at)) yield* fs.remove(at);
+  return at;
+});
+
+const credentialOf = (stored: Stored["credential"]): Credential => ({
+  kind: stored.kind,
+  secret: Redacted.make(stored.secret),
+});
+
+const parseServer = (server: string) => {
+  const url = URL.parse(server);
+  return url !== null && (url.protocol === "http:" || url.protocol === "https:")
+    ? Effect.succeed(url)
+    : Exit.usage(`invalid --server "${server}": expected an http:// or https:// URL`);
+};
+
+/**
+ * Resolves the server URL and credential in precedence order: flags, environment variables, then
+ * stored `config.json`. Stored logins apply only to the server origin they were created for.
+ */
+export const resolve = Effect.gen(function* () {
+  const stored = yield* read;
+  const flagServer = yield* Settings.Server;
+  const envServer = yield* Config.option(Config.NonEmptyString("ALLOCO_URL"));
+  const server = yield* parseServer(
+    Option.getOrElse(
+      Option.firstSomeOf([flagServer, envServer, Option.map(stored, (login) => login.server)]),
+      () => DEFAULT_SERVER,
+    ),
+  );
+  const flagToken = yield* Settings.Token;
+  const envToken = yield* Config.option(Config.Redacted("ALLOCO_TOKEN"));
+  const token = Option.map(
+    Option.orElse(flagToken, () => envToken),
+    (secret): Credential => ({ kind: "token", secret }),
+  );
+  const sameNode = Option.filter(stored, (login) => login.server === server.origin);
+  const credential = Option.orElse(token, () =>
+    Option.map(sameNode, (login) => credentialOf(login.credential)),
+  );
+  const connection: Connection = { server, credential };
+  return connection;
+});

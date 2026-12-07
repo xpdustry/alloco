@@ -1,0 +1,344 @@
+/**
+ * Server volume file operations. Only strict UTF-8 with uniform line endings opens in the text
+ * editor so saves round-trip byte for byte (preserving BOM and line endings) against the read ETag.
+ */
+import { queryOptions } from "@tanstack/react-query";
+
+import { api, read, readBytes, send, useAction, type Schemas } from "./client.ts";
+import { keys } from "./keys.ts";
+import { ProblemError } from "./problem.ts";
+
+const OCTETS = { "content-type": "application/octet-stream" };
+
+/** Lists volume mount roots for callers with file read access, even without configuration read. Leading '/' keeps keys distinct from listings. */
+export const fileRootsQuery = (unit: string) =>
+  queryOptions({
+    queryKey: [...keys.fileLists(unit), "roots"],
+    queryFn: ({ signal }) =>
+      read(
+        api.GET("/v1/units/{unitId}/files/roots", {
+          params: { path: { unitId: unit } },
+          signal,
+        }),
+      ),
+  });
+
+export const filesQuery = (unit: string, path: string) =>
+  queryOptions({
+    queryKey: keys.files(unit, path),
+    queryFn: ({ signal }) =>
+      read(
+        api.GET("/v1/units/{unitId}/files", {
+          params: { path: { unitId: unit }, query: { path } },
+          signal,
+        }),
+      ),
+  });
+
+export interface TextFile {
+  readonly kind: "text";
+  readonly text: string;
+  readonly bom: boolean;
+  readonly eol: "\n" | "\r\n";
+}
+
+interface OpaqueFile {
+  readonly kind: "opaque";
+  readonly reason: string;
+}
+
+export type FileContent = TextFile | OpaqueFile;
+
+const BOM = "\uFEFF";
+/** Preserves any leading BOM so it is retained on save. */
+const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+const opaque = (reason: string): OpaqueFile => ({ kind: "opaque", reason });
+
+const NOT_UTF8 = opaque(
+  "This file is not valid UTF-8 text. Editing it here would corrupt its bytes.",
+);
+const BINARY = opaque("This file contains binary data.");
+const MIXED_ENDINGS = opaque(
+  "This file uses mixed line endings. Editing it here would alter them.",
+);
+
+const decodeStrict = (bytes: ArrayBuffer) => {
+  try {
+    return strict.decode(bytes);
+  } catch {
+    return null;
+  }
+};
+
+/** Textareas normalize all line breaks to \n, so only uniform line endings survive a round trip. */
+const splitBom = (decoded: string) =>
+  decoded.startsWith(BOM)
+    ? { bom: true, body: decoded.slice(BOM.length) }
+    : { bom: false, body: decoded };
+
+const textOf = (decoded: string): FileContent => {
+  const { bom, body } = splitBom(decoded);
+  const eol = body.includes("\r\n") ? "\r\n" : "\n";
+  const text = body.replaceAll("\r\n", "\n");
+  if (text.includes("\r") || text.replaceAll("\n", eol) !== body) return MIXED_ENDINGS;
+  return { kind: "text", text, bom, eol };
+};
+
+const decodeFile = (bytes: ArrayBuffer): FileContent => {
+  const decoded = decodeStrict(bytes);
+  if (decoded === null) return NOT_UTF8;
+  return decoded.includes("\u0000") ? BINARY : textOf(decoded);
+};
+
+const contentsOf = (file: TextFile) =>
+  `${file.bom ? BOM : ""}${file.text.replaceAll("\n", file.eol)}`;
+
+export const encodeFile = (file: TextFile, text: string) =>
+  new TextEncoder().encode(contentsOf({ ...file, text }));
+
+export interface FileRead {
+  readonly content: FileContent;
+  readonly version: string;
+}
+
+const CONTENT_RECHECK_MS = 30_000;
+
+export const fileContentQuery = (unit: string, path: string) =>
+  queryOptions({
+    queryKey: keys.fileContent(unit, path),
+    queryFn: async ({ signal }): Promise<FileRead> => {
+      const { data, response } = await readBytes(
+        api.GET("/v1/units/{unitId}/files/content", {
+          params: { path: { unitId: unit }, query: { path } },
+          parseAs: "arrayBuffer",
+          signal,
+        }),
+        () => new ArrayBuffer(0),
+      );
+      return { content: decodeFile(data), version: headerOf(response, FILE_VERSION) };
+    },
+    refetchInterval: CONTENT_RECHECK_MS,
+  });
+
+export const downloadFile = async (unit: string, path: string): Promise<Blob> => {
+  const { data } = await readBytes(
+    api.GET("/v1/units/{unitId}/files/content", {
+      params: { path: { unitId: unit }, query: { path } },
+      parseAs: "blob",
+    }),
+    () => new Blob([]),
+  );
+  return data;
+};
+
+const headerOf = (response: Response, name: string) => {
+  const value = response.headers.get(name);
+  if (value === null) throw new Error(`Missing expected response header: ${name}.`);
+  return value;
+};
+
+const FILE_VERSION = "etag";
+
+/** Sends raw bytes via bodySerializer because the generated OpenAPI client types octet-stream bodies as string. */
+const raw = (bytes: Blob | Uint8Array<ArrayBuffer>) => ({
+  body: "",
+  bodySerializer: () => bytes,
+  headers: OCTETS,
+});
+
+const touched = (unit: string) => [keys.fileLists(unit), keys.fileContents(unit)];
+
+export type SaveBase = { readonly createOnly: true } | { readonly version: string };
+
+export const ANY_VERSION: SaveBase = { version: "*" };
+
+/** Returns true when the node refused to read the file as text (too large or non-regular), leaving '*' as the only overwrite base. */
+export const unreadable = (error: unknown) =>
+  error instanceof ProblemError && error.code === "path_refused";
+
+export const alreadyExists = (error: unknown) =>
+  error instanceof ProblemError && error.code === "already_exists";
+
+export const replacedEntries = (error: unknown): number | null =>
+  alreadyExists(error) &&
+  error instanceof ProblemError &&
+  "entries" in error.problem &&
+  typeof error.problem.entries === "number"
+    ? error.problem.entries
+    : null;
+
+export const useWriteFile = (unit: string) =>
+  useAction(
+    ({
+      path,
+      content,
+      base,
+    }: {
+      readonly path: string;
+      readonly content: Uint8Array<ArrayBuffer>;
+      readonly base: SaveBase;
+    }) =>
+      send(
+        api.PUT("/v1/units/{unitId}/files/content", {
+          params: {
+            path: { unitId: unit },
+            query: "createOnly" in base ? { path, createOnly: "true" } : { path },
+            header: "version" in base ? { "if-match": base.version } : {},
+          },
+          ...raw(content),
+        }),
+      ),
+    {
+      inline: true,
+      success: "File saved",
+      invalidates: () => touched(unit),
+    },
+  );
+
+export const useMakeDirectory = (unit: string) =>
+  useAction(
+    (path: string) =>
+      send(
+        api.POST("/v1/units/{unitId}/files/mkdir", {
+          params: { path: { unitId: unit } },
+          body: { path },
+        }),
+      ),
+    {
+      inline: true,
+      success: "Folder created",
+      invalidates: () => touched(unit),
+    },
+  );
+
+export const useDeleteFile = (unit: string) =>
+  useAction(
+    (path: string) =>
+      send(
+        api.POST("/v1/units/{unitId}/files/delete", {
+          params: { path: { unitId: unit } },
+          body: { path },
+        }),
+      ),
+    { inline: true, success: "Deleted", invalidates: () => touched(unit) },
+  );
+
+/** Returns true when volume permissions blocked deletion (the worker runs as the volume owner, never root). */
+export const blockedByModes = (error: unknown) =>
+  error instanceof ProblemError &&
+  error.code === "files_command_failed" &&
+  /Permission denied|Operation not permitted/u.test(error.detail ?? "");
+
+export const useRenameFile = (unit: string) =>
+  useAction(
+    ({ from, to }: { readonly from: string; readonly to: string }) =>
+      send(
+        api.POST("/v1/units/{unitId}/files/rename", {
+          params: { path: { unitId: unit } },
+          body: { from, to },
+        }),
+      ),
+    {
+      inline: true,
+      success: "Renamed",
+      invalidates: () => touched(unit),
+    },
+  );
+
+const upload = async (
+  unit: string,
+  path: string,
+  file: File,
+  base: SaveBase,
+  onProgress: (sent: number) => void,
+) => {
+  const created = await read(
+    api.POST("/v1/units/{unitId}/uploads", {
+      params: { path: { unitId: unit } },
+      body: {
+        path,
+        totalBytes: file.size,
+        ifMatch: "createOnly" in base ? null : base.version,
+      },
+    }),
+  );
+  if ("status" in created) return created;
+  try {
+    let offset = created.offset;
+    while (offset < file.size) {
+      const chunk = file.slice(offset, offset + created.chunkBytes);
+      await send(
+        api.PUT("/v1/uploads/{uploadId}/chunks", {
+          params: {
+            path: { uploadId: created.id },
+            query: { offset: String(offset) },
+          },
+          ...raw(chunk),
+        }),
+      );
+      offset += chunk.size;
+      onProgress(offset);
+    }
+    return await send(
+      api.POST("/v1/uploads/{uploadId}/complete", {
+        params: { path: { uploadId: created.id } },
+      }),
+    );
+  } catch (error) {
+    await api
+      .DELETE("/v1/uploads/{uploadId}", {
+        params: { path: { uploadId: created.id } },
+      })
+      .catch(() => undefined);
+    throw error;
+  }
+};
+
+export const useUpload = (unit: string) =>
+  useAction(
+    ({
+      path,
+      file,
+      base,
+      onProgress,
+    }: {
+      readonly path: string;
+      readonly file: File;
+      readonly base: SaveBase;
+      readonly onProgress: (sent: number) => void;
+    }) => upload(unit, path, file, base, onProgress),
+    {
+      inline: true,
+      success: "File uploaded",
+      invalidates: () => touched(unit),
+    },
+  );
+
+export const useExtractArchive = (unit: string) =>
+  useAction(
+    (extract: Schemas["ArchiveExtract"]) =>
+      send(
+        api.POST("/v1/units/{unitId}/files/extract", {
+          params: { path: { unitId: unit } },
+          body: extract,
+        }),
+      ),
+    {
+      success: "Archive extracted",
+      inline: (error) => replacedEntries(error) !== null,
+      invalidates: () => touched(unit),
+    },
+  );
+
+export const useCompressArchive = (unit: string) =>
+  useAction(
+    (compress: Schemas["ArchiveCompress"]) =>
+      send(
+        api.POST("/v1/units/{unitId}/files/compress", {
+          params: { path: { unitId: unit } },
+          body: compress,
+        }),
+      ),
+    { inline: true, success: "Archive created", invalidates: () => touched(unit) },
+  );

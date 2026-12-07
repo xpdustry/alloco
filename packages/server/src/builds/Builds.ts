@@ -1,0 +1,300 @@
+import { Access, type Builds as Wire, Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql";
+
+import {
+  Authorizer,
+  type ReadFailure,
+  type RunFailure,
+  type RunOptions,
+  type Seen,
+} from "#access/Authorizer.ts";
+import type { Forbidden } from "#access/Errors.ts";
+import * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import * as GitUrls from "#catalog/GitUrls.ts";
+import { fetchIntegration } from "#catalog/Integrations.ts";
+import { Engine } from "#engine/Engine.ts";
+import type { EngineFailure } from "#engine/Errors.ts";
+import type { OperationBusy } from "#ops/Errors.ts";
+import * as Journal from "#ops/Journal.ts";
+import * as Locks from "#ops/Locks.ts";
+import { NOTHING_RECORDED, type RecordedOperation, OperationRunner } from "#ops/OperationRunner.ts";
+import { type StoreFailure, NotFound, Conflict, Invalid } from "#store/Errors.ts";
+import { ReadDb } from "#store/ReadDb.ts";
+import * as Rows from "#store/Rows.ts";
+
+import { BuildKit } from "./BuildKit.ts";
+import { BuildLogs, JOURNAL_EPOCH, type Page, pageOf } from "./BuildLogs.ts";
+import * as BuildObjects from "./BuildObjects.ts";
+import * as BuildRows from "./BuildRows.ts";
+import * as BuildSettings from "./BuildSettings.ts";
+import * as BuildSteps from "./BuildSteps.ts";
+
+type Refused = Forbidden | NotFound;
+
+interface Shape {
+  /** Lists builds for `project`, newest first. */
+  readonly list: (
+    principal: PrincipalLoader.Principal,
+    project: Ids.ProjectId,
+  ) => Effect.Effect<Seen<ReadonlyArray<Wire.Build>>, ReadFailure<Refused>>;
+  readonly get: (
+    principal: PrincipalLoader.Principal,
+    build: Ids.BuildId,
+  ) => Effect.Effect<Seen<Wire.Build>, ReadFailure<Refused | NotFound>>;
+  /** Submits a build operation under `node:builds`; pins `project` and `source` for token approvals. */
+  readonly create: (
+    principal: PrincipalLoader.Principal,
+    project: Ids.ProjectId,
+    source: Wire.BuildCreate,
+    options?: RunOptions,
+  ) => Effect.Effect<
+    Wire.BuildAccepted,
+    RunFailure<OperationBusy | Conflict | Invalid> | StoreFailure
+  >;
+  /** Requests cancellation of an active build (killing its worker or abandoning a `needs_attention` op); no-op if already finished. */
+  readonly cancel: (
+    principal: PrincipalLoader.Principal,
+    build: Ids.BuildId,
+    options?: RunOptions,
+  ) => Effect.Effect<Wire.Build, RunFailure<NotFound> | NotFound | StoreFailure>;
+  /** Reads build log lines after `after` within `epoch`; resets to line 1 with `reset: true` on epoch mismatch. */
+  readonly log: (
+    principal: PrincipalLoader.Principal,
+    build: Ids.BuildId,
+    after: number | undefined,
+    epoch?: string,
+  ) => Effect.Effect<Wire.BuildLog, ReadFailure<Refused | NotFound>>;
+  /** Removes orphaned build containers, scratch volumes, and unwanted images. */
+  readonly sweep: Effect.Effect<void, EngineFailure | StoreFailure>;
+}
+
+export class Builds extends Context.Service<Builds, Shape>()("alloco/builds/Builds") {}
+
+const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
+
+/** Canonicalizes `source.repository` and verifies any attached `git` integration covers it. */
+const checkSource = Effect.fn("Builds.checkSource")(function* (
+  project: Ids.ProjectId,
+  source: Wire.BuildCreate,
+) {
+  const repository = GitUrls.canonical(source.repository);
+  if ("problem" in repository) {
+    return yield* Invalid.make({
+      code: "invalid_build_source",
+      detail: `Repository: ${repository.problem}`,
+    });
+  }
+  if (source.integrationId === undefined) return repository.url;
+  const sql = yield* SqlClient.SqlClient;
+  const owner = yield* sql`SELECT organisation_id FROM projects WHERE id = ${project}`.pipe(
+    Rows.oneOption(OrgRow),
+  );
+  const integration = Option.isNone(owner)
+    ? undefined
+    : yield* fetchIntegration(owner.value.organisation_id, source.integrationId).pipe(
+        Effect.catchTags({ NotFound: () => Effect.undefined }),
+      );
+  if (integration?.kind !== "git") {
+    return yield* Invalid.make({
+      code: "invalid_build_source",
+      detail: `${source.integrationId} is not a git integration of this organisation.`,
+    });
+  }
+  const under = GitUrls.canonical(integration.address);
+  if ("problem" in under || !GitUrls.within(repository.url, under.url)) {
+    return yield* Invalid.make({
+      code: "invalid_build_source",
+      detail: `This integration only grants access under ${integration.address}. Choose a matching repository or another integration.`,
+    });
+  }
+  return repository.url;
+});
+
+const make = Effect.gen(function* () {
+  const authorizer = yield* Authorizer;
+  const readDb = yield* ReadDb;
+  const operationRunner = yield* OperationRunner;
+  const engine = yield* Engine;
+  const buildKit = yield* BuildKit;
+  const logs = yield* BuildLogs;
+
+  const list: Shape["list"] = (principal, project) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.andThen(
+        viewer.require("build.list", { project }),
+        Effect.map(BuildRows.selectRows({ project }), Arr.map(BuildRows.buildOf)),
+      ),
+    );
+
+  const get: Shape["get"] = (principal, build) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.gen(function* () {
+        const row = yield* BuildRows.rowOf(build);
+        yield* viewer.require("build.list", { project: row.project_id });
+        return BuildRows.buildOf(row);
+      }),
+    );
+
+  const recordBuild =
+    (project: Ids.ProjectId, source: Wire.BuildCreate, build: Ids.BuildId) =>
+    (actor: PrincipalLoader.Actor, operation: Ids.OperationId) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const repository = yield* checkSource(project, source);
+        const probe = yield* buildKit.latest;
+        if (Option.isNone(probe) || !probe.value.usable) {
+          return yield* Conflict.make({
+            code: "builds_disabled",
+            detail: Option.match(probe, {
+              onNone: () => "This node has not checked yet whether it can run BuildKit.",
+              onSome: (found) => found.detail,
+            }),
+          });
+        }
+        const now = yield* Clock.currentTimeMillis;
+        yield* sql`
+          INSERT INTO builds
+            (id, project_id, repository, ref, context, dockerfile, integration_id, operation_id,
+              actor, created_at)
+          VALUES (${build}, ${project}, ${repository}, ${source.ref}, ${source.context ?? "."},
+            ${source.dockerfile ?? "Dockerfile"}, ${source.integrationId ?? null}, ${operation},
+            ${PrincipalLoader.actorKey(actor)}, ${now})
+        `;
+      });
+
+  const create: Shape["create"] = Effect.fn("Builds.create")(
+    function* (principal, project, source, options) {
+      // Probe BuildKit outside the submit write transaction; `beforeInsert` reads only the cached result.
+      yield* Effect.ignore(buildKit.usable);
+      const limits = yield* readDb.read(BuildSettings.read);
+      const build = yield* Ids.make("bld");
+      return yield* operationRunner
+        .submit(
+          principal,
+          "build.create",
+          { project },
+          {
+            kind: "build",
+            scope: Access.projectScope(project),
+            steps: BuildSteps.stepsOf(build, limits),
+            locks: [Locks.nodeBuildsLock],
+            request: { projectId: project, source },
+            input: { buildId: build },
+            beforeInsert: recordBuild(project, source, build),
+          },
+          options,
+        )
+        .pipe(Effect.map((operationId): Wire.BuildAccepted => ({ operationId, buildId: build })));
+    },
+    Effect.catchTags({
+      OperationBusy: () =>
+        Conflict.make({
+          code: "build_busy",
+          detail: "Another build is running on this node. Try again once it finishes.",
+        }),
+    }),
+  );
+
+  const stopWorkers = (operation: Ids.OperationId) =>
+    BuildObjects.stopWorkers(engine, operation).pipe(
+      Effect.catch((error) => Effect.logWarning("a cancelled build's worker kept running", error)),
+    );
+
+  /**
+   * Records `cancel_requested_at` and abandons a `needs_attention` operation in one gated
+   * transaction so a single approval covers both. `build.cancel` holds the rights the build's
+   * recorded `build.create` needs, without the recipe policy that refuses new builds.
+   */
+  const cancel: Shape["cancel"] = Effect.fn("Builds.cancel")(function* (principal, build, options) {
+    const { project, operation } = yield* readDb.read(
+      Effect.map(BuildRows.rowOf(build), (row) => ({
+        project: row.project_id,
+        operation: row.operation_id,
+      })),
+    );
+    const abandoned = yield* Ref.make(false);
+    const ran = yield* authorizer.run(
+      principal,
+      "build.cancel",
+      { project, resource: build },
+      { build },
+      Effect.fn("Builds.cancelBody")(function* (proof) {
+        const sql = yield* SqlClient.SqlClient;
+        yield* Ref.set(abandoned, false);
+        const row = yield* BuildRows.rowOf(proof.targets.resource);
+        if (row.project_id !== proof.targets.project) {
+          return yield* NotFound.make({ resource: build });
+        }
+        const unchanged = { result: BuildRows.buildOf(row) };
+        if (row.outcome !== null) return unchanged;
+        const now = yield* Clock.currentTimeMillis;
+        const asked =
+          row.cancel_requested_at === null
+            ? yield* Effect.as(
+                sql`UPDATE builds SET cancel_requested_at = ${now} WHERE id = ${row.id}`,
+                [BuildRows.changed(row, now)],
+              )
+            : [];
+        const stopping: RecordedOperation =
+          row.operation_state === "needs_attention"
+            ? yield* operationRunner.abandonIn(proof, row.operation_id, now).pipe(
+                Effect.tap(() => Ref.set(abandoned, true)),
+                Effect.catchTags({
+                  OperationNotRecoverable: () => Effect.succeed(NOTHING_RECORDED),
+                  NotFound: (error) => Effect.die(error),
+                }),
+              )
+            : NOTHING_RECORDED;
+        return {
+          ...unchanged,
+          events: [...asked, ...stopping.events],
+          hotUpdates: stopping.hotUpdates,
+        };
+      }),
+      options,
+    );
+    if (yield* Ref.get(abandoned)) {
+      yield* operationRunner
+        .awaitOperation(operation)
+        .pipe(Effect.catchTags({ NotFound: (error) => Effect.die(error) }));
+    } else {
+      const row = yield* readDb.read(BuildRows.rowOf(build));
+      if (row.outcome === null && row.operation_state === "running") {
+        yield* stopWorkers(row.operation_id);
+      }
+    }
+    return ran;
+  });
+
+  const log: Shape["log"] = Effect.fn("Builds.log")(function* (principal, build, after, epoch) {
+    const { value } = yield* get(principal, build);
+    const done = BuildRows.isOver(value);
+    const fromIn = (current: string) =>
+      epoch !== undefined && epoch !== current ? 0 : (after ?? 0);
+    const answer = (current: string, page: Page): Wire.BuildLog => ({
+      entries: page.entries,
+      next: page.next,
+      done: done && !page.hasMore,
+      epoch: current,
+      reset: epoch !== undefined && epoch !== current,
+    });
+    const kept = yield* logs.read(build, fromIn(logs.epoch));
+    if (Option.isSome(kept)) return answer(logs.epoch, kept.value);
+    const operation = yield* readDb.read(Journal.readOperation(value.operationId));
+    const lines = Option.match(operation, { onNone: () => [], onSome: BuildSteps.harvestedLogs });
+    const numbered = Arr.map(lines, (text, index) => ({ seq: index + 1, text }));
+    return answer(JOURNAL_EPOCH, pageOf(numbered, fromIn(JOURNAL_EPOCH)));
+  });
+
+  return Builds.of({ list, get, create, cancel, log, sweep: BuildObjects.sweep(engine, readDb) });
+});
+
+export const layer = Layer.effect(Builds, make);

@@ -1,0 +1,1518 @@
+import { Access, Ids } from "@alloco/contract";
+import { assert, describe, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
+import * as TestClock from "effect/testing/TestClock";
+
+import { Organisations } from "#access/Organisations.ts";
+import * as TestAccess from "#access/TestAccess.ts";
+import { join, refusal, select } from "#access/TestAccess.ts";
+import { EventBus } from "#events/EventBus.ts";
+import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
+import { GatewayCertificates } from "#gateway/Certificates.ts";
+import * as GatewayConfig from "#gateway/Config.ts";
+import * as FakeCaddy from "#gateway/FakeCaddy.ts";
+import * as TestCloudflare from "#gateway/TestCloudflare.ts";
+import { Secrets } from "#store/Secrets.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import { Domains } from "./Domains.ts";
+import { Integrations } from "./Integrations.ts";
+import { Projects } from "./Projects.ts";
+import * as TestCatalog from "./TestCatalog.ts";
+import { Units } from "./Units.ts";
+
+const ADMIN_SOCKET = "/run/alloco/gateway/admin.sock";
+const PANEL_PORT = 4100;
+const { NODE_IP } = TestCatalog;
+const TOKEN = "cf-token-0123456789abcdef";
+/** Where `ALLOCO_ORIGINS` serves the panel in these tests, beside loopback. */
+const ORIGINS = ["https://console.example.net", "http://127.0.0.1:4100"];
+
+const decodeVersion = Schema.decodeUnknownEffect(Ids.SecretVersionId);
+
+/** The value at `path` inside parsed JSON; array items by index. */
+const at = (value: unknown, ...path: ReadonlyArray<string | number>): unknown =>
+  Arr.reduce(path, value, (current, key) => {
+    if (typeof key === "number") return Arr.isArray(current) ? current[key] : undefined;
+    return Predicate.isReadonlyObject(current) && !Arr.isArray(current)
+      ? Object.entries(current).find(([name]) => name === key)?.[1]
+      : undefined;
+  });
+
+const routesOf = (config: unknown): ReadonlyArray<unknown> => {
+  const routes = at(config, "apps", "http", "servers", "alloco", "routes");
+  return Arr.isArray(routes) ? routes : [];
+};
+
+const hostsOf = (route: unknown) => at(route, "match", 0, "host");
+
+const stack = (directory: string, dns: Dns, caddy: FakeCaddy.FakeCaddyOptions = {}) =>
+  TestCatalog.gateway({
+    adminSocket: ADMIN_SOCKET,
+    panelPort: PANEL_PORT,
+    records: dns.records,
+    txt: dns.txt,
+    caddy,
+    panelHostnames: Arr.map(ORIGINS, (origin) => new URL(origin).hostname),
+  }).pipe(Layer.provideMerge(TestCatalog.zone(directory, {})));
+
+interface Dns {
+  readonly records: Map<string, ReadonlyArray<string>>;
+  readonly txt: TestCatalog.TxtRecords;
+}
+
+interface Scene extends TestCatalog.World, Dns {
+  readonly directory: string;
+}
+
+const emptyDns = (): Dns => ({ records: new Map(), txt: new Map() });
+
+/** A bootstrapped node with the gateway wired to a fake Caddy, which has taken its boot push. */
+const onGateway = Effect.fn("GatewayTest.onGateway")(function* <A, E, R>(
+  test: (scene: Scene) => Effect.Effect<A, E, R>,
+) {
+  const directory = yield* TestStore.dataDir;
+  const dns = emptyDns();
+  return yield* Effect.gen(function* () {
+    const world = yield* TestAccess.bootstrapped;
+    const boot = yield* (yield* FakeCaddy.FakeCaddyControl).nextAttempt;
+    assert.strictEqual(boot.outcome, "applied");
+    return yield* test({ ...world, ...dns, directory });
+  }).pipe(TestStore.boot(stack(directory, dns)));
+});
+
+/**
+ * Runs `setup` on a fresh node, restarts it, and runs `test` once the new Caddy sync has made its
+ * boot push: no wake is left over, so whatever Caddy is sent next, `test` caused.
+ */
+const acrossRestart = Effect.fn("GatewayTest.acrossRestart")(function* <S, A, E1, E2, R1, R2>(
+  setup: (scene: Scene) => Effect.Effect<S, E1, R1>,
+  test: (scene: Scene, setUp: S) => Effect.Effect<A, E2, R2>,
+) {
+  const directory = yield* TestStore.dataDir;
+  const dns = emptyDns();
+  const first = yield* Effect.gen(function* () {
+    const world = yield* TestAccess.bootstrapped;
+    const scene = { ...world, ...dns, directory };
+    return { scene, setUp: yield* setup(scene) };
+  }).pipe(TestStore.boot(stack(directory, dns)));
+  return yield* Effect.gen(function* () {
+    const boot = yield* (yield* FakeCaddy.FakeCaddyControl).nextAttempt;
+    assert.strictEqual(boot.outcome, "applied");
+    return yield* test(first.scene, first.setUp);
+  }).pipe(TestStore.boot(stack(directory, dns)));
+});
+
+/** A unit with one HTTP port, in a new project of `org`. */
+const httpUnit = Effect.fn("GatewayTest.httpUnit")(function* (
+  principal: TestAccess.World["admin"],
+  org: Ids.OrgId,
+  name = "web",
+) {
+  const projects = yield* Projects;
+  const units = yield* Units;
+  const project = yield* projects.create(principal, org, { name: `${name}-project` });
+  const unit = yield* units.create(principal, project.id, { name, kind: "app" });
+  const port = yield* units.addPort(principal, unit.id, {
+    containerPort: 8080,
+    protocol: "tcp",
+    http: true,
+  });
+  return { unit, port };
+});
+
+/** Claims `hostname` on the unit's port and points its DNS here, so the gateway serves it. */
+const served = Effect.fn("GatewayTest.served")(function* (
+  scene: Scene,
+  target: {
+    readonly unit: { readonly id: Ids.UnitId };
+    readonly port: { readonly id: Ids.PortId };
+  },
+  hostname: string,
+) {
+  const domains = yield* Domains;
+  const { domain: claimed } = yield* domains.claim(scene.admin, target.unit.id, {
+    portId: target.port.id,
+    hostname,
+  });
+  TestCatalog.pointHere(scene, claimed);
+  const state = yield* domains.checkDns(claimed.id);
+  assert.strictEqual(state, "active");
+  return TestCatalog.asHttp(claimed);
+});
+
+/** A wildcard issued by DNS-01 through a Cloudflare integration, active and served. */
+const servedByDns01 = Effect.fn("GatewayTest.servedByDns01")(function* (scene: Scene) {
+  const integrations = yield* Integrations;
+  const domains = yield* Domains;
+  const integration = yield* integrations.create(scene.admin, scene.org, {
+    name: "Cloudflare",
+    kind: "cloudflare",
+    address: "example.com",
+    credential: Redacted.make(TOKEN),
+  });
+  const target = yield* httpUnit(scene.admin, scene.org);
+  const { domain: claimed } = yield* domains.claim(scene.admin, target.unit.id, {
+    portId: target.port.id,
+    hostname: "*.example.com",
+    dnsIntegrationId: integration.id,
+  });
+  TestCatalog.pointHere(scene, claimed);
+  const state = yield* domains.checkDns(claimed.id);
+  assert.strictEqual(state, "active");
+  return integration;
+});
+
+/** Takes loads in order until one Caddy was sent satisfies `found`: woken work, not polling. */
+const attemptUntil = (
+  found: (config: string) => boolean,
+): Effect.Effect<string, never, FakeCaddy.FakeCaddyControl> =>
+  Effect.flatMap(FakeCaddy.FakeCaddyControl, (control) =>
+    Effect.flatMap(control.nextAttempt, (attempt) =>
+      found(attempt.config) ? Effect.succeed(attempt.config) : attemptUntil(found),
+    ),
+  );
+
+const gatewayRevision = Effect.map(select`SELECT gateway_revision FROM installation`, (rows) =>
+  Number(rows[0]?.[0]),
+);
+
+const lastApplied = Effect.flatMap(FakeCaddy.FakeCaddyControl, (control) =>
+  Effect.map(control.applied, (all) => all.at(-1)),
+);
+
+/** The routes of the last config Caddy took. */
+const lastRoutes = Effect.map(lastApplied, routesOf);
+
+layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
+  describe("catalog/Integrations", () => {
+    it.effect(
+      "seals the token write-only into the organisation's scope and never reads it back",
+      () =>
+        onGateway(({ admin, org }) =>
+          Effect.gen(function* () {
+            const integrations = yield* Integrations;
+            const secrets = yield* Secrets;
+            const live = yield* (yield* EventBus).subscribe({});
+            const created = yield* integrations.create(admin, org, {
+              name: "Cloudflare",
+              kind: "cloudflare",
+              address: "Example.COM.",
+              credential: Redacted.make(TOKEN),
+            });
+            assert.deepInclude(created, {
+              address: "example.com",
+              hasCredential: true,
+              revision: 1,
+            });
+            const signals = yield* Queue.takeAll(live);
+            const announced = Arr.filterMap(signals, (signal) =>
+              signal._tag === "event" && signal.event.resourceId === created.id
+                ? Result.succeed([signal.event.type, signal.event.data])
+                : Result.failVoid,
+            );
+            assert.deepStrictEqual(announced, [["resource.changed", { kind: "integration" }]]);
+            const listed = yield* integrations.list(admin, org);
+            assert.notInclude(GatewayConfig.canonical(listed.value), TOKEN);
+            assert.notInclude(GatewayConfig.canonical(listed.value), "scv_");
+            const [sealed] = yield* select`
+              SELECT i.credential_secret_version_id, s.scope, s.key_name FROM integrations i
+              JOIN secret_versions s ON s.id = i.credential_secret_version_id
+            `;
+            const [first, scope, keyName] = sealed ?? [];
+            assert.match(String(first), /^scv_/u);
+            assert.deepStrictEqual([scope, keyName], [`org:${org}`, `integration:${created.id}`]);
+            const version = yield* decodeVersion(first);
+            const opened = yield* secrets.decryptVersion(version);
+            assert.strictEqual(Redacted.value(opened), TOKEN);
+
+            const rotated = yield* integrations.update(admin, org, created.id, {
+              revision: 1,
+              credential: Redacted.make(`${TOKEN}-2`),
+            });
+            assert.strictEqual(rotated.revision, 2);
+            const [resealed] = yield* select`SELECT credential_secret_version_id FROM integrations`;
+            const second = resealed?.[0];
+            assert.notStrictEqual(second, first, "a new token is a new immutable version");
+            const stale = yield* refusal(
+              integrations.update(admin, org, created.id, { revision: 1, name: "again" }),
+            );
+            assert.strictEqual(stale, "Conflict");
+            const blank = yield* refusal(
+              integrations.create(admin, org, {
+                name: "Blank",
+                kind: "cloudflare",
+                address: "example.org",
+                credential: Redacted.make(" "),
+              }),
+            );
+            assert.strictEqual(blank, "Invalid");
+          }),
+        ),
+    );
+
+    it.effect("sends a git token to one https host and path, and nowhere else", () =>
+      onGateway(({ admin, org }) =>
+        Effect.gen(function* () {
+          const integrations = yield* Integrations;
+          const git = (name: string, address: string) =>
+            integrations.create(admin, org, {
+              name,
+              kind: "git",
+              address,
+              credential: Redacted.make("x-access-token:ghp_0123456789"),
+            });
+          const created = yield* git("GitHub", " https://GitHub.com:443/acme/ ");
+          assert.deepInclude(created, { kind: "git", address: "https://github.com/acme" });
+          const moved = yield* integrations.update(admin, org, created.id, {
+            revision: 1,
+            address: "https://git.example.com:8443/team/",
+          });
+          assert.strictEqual(moved.address, "https://git.example.com:8443/team");
+          const refused = yield* Effect.forEach(
+            [
+              "http://github.com/acme",
+              "https://bot:secret@github.com/acme",
+              "https://github.com/acme?ref=main",
+              "https://github.com/acme#main",
+              "https://10.0.0.1/acme",
+              "https://*.github.com",
+              "https://github.com/acme/tools/..",
+              "github.com/acme",
+            ],
+            (address, index) => refusal(git(`refused-${index}`, address)),
+            { concurrency: 1 },
+          );
+          assert.deepStrictEqual(
+            refused,
+            Arr.map(refused, () => "Invalid"),
+          );
+        }),
+      ),
+    );
+
+    it.effect("takes an s3 origin, a readable access key id and a write-only secret", () =>
+      onGateway(({ admin, org }) =>
+        Effect.gen(function* () {
+          const integrations = yield* Integrations;
+          const s3 = (name: string, fields: { address?: string; accessKeyId?: string } = {}) =>
+            integrations.create(admin, org, {
+              name,
+              kind: "s3",
+              address: fields.address ?? "http://127.0.0.1:9000",
+              ...(fields.accessKeyId === undefined ? {} : { accessKeyId: fields.accessKeyId }),
+              credential: Redacted.make("secret-key-123"),
+            });
+          const created = yield* s3("MinIO", {
+            address: " http://127.0.0.1:9000/ ",
+            accessKeyId: " minioadmin ",
+          });
+          assert.deepInclude(created, {
+            kind: "s3",
+            address: "http://127.0.0.1:9000",
+            accessKeyId: "minioadmin",
+            hasCredential: true,
+          });
+          const listed = yield* integrations.list(admin, org);
+          assert.strictEqual(listed.value.length, 1);
+          assert.notInclude(GatewayConfig.canonical(listed.value), "secret-key-123");
+          const moved = yield* integrations.update(admin, org, created.id, {
+            revision: 1,
+            address: "https://S3.Example.COM:443/",
+          });
+          assert.deepInclude(moved, {
+            address: "https://s3.example.com",
+            accessKeyId: "minioadmin",
+          });
+          const rotated = yield* integrations.update(admin, org, created.id, {
+            revision: 2,
+            accessKeyId: "ak2",
+            credential: Redacted.make("sk2"),
+          });
+          assert.deepInclude(rotated, { address: "https://s3.example.com", accessKeyId: "ak2" });
+          const badAddresses = yield* Effect.forEach(
+            [
+              "ftp://127.0.0.1:9000",
+              "http://user:pass@127.0.0.1:9000",
+              "https://s3.example.com/backups",
+              "https://s3.example.com/backups/",
+              "https://s3.example.com?foo=bar",
+              "https://s3.example.com#frag",
+              "not-a-url",
+            ],
+            (address, index) => refusal(s3(`bad-addr-${index}`, { address, accessKeyId: "ak" })),
+            { concurrency: 1 },
+          );
+          assert.deepStrictEqual(
+            badAddresses,
+            Arr.map(badAddresses, () => "Invalid"),
+          );
+          const badKeys = yield* Effect.forEach(
+            [undefined, "", " ", "has space", "k".repeat(129)],
+            (accessKeyId, index) =>
+              refusal(s3(`bad-key-${index}`, accessKeyId === undefined ? {} : { accessKeyId })),
+            { concurrency: 1 },
+          );
+          assert.deepStrictEqual(
+            badKeys,
+            Arr.map(badKeys, () => "Invalid"),
+          );
+          const secretWithSpace = yield* refusal(
+            integrations.create(admin, org, {
+              name: "spaced",
+              kind: "s3",
+              address: "http://127.0.0.1:9000",
+              accessKeyId: "ak",
+              credential: Redacted.make("two words"),
+            }),
+          );
+          const keyOnCloudflare = yield* refusal(
+            integrations.create(admin, org, {
+              name: "Cloudflare",
+              kind: "cloudflare",
+              address: "example.com",
+              accessKeyId: "ak",
+              credential: Redacted.make(TOKEN),
+            }),
+          );
+          assert.deepStrictEqual([secretWithSpace, keyOnCloudflare], ["Invalid", "Invalid"]);
+          const cloudflare = yield* integrations.create(admin, org, {
+            name: "Cloudflare",
+            kind: "cloudflare",
+            address: "example.com",
+            credential: Redacted.make(TOKEN),
+          });
+          assert.isNull(cloudflare.accessKeyId);
+          const keyAdded = yield* refusal(
+            integrations.update(admin, org, cloudflare.id, { revision: 1, accessKeyId: "ak" }),
+          );
+          assert.strictEqual(keyAdded, "Invalid");
+        }),
+      ),
+    );
+
+    it.effect("keeps one organisation's integrations out of another's reach", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const { admin, org } = scene;
+          const integrations = yield* Integrations;
+          const organisations = yield* Organisations;
+          const domains = yield* Domains;
+          const mine = yield* integrations.create(admin, org, {
+            name: "Cloudflare",
+            kind: "cloudflare",
+            address: "example.com",
+            credential: Redacted.make(TOKEN),
+          });
+          const friends = yield* organisations.create(admin, {
+            name: "friends",
+            budget: TestAccess.BUDGET,
+          });
+          const bob = yield* join(admin, "bob", Access.orgScope(friends.id), Access.OWNER_ROLE_ID);
+          const theirs = yield* httpUnit(bob.principal, friends.id, "theirs");
+
+          const refused = yield* refusal(integrations.list(bob.principal, org));
+          assert.include(["NotFound", "Forbidden"], refused);
+          const reached = yield* refusal(
+            integrations.update(bob.principal, friends.id, mine.id, { revision: 1, name: "x" }),
+          );
+          assert.strictEqual(reached, "NotFound");
+          const borrowed = yield* refusal(
+            domains.claim(bob.principal, theirs.unit.id, {
+              portId: theirs.port.id,
+              hostname: "*.example.com",
+              dnsIntegrationId: mine.id,
+            }),
+          );
+          assert.strictEqual(borrowed, "NotFound", "another organisation's token is no one's");
+          const listed = yield* integrations.list(bob.principal, friends.id);
+          assert.deepStrictEqual(listed.value, []);
+
+          const ours = yield* httpUnit(admin, org);
+          yield* domains.claim(admin, ours.unit.id, {
+            portId: ours.port.id,
+            hostname: "*.example.com",
+            dnsIntegrationId: mine.id,
+          });
+          const refused2 = yield* refusal(integrations.delete(admin, org, mine.id));
+          assert.strictEqual(refused2, "Conflict");
+          const refused3 = yield* refusal(
+            integrations.update(admin, org, mine.id, { revision: 1, address: "example.org" }),
+          );
+          assert.strictEqual(refused3, "Invalid", "a zone change may not strand a domain using it");
+        }),
+      ),
+    );
+  });
+
+  describe("catalog/Domains", () => {
+    it.effect("claims on an HTTP port, bumping the gateway revision in the same commit", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          const before = yield* gatewayRevision;
+          const first = yield* domains.claim(scene.admin, target.unit.id, {
+            portId: target.port.id,
+            hostname: " Play.Example.COM. ",
+          });
+          assert.deepInclude(first.domain, {
+            hostname: "play.example.com",
+            acmeState: "waiting_for_dns",
+            unitId: target.unit.id,
+          });
+          assert.deepStrictEqual(first.primary, {
+            before: null,
+            after: "play.example.com",
+            changed: true,
+          });
+          const revision = yield* gatewayRevision;
+          assert.strictEqual(revision, before + 1);
+
+          const second = yield* domains.claim(scene.admin, target.unit.id, {
+            portId: target.port.id,
+            hostname: "www.example.com",
+          });
+          assert.isFalse(second.primary.changed, "a second domain leaves ALLOCO_DOMAIN alone");
+          const listed = yield* domains.list(scene.admin, target.unit.id);
+          assert.deepStrictEqual(
+            Arr.map(listed.value, (one) => one.hostname),
+            ["play.example.com", "www.example.com"],
+          );
+          const released = yield* domains.release(scene.admin, target.unit.id, first.domain.id);
+          assert.deepStrictEqual(released, {
+            before: "play.example.com",
+            after: "www.example.com",
+            changed: true,
+          });
+          const revision2 = yield* gatewayRevision;
+          assert.strictEqual(revision2, before + 3);
+        }),
+      ),
+    );
+
+    it.effect("refuses malformed, IP, bare wildcard, non-HTTP, taken and reserved names", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const units = yield* Units;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          const game = yield* units.addPort(scene.admin, target.unit.id, {
+            containerPort: 25565,
+            protocol: "tcp",
+          });
+          yield* domains.setPanelHostname(scene.admin, "panel.example.com");
+          yield* domains.claim(scene.admin, target.unit.id, {
+            portId: target.port.id,
+            hostname: "taken.example.com",
+          });
+          const claim = (hostname: string, portId: Ids.PortId = target.port.id) =>
+            refusal(domains.claim(scene.admin, target.unit.id, { portId, hostname }));
+          const refusals = yield* Effect.all(
+            [
+              claim("localhost"),
+              claim("bad_label.example.com"),
+              claim("-dash.example.com"),
+              claim("203.0.113.7"),
+              claim("[2001:db8::1]"),
+              claim("*.example.com"),
+              claim("a.*.example.com"),
+              claim("café.example.com"),
+              claim("example.123"),
+              claim("ok.example.com", game.id),
+              claim("TAKEN.example.com"),
+              claim("panel.example.com"),
+            ],
+            { concurrency: 1 },
+          );
+          assert.deepStrictEqual(refusals, [
+            ...Arr.replicate("Invalid", 10),
+            "Conflict",
+            "Invalid",
+          ]);
+        }),
+      ),
+    );
+
+    it.effect("keeps the panel off a verified claim's name, and drops an unverified squatter", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const proved = yield* httpUnit(scene.admin, scene.org, "proved");
+          yield* served(scene, proved, "taken.example.com");
+          const refused = yield* refusal(
+            domains.setPanelHostname(scene.admin, "taken.example.com"),
+          );
+          assert.strictEqual(refused, "Conflict");
+
+          const squatter = yield* httpUnit(scene.admin, scene.org, "squatter");
+          const { domain: squatted } = yield* domains.claim(scene.admin, squatter.unit.id, {
+            portId: squatter.port.id,
+            hostname: "panel.example.com",
+          });
+          assert.isNull(TestCatalog.asHttp(squatted).verification.verifiedAt);
+          const live = yield* (yield* EventBus).subscribe({});
+          yield* domains.setPanelHostname(scene.admin, "panel.example.com");
+          const panel = yield* domains.panelHostname;
+          assert.strictEqual(panel, "panel.example.com");
+          const left = yield* domains.list(scene.admin, squatter.unit.id);
+          assert.deepStrictEqual(left.value, []);
+          const signals = yield* Queue.takeAll(live);
+          const announced = Arr.filterMap(signals, (signal) =>
+            signal._tag === "event" && signal.event.resourceId === squatted.id
+              ? Result.succeed(signal.event.type)
+              : Result.failVoid,
+          );
+          assert.deepStrictEqual(announced, ["resource.deleted"]);
+        }).pipe(Effect.scoped),
+      ),
+    );
+
+    it.effect("refuses a name whose verification record would be too long to look up", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          const named = (last: number) =>
+            `${Arr.join(Arr.replicate("a".repeat(63), 3), ".")}.${"b".repeat(last)}.com`;
+          const claim = (hostname: string) =>
+            domains.claim(scene.admin, target.unit.id, { portId: target.port.id, hostname });
+          // A name of 250 characters, but `_alloco-verify.` makes its TXT record's 265.
+          assert.lengthOf(named(54), 250);
+          const tooLong = yield* refusal(claim(named(54)));
+          assert.strictEqual(tooLong, "Invalid");
+          // 238 characters: the TXT record's name is exactly 253.
+          const { domain } = yield* claim(named(42));
+          assert.lengthOf(TestCatalog.asHttp(domain).verification.name, 253);
+        }),
+      ),
+    );
+
+    it.effect("reserves the hostnames ALLOCO_ORIGINS serves the panel at", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const integrations = yield* Integrations;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          const integration = yield* integrations.create(scene.admin, scene.org, {
+            name: "Cloudflare",
+            kind: "cloudflare",
+            address: "example.net",
+            credential: Redacted.make(TOKEN),
+          });
+          const claim = (hostname: string) =>
+            refusal(
+              domains.claim(scene.admin, target.unit.id, {
+                portId: target.port.id,
+                hostname,
+                dnsIntegrationId: integration.id,
+              }),
+            );
+          const refusals = yield* Effect.all(
+            [claim("Console.Example.NET."), claim("*.example.net")],
+            { concurrency: 1 },
+          );
+          assert.deepStrictEqual(refusals, ["Invalid", "Invalid"]);
+          // A sibling of the reserved name, and a wildcard a level below it, are anyone's.
+          yield* domains.claim(scene.admin, target.unit.id, {
+            portId: target.port.id,
+            hostname: "shop.example.net",
+          });
+          yield* domains.claim(scene.admin, target.unit.id, {
+            portId: target.port.id,
+            hostname: "*.console.example.net",
+            dnsIntegrationId: integration.id,
+          });
+        }),
+      ),
+    );
+
+    it.effect("lets a wildcard cover one label, through an integration of its own zone", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const integrations = yield* Integrations;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          const integration = yield* integrations.create(scene.admin, scene.org, {
+            name: "Cloudflare",
+            kind: "cloudflare",
+            address: "example.org",
+            credential: Redacted.make(TOKEN),
+          });
+          yield* domains.setPanelHostname(scene.admin, "deep.panel.example.org");
+          const claim = (hostname: string) =>
+            Effect.result(
+              domains.claim(scene.admin, target.unit.id, {
+                portId: target.port.id,
+                hostname,
+                dnsIntegrationId: integration.id,
+              }),
+            );
+          const outcomes = yield* Effect.forEach(
+            ["*.panel.example.org", "*.example.org", "*.example.com"],
+            (hostname) =>
+              Effect.map(claim(hostname), (result) =>
+                result._tag === "Success" ? "claimed" : result.failure._tag,
+              ),
+            { concurrency: 1 },
+          );
+          assert.deepStrictEqual(outcomes, ["Invalid", "claimed", "Invalid"]);
+        }),
+      ),
+    );
+
+    it.effect("keeps a wildcard's zone to its own project", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const integrations = yield* Integrations;
+          const integration = yield* integrations.create(scene.admin, scene.org, {
+            name: "Cloudflare",
+            kind: "cloudflare",
+            address: "example.com",
+            credential: Redacted.make(TOKEN),
+          });
+          const owner = yield* httpUnit(scene.admin, scene.org, "owner");
+          const other = yield* httpUnit(scene.admin, scene.org, "other");
+          const claimOn = (
+            target: typeof owner,
+            hostname: string,
+            dns01 = Str.startsWith("*.")(hostname),
+          ) =>
+            domains.claim(scene.admin, target.unit.id, {
+              portId: target.port.id,
+              hostname,
+              ...(dns01 ? { dnsIntegrationId: integration.id } : {}),
+            });
+          /** Only a verified claim holds its zone against other projects. */
+          const proveOn = Effect.fn("GatewayTest.proveOn")(function* (
+            target: typeof owner,
+            hostname: string,
+          ) {
+            const { domain } = yield* claimOn(target, hostname);
+            TestCatalog.pointHere(scene, domain);
+            const state = yield* domains.checkDns(domain.id);
+            assert.strictEqual(state, "active");
+          });
+
+          yield* proveOn(owner, "*.a.example.com");
+          // Its own project may name anything in the zone, its apex and deeper names included.
+          yield* claimOn(owner, "api.a.example.com");
+          yield* claimOn(owner, "a.example.com");
+          yield* claimOn(owner, "deep.api.a.example.com");
+          yield* claimOn(owner, "*.b.a.example.com");
+
+          const taken = yield* Effect.all(
+            [
+              refusal(claimOn(other, "shop.a.example.com")),
+              refusal(claimOn(other, "login.a.example.com", true)),
+              refusal(claimOn(other, "x.y.a.example.com")),
+              refusal(claimOn(other, "*.c.a.example.com")),
+            ],
+            { concurrency: 1 },
+          );
+          assert.deepStrictEqual(taken, Arr.replicate("Conflict", 4));
+
+          // Symmetrically, no wildcard may cover a name another project already holds.
+          yield* proveOn(other, "sub.c.example.com");
+          yield* proveOn(other, "d.example.com");
+          const covering = yield* Effect.all(
+            [
+              refusal(claimOn(owner, "*.c.example.com")),
+              refusal(claimOn(owner, "*.d.example.com")),
+              refusal(claimOn(owner, "*.example.com")),
+            ],
+            { concurrency: 1 },
+          );
+          assert.deepStrictEqual(covering, Arr.replicate("Conflict", 3));
+
+          // A sibling zone stays open to the other project.
+          yield* claimOn(other, "shop.e.example.com");
+          const listed = yield* domains.list(scene.admin, other.unit.id);
+          assert.deepStrictEqual(
+            Arr.map(listed.value, (one) => one.hostname),
+            ["sub.c.example.com", "d.example.com", "shop.e.example.com"],
+          );
+        }),
+      ),
+    );
+
+    it.effect(
+      "keeps an active route whose DNS moved away, warns since when, and clears once back",
+      () =>
+        onGateway((scene) =>
+          Effect.gen(function* () {
+            const domains = yield* Domains;
+            const caddySync = yield* CaddySync;
+            const target = yield* httpUnit(scene.admin, scene.org);
+            const claim = yield* served(scene, target, "moving.example.com");
+            yield* caddySync.reconcileNow;
+            const listed = Effect.map(domains.list(scene.admin, target.unit.id), ({ value }) =>
+              value[0] === undefined ? undefined : TestCatalog.asHttp(value[0]),
+            );
+            const routedHosts = Effect.map(lastRoutes, Arr.map(hostsOf));
+
+            scene.records.set(claim.hostname, ["192.0.2.111"]);
+            scene.txt.delete(claim.verification.name);
+            const movedAt = yield* Clock.currentTimeMillis;
+            const warned2 = yield* domains.checkServed;
+            assert.strictEqual(warned2, 1);
+            yield* TestClock.adjust("1 minute");
+            // The proof is published again, the address still elsewhere: the warning keeps its start.
+            TestCatalog.pointHere(scene, claim);
+            scene.records.set(claim.hostname, ["192.0.2.111"]);
+            yield* domains.checkServed;
+            const warned = yield* listed;
+            assert.deepStrictEqual(
+              { state: warned?.acmeState, warning: warned?.dnsWarning },
+              {
+                state: "active",
+                warning: {
+                  since: DateTime.makeUnsafe(movedAt),
+                  detail: "DNS no longer points at this node.",
+                },
+              },
+            );
+            const kept = yield* caddySync.reconcileNow;
+            assert.strictEqual(stateOf(kept), "synced");
+            const routes5 = yield* routedHosts;
+            assert.deepStrictEqual(routes5, [undefined, ["moving.example.com"]]);
+
+            // Back: the periodic check alone clears it.
+            TestCatalog.pointHere(scene, claim);
+            yield* TestClock.adjust("15 minutes");
+            const cleared = yield* Effect.yieldNow.pipe(
+              Effect.andThen(listed),
+              Effect.repeat({ times: 100, until: (domain) => domain?.dnsWarning === null }),
+            );
+            assert.isNull(cleared?.dnsWarning);
+            const routes4 = yield* routedHosts;
+            assert.deepStrictEqual(routes4, [undefined, ["moving.example.com"]]);
+          }),
+        ),
+    );
+
+    it.effect(
+      "reports a certificate only once the gateway serves one, and a failing one alone",
+      () =>
+        onGateway((scene) =>
+          Effect.gen(function* () {
+            const domains = yield* Domains;
+            const caddySync = yield* CaddySync;
+            const certificates = yield* GatewayCertificates;
+            const control = yield* FakeCaddy.FakeCaddyControl;
+            const one = yield* httpUnit(scene.admin, scene.org, "one");
+            const two = yield* httpUnit(scene.admin, scene.org, "two");
+            yield* served(scene, one, "ok.example.com");
+            yield* served(scene, two, "bad.example.com");
+            yield* domains.setPanelHostname(scene.admin, "panel.example.org");
+            yield* caddySync.reconcileNow;
+            yield* certificates.checkNow;
+            const certificateOf = (target: typeof one) =>
+              Effect.map(domains.list(scene.admin, target.unit.id), ({ value }) =>
+                value[0] === undefined ? undefined : TestCatalog.asHttp(value[0]).certificate,
+              );
+            // DNS verified and the config applied: still no certificate served.
+            assert.strictEqual((yield* certificateOf(one))?.state, "pending");
+            assert.strictEqual((yield* certificateOf(two))?.state, "pending");
+
+            const now = yield* Clock.currentTimeMillis;
+            const notAfter = now + 90 * 24 * 3600 * 1000;
+            yield* control.issue("ok.example.com", notAfter);
+            yield* control.failIssuance(
+              "bad.example.com",
+              "acme: urn:ietf:params:acme:error:rejectedIdentifier",
+            );
+            yield* control.issue("panel.example.org", notAfter);
+            yield* certificates.checkNow;
+            const certificateOne = yield* certificateOf(one);
+            assert.deepStrictEqual(certificateOne, {
+              state: "active",
+              reason: null,
+              notAfter: DateTime.makeUnsafe(notAfter),
+              issuer: "CN=Fake Caddy CA",
+              checkedAt: DateTime.makeUnsafe(now),
+            });
+            const certificateTwo = yield* certificateOf(two);
+            assert.deepInclude(certificateTwo, {
+              state: "failed",
+              reason: "acme: urn:ietf:params:acme:error:rejectedIdentifier",
+            });
+            // The failure stays its own: the gateway is synced, every route and the panel served.
+            const status = yield* caddySync.reconcileNow;
+            assert.strictEqual(stateOf(status), "synced");
+            const routes3 = yield* lastRoutes;
+            assert.deepStrictEqual(Arr.map(routes3, hostsOf).slice(1), [
+              ["panel.example.org"],
+              ["bad.example.com"],
+              ["ok.example.com"],
+            ]);
+            assert.strictEqual((yield* certificates.of("panel.example.org"))?.seen.state, "active");
+
+            // A certificate past its end is no longer active.
+            yield* control.issue("ok.example.com", now + 1000);
+            yield* TestClock.adjust("2 seconds");
+            yield* certificates.checkNow;
+            assert.strictEqual((yield* certificateOf(one))?.state, "failed");
+          }),
+        ),
+    );
+
+    it.effect("checks a waiting claim's DNS on retry", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          const stateOf = (id: Ids.DomainClaimId) =>
+            Effect.map(domains.list(scene.admin, target.unit.id), (listed) =>
+              Arr.findFirst(listed.value, (found) => found.id === id).pipe(
+                Option.map((found) => TestCatalog.asHttp(found).acmeState),
+                Option.getOrUndefined,
+              ),
+            );
+          const until = (id: Ids.DomainClaimId, wanted: string) =>
+            Effect.yieldNow.pipe(
+              Effect.andThen(stateOf(id)),
+              Effect.repeat({ until: (state) => state === wanted }),
+            );
+          const { domain: claimed } = yield* domains.claim(scene.admin, target.unit.id, {
+            portId: target.port.id,
+            hostname: "play.example.com",
+          });
+          assert.strictEqual(TestCatalog.asHttp(claimed).acmeState, "waiting_for_dns");
+          TestCatalog.pointHere(scene, claimed);
+          // Nobody calls checkDns or checkWaiting: asking again queues the check.
+          yield* domains.retry(scene.admin, target.unit.id, claimed.id);
+          yield* until(claimed.id, "active");
+          const again = yield* domains.retry(scene.admin, target.unit.id, claimed.id);
+          assert.strictEqual(
+            TestCatalog.asHttp(again).acmeState,
+            "active",
+            "an active domain stays as it is",
+          );
+        }),
+      ),
+    );
+
+    it.effect("activates on DNS pointing here, through a proxied Cloudflare record too", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          const { domain: claimed } = yield* domains.claim(scene.admin, target.unit.id, {
+            portId: target.port.id,
+            hostname: "play.example.com",
+          });
+          const state = yield* domains.checkDns(claimed.id);
+          assert.strictEqual(state, "waiting_for_dns");
+          TestCatalog.pointHere(scene, claimed);
+          scene.records.set("play.example.com", [NODE_IP, "198.51.100.1"]);
+          const state2 = yield* domains.checkDns(claimed.id);
+          assert.strictEqual(
+            state2,
+            "waiting_for_dns",
+            "one address elsewhere is enough to keep waiting",
+          );
+          yield* (yield* CaddySync).refreshCloudflare;
+          scene.records.set("play.example.com", [NODE_IP, "2606:4700::6810:1"]);
+          const activated = yield* domains.checkWaiting;
+          assert.strictEqual(activated, 1, "a proxied Cloudflare record counts");
+        }),
+      ),
+    );
+  });
+
+  describe("catalog/Domains verification", () => {
+    it.effect("activates only once the claim's own TXT record is published", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const mine = yield* httpUnit(scene.admin, scene.org, "mine");
+          const theirs = yield* httpUnit(scene.admin, scene.org, "theirs");
+          const { domain: claimed } = yield* domains.claim(scene.admin, mine.unit.id, {
+            portId: mine.port.id,
+            hostname: "app.example.com",
+          });
+          const { domain: rival } = yield* domains.claim(scene.admin, theirs.unit.id, {
+            portId: theirs.port.id,
+            hostname: "app.example.com",
+          });
+          const { name, value } = TestCatalog.asHttp(claimed).verification;
+          assert.strictEqual(name, "_alloco-verify.app.example.com");
+          assert.match(value, /^alloco-verify=[0-9a-f]{32}$/u);
+          assert.isNull(TestCatalog.asHttp(claimed).verification.verifiedAt);
+          assert.notStrictEqual(TestCatalog.asHttp(rival).verification.value, value);
+
+          scene.records.set("app.example.com", [NODE_IP]);
+          const missing = yield* domains.checkDns(claimed.id);
+          assert.strictEqual(missing, "waiting_for_dns", "pointing here proves nothing alone");
+
+          scene.txt.set(name, [[TestCatalog.asHttp(rival).verification.value], ["v=spf1 -all"]]);
+          const wrong = yield* domains.checkDns(claimed.id);
+          assert.strictEqual(wrong, "waiting_for_dns", "another claim's token is not this one's");
+
+          const middle = value.length / 2;
+          scene.txt.set(name, [[value.slice(0, middle), value.slice(middle)]]);
+          const split = yield* domains.checkDns(claimed.id);
+          assert.strictEqual(split, "active", "a record's strings are joined");
+          const [listed] = (yield* domains.list(scene.admin, mine.unit.id)).value;
+          assert.isNotNull(
+            listed === undefined ? null : TestCatalog.asHttp(listed).verification.verifiedAt,
+          );
+        }),
+      ),
+    );
+
+    it.effect("lets the name's owner claim past a squatter, and drops the squatter's claim", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const squatter = yield* httpUnit(scene.admin, scene.org, "squatter");
+          const victim = yield* httpUnit(scene.admin, scene.org, "victim");
+          const hostname = "app.victim.com";
+          // The victim's A record already points here: dangling, or before they claimed it.
+          scene.records.set(hostname, [NODE_IP]);
+          const { domain: squatted } = yield* domains.claim(scene.admin, squatter.unit.id, {
+            portId: squatter.port.id,
+            hostname,
+          });
+          const squatting = yield* domains.checkDns(squatted.id);
+          assert.strictEqual(squatting, "waiting_for_dns");
+
+          const { domain: owned } = yield* domains.claim(scene.admin, victim.unit.id, {
+            portId: victim.port.id,
+            hostname,
+          });
+          TestCatalog.pointHere(scene, owned);
+          const proved = yield* domains.checkDns(owned.id);
+          assert.strictEqual(proved, "active");
+
+          const left = yield* domains.list(scene.admin, squatter.unit.id);
+          assert.deepStrictEqual(left.value, []);
+          const gone = yield* refusal(domains.checkDns(squatted.id));
+          assert.strictEqual(gone, "NotFound");
+          const again = yield* refusal(
+            domains.claim(scene.admin, squatter.unit.id, { portId: squatter.port.id, hostname }),
+          );
+          assert.strictEqual(again, "Conflict");
+          const caddySync = yield* CaddySync;
+          yield* caddySync.reconcileNow;
+          const routes = yield* lastRoutes;
+          assert.deepInclude(Arr.map(routes, hostsOf), [hostname]);
+        }),
+      ),
+    );
+
+    it.effect("verifies a wildcard at its zone, then holds the zone against other projects", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const integrations = yield* Integrations;
+          const integration = yield* integrations.create(scene.admin, scene.org, {
+            name: "Cloudflare",
+            kind: "cloudflare",
+            address: "example.com",
+            credential: Redacted.make(TOKEN),
+          });
+          const owner = yield* httpUnit(scene.admin, scene.org, "owner");
+          const other = yield* httpUnit(scene.admin, scene.org, "other");
+          const { domain: pending } = yield* domains.claim(scene.admin, other.unit.id, {
+            portId: other.port.id,
+            hostname: "shop.example.com",
+          });
+          const { domain: wildcard } = yield* domains.claim(scene.admin, owner.unit.id, {
+            portId: owner.port.id,
+            hostname: "*.example.com",
+            dnsIntegrationId: integration.id,
+          });
+          assert.strictEqual(
+            TestCatalog.asHttp(wildcard).verification.name,
+            "_alloco-verify.example.com",
+          );
+          scene.records.set("alloco-dns-check.example.com", [NODE_IP]);
+          const unproved = yield* domains.checkDns(wildcard.id);
+          assert.strictEqual(unproved, "waiting_for_dns");
+          TestCatalog.pointHere(scene, wildcard);
+          const proved = yield* domains.checkDns(wildcard.id);
+          assert.strictEqual(proved, "active");
+
+          const left = yield* domains.list(scene.admin, other.unit.id);
+          assert.notInclude(
+            Arr.map(left.value, (one) => one.id),
+            pending.id,
+            "the wildcard drops the unverified claim it overlaps",
+          );
+          const refused = yield* Effect.all(
+            [
+              refusal(
+                domains.claim(scene.admin, other.unit.id, {
+                  portId: other.port.id,
+                  hostname: "shop.example.com",
+                }),
+              ),
+              refusal(
+                domains.claim(scene.admin, other.unit.id, {
+                  portId: other.port.id,
+                  hostname: "example.com",
+                }),
+              ),
+            ],
+            { concurrency: 1 },
+          );
+          assert.deepStrictEqual(refused, ["Conflict", "Conflict"]);
+        }),
+      ),
+    );
+  });
+
+  describe("gateway/CaddySync", () => {
+    it.effect(
+      "pushes once at boot, then only on change, to each unit's static bridge address",
+      () =>
+        onGateway((scene) =>
+          Effect.gen(function* () {
+            const caddySync = yield* CaddySync;
+            const control = yield* FakeCaddy.FakeCaddyControl;
+            const target = yield* httpUnit(scene.admin, scene.org);
+            yield* served(scene, target, "play.example.com");
+            const status = yield* caddySync.reconcileNow;
+            const revision = yield* gatewayRevision;
+            assert.strictEqual(status.appliedRevision, revision);
+            assert.strictEqual(status.desiredRevision, status.appliedRevision);
+            assert.isNull(status.lastError);
+            const route = (yield* lastRoutes).at(-1);
+            assert.deepStrictEqual(hostsOf(route), ["play.example.com"]);
+            assert.deepStrictEqual(at(route, "handle", 0, "upstreams"), [
+              { dial: `${target.unit.bridgeIp}:8080` },
+            ]);
+
+            const loads = yield* control.attempts;
+            const reads = yield* control.reads;
+            yield* caddySync.reconcileNow;
+            yield* caddySync.resync;
+            assert.deepStrictEqual(
+              { attempts: yield* control.attempts, reads: yield* control.reads },
+              { attempts: loads, reads: reads + 2 },
+              "each pass reads Caddy back; one that runs the state is not reloaded",
+            );
+          }),
+        ),
+    );
+
+    it.effect(
+      "counts a load whose reply was lost by what Caddy runs, and pushes a later removal",
+      () =>
+        onGateway((scene) =>
+          Effect.gen(function* () {
+            const hostname = "uncertain.example.com";
+            const caddySync = yield* CaddySync;
+            const domains = yield* Domains;
+            const control = yield* FakeCaddy.FakeCaddyControl;
+            yield* control.loseReplyWhen((config) =>
+              routesOf(config).some(
+                (route) => GatewayConfig.canonical(hostsOf(route)) === `["${hostname}"]`,
+              )
+                ? "the reply was lost"
+                : undefined,
+            );
+            const target = yield* httpUnit(scene.admin, scene.org);
+            const claim = yield* served(scene, target, hostname);
+            const loaded = yield* caddySync.reconcileNow;
+            assert.strictEqual(stateOf(loaded), "synced", "Caddy runs it, whatever its reply was");
+            assert.deepStrictEqual((yield* lastRoutes).map(hostsOf), [undefined, [hostname]]);
+
+            yield* domains.release(scene.admin, target.unit.id, claim.id);
+            const reverted = yield* caddySync.reconcileNow;
+            assert.deepInclude(reverted, { lastError: null });
+            assert.strictEqual(reverted.appliedRevision, reverted.desiredRevision);
+            assert.deepStrictEqual((yield* lastRoutes).map(hostsOf), [undefined]);
+          }),
+        ),
+    );
+
+    it.effect(
+      "brings back what a restart, a hand edit or a hung socket took, with nobody asking",
+      () =>
+        onGateway((scene) =>
+          Effect.gen(function* () {
+            const caddySync = yield* CaddySync;
+            const control = yield* FakeCaddy.FakeCaddyControl;
+            const target = yield* httpUnit(scene.admin, scene.org);
+            yield* served(scene, target, "play.example.com");
+            yield* caddySync.reconcileNow;
+            const expected = yield* lastApplied;
+            const restored = Effect.gen(function* () {
+              yield* TestClock.adjust("30 seconds");
+              const attempt = yield* control.nextAttempt;
+              assert.strictEqual(attempt.outcome, "applied");
+              const pushed3 = yield* lastApplied;
+              assert.deepStrictEqual(pushed3, expected);
+              const status = yield* caddySync.status;
+              assert.strictEqual(stateOf(status), "synced");
+              const now2 = yield* Clock.currentTimeMillis;
+              assert.strictEqual(status.checkedAt, now2);
+            });
+
+            // A Caddy restarted without its autosave, its start never heard of.
+            yield* control.restart;
+            yield* restored;
+            // Someone edits the config through the admin API.
+            yield* control.tamper(GatewayConfig.canonical({ apps: {} }));
+            yield* restored;
+            // The admin socket stops answering: said as such, and since when.
+            yield* control.setUnresponsive(true);
+            const stuckAt = (yield* Clock.currentTimeMillis) + 60_000;
+            yield* TestClock.adjust("60 seconds");
+            const stuck = yield* caddySync.status;
+            assert.strictEqual(stateOf(stuck), "unreachable");
+            assert.strictEqual(stuck.unreachableSince, stuckAt);
+            assert.include(stuck.lastError?.detail ?? "", "no answer in 30s");
+            // Restarted (as `CaddyContainer` does), it answers again and gets its config back.
+            yield* control.restart;
+            yield* TestClock.adjust("30 seconds");
+            const back = yield* caddySync.reconcileNow;
+            assert.strictEqual(stateOf(back), "synced");
+            assert.isNull(back.unreachableSince);
+            const pushed2 = yield* lastApplied;
+            assert.deepStrictEqual(pushed2, expected);
+          }),
+        ),
+    );
+
+    it.effect("sends a refused config once, keeps saying so, and again when resync asks", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          yield* control.rejectWhen((config) =>
+            routesOf(config).length > 1 ? "loading config: unknown module" : undefined,
+          );
+          const target = yield* httpUnit(scene.admin, scene.org);
+          yield* served(scene, target, "play.example.com");
+          const refused = yield* caddySync.reconcileNow;
+          assert.strictEqual(stateOf(refused), "rejected");
+          const attempts = yield* control.attempts;
+          yield* TestClock.adjust("30 seconds");
+          yield* TestClock.adjust("30 seconds");
+          const still = yield* caddySync.status;
+          assert.strictEqual(stateOf(still), "rejected");
+          const sent2 = yield* control.attempts;
+          assert.strictEqual(sent2, attempts, "not sent again every pass");
+          yield* control.rejectWhen(undefined);
+          const resynced = yield* caddySync.resync;
+          assert.strictEqual(stateOf(resynced), "synced");
+          const sent = yield* control.attempts;
+          assert.strictEqual(sent, attempts + 1);
+        }),
+      ),
+    );
+
+    it.effect("regenerates the same routes after a restart, only the proxy token new", () =>
+      acrossRestart(
+        (scene) =>
+          Effect.gen(function* () {
+            const target = yield* httpUnit(scene.admin, scene.org);
+            yield* served(scene, target, "one.example.com");
+            yield* served(scene, target, "two.example.com");
+            yield* (yield* Domains).setPanelHostname(scene.admin, "panel.example.org");
+            yield* (yield* CaddySync).reconcileNow;
+            return yield* lastApplied;
+          }),
+        (_scene, before) =>
+          Effect.gen(function* () {
+            const after = yield* lastApplied;
+            const withoutToken = (config: unknown) =>
+              GatewayConfig.canonical(config).replace(/"X-Alloco-Proxy":\["[^"]+"\]/u, "");
+            assert.strictEqual(withoutToken(after), withoutToken(before));
+            assert.notStrictEqual(GatewayConfig.canonical(after), GatewayConfig.canonical(before));
+          }),
+      ),
+    );
+
+    it.effect("retries a resync that found Caddy away, with no periodic check to catch it", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          yield* served(scene, target, "play.example.com");
+          yield* caddySync.reconcileNow;
+          const revision = yield* gatewayRevision;
+          // The loop takes every wake the commits left and goes back to waiting for the next.
+          yield* TestClock.adjust("1 second");
+          const settledAttempts = yield* control.attempts;
+          yield* TestClock.adjust("1 second");
+          const idleAttempts = yield* control.attempts;
+          assert.strictEqual(idleAttempts, settledAttempts, "the loop is idle");
+          // A restarted gateway whose admin socket does not answer yet when the watch resyncs.
+          yield* control.restart;
+          yield* control.setOffline(true);
+          const failed = yield* caddySync.resync;
+          assert.deepInclude(failed, { failures: 1 });
+          assert.strictEqual(stateOf(failed), "unreachable");
+          yield* control.setOffline(false);
+          yield* TestClock.adjust("1 second");
+          const back = yield* caddySync.status;
+          assert.deepInclude(back, { appliedRevision: revision, failures: 0, lastError: null });
+          assert.strictEqual(stateOf(back), "synced");
+        }),
+      ),
+    );
+
+    it.effect("coalesces wakes during an in-flight load into one trailing pass", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const domains = yield* Domains;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          const claimed = yield* Effect.forEach(
+            ["a.example.com", "b.example.com", "c.example.com"],
+            (hostname) =>
+              Effect.map(
+                domains.claim(scene.admin, target.unit.id, { portId: target.port.id, hostname }),
+                (ran) => {
+                  TestCatalog.pointHere(scene, ran.domain);
+                  return ran.domain.id;
+                },
+              ),
+            { concurrency: 1 },
+          );
+          yield* caddySync.reconcileNow;
+          const loads = yield* control.attempts;
+          yield* control.hold;
+          const [a, b, c] = claimed;
+          if (a === undefined || b === undefined || c === undefined) return;
+          yield* domains.checkDns(a);
+          yield* control.nextStart;
+          yield* domains.checkDns(b);
+          yield* domains.checkDns(c);
+          const joined = yield* Effect.forkChild(
+            Effect.all([caddySync.reconcileNow, caddySync.reconcileNow, caddySync.wake], {
+              concurrency: "unbounded",
+            }),
+            { startImmediately: true },
+          );
+          yield* control.release;
+          yield* Fiber.join(joined);
+          const status = yield* caddySync.reconcileNow;
+          const attempts = yield* control.attempts;
+          assert.strictEqual(attempts, loads + 2, "one in flight, one trailing");
+          const revision = yield* gatewayRevision;
+          assert.strictEqual(status.appliedRevision, revision);
+          const routes = yield* lastRoutes;
+          assert.deepStrictEqual(Arr.map(routes.slice(1), hostsOf), [
+            ["a.example.com"],
+            ["b.example.com"],
+            ["c.example.com"],
+          ]);
+        }),
+      ),
+    );
+
+    it.effect("retries with backoff while Caddy is away, then serves the latest state", () =>
+      Effect.gen(function* () {
+        // The block shares one TestClock: times are counted from this test's own start.
+        const start = yield* Clock.currentTimeMillis;
+        const directory = yield* TestStore.dataDir;
+        const dns = emptyDns();
+        const desiredRevision = yield* Effect.gen(function* () {
+          const world = yield* TestAccess.bootstrapped;
+          const target = yield* httpUnit(world.admin, world.org);
+          yield* served({ ...world, ...dns, directory }, target, "play.example.com");
+          return yield* gatewayRevision;
+        }).pipe(TestStore.boot(stack(directory, dns)));
+
+        yield* Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const failed = (failures: number) =>
+            Effect.yieldNow.pipe(
+              Effect.andThen(caddySync.status),
+              Effect.repeat({ times: 100, until: (status) => status.failures >= failures }),
+            );
+          const current = yield* failed(1);
+          assert.deepInclude(current, { appliedRevision: null, failures: 1 });
+          yield* TestClock.adjust("200 millis");
+          const away = yield* failed(2);
+          assert.deepInclude(away, { failures: 2, desiredRevision, unreachableSince: start });
+          assert.strictEqual(away.lastError?.tag, "CaddyOffline");
+          yield* control.setOffline(false);
+          yield* TestClock.adjust("400 millis");
+          const attempt3 = yield* control.nextAttempt;
+          assert.strictEqual(attempt3.outcome, "applied");
+          const back = yield* caddySync.status;
+          assert.deepInclude(back, {
+            appliedRevision: desiredRevision,
+            failures: 0,
+            lastError: null,
+            lastAppliedAt: start + 600,
+            unreachableSince: null,
+          });
+          const routes = yield* lastRoutes;
+          assert.deepStrictEqual(hostsOf(routes.at(-1)), ["play.example.com"]);
+        }).pipe(TestStore.boot(stack(directory, dns, { offline: true })));
+      }),
+    );
+
+    it.effect("saves Cloudflare's ranges once and trusts them from the next push", () =>
+      onGateway(() =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const before = yield* gatewayRevision;
+          yield* caddySync.refreshCloudflare;
+          const revision = yield* gatewayRevision;
+          assert.strictEqual(revision, before + 1);
+          yield* caddySync.refreshCloudflare;
+          const revision2 = yield* gatewayRevision;
+          assert.strictEqual(revision2, before + 1, "unchanged ranges bump nothing");
+          yield* caddySync.reconcileNow;
+          const pushed = yield* lastApplied;
+          assert.deepStrictEqual(
+            at(pushed, "apps", "http", "servers", "alloco", "trusted_proxies", "ranges"),
+            [...TestCloudflare.V4, ...TestCloudflare.V6],
+          );
+        }),
+      ),
+    );
+
+    it.effect("drops a route as soon as its port or unit goes, before the address is reused", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const units = yield* Units;
+          const one = yield* httpUnit(scene.admin, scene.org, "one");
+          const two = yield* httpUnit(scene.admin, scene.org, "two");
+          yield* served(scene, one, "one.example.com");
+          yield* served(scene, two, "two.example.com");
+          yield* caddySync.reconcileNow;
+          const routes = yield* lastRoutes;
+          assert.strictEqual(routes.length, 3);
+          yield* units.removePort(scene.admin, one.unit.id, one.port.id);
+          yield* TestCatalog.retire(two.unit.id);
+          const status = yield* caddySync.reconcileNow;
+          const revision = yield* gatewayRevision;
+          assert.strictEqual(status.appliedRevision, revision);
+          const routes2 = yield* lastRoutes;
+          assert.strictEqual(routes2.length, 1, "only the forged-header strip");
+        }),
+      ),
+    );
+
+    it.effect("keeps DNS tokens and the proxy token out of every Caddy failure it reports", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          yield* servedByDns01(scene);
+          yield* (yield* Domains).setPanelHostname(scene.admin, "panel.example.org");
+          yield* caddySync.reconcileNow;
+          const pushed = yield* lastApplied;
+          const panelRoute = routesOf(pushed).find(
+            (route) => at(route, "handle", 0, "upstreams", 0, "dial") === `127.0.0.1:${PANEL_PORT}`,
+          );
+          const proxyToken = at(
+            panelRoute,
+            "handle",
+            0,
+            "headers",
+            "request",
+            "set",
+            GatewayConfig.PROXY_TOKEN_HEADER,
+            0,
+          );
+          assert.isString(proxyToken);
+          yield* control.failWhen((config) => `internal error: ${GatewayConfig.canonical(config)}`);
+          // Someone emptied Caddy's config by hand: the next pass sends it all again.
+          yield* control.tamper("{}");
+          const status = yield* caddySync.resync;
+          assert.strictEqual(status.lastError?.tag, "CaddyError");
+          const reported = GatewayConfig.canonical(status);
+          assert.notInclude(reported, TOKEN);
+          assert.notInclude(reported, String(proxyToken));
+          assert.include(status.lastError?.detail ?? "", "‹redacted›");
+        }),
+      ),
+    );
+
+    it.effect("pushes a rotated DNS token without anyone asking for a pass", () =>
+      acrossRestart(
+        (scene) => servedByDns01(scene),
+        (scene, integration) =>
+          Effect.gen(function* () {
+            const integrations = yield* Integrations;
+            const rotated = `${TOKEN}-rotated`;
+            yield* integrations.update(scene.admin, scene.org, integration.id, {
+              revision: integration.revision,
+              credential: Redacted.make(rotated),
+            });
+            const pushed = yield* attemptUntil((config) => config.includes(rotated));
+            assert.notInclude(pushed, `"${TOKEN}"`);
+          }),
+      ),
+    );
+
+    it.effect("reloads a gateway restarted without its config on resync", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          yield* served(scene, target, "play.example.com");
+          yield* caddySync.reconcileNow;
+          const expected = yield* lastApplied;
+
+          // `docker restart` of Caddy without its autosave: the watch's resync pushes it all again.
+          yield* control.restart;
+          yield* caddySync.resync;
+          const reloaded = yield* control.nextAttempt;
+          assert.strictEqual(reloaded.outcome, "applied");
+          const restored = yield* lastApplied;
+          assert.deepStrictEqual(restored, expected);
+        }),
+      ),
+    );
+
+    it.effect("reloads a restarted gateway even when resync queues behind an in-flight load", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          yield* caddySync.reconcileNow;
+          const beforeAttempts = yield* control.attempts;
+
+          yield* control.hold;
+          yield* served(scene, target, "race.example.com");
+          const inflight = yield* Effect.forkChild(caddySync.reconcileNow);
+          yield* control.nextStart;
+
+          // Caddy restarts while the previous load is still completing; resync queues on the lock.
+          yield* control.restart;
+          const queuedResync = yield* Effect.forkChild(caddySync.resync);
+          yield* Effect.yieldNow;
+          yield* control.release;
+          yield* Fiber.join(inflight);
+          yield* Fiber.join(queuedResync);
+
+          const afterAttempts = yield* control.attempts;
+          assert.strictEqual(afterAttempts, beforeAttempts + 2);
+          const applied = yield* control.applied;
+          assert.isAbove(applied.length, 0);
+        }),
+      ),
+    );
+  });
+});

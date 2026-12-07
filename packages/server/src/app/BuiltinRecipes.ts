@@ -1,0 +1,64 @@
+/** Seeds shipped `recipes/*.yaml` files on boot, logging and skipping invalid files so bad recipes never block startup. */
+import type { Catalog } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Result from "effect/Result";
+import * as Str from "effect/String";
+
+import { Recipes } from "#catalog/Recipes.ts";
+import { Logger } from "#observability/Logger.ts";
+import * as Parser from "#recipe-format/Parser.ts";
+
+export const DEFAULT_DIR = new URL("../../../../recipes", import.meta.url).pathname;
+
+const isYaml = (file: string) => file.endsWith(".yaml") || file.endsWith(".yml");
+
+const read = Effect.fn("BuiltinRecipes.read")(function* (dir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const logger = yield* Logger;
+  if (!(yield* fs.exists(dir))) return [];
+  const entries = yield* fs.readDirectory(dir);
+  const files = Arr.sort(Arr.filter(entries, isYaml), Str.Order);
+  const parsed = yield* Effect.forEach(
+    files,
+    Effect.fnUntraced(function* (file) {
+      const yaml = yield* fs.readFileString(path.join(dir, file));
+      const result = Parser.parse(yaml);
+      if (Result.isFailure(result)) {
+        yield* logger.emit(
+          "recipe.builtin.invalid",
+          {
+            file,
+            issues: Arr.join(result.failure.issues, "; "),
+          },
+          "warn",
+        );
+        return [];
+      }
+      const { slug, name } = result.success.recipe;
+      const builtin: Catalog.RecipeCreate = { slug, name, yaml };
+      return [builtin];
+    }),
+    { concurrency: 1 },
+  );
+  return Arr.flatten(parsed);
+});
+
+export const seed = Effect.fn("BuiltinRecipes.seed")(function* (dir: string) {
+  const recipes = yield* Recipes;
+  const logger = yield* Logger;
+  yield* read(dir).pipe(
+    Effect.flatMap(recipes.seed),
+    Effect.flatMap((added) =>
+      added.length === 0
+        ? Effect.void
+        : logger.emit("recipe.builtin.seeded", { slugs: Arr.join(added, ", ") }),
+    ),
+    Effect.catch((error) =>
+      logger.emit("recipe.builtin.failed", { error: String(error) }, "error"),
+    ),
+  );
+});

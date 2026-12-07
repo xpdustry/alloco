@@ -1,0 +1,18 @@
+packages:
+  - packages/*
+strictPeerDependencies: true
+engineStrict: true
+autoInstallPeers: false
+peerDependencyRules:
+  # @effect/platform-node peers on `redis` for NodeRedis, which its barrel imports eagerly.
+  # We import its modules by subpath and never load it.
+  ignoreMissing:
+    - redis
+allowBuilds:
+  esbuild: true
+minimumReleaseAgeExclude:
+  - "@effect/platform-node-shared@4.2.0"
+  - "@effect/platform-node@4.2.0"
+  - "@effect/sql-sqlite-node@4.2.0"
+  - "@effect/vitest@4.2.0"
+  - effect@4.2.0

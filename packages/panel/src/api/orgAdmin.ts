@@ -1,0 +1,350 @@
+/** Role and membership mutations invalidate capability checks immediately ahead of SSE rights.changed. */
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+
+import { showing } from "../navigation/router.ts";
+import {
+  api,
+  dropListed,
+  isApprovalPending,
+  read,
+  send,
+  useAction,
+  type Schemas,
+} from "./client.ts";
+import { keys, roots } from "./keys.ts";
+import type { Based } from "./seen.ts";
+
+export const useCreateOrg = () =>
+  useAction(
+    (create: Schemas["OrganisationCreate"]) => send(api.POST("/v1/orgs", { body: create })),
+    { inline: true, success: "Organisation created", invalidates: () => [roots.orgs] },
+  );
+
+export const useRenameOrg = (org: string) =>
+  useAction(
+    (update: Based<Schemas["OrganisationUpdate"]>) =>
+      send(
+        api.PATCH("/v1/orgs/{orgId}", {
+          params: { path: { orgId: org } },
+          body: update,
+        }),
+      ),
+    { inline: true, success: "Organisation renamed", invalidates: () => [roots.orgs] },
+  );
+
+export const useDeleteOrg = (org: string, leave: () => void) =>
+  useAction(() => send(api.DELETE("/v1/orgs/{orgId}", { params: { path: { orgId: org } } })), {
+    inline: true,
+    success: "Organisation deleted",
+    deletes: () => org,
+    invalidates: () => [keys.orgs],
+    leave: (answer, _, client) => {
+      if (isApprovalPending(answer)) return;
+      dropListed(client, keys.orgs, "organisations", org);
+      if (showing(org)) leave();
+    },
+  });
+
+export const useAddPortRange = (org: string) =>
+  useAction(
+    (range: Schemas["PortRangeCreate"]) =>
+      send(
+        api.POST("/v1/orgs/{orgId}/port-ranges", {
+          params: { path: { orgId: org } },
+          body: range,
+        }),
+      ),
+    { inline: true, success: "Port range added", invalidates: () => [roots.orgs] },
+  );
+
+export const useReleasePortRange = (org: string) =>
+  useAction(
+    (rangeId: string) =>
+      send(
+        api.DELETE("/v1/orgs/{orgId}/port-ranges/{rangeId}", {
+          params: { path: { orgId: org, rangeId } },
+        }),
+      ),
+    { inline: true, success: "Port range released", invalidates: () => [roots.orgs] },
+  );
+
+export const useSetRecipePolicy = (org: string) =>
+  useAction(
+    (policy: Based<Schemas["RecipePolicyUpdate"]>) =>
+      send(
+        api.PUT("/v1/orgs/{orgId}/recipe-policy", {
+          params: { path: { orgId: org } },
+          body: policy,
+        }),
+      ),
+    {
+      inline: true,
+      success: "Recipe policy saved",
+      invalidates: () => [roots.orgs, roots.recipes, roots.checks],
+    },
+  );
+
+export const membershipsQuery = (scope: string) =>
+  queryOptions({
+    queryKey: keys.memberships(scope),
+    queryFn: ({ signal }) =>
+      read(api.GET("/v1/memberships", { params: { query: { scope } }, signal })),
+  });
+
+const RIGHTS = [roots.memberships, roots.roles, roots.checks] as const;
+
+export const useGrantMembership = () =>
+  useAction(
+    (grant: Schemas["MembershipGrant"]) => send(api.POST("/v1/memberships", { body: grant })),
+    { inline: true, success: "Member added", invalidates: () => RIGHTS },
+  );
+
+export const useUpdateMembership = () =>
+  useAction(
+    ({
+      membership,
+      update,
+    }: {
+      readonly membership: string;
+      readonly update: Schemas["MembershipUpdate"];
+    }) =>
+      send(
+        api.PATCH("/v1/memberships/{membershipId}", {
+          params: { path: { membershipId: membership } },
+          body: update,
+        }),
+      ),
+    { success: "Role updated", invalidates: () => [...RIGHTS, keys.me] },
+  );
+
+export const useRemoveMembership = () =>
+  useAction(
+    (membership: string) =>
+      send(
+        api.DELETE("/v1/memberships/{membershipId}", {
+          params: { path: { membershipId: membership } },
+        }),
+      ),
+    { inline: true, success: "Member removed", invalidates: () => [...RIGHTS, roots.orgs] },
+  );
+
+export const invitesQuery = (org: string) =>
+  queryOptions({
+    queryKey: keys.invites(org),
+    queryFn: ({ signal }) =>
+      read(api.GET("/v1/orgs/{orgId}/invites", { params: { path: { orgId: org } }, signal })),
+  });
+
+/** Returns the one-time invite code once; the node stores only its hash. */
+export const useCreateInvite = (org: string) =>
+  useAction((invite: Schemas["InviteCreate"]) => send(api.POST("/v1/invites", { body: invite })), {
+    inline: true,
+    invalidates: () => [keys.invites(org)],
+  });
+
+export const useWithdrawInvite = (org: string) =>
+  useAction(
+    (invite: string) =>
+      send(
+        api.DELETE("/v1/invites/{inviteId}", {
+          params: { path: { inviteId: invite } },
+        }),
+      ),
+    { inline: true, success: "Invite withdrawn", invalidates: () => [keys.invites(org)] },
+  );
+
+export const useCreateRole = (org: string) =>
+  useAction(
+    (role: Schemas["RoleInput"]) =>
+      send(
+        api.POST("/v1/orgs/{orgId}/roles", {
+          params: { path: { orgId: org } },
+          body: role,
+        }),
+      ),
+    { inline: true, success: "Role created", invalidates: () => [keys.roles(org)] },
+  );
+
+export const useDuplicateRole = (org: string) =>
+  useAction(
+    ({ role, name }: { readonly role: string; readonly name: string }) =>
+      send(
+        api.POST("/v1/orgs/{orgId}/roles/{roleId}/duplicate", {
+          params: { path: { orgId: org, roleId: role } },
+          body: { name },
+        }),
+      ),
+    { inline: true, success: "Role duplicated", invalidates: () => [keys.roles(org)] },
+  );
+
+export const useUpdateRole = (org: string) =>
+  useAction(
+    ({ role, update }: { readonly role: string; readonly update: Based<Schemas["RoleUpdate"]> }) =>
+      send(
+        api.PATCH("/v1/orgs/{orgId}/roles/{roleId}", {
+          params: { path: { orgId: org, roleId: role } },
+          body: update,
+        }),
+      ),
+    { inline: true, success: "Role saved", invalidates: () => [...RIGHTS, keys.me] },
+  );
+
+export const useDeleteRole = (org: string) =>
+  useAction(
+    (role: string) =>
+      send(
+        api.DELETE("/v1/orgs/{orgId}/roles/{roleId}", {
+          params: { path: { orgId: org, roleId: role } },
+        }),
+      ),
+    { inline: true, success: "Role deleted", invalidates: () => RIGHTS },
+  );
+
+export const integrationsQuery = (org: string) =>
+  queryOptions({
+    queryKey: keys.integrations(org),
+    queryFn: ({ signal }) =>
+      read(api.GET("/v1/orgs/{orgId}/integrations", { params: { path: { orgId: org } }, signal })),
+  });
+
+export const useCreateIntegration = (org: string) =>
+  useAction(
+    (integration: Schemas["IntegrationCreate"]) =>
+      send(
+        api.POST("/v1/orgs/{orgId}/integrations", {
+          params: { path: { orgId: org } },
+          body: integration,
+        }),
+      ),
+    { inline: true, success: "Integration added", invalidates: () => [keys.integrations(org)] },
+  );
+
+export const useUpdateIntegration = (org: string) =>
+  useAction(
+    ({
+      integration,
+      update,
+    }: {
+      readonly integration: string;
+      readonly update: Based<Schemas["IntegrationUpdate"]>;
+    }) =>
+      send(
+        api.PATCH("/v1/orgs/{orgId}/integrations/{integrationId}", {
+          params: { path: { orgId: org, integrationId: integration } },
+          body: update,
+        }),
+      ),
+    { inline: true, success: "Integration saved", invalidates: () => [keys.integrations(org)] },
+  );
+
+export const useDeleteIntegration = (org: string) =>
+  useAction(
+    (integration: string) =>
+      send(
+        api.DELETE("/v1/orgs/{orgId}/integrations/{integrationId}", {
+          params: { path: { orgId: org, integrationId: integration } },
+        }),
+      ),
+    {
+      inline: true,
+      success: "Integration deleted",
+      invalidates: () => [keys.integrations(org), roots.domains],
+    },
+  );
+
+export const recipeQuery = (recipe: string) =>
+  queryOptions({
+    queryKey: keys.recipe(recipe),
+    queryFn: ({ signal }) =>
+      read(api.GET("/v1/recipes/{recipeId}", { params: { path: { recipeId: recipe } }, signal })),
+  });
+
+export const recipeRevisionsQuery = (recipe: string) =>
+  infiniteQueryOptions({
+    queryKey: [...roots.recipes, "revisions", recipe],
+    initialPageParam: "",
+    queryFn: ({ signal, pageParam }) =>
+      read(
+        api.GET("/v1/recipes/{recipeId}/revisions", {
+          params: {
+            path: { recipeId: recipe },
+            query: pageParam === "" ? { limit: "50" } : { before: pageParam, limit: "50" },
+          },
+          signal,
+        }),
+      ),
+    getNextPageParam: (page) => page.nextBefore ?? undefined,
+  });
+
+export const previousRevisionQuery = (recipe: string, revision: string) =>
+  queryOptions({
+    queryKey: [...roots.recipes, "revisions", recipe, "before", revision],
+    queryFn: ({ signal }) =>
+      read(
+        api.GET("/v1/recipes/{recipeId}/revisions", {
+          params: { path: { recipeId: recipe }, query: { before: revision, limit: "1" } },
+          signal,
+        }),
+      ).then((page) => page.revisions[0] ?? null),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
+/** Fetches one immutable recipe revision with its YAML (cached indefinitely). */
+export const recipeRevisionQuery = (recipe: string, revision: string) =>
+  queryOptions({
+    queryKey: [...roots.recipes, "revision", recipe, revision],
+    queryFn: ({ signal }) =>
+      read(
+        api.GET("/v1/recipes/{recipeId}/revisions/{revisionId}", {
+          params: { path: { recipeId: recipe, revisionId: revision } },
+          signal,
+        }),
+      ).then((snapshot) => snapshot.revision),
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
+export const useCreateRecipe = () =>
+  useAction((recipe: Schemas["RecipeCreate"]) => send(api.POST("/v1/recipes", { body: recipe })), {
+    inline: true,
+    success: "Recipe added",
+    invalidates: () => [roots.recipes],
+  });
+
+export const useUpdateRecipe = () =>
+  useAction(
+    ({
+      recipe,
+      update,
+    }: {
+      readonly recipe: string;
+      readonly update: Based<Schemas["RecipeUpdate"]>;
+    }) =>
+      send(
+        api.PATCH("/v1/recipes/{recipeId}", {
+          params: { path: { recipeId: recipe } },
+          body: update,
+        }),
+      ),
+    { inline: true, success: "Recipe saved", invalidates: () => [roots.recipes] },
+  );
+
+export const useDeleteRecipe = (leave?: () => void) =>
+  useAction(
+    (recipe: string) =>
+      send(
+        api.DELETE("/v1/recipes/{recipeId}", {
+          params: { path: { recipeId: recipe } },
+        }),
+      ),
+    {
+      inline: true,
+      success: "Recipe deleted",
+      deletes: (recipe) => recipe,
+      invalidates: () => [keys.recipes],
+      leave: (answer, recipe, client) => {
+        if (isApprovalPending(answer)) return;
+        dropListed(client, keys.recipes, "recipes", recipe);
+        if (showing(recipe)) leave?.();
+      },
+    },
+  );

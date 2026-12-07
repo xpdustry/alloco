@@ -1,0 +1,184 @@
+import { isApprovalPending, type Schemas } from "../api/client.ts";
+import { isStale } from "../api/problem.ts";
+import { same } from "../api/seen.ts";
+
+type Unit = Schemas["Unit"];
+export type Edit = Omit<Schemas["UnitUpdate"], "revision">;
+
+export type Outcome =
+  | { readonly kind: "saved" }
+  | { readonly kind: "approval" }
+  | { readonly kind: "stale" }
+  | { readonly kind: "refused"; readonly error: unknown }
+  | { readonly kind: "restarted" }
+  | { readonly kind: "restart-approval" }
+  | { readonly kind: "restart-failed"; readonly error: unknown };
+
+const operationIdOf = (saved: unknown): string | null =>
+  typeof saved === "object" &&
+  saved !== null &&
+  "operationId" in saved &&
+  typeof saved.operationId === "string"
+    ? saved.operationId
+    : null;
+
+export const saveThenRestart = async (
+  save: () => Promise<unknown>,
+  restart: (() => Promise<unknown>) | null,
+  waitForOperation?: (operationId: string) => Promise<void>,
+): Promise<Outcome> => {
+  let saved: unknown;
+  try {
+    saved = await save();
+  } catch (error) {
+    return isStale(error) ? { kind: "stale" } : { kind: "refused", error };
+  }
+  if (isApprovalPending(saved)) return { kind: "approval" };
+  const operationId = operationIdOf(saved);
+  if (operationId !== null && waitForOperation !== undefined) {
+    try {
+      await waitForOperation(operationId);
+    } catch (error) {
+      return isStale(error) ? { kind: "stale" } : { kind: "refused", error };
+    }
+  }
+  if (restart === null) return { kind: "saved" };
+  try {
+    const restarted = await restart();
+    return isApprovalPending(restarted) ? { kind: "restart-approval" } : { kind: "restarted" };
+  } catch (error) {
+    return { kind: "restart-failed", error };
+  }
+};
+
+export const finished = (outcome: Outcome) =>
+  outcome.kind !== "stale" && outcome.kind !== "refused" && outcome.kind !== "restart-failed";
+
+const FIELD_WORDS: Readonly<Record<string, string>> = {
+  name: "name",
+  "limits.cpuMillis": "CPU",
+  "limits.memoryMiB": "memory",
+  "limits.pidsLimit": "processes",
+  "process.image": "image",
+  "process.buildId": "image",
+  "process.cmd": "command",
+  mounts: "volumes",
+  startsAfter: "start order",
+};
+
+/** Rebases a stale edit onto now: preserves fields the user changed from before (reporting fields changed by both in both) and takes now's values for untouched fields. */
+export const rebase = (edit: Edit, before: Unit, now: Unit) => {
+  const both = new Set<string>();
+  const pick = <V>(field: string, mine: V, base: V, theirs: V): V => {
+    if (same(mine, base)) return theirs;
+    if (!same(theirs, base) && !same(theirs, mine)) both.add(FIELD_WORDS[field] ?? field);
+    return mine;
+  };
+  const was = before.config;
+  const is = now.config;
+  const process = (mine: Schemas["ProcessInput"]): Schemas["ProcessInput"] => {
+    const base = was?.process ?? null;
+    const theirs = is?.process ?? null;
+    if (base === null || theirs === null) return mine;
+    return {
+      ...theirs,
+      ...(mine.image === undefined
+        ? {}
+        : { image: pick("process.image", mine.image, base.image, theirs.image) }),
+      ...(mine.buildId === undefined
+        ? {}
+        : { buildId: pick("process.buildId", mine.buildId, base.buildId, theirs.buildId) }),
+      ...(mine.cmd === undefined
+        ? {}
+        : { cmd: pick("process.cmd", mine.cmd, base.cmd, theirs.cmd) }),
+    };
+  };
+  const rebased: Edit = {
+    ...(edit.name === undefined ? {} : { name: pick("name", edit.name, before.name, now.name) }),
+    ...(edit.limits === undefined
+      ? {}
+      : {
+          limits: {
+            cpuMillis: pick(
+              "limits.cpuMillis",
+              edit.limits.cpuMillis,
+              before.limits.cpuMillis,
+              now.limits.cpuMillis,
+            ),
+            memoryMiB: pick(
+              "limits.memoryMiB",
+              edit.limits.memoryMiB,
+              before.limits.memoryMiB,
+              now.limits.memoryMiB,
+            ),
+            pidsLimit: pick(
+              "limits.pidsLimit",
+              edit.limits.pidsLimit,
+              before.limits.pidsLimit,
+              now.limits.pidsLimit,
+            ),
+          },
+        }),
+    ...(edit.process === undefined ? {} : { process: process(edit.process) }),
+    ...(edit.recipeRevisionId === undefined ? {} : { recipeRevisionId: edit.recipeRevisionId }),
+    ...(edit.startsAfter === undefined
+      ? {}
+      : {
+          startsAfter: pick("startsAfter", edit.startsAfter, before.startsAfter, now.startsAfter),
+        }),
+    ...(edit.mounts === undefined || was === null || is === null
+      ? edit.mounts === undefined
+        ? {}
+        : { mounts: edit.mounts }
+      : { mounts: mergeMounts(edit.mounts, mountsOf(was.mounts), mountsOf(is.mounts), pick) }),
+  };
+  return { edit: rebased, both: [...both] };
+};
+
+type Mount = Schemas["MountInput"];
+
+/** Three-way merges mount lists by volume ID so concurrent mounts added elsewhere are preserved. */
+const mergeMounts = (
+  mine: ReadonlyArray<Mount>,
+  base: ReadonlyArray<Mount>,
+  theirs: ReadonlyArray<Mount>,
+  pick: <V>(field: string, mine: V, base: V, theirs: V) => V,
+): Array<Mount> => {
+  const byVolume = (mounts: ReadonlyArray<Mount>) =>
+    new Map(mounts.map((mount) => [mount.volumeId, mount]));
+  const [mineBy, baseBy, theirsBy] = [byVolume(mine), byVolume(base), byVolume(theirs)];
+  const volumes = new Set([...theirs, ...mine].map((mount) => mount.volumeId));
+  return [...volumes].flatMap((volume) => {
+    const kept = pick("mounts", mineBy.get(volume), baseBy.get(volume), theirsBy.get(volume));
+    return kept === undefined ? [] : [kept];
+  });
+};
+
+const mountsOf = (mounts: ReadonlyArray<Schemas["UnitMount"]>): Array<Schemas["MountInput"]> =>
+  mounts.map((mount) => ({
+    volumeId: mount.volumeId,
+    target: mount.target,
+    readOnly: mount.readOnly,
+  }));
+
+/** Applies a rebased edit onto now for form re-seeding; leaves mounts untouched because mount dialogs build from their own pinned list. */
+export const seedOf = (now: Unit, edit: Edit): Unit => ({
+  ...now,
+  ...(edit.name === undefined ? {} : { name: edit.name }),
+  ...(edit.limits === undefined ? {} : { limits: edit.limits }),
+  ...(edit.startsAfter === undefined ? {} : { startsAfter: [...edit.startsAfter] }),
+  config:
+    now.config === null || edit.process === undefined || now.config.process === null
+      ? now.config
+      : { ...now.config, process: processSeed(now.config.process, edit.process) },
+});
+
+const processSeed = (
+  process: Schemas["UnitProcess"],
+  edit: Schemas["ProcessInput"],
+): Schemas["UnitProcess"] => ({
+  ...process,
+  ...(edit.image === undefined ? {} : { image: edit.image }),
+  ...(edit.buildId === undefined ? {} : { buildId: edit.buildId }),
+  ...(edit.cmd === undefined ? {} : { cmd: edit.cmd }),
+});

@@ -1,0 +1,151 @@
+/**
+ * Shared SQL helpers for backup lifecycle state (restore pins, deletion claims, tombstones, and
+ * events), used by both backup deletion and volume deletion so they stay consistent.
+ */
+import { Access, type Events, Ids } from "@alloco/contract";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { SqlClient, type Statement } from "effect/sql";
+
+import { resourceDeleted } from "#events/Drafts.ts";
+import * as Rows from "#store/Rows.ts";
+
+export const BackupState = Schema.Literals(["running", "done", "failed", "deleting", "missing"]);
+
+/** Checks whether an unfinished restore reads `backup` (mirrors `backups_pinned` for clear errors). */
+export const restoringFrom = (sql: SqlClient.SqlClient, backup: Statement.Fragment) => sql`
+  EXISTS (
+    SELECT 1 FROM operations o WHERE o.finished_at IS NULL AND o.source_backup_id = ${backup}
+  )
+`;
+
+/**
+ * Checks whether `backup` is pinned as a volume's pre-restore recovery point. Retention never
+ * deletes a pinned backup; only manual deletion or a subsequent successful restore releases it.
+ */
+export const pinnedBeforeRestore = (sql: SqlClient.SqlClient, backup: Statement.Fragment) => sql`
+  EXISTS (
+    SELECT 1 FROM volumes v WHERE v.restore_safety_id = ${backup} AND v.deleted_at IS NULL
+  )
+`;
+
+/**
+ * Pins `safety` as `volume`'s pre-restore recovery point before a restore modifies the volume.
+ * Keeps any existing pin from an earlier failed restore unless a unit mounting the volume started
+ * afterward (retries never start a unit, so they preserve the original pin).
+ */
+export const pinBeforeRestore = (volume: Ids.VolumeId, safety: Ids.BackupId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      UPDATE volumes SET restore_safety_id = ${safety}
+      WHERE id = ${volume} AND (restore_safety_id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM backups b
+        WHERE b.id = volumes.restore_safety_id AND b.state IN ('done', 'missing')
+      ) OR EXISTS (
+        SELECT 1 FROM backups b
+        JOIN mounts m ON m.volume_id = volumes.id
+        JOIN runs r ON r.unit_id = m.unit_id AND r.started_at > b.created_at
+        WHERE b.id = volumes.restore_safety_id
+      ))
+    `.pipe(Effect.asVoid),
+  );
+
+/** Releases the pre-restore pin after a restore succeeds. */
+export const unpinAfterRestore = (volume: Ids.VolumeId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`UPDATE volumes SET restore_safety_id = NULL WHERE id = ${volume}`.pipe(Effect.asVoid),
+  );
+
+/** Releases `safety`'s pin if the restore aborted before modifying the volume. */
+export const unpinUnchanged = (volume: Ids.VolumeId, safety: Ids.BackupId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      UPDATE volumes SET restore_safety_id = NULL
+      WHERE id = ${volume} AND restore_safety_id = ${safety}
+    `.pipe(Effect.asVoid),
+  );
+
+const SeqRow = Schema.Struct({ backup_seq: Schema.Int });
+
+/** Allocates the next capture sequence number inside the backup commit so ordering reflects capture time, not upload finish time. */
+export const takeCaptureSeq = SqlClient.SqlClient.use((sql) =>
+  sql`UPDATE installation SET backup_seq = backup_seq + 1 RETURNING backup_seq`.pipe(
+    Rows.one(SeqRow),
+    Effect.map((row) => row.backup_seq),
+  ),
+);
+
+export const isRestoreSource = (backup: Ids.BackupId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`SELECT ${restoringFrom(sql, sql`${backup}`)} AS count`.pipe(Rows.count),
+  ).pipe(Effect.map((count) => count > 0));
+
+export const backupChanged = (
+  project: Ids.ProjectId,
+  backup: Ids.BackupId,
+  state: typeof BackupState.Type,
+  sizeBytes: number | null,
+  now: number,
+): Events.EventDraft => ({
+  type: "backup.changed",
+  at: DateTime.makeUnsafe(now),
+  scope: Access.projectScope(project),
+  resourceId: backup,
+  revision: null,
+  data: { state, sizeBytes },
+});
+
+interface Named {
+  readonly id: Ids.BackupId;
+  readonly project_id: Ids.ProjectId;
+}
+
+export const forgetBackup = (backup: Named, now: number) =>
+  SqlClient.SqlClient.use((sql) =>
+    Effect.as(sql`DELETE FROM backups WHERE id = ${backup.id}`, {
+      result: undefined,
+      events: [
+        resourceDeleted({
+          scope: Access.projectScope(backup.project_id),
+          resourceId: backup.id,
+          now,
+        }),
+      ],
+    }),
+  );
+
+/** Transitions `backup` to `deleting` unless it is `running` or pinned by an unfinished restore; returns `false` if unclaimed. */
+export const claimDeletion = (backup: Named, now: number) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      UPDATE backups SET state = 'deleting'
+      WHERE id = ${backup.id} AND state <> 'running' AND NOT ${restoringFrom(sql, sql`${backup.id}`)}
+      RETURNING id
+    `.pipe(
+      Effect.map((rows) => ({
+        result: rows.length > 0,
+        events:
+          rows.length > 0
+            ? [backupChanged(backup.project_id, backup.id, "deleting", null, now)]
+            : [],
+      })),
+    ),
+  );
+
+const VolumeBackupRow = Schema.Struct({
+  id: Ids.BackupId,
+  project_id: Ids.ProjectId,
+  state: BackupState,
+  pinned: Schema.Int,
+});
+
+export const backupsHolding = (volume: Ids.VolumeId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT b.id, b.project_id, b.state, ${restoringFrom(sql, sql`b.id`)} AS pinned
+      FROM backups b
+      WHERE b.volume_id = ${volume}
+      ORDER BY b.seq
+    `.pipe(Rows.all(VolumeBackupRow)),
+  );

@@ -1,0 +1,47 @@
+// Adapted from github.com/pingdotgg/t3code/blob/470ca63499/oxlint-plugin-t3code/rules/no-dom-test-environment.ts (MIT).
+import { defineRule, type ESTree } from "@oxlint/plugins";
+
+const DOM_ENVIRONMENT_PACKAGE = /^(?:jsdom|happy-dom)(?:\/|$)/u;
+const MESSAGE =
+  "Select test environments in Vitest project configuration instead of a per-file pragma or a DOM emulator import. Panel hook tests are *.dom.test.{ts,tsx}, run by the `dom` project.";
+
+export const noDomTestEnvironment = defineRule({
+  meta: {
+    type: "problem",
+    docs: { description: "Reject per-file Vitest environments and DOM emulator imports." },
+  },
+  create(context) {
+    const checkImport = (source: ESTree.Node | null) => {
+      if (source === null) return;
+      const value =
+        source.type === "Literal"
+          ? source.value
+          : source.type === "TemplateLiteral" && source.expressions.length === 0
+            ? source.quasis[0]?.value.cooked
+            : undefined;
+      if (typeof value === "string" && DOM_ENVIRONMENT_PACKAGE.test(value)) {
+        context.report({ node: source, message: MESSAGE });
+      }
+    };
+
+    return {
+      Program() {
+        for (const comment of context.sourceCode.getAllComments()) {
+          if (comment.value.includes("@vitest-environment")) {
+            context.report({ node: comment, message: MESSAGE });
+          }
+        }
+      },
+      ImportDeclaration: (node) => checkImport(node.source),
+      ImportExpression: (node) => checkImport(node.source),
+      ExportNamedDeclaration: (node) => checkImport(node.source),
+      ExportAllDeclaration: (node) => checkImport(node.source),
+      TSExternalModuleReference: (node) => checkImport(node.expression),
+      CallExpression(node) {
+        if (node.callee.type === "Identifier" && node.callee.name === "require") {
+          checkImport(node.arguments[0] ?? null);
+        }
+      },
+    };
+  },
+});

@@ -1,0 +1,21 @@
+{
+  "name": "@alloco/contract",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./pure": "./src/pure/index.ts"
+  },
+  "scripts": {
+    "gen:api": "node src/exportOpenApi.ts openapi.json",
+    "gen:api:check": "node src/exportOpenApi.ts --check openapi.json"
+  },
+  "dependencies": {
+    "effect": "4.2.0"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "4.2.0",
+    "fast-check": "4.10.3"
+  }
+}

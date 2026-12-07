@@ -1,0 +1,256 @@
+/** In-memory path-style S3 stub server on 127.0.0.1 that validates SigV4 signatures and S3 multipart rules for tests. */
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- S3's part ETags are MD5, which Effect's crypto does not offer.
+import * as NodeCrypto from "node:crypto";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the bucket serves raw requests, below the client the store signs with.
+import * as NodeHttp from "node:http";
+
+import * as Arr from "effect/Array";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
+
+import { sha256Hex } from "#crypto/Crypto.ts";
+
+import type { Destination } from "./Destination.ts";
+import * as S3Store from "./S3Store.ts";
+
+export const CREDENTIALS = {
+  accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+  secretAccessKey: Redacted.make("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+};
+
+export interface Stub {
+  readonly endpoint: string;
+  readonly objects: Map<string, Uint8Array>;
+  readonly uploads: Map<string, Upload>;
+  readonly requests: Array<string>;
+}
+
+interface Upload {
+  readonly key: string;
+  readonly initiated?: number;
+  readonly parts: Map<number, { readonly etag: string; readonly body: Uint8Array }>;
+}
+
+const parseAmzDate = (value: string) =>
+  Date.UTC(
+    Number(value.slice(0, 4)),
+    Number(value.slice(4, 6)) - 1,
+    Number(value.slice(6, 8)),
+    Number(value.slice(9, 11)),
+    Number(value.slice(11, 13)),
+    Number(value.slice(13, 15)),
+  );
+
+const signedCorrectly = (request: NodeHttp.IncomingMessage, url: URL, body: Uint8Array) => {
+  const authorization = String(request.headers["authorization"] ?? "");
+  const signedNames = /SignedHeaders=([^,]+)/u.exec(authorization)?.[1]?.split(";") ?? [];
+  const headers = Object.fromEntries(
+    Arr.filter(
+      Arr.map(signedNames, (name) => [name, String(request.headers[name] ?? "")] as const),
+      ([name]) => name !== "host" && !name.startsWith("x-amz-"),
+    ),
+  );
+  const payload = String(request.headers["x-amz-content-sha256"] ?? "");
+  const expected = S3Store.sign({
+    method: request.method ?? "",
+    host: String(request.headers["host"] ?? ""),
+    path: url.pathname,
+    query: [...url.searchParams.entries()],
+    headers,
+    payloadSha256: payload,
+    region: "us-east-1",
+    credentials: CREDENTIALS,
+    now: parseAmzDate(String(request.headers["x-amz-date"] ?? "")),
+  });
+  return expected["authorization"] === authorization && payload === sha256Hex(body);
+};
+
+const xmlList = (objects: Map<string, Uint8Array>, prefix: string) =>
+  `<ListBucketResult><IsTruncated>false</IsTruncated>${Arr.join(
+    Arr.map(
+      Arr.filter(
+        [...objects.entries()].toSorted(([a], [b]) => (a < b ? -1 : 1)),
+        ([key]) => key.startsWith(prefix),
+      ),
+      ([key, bytes]) => `<Contents><Key>${key}</Key><Size>${bytes.length}</Size></Contents>`,
+    ),
+    "",
+  )}</ListBucketResult>`;
+
+interface Reply {
+  readonly status: number;
+  readonly body?: Uint8Array | string;
+  readonly headers?: Record<string, string>;
+}
+
+interface Call {
+  readonly method: string;
+  readonly key: string;
+  readonly params: URLSearchParams;
+  readonly body: Uint8Array;
+  readonly at: number;
+}
+
+const s3Error = (status: number, code: string): Reply => ({
+  status,
+  body: `<Error><Code>${code}</Code><Message>${code}</Message></Error>`,
+});
+
+const MIN_PART_BYTES = 5 * 1024 * 1024;
+
+const manifestOf = (body: Uint8Array) =>
+  Arr.map([...new TextDecoder().decode(body).matchAll(/<Part>([\s\S]*?)<\/Part>/gu)], (match) => ({
+    number: Number(/<PartNumber>(\d+)<\/PartNumber>/u.exec(match[1] ?? "")?.[1] ?? "0"),
+    etag: /<ETag>([^<]*)<\/ETag>/u.exec(match[1] ?? "")?.[1] ?? "",
+  }));
+
+const completed = (upload: Upload, body: Uint8Array): Reply | Uint8Array => {
+  const manifest = manifestOf(body);
+  if (manifest.length === 0) return s3Error(400, "MalformedXML");
+  const chosen: Array<Uint8Array> = [];
+  for (const [index, part] of manifest.entries()) {
+    const previous = manifest[index - 1];
+    if (previous !== undefined && previous.number >= part.number) {
+      return s3Error(400, "InvalidPartOrder");
+    }
+    const stored = upload.parts.get(part.number);
+    if (stored === undefined || stored.etag !== part.etag.replaceAll("&quot;", '"')) {
+      return s3Error(400, "InvalidPart");
+    }
+    if (index < manifest.length - 1 && stored.body.length < MIN_PART_BYTES) {
+      return s3Error(400, "EntityTooSmall");
+    }
+    chosen.push(stored.body);
+  }
+  return new Uint8Array(Buffer.concat(chosen));
+};
+
+const xmlUploads = (uploads: Map<string, Upload>, prefix: string) =>
+  `<ListMultipartUploadsResult><IsTruncated>false</IsTruncated>${Arr.join(
+    Arr.map(
+      Arr.filter([...uploads.entries()], ([, upload]) => upload.key.startsWith(prefix)),
+      ([id, upload]) =>
+        `<Upload><Key>${upload.key}</Key><UploadId>${id}</UploadId>${
+          upload.initiated === undefined
+            ? ""
+            : `<Initiated>${DateTime.formatIso(DateTime.makeUnsafe(upload.initiated))}</Initiated>`
+        }</Upload>`,
+    ),
+    "",
+  )}</ListMultipartUploadsResult>`;
+
+const bucketOf = () => {
+  const objects = new Map<string, Uint8Array>();
+  const uploads = new Map<string, Upload>();
+  const multipart = ({ method, key, params, body, at }: Call): Reply | undefined => {
+    const uploadId = params.get("uploadId");
+    if (method === "POST" && params.has("uploads")) {
+      const id = NodeCrypto.randomUUID();
+      uploads.set(id, { key, parts: new Map(), initiated: at });
+      return { status: 200, body: `<Result><UploadId>${id}</UploadId></Result>` };
+    }
+    if (method === "GET" && params.has("uploads")) {
+      return { status: 200, body: xmlUploads(uploads, params.get("prefix") ?? "") };
+    }
+    if (uploadId === null) return undefined;
+    const upload = uploads.get(uploadId);
+    if (upload === undefined || upload.key !== key) return s3Error(404, "NoSuchUpload");
+    if (method === "PUT") {
+      const etag = `"${NodeCrypto.createHash("md5").update(body).digest("hex")}"`;
+      upload.parts.set(Number(params.get("partNumber")), { etag, body });
+      return { status: 200, headers: { etag } };
+    }
+    if (method === "POST") {
+      const object = completed(upload, body);
+      if (!(object instanceof Uint8Array)) return object;
+      objects.set(key, object);
+    }
+    uploads.delete(uploadId);
+    return { status: method === "POST" ? 200 : 204, body: "<CompleteMultipartUploadResult/>" };
+  };
+  const simple = ({ method, key, params, body }: Call): Reply => {
+    if (method === "DELETE") {
+      objects.delete(key);
+      return { status: 204 };
+    }
+    if (method === "PUT") {
+      objects.set(key, body);
+      return { status: 200 };
+    }
+    if (params.get("list-type") === "2") {
+      return { status: 200, body: xmlList(objects, params.get("prefix") ?? "") };
+    }
+    const found = objects.get(key);
+    if (found === undefined) return { status: 404, body: "<Error><Code>NoSuchKey</Code></Error>" };
+    return {
+      status: 200,
+      headers: { "content-length": String(found.length) },
+      body: method === "HEAD" ? "" : found,
+    };
+  };
+  return { objects, uploads, handle: (call: Call) => multipart(call) ?? simple(call) };
+};
+
+export const stubServer = Effect.acquireRelease(
+  Effect.callback<{ readonly server: NodeHttp.Server; readonly stub: Stub }>((resume) => {
+    const bucket = bucketOf();
+    const requests: Array<string> = [];
+    const answer = (request: NodeHttp.IncomingMessage, body: Uint8Array): Reply => {
+      const url = new URL(request.url ?? "/", "http://stub");
+      const [, name = "", ...rest] = url.pathname.split("/");
+      const key = decodeURIComponent(rest.join("/"));
+      const params = url.searchParams;
+      requests.push(`${request.method} ${key}${params.size > 0 ? `?${params.toString()}` : ""}`);
+      if (name !== "backups") return { status: 404, body: "<Error>NoSuchBucket</Error>" };
+      if (!signedCorrectly(request, url, body)) {
+        return { status: 403, body: "<Error>SignatureDoesNotMatch</Error>" };
+      }
+      const at = parseAmzDate(String(request.headers["x-amz-date"] ?? ""));
+      return bucket.handle({ method: request.method ?? "", key, params, body, at });
+    };
+    const server = NodeHttp.createServer((request, response) => {
+      const chunks: Array<Buffer> = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        const reply = answer(request, new Uint8Array(Buffer.concat(chunks)));
+        response.writeHead(reply.status, reply.headers ?? {});
+        response.end(reply.body);
+      });
+    });
+    server.listen({ host: "127.0.0.1", port: 0 }, () => {
+      const address = server.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      resume(
+        Effect.succeed({
+          server,
+          stub: {
+            endpoint: `http://127.0.0.1:${port}/`,
+            objects: bucket.objects,
+            uploads: bucket.uploads,
+            requests,
+          },
+        }),
+      );
+    });
+  }),
+  ({ server }) =>
+    Effect.callback<void>((resume) => {
+      server.closeAllConnections();
+      server.close(() => resume(Effect.void));
+    }),
+).pipe(Effect.map(({ stub }) => stub));
+
+export const s3 = (
+  stub: Stub,
+  overrides: Partial<Extract<Destination, { kind: "s3" }>> = {},
+): Destination => ({
+  kind: "s3",
+  endpoint: stub.endpoint,
+  region: "us-east-1",
+  bucket: "backups",
+  addressing: "path",
+  prefix: "node-a",
+  credentials: CREDENTIALS,
+  ...overrides,
+});

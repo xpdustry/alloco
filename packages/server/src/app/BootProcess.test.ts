@@ -1,0 +1,247 @@
+/**
+ * `Boot.ts` as the image runs it: a real process on a free loopback port, a fresh data directory
+ * and no Docker at all. It serves, says it is alive but not ready, leaves its first-run code
+ * private, stops on SIGTERM, and refuses to boot when the update record says so.
+ */
+import * as NodeChildProcess from "node:child_process";
+import * as NodeNet from "node:net";
+
+import { ReadinessCheck } from "@alloco/contract";
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import * as Config from "effect/Config";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import { HttpClient, HttpClientRequest } from "effect/http";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+
+import { ContainerId } from "#engine/Objects.ts";
+import { ImageId } from "#engine/SelfContainers.ts";
+import * as UpdateRecord from "#system/UpdateRecord.ts";
+
+const SERVER = new URL("../../", import.meta.url).pathname;
+const IMAGE = ImageId.make(`sha256:${"a".repeat(64)}`);
+/** SIGTERM interrupts the runtime: it ends as an interrupted Effect program does, unkilled. */
+const STOPPED = 130;
+/** The line the HTTP server logs once it listens: the milestone a request may follow. */
+const LISTENING = "Listening on http://127.0.0.1:";
+
+const freePort = Effect.callback<number>((resume) => {
+  const probe = NodeNet.createServer();
+  probe.listen(0, "127.0.0.1", () => {
+    const address = probe.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    probe.close(() => resume(Effect.succeed(port)));
+  });
+});
+
+/** The line a refused boot ends on. */
+const decodeRefusal = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      message: Schema.Literal("boot.refused"),
+      level: Schema.Literal("ERROR"),
+      annotations: Schema.Struct({ reason: Schema.String }),
+    }),
+  ),
+);
+
+const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(UpdateRecord.UpdateRecord));
+
+/** An `update.json` for update `upd-boot`, at `stage`. */
+const recordAt = (stage: UpdateRecord.Stage) =>
+  encodeRecord({
+    updateId: "upd-boot",
+    stage,
+    from: {
+      containerId: ContainerId.make("old"),
+      name: "alloco",
+      image: "img@sha256:old",
+      imageId: ImageId.make(`sha256:${"0".repeat(64)}`),
+      digest: null,
+    },
+    to: { image: "img@sha256:new", version: "0.1.0", digest: "sha256:new" },
+    imageId: IMAGE,
+    settingsFile: "/data/launch.json",
+    backup: null,
+    failure: "check: 0.1.0 is not ready",
+    startedAt: 1,
+    updatedAt: 1,
+  });
+
+/**
+ * `Boot.ts` in a process of its own over a fresh data directory holding a record at `stage`, if
+ * given: once it listens or exits, whichever comes first, with all it printed by then.
+ */
+const boot = Effect.fn("boot")(function* (
+  stage?: UpdateRecord.Stage,
+  env: Readonly<Record<string, string>> = {},
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-boot-" });
+  const dataDir = `${root}/data`;
+  yield* fs.makeDirectory(dataDir, { mode: 0o700 });
+  if (stage !== undefined) {
+    const record = yield* recordAt(stage);
+    yield* fs.writeFileString(`${dataDir}/update.json`, record, { mode: 0o600 });
+  }
+  const port = yield* freePort;
+  const path = yield* Config.String("PATH").pipe(Config.withDefault(""));
+  const listening = yield* Deferred.make<void>();
+  const exited = yield* Deferred.make<number | null>();
+  let output = "";
+  const child = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      NodeChildProcess.spawn(process.execPath, ["src/app/Boot.ts"], {
+        cwd: SERVER,
+        env: {
+          PATH: path,
+          NODE_OPTIONS: "--disable-warning=ExperimentalWarning",
+          ALLOCO_DATA_DIR: dataDir,
+          ALLOCO_PORT: String(port),
+          ALLOCO_IMAGE: IMAGE,
+          ALLOCO_DOCKER_SOCKET: `${root}/no-docker.sock`,
+          ALLOCO_VOLUMES_DIR: `${root}/volumes`,
+          ALLOCO_MANAGED_DIR: `${root}/managed`,
+          ALLOCO_BACKUPS_DIR: `${root}/backups`,
+          ALLOCO_CGROUP_ROOT: `${root}/cgroup`,
+          ...env,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    ),
+    (spawned) => Effect.sync(() => spawned.kill("SIGKILL")),
+  );
+  const awaited: Array<readonly [string, Deferred.Deferred<void>]> = [];
+  const heard = (chunk: Buffer) => {
+    output += chunk.toString("utf8");
+    if (output.includes(LISTENING)) Deferred.doneUnsafe(listening, Exit.void);
+    for (const [text, said] of awaited) {
+      if (output.includes(text)) Deferred.doneUnsafe(said, Exit.void);
+    }
+  };
+  child.stdout?.on("data", heard);
+  child.stderr?.on("data", heard);
+  child.once("exit", (code) => Deferred.doneUnsafe(exited, Exit.succeed(code)));
+  // A real boot migrates a store and seeds recipes, as long as the machine takes: the row's own
+  // timeout is the only bound, and the scope kills the process however the row ends.
+  const up = yield* Effect.raceFirst(
+    Effect.as(Deferred.await(listening), true),
+    Effect.as(Deferred.await(exited), false),
+  );
+  const client = yield* HttpClient.HttpClient;
+  const ended = Deferred.await(exited);
+  return {
+    up,
+    dataDir,
+    output: () => output,
+    /** Once it printed `text`. */
+    says: Effect.fn("BootProcess.says")(function* (text: string) {
+      const said = yield* Deferred.make<void>();
+      awaited.push([text, said]);
+      if (output.includes(text)) Deferred.doneUnsafe(said, Exit.void);
+      yield* Deferred.await(said);
+    }),
+    get: (route: string) =>
+      client.execute(HttpClientRequest.get(`http://127.0.0.1:${port}${route}`)),
+    /** SIGTERM, then how it ended. */
+    stop: Effect.andThen(
+      Effect.sync(() => child.kill("SIGTERM")),
+      ended,
+    ),
+    ended,
+  };
+});
+
+const decodeChecks = Schema.decodeUnknownEffect(
+  Schema.Struct({ checks: Schema.Array(ReadinessCheck) }),
+);
+
+const platform = Layer.mergeAll(NodeServices.layer, NodeHttpClient.layerUndici);
+
+describe.concurrent("Boot.ts, run as the image runs it", () => {
+  it.live(
+    "serves without Docker, alive but not ready, its first-run code private, and stops on SIGTERM",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const node = yield* boot();
+        assert.isTrue(node.up, node.output());
+        const live = yield* node.get("/v1/healthz");
+        assert.strictEqual(live.status, 200);
+        const ready = yield* node.get("/v1/readyz");
+        assert.strictEqual(ready.status, 503, "liveness is not readiness");
+        const body = yield* ready.json;
+        const { checks } = yield* decodeChecks(body);
+        assert.deepStrictEqual(
+          checks.map((check) => [check.name, check.ready]),
+          [
+            ["store", true],
+            ["engine", false],
+            ["gateway", true],
+          ],
+        );
+        const codeFile = `${node.dataDir}/bootstrap.code`;
+        const info = yield* fs.stat(codeFile);
+        assert.strictEqual(info.mode & 0o777, 0o600);
+        const code = yield* fs.readFileString(codeFile);
+        assert.notInclude(node.output(), code.trim(), "the code never enters a log");
+        const stopped = yield* node.stop;
+        assert.strictEqual(stopped, STOPPED, node.output());
+      }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.live("refuses to boot while an update rolls back, and says why on its last line", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const rolling = yield* boot("rolling_back");
+      assert.isFalse(rolling.up, rolling.output());
+      const code = yield* rolling.ended;
+      assert.notStrictEqual(code, 0);
+      assert.include(rolling.output(), "update upd-boot is rolling back");
+      // The reason is the last line, whole: `docker logs --tail 1` shows it, no stack after.
+      const last = rolling.output().trimEnd().split("\n").at(-1) ?? "";
+      const refused = yield* decodeRefusal(last);
+      assert.include(refused.annotations.reason, "update upd-boot is rolling back");
+      assert.include(refused.annotations.reason, "alloco update run");
+      const kept = yield* fs.readFileString(`${rolling.dataDir}/log/alloco.log`);
+      assert.include(kept, last, "the refusal is in the node's own log too");
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.live("refuses to boot as the candidate while the previous node is awaited", () =>
+    Effect.gen(function* () {
+      const candidate = yield* boot("awaiting_previous", { ALLOCO_UPDATE_ID: "upd-boot" });
+      assert.isFalse(candidate.up, candidate.output());
+      assert.include(candidate.output(), "this container is not it");
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.live(
+    "says at boot that the last update rolled back, and keeps every line in its own log",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        // The node the rollback starts again boots before the record turns `rolled_back`.
+        const node = yield* boot("awaiting_previous", {
+          ALLOCO_UPDATE_ID: UpdateRecord.ticketOf("upd-boot", "previous"),
+        });
+        assert.isTrue(node.up, node.output());
+        // Said as it boots, beside the server that already listens.
+        yield* node.says('"update.rolled_back"');
+        const stopped = yield* node.stop;
+        assert.strictEqual(stopped, STOPPED, node.output());
+        const said = node.output();
+        assert.match(said, /"message":"update\.rolled_back","level":"WARN"/u);
+        assert.include(said, '"failure":"check: 0.1.0 is not ready"');
+        const kept = yield* fs.readFileString(`${node.dataDir}/log/alloco.log`);
+        for (const line of said.split("\n").filter((text) => text.startsWith('{"message"'))) {
+          assert.include(kept, line, "the node's own log holds every line it printed");
+        }
+      }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+});

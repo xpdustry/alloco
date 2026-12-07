@@ -1,0 +1,159 @@
+/**
+ * The live engine and host, a uid-1000 volume prepared and mounted by real helpers, Files
+ * through the contained helpers, and a real console attach.
+ */
+import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+
+import { ConsoleBroker } from "#console/ConsoleBroker.ts";
+import { Engine } from "#engine/Engine.ts";
+import { Label } from "#engine/Labels.ts";
+import { Host } from "#host/Host.ts";
+import { Files } from "#storage/Files.ts";
+import { UPLOAD_CHUNK_BYTES } from "#storage/files/UploadChunks.ts";
+import { Volumes } from "#storage/Volumes.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import * as Lab from "./Lab.ts";
+
+const encode = (text: string) => new TextEncoder().encode(text);
+const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+
+layer(TestStore.platform, { excludeTestServices: true })(
+  "Lab 1: engine, host, volumes, files and console",
+  (it) => {
+    it.effect(
+      "probes the host and engine, then prepares, mounts, writes, uploads, archives and attaches",
+      () =>
+        Lab.live((dirs) =>
+          Effect.gen(function* () {
+            const host = yield* Host;
+            const probe = yield* host.probeNode({ volumesDir: dirs.root });
+            assert.strictEqual(probe.cgroup.version, "2");
+            assert.isTrue(probe.cgroup.memory && probe.cgroup.pids && probe.cgroup.cpu);
+            assert.isAbove(probe.storageHeadroom.totalBytes, 0);
+            const engine = yield* Engine;
+            const info = yield* engine.info;
+            assert.strictEqual(info.cgroupVersion, "2");
+            assert.isFalse(info.rootless, "the labs qualify a rootful engine");
+
+            const scene = yield* Lab.setUp("/etc/eula.txt");
+            const fs = yield* FileSystem.FileSystem;
+            const allocation = yield* Lab.allocationOf(scene);
+            const directory = allocation.directory;
+            const handedOver = yield* fs.stat(directory);
+            assert.deepStrictEqual(
+              [Option.getOrUndefined(handedOver.uid), Option.getOrUndefined(handedOver.gid)],
+              [1000, 1000],
+            );
+
+            const echo = Lab.echoGame(scene);
+            // Written escaped, a value runs as the literal it names.
+            const motd = { key: "MOTD", kind: "value", value: "$${{a.B}}" };
+            const unit = yield* Lab.created(scene, {
+              ...echo,
+              variables: [...echo.variables, motd],
+            });
+            assert.strictEqual(unit.observedState, "running");
+            const [server] = yield* engine.listContainers({
+              [Label.unit]: unit.id,
+              [Label.kind]: "server",
+            });
+            assert.isDefined(server);
+            // The unit mounts the engine volume preparation made: a bind of the volume's directory.
+            const inspected = yield* engine.inspectContainer(server.id);
+            const mounted = Arr.findFirst(
+              inspected.mounts,
+              (mount) => mount.destination === "/data",
+            );
+            assert.isTrue(Option.isSome(mounted));
+            if (Option.isNone(mounted)) return;
+            assert.strictEqual(mounted.value.name, allocation.preparation.engineVolume);
+            const engineVolume = yield* engine.inspectVolume(mounted.value.name ?? "");
+            assert.strictEqual(engineVolume.options["device"], directory);
+            const eula = yield* Lab.docker(["exec", server.id, "cat", "/etc/eula.txt"]);
+            assert.strictEqual(eula, "eula=true");
+            const ran = yield* Lab.docker(["exec", server.id, "printenv", "MOTD"]);
+            assert.strictEqual(ran, "${{a.B}}");
+
+            const broker = yield* ConsoleBroker;
+            const attached = yield* broker.awaitAttached(unit.id, 10_000);
+            assert.isTrue(attached);
+            const sent = yield* broker.write(unit.id, "lab-one");
+            const echoed = yield* broker.waitForLine(unit.id, "echo:lab-one", {
+              afterSeq: sent,
+              timeoutMs: 10_000,
+            });
+            assert.strictEqual(echoed.text, "echo:lab-one");
+            const ring = yield* broker.readAfter(unit.id, 0);
+            assert.isTrue(Arr.some(ring.lines, (line) => line.text === "echo:lab-one"));
+
+            const files = yield* Files;
+            const admin = scene.admin;
+            yield* files.writeFile(admin, unit.id, "/data/a.txt", encode("first real write"));
+            const written = yield* files.readFile(admin, unit.id, "/data/a.txt");
+            assert.strictEqual(decode(written.content), "first real write");
+
+            // Resumable: a full chunk, then the rest, each where the upload stands.
+            const total = UPLOAD_CHUNK_BYTES + 5;
+            const upload = yield* files.createUpload(admin, unit.id, "/data/upload.bin", total);
+            const whole = new Uint8Array(total).fill(7);
+            whole.set(encode("tail!"), UPLOAD_CHUNK_BYTES);
+            yield* files.appendChunk(admin, upload.id, 0, whole.subarray(0, UPLOAD_CHUNK_BYTES));
+            yield* files.appendChunk(
+              admin,
+              upload.id,
+              UPLOAD_CHUNK_BYTES,
+              whole.subarray(UPLOAD_CHUNK_BYTES),
+            );
+            yield* files.completeUpload(admin, upload.id);
+            const landed = yield* fs.readFile(`${directory}/upload.bin`);
+            assert.strictEqual(landed.length, total);
+            assert.strictEqual(decode(landed.subarray(UPLOAD_CHUNK_BYTES)), "tail!");
+            const uploaded = yield* fs.stat(`${directory}/upload.bin`);
+            assert.strictEqual(Option.getOrUndefined(uploaded.uid), 1000);
+
+            yield* files.rename(admin, unit.id, "/data/a.txt", "/data/renamed.txt");
+            yield* files.compressArchive(
+              admin,
+              unit.id,
+              "/data/renamed.txt",
+              "/data/packed.tar.gz",
+              true,
+            );
+            yield* files.mkdir(admin, unit.id, "/data/unpacked");
+            yield* files.extractArchive(
+              admin,
+              unit.id,
+              "/data/packed.tar.gz",
+              "/data/unpacked",
+              true,
+            );
+            const unpacked = yield* files.readFile(admin, unit.id, "/data/unpacked/renamed.txt");
+            assert.strictEqual(decode(unpacked.content), "first real write");
+            // Not asked to replace, the worker refuses what would land on an entry already there.
+            yield* files.writeFile(admin, unit.id, "/data/unpacked/renamed.txt", encode("theirs"));
+            const unasked = yield* Effect.flip(
+              files.extractArchive(admin, unit.id, "/data/packed.tar.gz", "/data/unpacked", false),
+            );
+            assert.deepInclude(unasked, { _tag: "FilesExist", entries: 1 });
+            const repacked = yield* Effect.flip(
+              files.compressArchive(admin, unit.id, "/data/unpacked", "/data/packed.tar.gz", false),
+            );
+            assert.deepInclude(repacked, { _tag: "Conflict", code: "already_exists" });
+            const kept = yield* files.readFile(admin, unit.id, "/data/unpacked/renamed.txt");
+            assert.strictEqual(decode(kept.content), "theirs");
+
+            const usage = yield* Effect.flatMap(Volumes, (volumes) =>
+              volumes.measureUsage(scene.volume.id),
+            );
+            assert.isAtLeast(usage.bytesUsed, total);
+            yield* Lab.noLockOrderViolations;
+          }),
+        ),
+    );
+  },
+);

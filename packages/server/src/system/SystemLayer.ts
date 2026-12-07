@@ -1,0 +1,24 @@
+import * as Layer from "effect/Layer";
+
+import * as CaddyContainer from "#gateway/CaddyContainer.ts";
+
+import * as LoginThrottle from "./LoginThrottle.ts";
+import * as SystemBackups from "./SystemBackups.ts";
+import * as SystemLogs from "./SystemLogs.ts";
+
+export interface Options {
+  readonly backups?: SystemBackups.Options | undefined;
+  /** Omits the managed gateway container when unset. */
+  readonly gateway?: CaddyContainer.Options | undefined;
+  readonly loginThrottle?: LoginThrottle.Options | undefined;
+  readonly logs?: SystemLogs.Options | undefined;
+}
+
+/** Merges all `system/` services except `NodeBuild`, which is provided at the base layer. */
+export const layer = (options: Options = {}) =>
+  Layer.mergeAll(
+    SystemBackups.layer(options.backups),
+    CaddyContainer.layer(options.gateway),
+    LoginThrottle.layer(options.loginThrottle),
+    SystemLogs.layer(options.logs),
+  );

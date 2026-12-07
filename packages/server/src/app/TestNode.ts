@@ -1,0 +1,403 @@
+import { Access, Backups, Catalog, type Events, Ids, Runtime } from "@alloco/contract";
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import { assert } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+
+import { Authenticator } from "#access/Authenticator.ts";
+import type * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import { ADMIN, CHEAP_PASSWORD_HASH } from "#access/TestAccess.ts";
+import {
+  as,
+  harnessOf,
+  jsonText,
+  PASSWORD,
+  ROUTER_OPTIONS,
+  type Send,
+  type Sent,
+  sessionOf,
+} from "#api/TestHttp.ts";
+import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
+import * as GitReach from "#builds/GitReach.ts";
+import * as TestCatalog from "#catalog/TestCatalog.ts";
+import { Engine } from "#engine/Engine.ts";
+import * as FakeEngine from "#engine/FakeEngine.ts";
+import * as FakeSelfContainers from "#engine/FakeSelfContainers.ts";
+import type { CreateBody } from "#engine/Hardening.ts";
+import { archive, entry } from "#engine/TestTar.ts";
+import * as EventBus from "#events/EventBus.ts";
+import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
+import * as FakeHost from "#host/FakeHost.ts";
+import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
+import * as FakeHelpers from "#lifecycle/FakeHelpers.ts";
+import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import { silent } from "#observability/Logger.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
+import * as TestOps from "#ops/TestOps.ts";
+import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
+import * as VolumeRows from "#storage/VolumeRows.ts";
+import * as CommitHooks from "#store/CommitHooks.ts";
+import * as KeyRing from "#store/KeyRing.ts";
+import { ReadDb } from "#store/ReadDb.ts";
+import * as Secrets from "#store/Secrets.ts";
+import * as TestStore from "#store/TestStore.ts";
+import * as TestSystem from "#system/TestSystem.ts";
+import type * as TestWorker from "#worker/TestWorker.ts";
+import type { WorkerRunner } from "#worker/WorkerRunner.ts";
+
+import * as Assembly from "./Assembly.ts";
+
+const WORKER = "alloco/alloco:1";
+const DATA_DIR = "/data";
+export const IMAGE = "registry.example/paper@sha256:abc";
+const MiB = 1024 * 1024;
+
+const RECIPE = `
+slug: paper
+name: Paper
+runtime:
+  image: ${IMAGE}
+  user: { uid: 1000, gid: 1000 }
+  cmd: ["java", "-jar", "paper.jar"]
+  workingDir: /data
+volumes:
+  - name: world
+    target: /data
+wipe:
+  - volume: world
+    path: cache
+install:
+  - name: Download
+    shell: { script: "echo installing" }
+update:
+  - name: Upgrade
+    shell: { script: "echo updating" }
+`;
+
+const VOLUME_ARCHIVE = archive(
+  entry({ name: "./", type: "directory" }),
+  entry({ name: "./level.dat", content: "the world as it was" }),
+);
+
+const helpers = Effect.fn("helpers")(function* (fs: FileSystem.FileSystem, body: CreateBody) {
+  const done = FakeHelpers.succeeded(body);
+  if (Option.isSome(done)) return done.value;
+  if (body.Cmd?.[0] === "backup") {
+    const out = Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === "/out");
+    const source = Option.match(out, { onNone: () => "", onSome: (mount) => mount.Source });
+    yield* fs.makeDirectory(source, { recursive: true });
+    yield* fs.writeFile(`${source}/archive.tar`, VOLUME_ARCHIVE);
+  }
+  // Simulate a careless install script leaking RCON_PASSWORD to test redaction.
+  const leaked = Arr.filter(body.Env, (variable) => variable.startsWith("RCON_PASSWORD="));
+  return { exitCode: 0, logs: Arr.join(leaked, "\n") };
+}, Effect.orDie);
+
+export const isSecretVersionId = Schema.is(Ids.SecretVersionId);
+export const isOperationId = Schema.is(Ids.OperationId);
+
+export const storeOf = (
+  directory: string,
+  onEvents?: (events: ReadonlyArray<Events.SequencedEvent>) => Effect.Effect<void>,
+) => {
+  const ring = EventBus.layer();
+  const hooks = Layer.effect(
+    CommitHooks.CommitHooks,
+    Effect.map(EventBus.EventBus, (bus) =>
+      CommitHooks.CommitHooks.of({
+        onEvents: (events) =>
+          bus.publish(events).pipe(Effect.andThen(onEvents?.(events) ?? Effect.void)),
+      }),
+    ),
+  ).pipe(Layer.provide(ring));
+  return Secrets.layer.pipe(
+    Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
+    Layer.provideMerge(TestStore.database(directory, hooks)),
+    Layer.provideMerge(ring),
+  );
+};
+
+export const booted = Effect.fn("booted")(function* <A, E, R>(
+  test: Effect.Effect<A, E, R>,
+  options?: {
+    readonly gatewayImage?: string;
+    readonly engine?: Layer.Layer<Engine | FakeEngine.FakeEngineControl | WorkerRunner>;
+    readonly host?: typeof FakeHost.layer;
+    readonly directory?: string;
+    readonly onEvents?: (events: ReadonlyArray<Events.SequencedEvent>) => Effect.Effect<void>;
+    readonly onHelper?: (
+      body: CreateBody,
+    ) => Effect.Effect<
+      Option.Option<TestWorker.Outcome>,
+      never,
+      FakeEngine.FakeEngineControl | Engine
+    >;
+  },
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const onHelper = options?.onHelper;
+  const directory = options?.directory ?? (yield* TestStore.dataDir);
+  const volumesDir = yield* TestStore.dataDir;
+  const backupsDir = yield* TestStore.dataDir;
+  const domain = Assembly.buildDomain(
+    {
+      volumesDir,
+      managedDir: `${volumesDir}/.managed`,
+      cgroupRoot: "/sys/fs/cgroup",
+      usernsRemapOffset: 0,
+      backupsDir,
+      consoleDir: `${directory}/console`,
+      workerImage: WORKER,
+      passwordHash: CHEAP_PASSWORD_HASH,
+      // Avoid replaying 2s metric samples across large TestClock jumps.
+      metrics: { sampleIntervalMs: 60_000 },
+      gitLookup: GitReach.fakeLookup,
+      dataDir: DATA_DIR,
+      ...(options?.gatewayImage === undefined
+        ? {}
+        : {
+            gateway: {
+              image: options.gatewayImage,
+              adminSocket: `${directory}/gateway/admin.sock`,
+              logDir: `${directory}/gateway-logs`,
+            },
+          }),
+    },
+    {
+      engine:
+        options?.engine ??
+        TestOps.scriptedWorkers((body) =>
+          onHelper === undefined
+            ? helpers(fs, body)
+            : Effect.flatMap(onHelper(body), (outcome) =>
+                Option.isSome(outcome) ? Effect.succeed(outcome.value) : helpers(fs, body),
+              ),
+        ),
+      host: options?.host ?? FakeHost.layer,
+      gateway: TestCatalog.gateway({
+        adminSocket: "/run/alloco/gateway/admin.sock",
+        panelPort: 4180,
+        records: new Map(),
+      }),
+      httpClient: NodeHttpClient.layerUndici,
+      cloudflareDns: FakeCloudflareDns.layer(),
+      buildKit: FakeBuildKit.layer,
+      selfContainers: FakeSelfContainers.layer,
+      releases: TestSystem.releaseFeed(TestSystem.RELEASE),
+    },
+  );
+  const node = Assembly.background.pipe(
+    Layer.provideMerge(domain),
+    Layer.provideMerge(storeOf(directory, options?.onEvents)),
+    Layer.provideMerge(silent),
+  );
+  return yield* Effect.gen(function* () {
+    const control = yield* FakeEngine.FakeEngineControl;
+    yield* control.addImage(IMAGE);
+    yield* control.addImage(WORKER);
+    yield* Effect.flatMap(EngineWatcher, (watcher) => watcher.onEngineBack);
+    return yield* test;
+  }).pipe(TestStore.boot(node));
+});
+
+export const decodeAccepted = as(Backups.OperationAccepted);
+
+export interface Node {
+  readonly send: Send;
+  readonly cookie: string;
+  readonly admin: PrincipalLoader.Principal;
+  readonly org: Ids.OrgId;
+  readonly project: Catalog.Project;
+  readonly volume: Runtime.Volume;
+  readonly revision: Ids.RecipeRevisionId;
+}
+
+export const volumeIn = Effect.fn("volumeIn")(function* (
+  node: Pick<Node, "send" | "cookie" | "admin">,
+  project: Ids.ProjectId,
+  name: string,
+  workerImage = WORKER,
+  sharing: { readonly shareGroupGid?: number } = {},
+) {
+  const volume = yield* node
+    .send(`/v1/projects/${project}/volumes`, {
+      method: "POST",
+      cookie: node.cookie,
+      json: { name, capBytes: 64 * MiB, ownerUid: 1000, ownerGid: 1000, ...sharing },
+    })
+    .pipe(Effect.flatMap((sent) => as(Runtime.Volume)(sent.json)));
+  const readDb = yield* ReadDb;
+  const record = yield* readDb.read(VolumeRows.fetchVolume(volume.id));
+  const operationRunner = yield* OperationRunner;
+  const preparing = yield* VolumeProvisioner.prepare(node.admin, record, { workerImage });
+  const prepared = yield* operationRunner.awaitOperation(preparing);
+  assert.strictEqual(prepared.state, "done", prepared.error ?? "");
+  return volume;
+});
+
+export const signedIn = Effect.fn("signedIn")(function* (name: string) {
+  const { send } = yield* harnessOf(Assembly.buildRouter(ROUTER_OPTIONS), Layer.empty);
+  const authenticator = yield* Authenticator;
+  const code = yield* authenticator.createBootstrapToken;
+  const made = yield* send("/v1/auth/bootstrap", {
+    method: "POST",
+    json: {
+      token: Redacted.value(code),
+      username: ADMIN.username,
+      password: PASSWORD,
+      organisationName: ADMIN.organisationName,
+      budget: ADMIN.budget,
+    },
+  });
+  assert.strictEqual(made.status, 201);
+  const { organisationId: org } = yield* as(Access.Bootstrapped)(made.json);
+  const login = yield* send("/v1/auth/login", {
+    method: "POST",
+    json: { username: ADMIN.username, password: PASSWORD },
+  });
+  const session = yield* as(Access.SignedIn)(login.json);
+  const cookie = sessionOf(login).value;
+  const project = yield* send(`/v1/orgs/${org}/projects`, {
+    method: "POST",
+    cookie,
+    json: { name },
+  }).pipe(Effect.flatMap((sent) => as(Catalog.Project)(sent.json)));
+  const admin: PrincipalLoader.Principal = { kind: "session", id: session.sessionId };
+  return { send, cookie, admin, org, project };
+});
+
+export const recipeOf = (
+  node: Pick<Node, "send" | "cookie">,
+  recipe: { readonly slug: string; readonly name: string; readonly yaml: string },
+) =>
+  node.send("/v1/recipes", { method: "POST", cookie: node.cookie, json: recipe }).pipe(
+    Effect.flatMap((sent) => as(Catalog.Recipe)(sent.json)),
+    Effect.map((recipe) => recipe.latestRevision.id),
+  );
+
+export const setUp = Effect.fn("setUp")(function* () {
+  const signed = yield* signedIn("games");
+  const volume = yield* volumeIn(signed, signed.project.id, "world");
+  const revision = yield* recipeOf(signed, { slug: "paper", name: "Paper", yaml: RECIPE });
+  const node: Node = { ...signed, volume, revision };
+  return node;
+});
+
+export const unitOf = (node: Pick<Node, "send" | "cookie">, unit: Ids.UnitId) =>
+  node.send(`/v1/units/${unit}`, { cookie: node.cookie }).pipe(
+    Effect.flatMap((sent) => as(Catalog.UnitSnapshot)(sent.json)),
+    Effect.map((snapshot) => snapshot.unit),
+  );
+
+export const done = Effect.fn("done")(function* (operationId: Ids.OperationId) {
+  const ended = yield* (yield* OperationRunner).awaitOperation(operationId);
+  assert.strictEqual(ended.state, "done", ended.error ?? "");
+  return ended;
+});
+
+const changeOf = Effect.fn("changeOf")(function* (sent: Sent, status: 200 | 201) {
+  const sentBody = yield* jsonText(sent.json);
+  assert.strictEqual(sent.status, status, sentBody);
+  const change = yield* as(Catalog.UnitChange)(sent.json);
+  if (change.operationId !== null) yield* done(change.operationId);
+  return change;
+});
+
+export const created = Effect.fn("created")(function* (
+  node: Pick<Node, "send" | "cookie" | "project">,
+  json: unknown,
+  project: Ids.ProjectId = node.project.id,
+) {
+  const sent = yield* node.send(`/v1/projects/${project}/units`, {
+    method: "POST",
+    cookie: node.cookie,
+    json,
+  });
+  const change = yield* changeOf(sent, 201);
+  return yield* unitOf(node, change.unit.id);
+});
+
+export const edited = Effect.fn("edited")(function* (
+  node: Pick<Node, "send" | "cookie">,
+  unit: Ids.UnitId,
+  json: Readonly<Record<string, unknown>>,
+) {
+  const { revision } = yield* unitOf(node, unit);
+  const sent = yield* node.send(`/v1/units/${unit}`, {
+    method: "PATCH",
+    cookie: node.cookie,
+    json: { revision, ...json },
+  });
+  const change = yield* changeOf(sent, 200);
+  return yield* unitOf(node, change.unit.id);
+});
+
+export const powered = Effect.fn("powered")(function* (
+  node: Pick<Node, "send" | "cookie">,
+  unit: Ids.UnitId,
+  action: "start" | "stop" | "restart",
+) {
+  const sent = yield* node.send(`/v1/units/${unit}/actions/${action}`, {
+    method: "POST",
+    cookie: node.cookie,
+  });
+  const sentBody = yield* jsonText(sent.json);
+  assert.strictEqual(sent.status, 200, sentBody);
+  if (action !== "stop") yield* TestLifecycle.started(unit);
+  return yield* unitOf(node, unit);
+});
+
+export const recipeRun = Effect.fn("recipeRun")(function* (
+  node: Pick<Node, "send" | "cookie">,
+  unit: Ids.UnitId,
+  phase: "install" | "update" | "reinstall",
+) {
+  const sent = yield* node.send(`/v1/units/${unit}/actions/${phase}`, {
+    method: "POST",
+    cookie: node.cookie,
+  });
+  const sentBody = yield* jsonText(sent.json);
+  assert.strictEqual(sent.status, 202, sentBody);
+  const { operationId } = yield* decodeAccepted(sent.json);
+  return operationId;
+});
+
+export const restoreOf = Effect.fn("restoreOf")(function* (
+  node: Pick<Node, "send" | "cookie">,
+  backup: Ids.BackupId,
+  keepStopped = false,
+) {
+  const sent = yield* node.send(`/v1/backups/${backup}/restore`, {
+    method: "POST",
+    cookie: node.cookie,
+    json: { keepStopped },
+  });
+  const sentBody = yield* jsonText(sent.json);
+  assert.strictEqual(sent.status, 202, sentBody);
+  const { operationId } = yield* decodeAccepted(sent.json);
+  return operationId;
+});
+
+export const unitNamed = Effect.fn("unitNamed")(function* (node: Node, name: string) {
+  const listed = yield* node
+    .send(`/v1/projects/${node.project.id}/units`, { cookie: node.cookie })
+    .pipe(Effect.flatMap((sent) => as(Catalog.UnitList)(sent.json)));
+  return Arr.findFirst(listed.units, (unit) => unit.name === name);
+});
+
+export const theGame = (node: Node) =>
+  Effect.flatMap(unitNamed(node, "paper"), (unit) => unit.pipe(Effect.fromOption, Effect.orDie));
+
+export const game = (node: Node) => ({
+  name: "paper",
+  kind: "game",
+  recipeRevisionId: node.revision,
+  mounts: [{ volumeId: node.volume.id, target: "/data" }],
+  variables: [{ key: "RCON_PASSWORD", kind: "secret", value: "hunter2" }],
+  start: true,
+});

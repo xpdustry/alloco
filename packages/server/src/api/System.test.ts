@@ -1,0 +1,611 @@
+import { Access, System } from "@alloco/contract";
+import { assert, describe, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
+
+import { Authenticator } from "#access/Authenticator.ts";
+import { ADMIN } from "#access/TestAccess.ts";
+import { Domains } from "#catalog/Domains.ts";
+import * as TestCatalog from "#catalog/TestCatalog.ts";
+import { CaddySync } from "#gateway/CaddySync.ts";
+import * as GatewayConfig from "#gateway/Config.ts";
+import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import * as TestStore from "#store/TestStore.ts";
+import { DEFAULTS } from "#system/LoginThrottle.ts";
+import * as TestSystem from "#system/TestSystem.ts";
+
+import {
+  answers,
+  answersProblem,
+  as,
+  Created,
+  encodeJson,
+  harness,
+  harnessOf,
+  PASSWORD,
+  refused,
+  routes,
+  type Send,
+  type Sent,
+  sessionOf,
+  signIn,
+} from "./TestHttp.ts";
+
+const decodePerson = as(System.Person);
+const decodePeople = as(System.PersonList);
+const decodeBackup = as(System.SystemBackup);
+const decodeBackups = as(System.SystemBackupList);
+const decodeStatus = as(System.SystemStatus);
+const decodeLogs = as(System.SystemLogsResponse);
+
+const AT = Date.UTC(2026, 11, 6, 12);
+
+const isoAt = (index: number) => DateTime.formatIso(DateTime.makeUnsafe(AT + index * 1000));
+
+/** Lines as the node's logger writes them, one a second from `AT`. */
+const LOG_LINES = [
+  { message: "node.boot", level: "INFO", annotations: { version: "1.2.3" } },
+  { message: ["http.request"], level: "DEBUG", annotations: {} },
+  { message: "domain DNS check failed", level: "WARN", annotations: { domain: "play.example" } },
+  {
+    message: "a hot update failed after commit",
+    level: "ERROR",
+    annotations: { requestId: "abc" },
+    cause: "Error: Disk Exploded\n    at somewhere",
+  },
+  { message: "unit.reconcile", level: "INFO", annotations: { unitId: "unt_1" } },
+];
+
+/** The node's log directory holding `LOG_LINES`. */
+const writtenLog = Effect.gen(function* () {
+  const lines = yield* Effect.forEach(
+    LOG_LINES,
+    (line, index) => encodeJson({ ...line, timestamp: isoAt(index), spans: {}, fiberId: "#1" }),
+    { concurrency: 1 },
+  );
+  const dataDir = yield* TestStore.dataDir;
+  return yield* TestSystem.keptLog(dataDir, lines);
+});
+const Throttled = Schema.Struct({ type: Schema.String, retryAfterSeconds: Schema.Int });
+const PanelProxyConfig = Schema.Struct({
+  apps: Schema.Struct({
+    http: Schema.Struct({
+      servers: Schema.Struct({
+        alloco: Schema.Struct({
+          routes: Schema.Array(
+            Schema.Struct({
+              handle: Schema.Array(
+                Schema.Struct({
+                  headers: Schema.optionalKey(
+                    Schema.Struct({
+                      request: Schema.Struct({
+                        set: Schema.Record(Schema.String, Schema.Array(Schema.String)),
+                      }),
+                    }),
+                  ),
+                }),
+              ),
+            }),
+          ),
+        }),
+      }),
+    }),
+  }),
+});
+const decodePanelProxyConfig = Schema.decodeUnknownEffect(PanelProxyConfig);
+
+/** Bob, made by the node admin with the test password. */
+const createBob = (send: Send, cookie: string, nodeAdmin = false) =>
+  send("/v1/people", {
+    method: "POST",
+    cookie,
+    json: { username: "bob", password: PASSWORD, nodeAdmin },
+  }).pipe(
+    Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 201))),
+    Effect.flatMap((sent) => decodePerson(sent.json)),
+  );
+
+const patch = (send: Send, cookie: string, personId: string, json: System.PersonUpdate) =>
+  send(`/v1/people/${personId}`, { method: "PATCH", cookie, json });
+
+const meAs = (send: Send, credential: { readonly cookie?: string; readonly bearer?: string }) =>
+  send("/v1/me", credential);
+
+const login = (send: Send, username: string, password: string) =>
+  send("/v1/auth/login", { method: "POST", json: { username, password } });
+
+layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
+  it.effect("stores bounded build settings for the node admin, refusing a stale save", () =>
+    TestLifecycle.world(() =>
+      Effect.gen(function* () {
+        const { send } = yield* harness;
+        const cookie = yield* signIn(send);
+        const read = () =>
+          send("/v1/system/builds", { cookie }).pipe(
+            Effect.flatMap((sent) => as(System.RevisedBuildSettings)(sent.json)),
+          );
+        const defaults = yield* read();
+        assert.deepStrictEqual(defaults, { ...System.DEFAULT_BUILD_SETTINGS, revision: 1 });
+        const settings = {
+          cpuMillis: 3000,
+          memoryBytes: 2 * 1024 ** 3,
+          diskBytes: 4 * 1024 ** 3,
+          timeoutMinutes: 8,
+          revision: 1,
+        };
+        const update = () =>
+          send("/v1/system/builds", {
+            method: "PUT",
+            cookie,
+            json: settings,
+          });
+        yield* answers(update(), 200);
+        const replayed = yield* refused(update(), 409);
+        assert.strictEqual(replayed.code, "stale_revision");
+        const saved = yield* read();
+        assert.deepStrictEqual(saved, { ...settings, revision: 2 });
+        yield* answersProblem(
+          send("/v1/system/builds", {
+            method: "PUT",
+            cookie,
+            json: { ...settings, timeoutMinutes: 121 },
+          }),
+          400,
+        );
+        yield* createBob(send, cookie);
+        const bob = yield* signIn(send, "bob");
+        yield* answersProblem(send("/v1/system/builds", { cookie: bob }), 403);
+        yield* answersProblem(
+          send("/v1/system/builds", { method: "PUT", cookie: bob, json: settings }),
+          403,
+        );
+      }),
+    ),
+  );
+  describe("people", () => {
+    it.effect("lists people with active session counts and refuses duplicate usernames", () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const bob = yield* createBob(send, cookie);
+          assert.deepInclude(bob, { username: "bob", nodeAdmin: false, disabled: false });
+          yield* refused(
+            send("/v1/people", {
+              method: "POST",
+              cookie,
+              json: { username: "bob", password: PASSWORD },
+            }),
+            409,
+          );
+          const listed = yield* send("/v1/people", { cookie }).pipe(
+            Effect.flatMap((sent) => decodePeople(sent.json)),
+          );
+          assert.deepStrictEqual(
+            Arr.map(listed.people, (person) => [person.username, person.activeSessionCount]),
+            [
+              // The session bootstrap's world signed in with, and this one.
+              [ADMIN.username, 2],
+              ["bob", 0],
+            ],
+          );
+        }),
+      ),
+    );
+
+    it.effect("never loses the last active node admin", () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const people = yield* send("/v1/people", { cookie }).pipe(
+            Effect.flatMap((sent) => decodePeople(sent.json)),
+          );
+          const admin = people.people[0];
+          assert.isDefined(admin);
+          if (admin === undefined) return;
+          const lastAdmin = <R>(call: Effect.Effect<Sent, never, R>) =>
+            Effect.map(refused(call, 409), (problem) =>
+              assert.strictEqual(problem.code, "last_node_admin"),
+            );
+          yield* lastAdmin(patch(send, cookie, admin.id, { nodeAdmin: false }));
+          yield* lastAdmin(patch(send, cookie, admin.id, { disabled: true }));
+
+          const bob = yield* createBob(send, cookie, true);
+          const demoted = yield* patch(send, cookie, admin.id, { nodeAdmin: false }).pipe(
+            Effect.flatMap((sent) => decodePerson(sent.json)),
+          );
+          assert.isFalse(demoted.nodeAdmin);
+          // The admin's own session lost the right the moment the commit landed.
+          yield* answersProblem(send("/v1/people", { cookie }), 403);
+          const bobCookie = yield* signIn(send, "bob");
+          yield* lastAdmin(patch(send, bobCookie, bob.id, { disabled: true }));
+          yield* answers(patch(send, bobCookie, admin.id, { nodeAdmin: true }), 200);
+          yield* answers(patch(send, bobCookie, bob.id, { nodeAdmin: false }), 200);
+        }),
+      ),
+    );
+
+    it.effect("disabling someone ends their sessions and tokens, and keeps them out", () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const bob = yield* createBob(send, cookie);
+          const bobCookie = yield* signIn(send, "bob");
+          const minted = yield* send("/v1/me/tokens", {
+            method: "POST",
+            cookie: bobCookie,
+            json: { name: "agent", grants: [] },
+          }).pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
+          yield* answers(meAs(send, { bearer: minted.secret }), 200);
+
+          const disabled = yield* patch(send, cookie, bob.id, { disabled: true }).pipe(
+            Effect.flatMap((sent) => decodePerson(sent.json)),
+          );
+          assert.deepInclude(disabled, { disabled: true, activeSessionCount: 0 });
+          yield* answersProblem(meAs(send, { cookie: bobCookie }), 401);
+          yield* answersProblem(meAs(send, { bearer: minted.secret }), 401);
+          yield* answersProblem(login(send, "bob", PASSWORD), 401);
+
+          yield* answers(patch(send, cookie, bob.id, { disabled: false }), 200);
+          yield* signIn(send, "bob");
+          // Re-enabling brings back the account, never the credentials it lost.
+          yield* answersProblem(meAs(send, { bearer: minted.secret }), 401);
+        }),
+      ),
+    );
+
+    it.effect("lets the node-local reset bring a disabled node admin back in", () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const bob = yield* createBob(send, cookie, true);
+          yield* answers(patch(send, cookie, bob.id, { disabled: true }), 200);
+          yield* answersProblem(login(send, "bob", PASSWORD), 401);
+          const authenticator = yield* Authenticator;
+          const fresh = "reset on the node itself";
+          yield* authenticator.resetAdminPassword({
+            username: "bob",
+            newPassword: Redacted.make(fresh),
+          });
+          yield* answers(login(send, "bob", fresh), 200);
+        }),
+      ),
+    );
+
+    it.effect("resets a password and signs the person out everywhere", () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const bob = yield* createBob(send, cookie);
+          const bobCookie = yield* signIn(send, "bob");
+          const fresh = "a much longer new passphrase";
+          yield* answers(
+            send(`/v1/people/${bob.id}/reset-password`, {
+              method: "POST",
+              cookie,
+              json: { password: fresh },
+            }),
+            204,
+          );
+          yield* answersProblem(meAs(send, { cookie: bobCookie }), 401);
+          yield* answersProblem(login(send, "bob", PASSWORD), 401);
+          yield* answers(login(send, "bob", fresh), 200);
+          yield* answersProblem(
+            send(`/v1/people/${bob.id}/reset-password`, {
+              method: "POST",
+              cookie,
+              json: { password: "short" },
+            }),
+            400,
+          );
+
+          const signedIn = yield* login(send, "bob", fresh);
+          const freshCookie = sessionOf(signedIn).value;
+          yield* answers(meAs(send, { cookie: freshCookie }), 200);
+          yield* answers(send(`/v1/people/${bob.id}/sessions`, { method: "DELETE", cookie }), 204);
+          const listed = yield* send("/v1/people", { cookie }).pipe(
+            Effect.flatMap((sent) => decodePeople(sent.json)),
+          );
+          const after = Arr.findFirst(listed.people, (person) => person.id === bob.id);
+          assert.strictEqual(after._tag === "Some" ? after.value.activeSessionCount : -1, 0);
+          yield* answersProblem(meAs(send, { cookie: freshCookie }), 401);
+          yield* answersProblem(
+            send("/v1/people/per_00000000000000000000000000/sessions", {
+              method: "DELETE",
+              cookie,
+            }),
+            404,
+          );
+        }),
+      ),
+    );
+  });
+
+  describe("login throttling", () => {
+    it.effect("answers 429 with Retry-After once one address keeps failing, until it lapses", () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          for (let attempt = 0; attempt < DEFAULTS.pair.attempts; attempt++) {
+            yield* answersProblem(login(send, ADMIN.username, "not the password"), 401);
+          }
+          const throttled = yield* login(send, ADMIN.username, PASSWORD);
+          const problem = yield* answersProblem(Effect.succeed(throttled), 429);
+          assert.strictEqual(problem.type, "https://alloco.dev/problems/too-many-requests");
+          const { retryAfterSeconds } = yield* as(Throttled)(throttled.json);
+          assert.strictEqual(retryAfterSeconds, 15 * 60);
+          assert.strictEqual(throttled.headers["retry-after"], "900");
+          assert.notProperty(throttled.headers, "set-cookie");
+
+          yield* TestClock.adjust("15 minutes");
+          const signedIn = yield* login(send, ADMIN.username, PASSWORD);
+          assert.strictEqual(signedIn.status, 200);
+          assert.isString(sessionOf(signedIn).value);
+          // A success starts the pair over: the next mistakes are counted from nothing.
+          for (let attempt = 1; attempt < DEFAULTS.pair.attempts; attempt++) {
+            yield* answersProblem(login(send, ADMIN.username, "not the password"), 401);
+          }
+          yield* answers(login(send, ADMIN.username, PASSWORD), 200);
+        }),
+      ),
+    );
+
+    it.effect("trusts client IP only from loopback carrying this boot's gateway proxy token", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const caddySync = yield* CaddySync;
+          const domains = yield* Domains;
+          yield* domains.setPanelHostname(world.admin, "panel.example.com");
+          yield* caddySync.reconcileNow;
+          const last = yield* TestCatalog.lastAppliedCaddyConfig;
+          const config = yield* Effect.orDie(decodePanelProxyConfig(last));
+          const setHeaders =
+            config.apps.http.servers.alloco.routes[1]?.handle[0]?.headers?.request.set;
+          const proxyToken = setHeaders?.[GatewayConfig.PROXY_TOKEN_HEADER]?.[0] ?? "";
+          assert.isNotEmpty(proxyToken);
+          assert.deepStrictEqual(setHeaders?.[GatewayConfig.CLIENT_IP_HEADER], [
+            "{http.vars.client_ip}",
+          ]);
+
+          const asClient = (
+            remoteAddress: string,
+            password: string,
+            headers: Readonly<Record<string, string>> = {},
+          ) =>
+            send("/v1/auth/login", {
+              method: "POST",
+              remoteAddress,
+              headers,
+              json: { username: ADMIN.username, password },
+            });
+
+          // Loopback without the proxy token cannot spoof another client IP.
+          for (let attempt = 0; attempt < DEFAULTS.pair.attempts; attempt++) {
+            yield* asClient("127.0.0.1", "not the password", {
+              "x-forwarded-for": `198.51.100.${attempt + 1}`,
+              "x-alloco-client-ip": `198.51.100.${attempt + 1}`,
+            });
+          }
+          yield* answersProblem(
+            asClient("127.0.0.1", PASSWORD, { "x-alloco-client-ip": "203.0.113.99" }),
+            429,
+          );
+
+          // Valid proxy token on loopback isolates each real client IP.
+          for (let attempt = 0; attempt < DEFAULTS.pair.attempts; attempt++) {
+            yield* asClient("127.0.0.1", "not the password", {
+              "x-alloco-proxy": proxyToken,
+              "x-alloco-client-ip": "198.51.100.7",
+            });
+          }
+          yield* answersProblem(
+            asClient("127.0.0.1", PASSWORD, {
+              "x-alloco-proxy": proxyToken,
+              "x-alloco-client-ip": "198.51.100.7",
+            }),
+            429,
+          );
+          const forwarded = yield* asClient("127.0.0.1", PASSWORD, {
+            "x-alloco-proxy": proxyToken,
+            "x-alloco-client-ip": "203.0.113.1",
+          });
+          assert.strictEqual(forwarded.status, 200);
+          // The session remembers the client IP the gateway vouched for, not the loopback peer.
+          const listed = yield* send("/v1/me/sessions", {
+            cookie: sessionOf(forwarded).value,
+          }).pipe(Effect.flatMap((sent) => as(Access.SessionList)(sent.json)));
+          assert.deepStrictEqual(
+            Arr.map(
+              Arr.filter(listed.sessions, (session) => session.current),
+              (session) => session.ip,
+            ),
+            ["203.0.113.1"],
+          );
+
+          // A non-loopback peer cannot use the proxy token to spoof another client IP.
+          for (let attempt = 0; attempt < DEFAULTS.pair.attempts; attempt++) {
+            yield* asClient("198.51.100.99", "not the password", {
+              "x-alloco-proxy": proxyToken,
+              "x-alloco-client-ip": `203.0.113.${attempt + 10}`,
+            });
+          }
+          yield* answersProblem(
+            asClient("198.51.100.99", PASSWORD, {
+              "x-alloco-proxy": proxyToken,
+              "x-alloco-client-ip": "203.0.113.200",
+            }),
+            429,
+          );
+        }),
+      ),
+    );
+  });
+
+  describe("node log", () => {
+    it.effect("pages the log newest first for the node admin alone, filtered and counted", () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const dir = yield* writtenLog;
+          const { send } = yield* harnessOf(routes, TestSystem.layer({ logs: { dir } }));
+          const cookie = yield* signIn(send);
+          const read = (query: string) =>
+            send(`/v1/system/logs${query}`, { cookie }).pipe(
+              Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 200))),
+              Effect.flatMap((sent) => decodeLogs(sent.json)),
+            );
+
+          const messages = (logs: System.SystemLogsResponse) =>
+            Arr.map(logs.entries, (entry) => entry.message);
+
+          const all = yield* read("");
+          assert.deepStrictEqual(messages(all), [
+            "unit.reconcile",
+            "a hot update failed after commit",
+            "domain DNS check failed",
+            "http.request",
+            "node.boot",
+          ]);
+          assert.deepStrictEqual(all.counts, { debug: 1, info: 2, warn: 1, error: 1 });
+          assert.isNull(all.nextCursor);
+          const failed = all.entries[1];
+          assert.strictEqual(failed?.level, "ERROR");
+          assert.strictEqual(failed?.timestamp, isoAt(3));
+          assert.deepStrictEqual(failed?.annotations, { requestId: "abc" });
+          assert.strictEqual(failed?.cause, "Error: Disk Exploded\n    at somewhere");
+          assert.isNull(all.entries[3]?.annotations ?? null);
+
+          // Levels pick buckets, in any order; the counts stay those of the whole log.
+          const loud = yield* read("?levels=ERROR,WARN");
+          assert.deepStrictEqual(messages(loud), [
+            "a hot update failed after commit",
+            "domain DNS check failed",
+          ]);
+          assert.deepStrictEqual(loud.counts, all.counts);
+          const quiet = yield* read("?levels=INFO");
+          assert.deepStrictEqual(messages(quiet), ["unit.reconcile", "node.boot"]);
+          const debugged = yield* read("?levels=DEBUG");
+          assert.deepStrictEqual(messages(debugged), ["http.request"]);
+
+          // Over messages, annotations and causes alike, case aside; the counts follow the search.
+          const exploded = yield* read("?search=disk%20EXPLODED");
+          assert.deepStrictEqual(messages(exploded), ["a hot update failed after commit"]);
+          assert.deepStrictEqual(exploded.counts, { debug: 0, info: 0, warn: 0, error: 1 });
+          const byAnnotation = yield* read("?search=play.example&levels=INFO,WARN");
+          assert.deepStrictEqual(messages(byAnnotation), ["domain DNS check failed"]);
+          assert.deepStrictEqual(byAnnotation.counts, { debug: 0, info: 0, warn: 1, error: 0 });
+          const nothing = yield* read("?search=unt_1&levels=WARN");
+          assert.deepStrictEqual(nothing, {
+            entries: [],
+            counts: { debug: 0, info: 1, warn: 0, error: 0 },
+            nextCursor: null,
+          });
+
+          // Page by page with each page's cursor, until none is left.
+          const first = yield* read("?limit=2");
+          assert.deepStrictEqual(messages(first), [
+            "unit.reconcile",
+            "a hot update failed after commit",
+          ]);
+          assert.deepStrictEqual(first.counts, all.counts);
+          const second = yield* read(`?limit=2&before=${first.nextCursor ?? ""}`);
+          assert.deepStrictEqual(messages(second), ["domain DNS check failed", "http.request"]);
+          const third = yield* read(`?limit=2&before=${second.nextCursor ?? ""}`);
+          assert.deepStrictEqual(messages(third), ["node.boot"]);
+          assert.isNull(third.nextCursor);
+
+          yield* Effect.forEach(
+            [
+              "limit=0",
+              "limit=501",
+              "levels=TRACE",
+              "levels=",
+              "levels=INFO,",
+              "levels=info",
+              "before=yesterday",
+              `before=1|00000000|1${"0".repeat(130)}`,
+            ],
+            (query) => answersProblem(send(`/v1/system/logs?${query}`, { cookie }), 400),
+            { concurrency: 1 },
+          );
+
+          const bob = yield* createBob(send, cookie).pipe(Effect.andThen(signIn(send, "bob")));
+          yield* answersProblem(send("/v1/system/logs", { cookie: bob }), 403);
+          yield* answersProblem(send("/v1/system/logs"), 401);
+        }),
+      ),
+    );
+
+    it.effect("answers an empty log before the node has written one", () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const dir = `${yield* TestStore.dataDir}/never-written`;
+          const { send } = yield* harnessOf(routes, TestSystem.layer({ logs: { dir } }));
+          const cookie = yield* signIn(send);
+          const sent = yield* send("/v1/system/logs?levels=ERROR&search=x", { cookie });
+          assert.strictEqual(sent.status, 200);
+          const empty = yield* decodeLogs(sent.json);
+          assert.deepStrictEqual(empty, {
+            entries: [],
+            counts: { debug: 0, info: 0, warn: 0, error: 0 },
+            nextCursor: null,
+          });
+        }),
+      ),
+    );
+  });
+
+  describe("system backups and status", () => {
+    it.effect("takes, lists, reports and deletes alloco.db backups", () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const made = yield* send("/v1/system/backups", { method: "POST", cookie });
+          assert.strictEqual(made.status, 201);
+          const backup = yield* decodeBackup(made.json);
+          assert.strictEqual(backup.kind, "manual");
+          assert.match(backup.sha256, /^[0-9a-f]{64}$/u);
+
+          const listed = yield* send("/v1/system/backups", { cookie }).pipe(
+            Effect.flatMap((sent) => decodeBackups(sent.json)),
+          );
+          assert.deepStrictEqual(
+            Arr.map(listed.backups, (one) => one.id),
+            [backup.id],
+          );
+          const status = yield* send("/v1/system/status", { cookie }).pipe(
+            Effect.flatMap((sent) => decodeStatus(sent.json)),
+          );
+          assert.strictEqual(status.lastBackup?.id, backup.id);
+          assert.strictEqual(status.gateway.container.state, "unmanaged");
+
+          yield* answers(
+            send(`/v1/system/backups/${backup.id}`, { method: "DELETE", cookie }),
+            204,
+          );
+          yield* answersProblem(
+            send(`/v1/system/backups/${backup.id}`, { method: "DELETE", cookie }),
+            404,
+          );
+          const bobCookie = yield* createBob(send, cookie).pipe(
+            Effect.andThen(signIn(send, "bob")),
+          );
+          yield* answersProblem(send("/v1/system/status", { cookie: bobCookie }), 403);
+          yield* answersProblem(
+            send("/v1/system/backups", { method: "POST", cookie: bobCookie }),
+            403,
+          );
+        }),
+      ),
+    );
+  });
+});

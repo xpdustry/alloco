@@ -1,0 +1,207 @@
+/**
+ * Project bridges against the live engine and the host's firewall. Servers of one project reach
+ * each other by unit name, container name and address; servers of another project, or of another
+ * organisation, reach none of them by any of the three. From the host's public side (a network
+ * namespace routed through the host, standing in for a machine on the internet) a published port
+ * answers and a server's unpublished port does not, even addressed directly. A share lets the
+ * receiving organisation start a server after the shared one, and opens nothing on the network.
+ */
+import { Access, Catalog } from "@alloco/contract";
+import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as Str from "effect/String";
+
+import { BUDGET } from "#access/TestAccess.ts";
+import { as, jsonText } from "#api/TestHttp.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import type * as TestNode from "../TestNode.ts";
+import * as Lab from "./Lab.ts";
+
+const PUBLISHED_PORT = 18_080;
+/** The outside machine's link to the host: TEST-NET-1, never routed anywhere real. */
+const OUTSIDE = { namespace: "alloco-lab-out", host: "alloco-lab-h", peer: "alloco-lab-o" };
+const HOST_ADDRESS = "192.0.2.1";
+const OUTSIDE_ADDRESS = "192.0.2.2";
+
+/** `connect <host> 8080` from inside `from`: the greeting, or how it failed. */
+const connect = Effect.fn("connect")(function* (from: Lab.ProbeServer, host: string) {
+  const said = yield* Lab.ask(from.unitId, `connect ${host} 8080`, `connect ${host} 8080 `);
+  return Str.trim(said).slice(`connect ${host} 8080 `.length);
+});
+
+const reaches = Effect.fn("reaches")(function* (
+  from: Lab.ProbeServer,
+  host: string,
+  to: Lab.ProbeServer,
+) {
+  const outcome = yield* connect(from, host);
+  assert.strictEqual(outcome, `ok hello_from_${to.name}`, `${from.name} reaches ${host}`);
+});
+
+const isolated = Effect.fn("isolated")(function* (from: Lab.ProbeServer, host: string) {
+  const outcome = yield* connect(from, host);
+  assert.isTrue(
+    Str.startsWith("fail ")(outcome),
+    `${from.name} must not reach ${host}: ${outcome}`,
+  );
+});
+
+/** The name Docker gave the container, without its leading slash. */
+const containerName = (container: string) =>
+  Effect.map(Lab.docker(["inspect", "--format", "{{.Name}}", container]), (name) =>
+    name.replace(/^\//u, ""),
+  );
+
+/** The networks the container is attached to, by name. */
+const networksOf = (container: string) =>
+  Effect.map(
+    Lab.docker([
+      "inspect",
+      "--format",
+      "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}",
+      container,
+    ]),
+    (names) => Arr.filter(Str.split(names, " "), Str.isNonEmpty),
+  );
+
+/**
+ * A network namespace linked to the host by a veth pair, its default route through the host: a
+ * client arriving on an interface that is neither loopback nor a Docker bridge.
+ */
+const outsideMachine = Effect.acquireRelease(
+  Effect.gen(function* () {
+    yield* Effect.ignore(Lab.hostRun("ip", ["netns", "del", OUTSIDE.namespace]));
+    yield* Lab.host("ip", ["netns", "add", OUTSIDE.namespace]);
+    yield* Lab.host("ip", [
+      "link",
+      "add",
+      OUTSIDE.host,
+      "type",
+      "veth",
+      "peer",
+      "name",
+      OUTSIDE.peer,
+    ]);
+    yield* Lab.host("ip", ["link", "set", OUTSIDE.peer, "netns", OUTSIDE.namespace]);
+    yield* Lab.host("ip", ["addr", "add", `${HOST_ADDRESS}/30`, "dev", OUTSIDE.host]);
+    yield* Lab.host("ip", ["link", "set", OUTSIDE.host, "up"]);
+    const inside = ["netns", "exec", OUTSIDE.namespace, "ip"];
+    yield* Lab.host("ip", [...inside, "addr", "add", `${OUTSIDE_ADDRESS}/30`, "dev", OUTSIDE.peer]);
+    yield* Lab.host("ip", [...inside, "link", "set", OUTSIDE.peer, "up"]);
+    yield* Lab.host("ip", [...inside, "link", "set", "lo", "up"]);
+    yield* Lab.host("ip", [...inside, "route", "add", "default", "via", HOST_ADDRESS]);
+  }),
+  () => Effect.ignore(Lab.hostRun("ip", ["netns", "del", OUTSIDE.namespace])),
+);
+
+/** A TCP connection from the outside machine: the first line it was sent, or how it failed. */
+const fromOutside = Effect.fn("fromOutside")(function* (address: string, port: number) {
+  const ran = yield* Lab.hostRun("ip", [
+    "netns",
+    "exec",
+    OUTSIDE.namespace,
+    "timeout",
+    "2",
+    "bash",
+    "-c",
+    `exec 3<>/dev/tcp/${address}/${port} && head -n 1 <&3`,
+  ]);
+  return ran.code === 0 ? Str.trim(ran.output) : `fail ${ran.code}: ${Str.trim(ran.output)}`;
+});
+
+const post = Effect.fn("post")(function* (scene: TestNode.Node, path: string, json: unknown) {
+  const sent = yield* scene.send(path, { method: "POST", cookie: scene.cookie, json });
+  const body = yield* jsonText(sent.json);
+  assert.strictEqual(sent.status, 201, body);
+  return sent.json;
+});
+
+layer(TestStore.platform, { excludeTestServices: true })("Lab: network isolation", (it) => {
+  it.effect("isolates projects, organisations, unpublished ports, and cross-org shares", () =>
+    Lab.live(() =>
+      Effect.gen(function* () {
+        const scene = yield* Lab.setUp("/etc/eula.txt");
+        yield* post(scene, `/v1/orgs/${scene.org}/port-ranges`, {
+          fromPort: PUBLISHED_PORT,
+          toPort: PUBLISHED_PORT,
+        });
+        const other = yield* Effect.flatMap(
+          post(scene, `/v1/orgs/${scene.org}/projects`, { name: "elsewhere" }),
+          as(Catalog.Project),
+        );
+        const a1 = yield* Lab.probeServer(scene, { name: "a1" });
+        const a2 = yield* Lab.probeServer(scene, {
+          name: "a2",
+          ports: [{ containerPort: 8080, protocol: "tcp", hostPort: PUBLISHED_PORT }],
+        });
+        const b1 = yield* Lab.probeServer(scene, { name: "b1", projectId: other.id });
+
+        // One project: by unit name, by Docker's container name, by address.
+        yield* reaches(a1, "a2", a2);
+        const a2Name = yield* containerName(a2.container);
+        yield* reaches(a1, a2Name, a2);
+        yield* reaches(a1, a2.bridgeIp, a2);
+        yield* reaches(a2, "a1", a1);
+        // Another project of the same organisation: by none of them, either way.
+        yield* isolated(a1, "b1");
+        const b1Name = yield* containerName(b1.container);
+        yield* isolated(a1, b1Name);
+        yield* isolated(a1, b1.bridgeIp);
+        yield* isolated(b1, "a1");
+        yield* isolated(b1, a1.bridgeIp);
+        yield* isolated(b1, a2.bridgeIp);
+
+        yield* outsideMachine;
+        const published = yield* fromOutside(HOST_ADDRESS, PUBLISHED_PORT);
+        assert.strictEqual(published, "hello from a2", "a published port answers the internet");
+        const direct = yield* fromOutside(a1.bridgeIp, 8080);
+        assert.isTrue(Str.startsWith("fail ")(direct), `a1's unpublished port answered: ${direct}`);
+        const notHere = yield* fromOutside(HOST_ADDRESS, 8080);
+        assert.isTrue(Str.startsWith("fail ")(notHere), `the host answered on 8080: ${notHere}`);
+
+        // A share orders starts across organisations and opens no network.
+        const theirs = yield* Effect.flatMap(
+          post(scene, "/v1/orgs", { name: "neighbours", budget: BUDGET }),
+          as(Access.Organisation),
+        );
+        const project = yield* Effect.flatMap(
+          post(scene, `/v1/orgs/${theirs.id}/projects`, { name: "theirs" }),
+          as(Catalog.Project),
+        );
+
+        const unshared = yield* Effect.exit(
+          Lab.probeServer(scene, {
+            name: "c0",
+            projectId: project.id,
+            startsAfter: [a1.unitId],
+          }),
+        );
+        assert.isTrue(unshared._tag === "Failure", "no share, no start-after across organisations");
+
+        yield* post(scene, "/v1/shares", {
+          scope: Access.unitScope(a1.unitId),
+          receivingOrgId: theirs.id,
+        });
+        const c1 = yield* Lab.probeServer(scene, {
+          name: "c1",
+          projectId: project.id,
+          startsAfter: [a1.unitId],
+        });
+        const [mine] = yield* networksOf(a1.container);
+        const joined = yield* networksOf(c1.container);
+        assert.lengthOf(joined, 1, "its own project's bridge only");
+        assert.notInclude(joined, mine, "not on the sharer's bridge");
+        yield* isolated(c1, "a1");
+        const a1Name = yield* containerName(a1.container);
+        yield* isolated(c1, a1Name);
+        yield* isolated(c1, a1.bridgeIp);
+        yield* isolated(a1, "c1");
+        yield* isolated(a1, c1.bridgeIp);
+
+        yield* Lab.noLockOrderViolations;
+      }),
+    ),
+  );
+});

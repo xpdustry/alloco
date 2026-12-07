@@ -1,0 +1,523 @@
+/**
+ * Serialized, level-triggered Caddy config reconciler. Each pass renders committed SQLite state,
+ * compares its canonical hash against Caddy's running config, pushes via `/load` only on mismatch,
+ * and re-reads before marking applied. Lifts `gateway_fences` only after Caddy is observed running
+ * a config that no longer references the fenced address or hostname.
+ */
+import { Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql";
+import * as Str from "effect/String";
+
+import { Authorizer } from "#access/Authorizer.ts";
+import * as Crypto from "#crypto/Crypto.ts";
+import * as LockOrder from "#locks/LockOrder.ts";
+import { CommitCoordinator, type CommitFailure } from "#store/Commit.ts";
+import { installationId, ReadDb } from "#store/ReadDb.ts";
+import * as Rows from "#store/Rows.ts";
+import { Secrets } from "#store/Secrets.ts";
+
+import { Caddy } from "./Caddy.ts";
+import { Cloudflare } from "./Cloudflare.ts";
+import * as GatewayConfig from "./Config.ts";
+import { CaddyError, type CaddyFailure, type CloudflareFetchError } from "./Errors.ts";
+import * as Identity from "./Identity.ts";
+import { RouteSignal } from "./RouteSignal.ts";
+import * as GatewaySettings from "./Settings.ts";
+/** Gateway sync state: `synced`, `pending`, `rejected` (Caddy 4xx, previous config kept), or `unreachable`. */
+export type GatewayState = "synced" | "pending" | "rejected" | "unreachable";
+
+interface GatewayStatus {
+  readonly desiredRevision: number | null;
+  readonly desiredHash: string | null;
+  readonly appliedRevision: number | null;
+  readonly appliedHash: string | null;
+  readonly checkedAt: number | null;
+  readonly lastAppliedAt: number | null;
+  /** Last pass error with credentials scrubbed. */
+  readonly lastError: {
+    readonly tag: string;
+    readonly detail: string;
+    readonly at: number;
+  } | null;
+  /** Consecutive transient failures; drives exponential backoff (`RETRY_BASE * 2^(failures - 1)`). */
+  readonly failures: number;
+  readonly unreachableSince: number | null;
+  /** Fenced addresses/hostnames withheld from reuse until observed absent from Caddy's running config. */
+  readonly fenced: { readonly addresses: number; readonly hostnames: number };
+}
+
+export const stateOf = (status: GatewayStatus): GatewayState => {
+  if (status.unreachableSince !== null) return "unreachable";
+  if (
+    status.checkedAt !== null &&
+    status.desiredHash !== null &&
+    status.appliedHash === status.desiredHash
+  ) {
+    return "synced";
+  }
+  return status.lastError?.tag === "CaddyRejected" ? "rejected" : "pending";
+};
+
+interface Shape {
+  /** Schedules a reconcile pass without waiting for it. */
+  readonly wake: Effect.Effect<void>;
+  /** Runs or joins a reconcile pass and returns the resulting status. */
+  readonly reconcileNow: Effect.Effect<GatewayStatus>;
+  /** Forces a reconcile pass that also retries previously rejected configs (e.g., after gateway restart). */
+  readonly resync: Effect.Effect<GatewayStatus>;
+  readonly status: Effect.Effect<GatewayStatus>;
+  /** Hostnames served over HTTPS by the last rendered config (panel first). */
+  readonly served: Effect.Effect<ReadonlyArray<string>>;
+  /** Constant-time check that a loopback request's `X-Alloco-Proxy` header came from our Caddy. */
+  readonly verifyProxy: (presented: string | undefined) => boolean;
+  /** Fetches Cloudflare edge CIDRs and persists them if changed. */
+  readonly refreshCloudflare: Effect.Effect<void, CloudflareFetchError | CommitFailure>;
+}
+
+export class CaddySync extends Context.Service<CaddySync, Shape>()("alloco/gateway/CaddySync") {}
+
+export interface CaddySyncOptions {
+  readonly adminSocket: string;
+  readonly panelPort: number;
+  /** Per-boot secret Caddy attaches to panel requests; defaults to 32 random bytes. */
+  readonly proxyToken?: Redacted.Redacted<string>;
+  readonly accessLog?: string;
+  readonly tlsLog?: string;
+  /** Cloudflare refresh interval; `null` disables background refresh. */
+  readonly cloudflareEvery?: Duration.Duration | null;
+}
+
+const RouteRow = Schema.Struct({
+  hostname: Schema.String,
+  acme_state: Schema.Literals(["waiting_for_dns", "active"]),
+  origin_lock: Schema.Literals([0, 1]),
+  bridge_ip: Schema.String,
+  container_port: Schema.Int,
+  credential: Schema.NullOr(Ids.SecretVersionId),
+});
+type RouteRow = typeof RouteRow.Type;
+
+const FenceRow = Schema.Struct({
+  kind: Schema.Literals(["address", "hostname"]),
+  value: Schema.String,
+  revision: Schema.Int,
+});
+type FenceRow = typeof FenceRow.Type;
+
+interface Snapshot {
+  readonly revision: number;
+  readonly settings: GatewaySettings.Settings;
+  readonly routes: ReadonlyArray<RouteRow>;
+  readonly fences: ReadonlyArray<FenceRow>;
+}
+
+/** Selects only `active` claims so `waiting_for_dns` domains never decrypt DNS credentials. */
+const selectRoutes = SqlClient.SqlClient.use(
+  (sql) => sql`
+    SELECT d.hostname, d.acme_state, d.origin_lock, u.bridge_ip,
+      p.container_port, i.credential_secret_version_id AS credential
+    FROM domain_claims d
+    JOIN unit_ports p ON p.id = d.port_id
+    JOIN units u ON u.id = p.unit_id AND u.deleted_at IS NULL
+    LEFT JOIN integrations i ON i.id = d.dns_integration_id
+    WHERE d.kind = 'http' AND d.acme_state = 'active'
+    ORDER BY d.hostname
+  `,
+).pipe(Rows.all(RouteRow));
+
+const selectFences = SqlClient.SqlClient.use(
+  (sql) => sql`SELECT kind, value, revision FROM gateway_fences ORDER BY kind, value`,
+).pipe(Rows.all(FenceRow));
+
+const escaped = (text: string) => Str.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&")(text);
+
+/** Matches `value` as a complete IP address or hostname token in `config` (avoids prefix/suffix false positives). */
+export const names = (config: string, value: string) =>
+  new RegExp(`(?<![\\w.*-])${escaped(value)}(?![\\w-]|\\.\\w)`, "iu").test(config);
+
+/** Returns fences at or below `revision` that no longer appear in Caddy's observed `running` config. */
+export const lifted = (
+  fences: ReadonlyArray<FenceRow>,
+  revision: number,
+  running: string | null,
+): ReadonlyArray<FenceRow> =>
+  Arr.filter(
+    fences,
+    (fence) => fence.revision <= revision && (running === null || !names(running, fence.value)),
+  );
+
+const countOf = (fences: ReadonlyArray<FenceRow>) => ({
+  addresses: Arr.filter(fences, (fence) => fence.kind === "address").length,
+  hostnames: Arr.filter(fences, (fence) => fence.kind === "hostname").length,
+});
+
+const REDACTED = "‹redacted›";
+const RETRY_BASE = Duration.millis(200);
+const RETRY_MAX = Duration.seconds(30);
+const CHECK_EVERY = Duration.seconds(30);
+
+/** `lastError.tag` when the responding gateway belongs to a different installation. */
+export const NOT_OURS = "GatewayNotOurs";
+
+const unanswered = (error: { readonly _tag: string }) => error._tag === "CaddyOffline";
+
+/** Scrubs secrets from Caddy error messages because Caddy may echo rejected config fragments. */
+const scrub = (detail: string, secrets: ReadonlyArray<string>) =>
+  Arr.reduce(secrets, detail, (text, secret) =>
+    secret === "" ? text : Str.replaceAll(secret, REDACTED)(text),
+  );
+
+const tlsLogBeside = (accessLog: string) =>
+  `${accessLog.slice(0, accessLog.lastIndexOf("/"))}/tls.log`;
+
+type Outcome = "applied" | "unchanged" | "rejected" | "transient" | "joined";
+
+const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
+  const readDb = yield* ReadDb;
+  const secrets = yield* Secrets;
+  const caddy = yield* Caddy;
+  const cloudflare = yield* Cloudflare;
+  const authorizer = yield* Authorizer;
+  const routeSignal = yield* RouteSignal;
+  const commits = yield* CommitCoordinator;
+  const installation = yield* installationId;
+
+  const accessLog = options.accessLog ?? GatewayConfig.ACCESS_LOG;
+  const tlsLog = options.tlsLog ?? tlsLogBeside(accessLog);
+  const proxyToken = options.proxyToken ?? Redacted.make(Crypto.randomBase64Url(32));
+  const proxyDigest = proxyToken.pipe(Redacted.value, Crypto.sha256Bytes);
+  const verifyProxy: Shape["verifyProxy"] = (presented) =>
+    presented !== undefined && Crypto.equalDigest(proxyDigest, Crypto.sha256Bytes(presented));
+
+  const state = yield* Ref.make<GatewayStatus>({
+    desiredRevision: null,
+    desiredHash: null,
+    appliedRevision: null,
+    appliedHash: null,
+    checkedAt: null,
+    lastAppliedAt: null,
+    lastError: null,
+    failures: 0,
+    unreachableSince: null,
+    fenced: { addresses: 0, hostnames: 0 },
+  });
+  /** Last rejected config hash; skipped until config changes or `resync` clears it. */
+  const refused = yield* Ref.make<string | null>(null);
+  const rendered = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+  const lock = yield* LockOrder.mutex(LockOrder.Locks.gatewayDriver);
+  const pending = yield* Ref.make(false);
+  const forced = yield* Ref.make(false);
+  const served = yield* Ref.make<ReadonlyArray<string>>([]);
+  const lastRead = yield* Ref.make<Option.Option<string | null>>(Option.none());
+
+  const readSnapshot = readDb
+    .snapshotRead(
+      "gateway",
+      Effect.all(
+        { stored: GatewaySettings.read, routes: selectRoutes, fences: selectFences },
+        { concurrency: 1 },
+      ),
+    )
+    .pipe(
+      Effect.map(({ value }): Snapshot => ({
+        revision: value.stored.revision,
+        settings: value.stored.settings,
+        routes: value.routes,
+        fences: value.fences,
+      })),
+    );
+
+  const desiredOf = Effect.fn("CaddySync.desiredOf")(function* (snapshot: Snapshot) {
+    const ids = Arr.dedupe(
+      Arr.flatMap(snapshot.routes, (row) => (row.credential === null ? [] : [row.credential])),
+    );
+    const opened = yield* Effect.forEach(
+      ids,
+      (id) => Effect.map(secrets.decryptVersion(id), (token) => [id, token] as const),
+      { concurrency: 1 },
+    );
+    const tokens = new Map(opened);
+    const domains = Arr.map(snapshot.routes, (row): GatewayConfig.DomainRoute => ({
+      hostname: row.hostname,
+      upstream: { ip: row.bridge_ip, port: row.container_port },
+      acmeState: row.acme_state,
+      dnsToken: row.credential === null ? null : (tokens.get(row.credential) ?? null),
+      originLock: row.origin_lock === 1,
+    }));
+    const desired: GatewayConfig.Desired = {
+      installation,
+      adminSocket: options.adminSocket,
+      panel: {
+        hostname: snapshot.settings.panelHostname,
+        port: options.panelPort,
+        proxyToken,
+      },
+      cloudflare: snapshot.settings.cloudflare?.ranges ?? [],
+      domains,
+      accessLog,
+      tlsLog,
+    };
+    return {
+      desired,
+      secrets: [Redacted.value(proxyToken), ...Arr.map([...tokens.values()], Redacted.value)],
+    };
+  });
+
+  const recordSeen = Effect.fn("CaddySync.recordSeen")(function* (running: string | null) {
+    const now = yield* Clock.currentTimeMillis;
+    const revisions = yield* Ref.get(rendered);
+    yield* Ref.update(state, (current) => ({
+      ...current,
+      appliedHash: running,
+      appliedRevision: running === null ? null : (revisions.get(running) ?? null),
+      checkedAt: now,
+      unreachableSince: null,
+    }));
+  });
+
+  const recordSynced = (pushed: boolean) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      Ref.update(state, (current) => ({
+        ...current,
+        lastAppliedAt: pushed || current.lastAppliedAt === null ? now : current.lastAppliedAt,
+        lastError: null,
+        failures: 0,
+      })),
+    );
+
+  const recordError = (
+    error: { readonly _tag: string; readonly message: string },
+    secretValues: ReadonlyArray<string>,
+    transient: boolean,
+  ) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      Ref.update(state, (current) => ({
+        ...current,
+        lastError: { tag: error._tag, detail: scrub(error.message, secretValues), at: now },
+        failures: transient ? current.failures + 1 : 0,
+        unreachableSince: unanswered(error)
+          ? (current.unreachableSince ?? now)
+          : current.unreachableSince,
+      })),
+    );
+
+  const observe = caddy.running.pipe(
+    Effect.tap((running) =>
+      Ref.set(lastRead, Option.some(running.pipe(Option.map(Redacted.value), Option.getOrNull))),
+    ),
+    Effect.flatMap((running) => {
+      if (Option.isNone(running)) return Effect.succeed(null);
+      const hash = running.value.pipe(Redacted.value, GatewayConfig.hashOf);
+      return hash === undefined
+        ? CaddyError.make({ operation: "read", detail: "Caddy's config is not JSON" })
+        : Effect.succeed(hash);
+    }),
+    Effect.tap(recordSeen),
+  );
+
+  /** Deletes fences matching the exact revision read, preserving any fence bumped by a newer drop. */
+  const unfence = (fences: ReadonlyArray<FenceRow>) =>
+    commits
+      .commit(
+        SqlClient.SqlClient.use((sql) =>
+          Effect.forEach(
+            fences,
+            (fence) => sql`
+              DELETE FROM gateway_fences
+              WHERE kind = ${fence.kind} AND value = ${fence.value} AND revision = ${fence.revision}
+            `,
+            { concurrency: 1, discard: true },
+          ),
+        ).pipe(Effect.as({ result: true })),
+      )
+      .pipe(
+        Effect.catch((error) =>
+          Effect.as(Effect.logWarning("gateway fences not lifted", error), false),
+        ),
+      );
+
+  const liftFences = Effect.fn("CaddySync.liftFences")(function* (snapshot: Snapshot) {
+    const read = yield* Ref.getAndSet(lastRead, Option.none());
+    const lifting = Option.match(read, {
+      onNone: (): ReadonlyArray<FenceRow> => [],
+      onSome: (running) => lifted(snapshot.fences, snapshot.revision, running),
+    });
+    const done = lifting.length > 0 && (yield* unfence(lifting));
+    const left = done
+      ? Arr.filter(snapshot.fences, (fence) => !lifting.includes(fence))
+      : snapshot.fences;
+    yield* Ref.update(state, (current) => ({ ...current, fenced: countOf(left) }));
+  });
+
+  const describe = (error: CaddyFailure) => ({
+    _tag: error._tag,
+    message: error._tag === "CaddyOffline" ? error.message : error.detail,
+  });
+
+  const converge = Effect.fn("CaddySync.converge")(function* (
+    revision: number,
+    desired: GatewayConfig.Desired,
+    secretValues: ReadonlyArray<string>,
+  ) {
+    const { json, hash } = GatewayConfig.render(desired);
+    yield* Ref.set(served, GatewayConfig.servedHostnames(desired));
+    yield* Ref.update(
+      rendered,
+      (known) => new Map([...known, [hash, revision] as const].slice(-8)),
+    );
+    yield* Ref.update(state, (current) => ({
+      ...current,
+      desiredRevision: revision,
+      desiredHash: hash,
+    }));
+    const fail = (error: CaddyFailure): Effect.Effect<Outcome> => {
+      const rejected = error._tag === "CaddyRejected";
+      return Effect.as(
+        recordError(describe(error), secretValues, !rejected),
+        rejected ? "rejected" : "transient",
+      );
+    };
+    const before = yield* Effect.result(observe);
+    if (Result.isFailure(before)) return yield* fail(before.failure);
+    const read = yield* Ref.get(lastRead);
+    const owner = Identity.whose(installation, { config: Option.getOrElse(read, () => null) });
+    if (owner.kind === "foreign") {
+      yield* recordError(
+        {
+          _tag: NOT_OURS,
+          message: `${Identity.describe(owner)} gateway is using ${options.adminSocket}. Check which gateway is running.`,
+        },
+        secretValues,
+        false,
+      );
+      return "rejected";
+    }
+    if (before.success === hash) {
+      yield* recordSynced(false);
+      return "unchanged";
+    }
+    if ((yield* Ref.get(refused)) === hash) return "rejected";
+    const loaded = yield* Effect.result(caddy.load(json));
+    if (Result.isFailure(loaded) && loaded.failure._tag === "CaddyRejected") {
+      yield* Ref.set(refused, hash);
+      return yield* fail(loaded.failure);
+    }
+    // Verify by reading back Caddy's active config even if `/load` failed mid-reply.
+    const after = yield* Effect.result(observe);
+    if (Result.isSuccess(after) && after.success === hash) {
+      yield* recordSynced(true);
+      return "applied";
+    }
+    if (Result.isFailure(loaded)) return yield* fail(loaded.failure);
+    if (Result.isFailure(after)) return yield* fail(after.failure);
+    return yield* fail(
+      CaddyError.make({
+        operation: "load",
+        detail: "Caddy answered the load but does not run the config it was sent",
+      }),
+    );
+  });
+
+  const pass: Effect.Effect<Outcome> = Effect.gen(function* () {
+    yield* Ref.set(lastRead, Option.none());
+    const snapshot = yield* readSnapshot;
+    const { desired, secrets: secretValues } = yield* desiredOf(snapshot);
+    const outcome = yield* converge(snapshot.revision, desired, secretValues);
+    yield* liftFences(snapshot);
+    return outcome;
+  }).pipe(Effect.catch((error) => Effect.as(recordError(error, [], true), "transient" as const)));
+
+  /** Coalesces concurrent callers so the last arrival runs one trailing pass under the mutex. */
+  const reconcileWith = (force: boolean): Effect.Effect<Outcome> =>
+    (force ? Ref.set(forced, true) : Effect.void).pipe(
+      Effect.andThen(Ref.set(pending, true)),
+      Effect.andThen(
+        lock.withPermit(
+          Effect.gen(function* () {
+            const mustReload = yield* Ref.getAndSet(forced, false);
+            const due = yield* Ref.getAndSet(pending, false);
+            if (!due && !mustReload) return "joined" as const;
+            if (mustReload) yield* Ref.set(refused, null);
+            return yield* pass;
+          }),
+        ),
+      ),
+    );
+
+  const reconcile: Effect.Effect<Outcome> = reconcileWith(false);
+
+  const backoff = (failures: number) =>
+    Duration.min(Duration.times(RETRY_BASE, 2 ** Math.min(failures - 1, 30)), RETRY_MAX);
+
+  const loopOnce = Effect.gen(function* () {
+    const { failures } = yield* Ref.get(state);
+    yield* routeSignal.next.pipe(
+      Effect.timeoutOrElse({
+        duration: failures === 0 ? CHECK_EVERY : backoff(failures),
+        orElse: () => Ref.set(pending, true),
+      }),
+    );
+    yield* reconcile;
+  });
+
+  const refreshCloudflare: Shape["refreshCloudflare"] = Effect.gen(function* () {
+    const fetched = yield* cloudflare.fetchRanges;
+    const ranges = [...fetched.v4, ...fetched.v6];
+    yield* authorizer.runSystem(
+      "Cloudflare ranges refreshed",
+      "node.settings.update",
+      {},
+      Effect.fn("CaddySync.saveRanges")(function* () {
+        const { settings } = yield* GatewaySettings.read;
+        const known = settings.cloudflare?.ranges ?? [];
+        if (Arr.makeEquivalence(Str.Equivalence)(known, ranges)) return { result: undefined };
+        const now = yield* Clock.currentTimeMillis;
+        yield* GatewaySettings.write({ ...settings, cloudflare: { ranges, fetchedAt: now } }, now);
+        return { result: undefined, hotUpdates: [routeSignal.wake] };
+      }),
+    );
+  });
+
+  const status = Ref.get(state);
+
+  yield* Effect.forever(loopOnce).pipe(Effect.forkScoped);
+  if (options.cloudflareEvery !== null) {
+    const every = options.cloudflareEvery ?? Duration.hours(12);
+    yield* refreshCloudflare.pipe(
+      Effect.catch((error) => recordError(error, [], false)),
+      Effect.andThen(Effect.sleep(every)),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+  }
+  // Trigger an initial boot pass to reconcile committed state.
+  yield* routeSignal.wake;
+
+  // Wake the loop after an out-of-band pass fails so backoff retries are scheduled.
+  const retriedOnFailure = Effect.flatMap(status, (current) =>
+    current.failures > 0 ? routeSignal.wake : Effect.void,
+  );
+
+  return CaddySync.of({
+    wake: routeSignal.wake,
+    reconcileNow: reconcile.pipe(Effect.andThen(retriedOnFailure), Effect.andThen(status)),
+    resync: reconcileWith(true).pipe(Effect.andThen(retriedOnFailure), Effect.andThen(status)),
+    status,
+    served: Ref.get(served),
+    verifyProxy,
+    refreshCloudflare,
+  });
+});
+
+export const layer = (options: CaddySyncOptions) => Layer.effect(CaddySync, make(options));

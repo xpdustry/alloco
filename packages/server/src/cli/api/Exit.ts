@@ -1,0 +1,85 @@
+/**
+ * Standard CLI exit codes for `alloco` commands:
+ *
+ * | code | meaning                                                       |
+ * | ---- | ------------------------------------------------------------- |
+ * | `0`  | success                                                       |
+ * | `1`  | node or connection failure (5xx, unreachable, bad response)   |
+ * | `2`  | usage error or rejected input (`400`, `422`)                  |
+ * | `3`  | unauthenticated or forbidden (`401`, `403`)                   |
+ * | `4`  | not found or hidden (`404`)                                   |
+ * | `5`  | state conflict: stale revision, busy, or budget (`409`)       |
+ * | `6`  | approval required: approve request and retry with `--approval`|
+ */
+import { VERSION } from "@alloco/contract";
+import { CliError, Command } from "effect/cli";
+import * as Console from "effect/Console";
+import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
+import * as Predicate from "effect/Predicate";
+import * as Runtime from "effect/Runtime";
+import * as Schema from "effect/Schema";
+
+export const EXIT = {
+  ok: 0,
+  failed: 1,
+  invalid: 2,
+  denied: 3,
+  notFound: 4,
+  conflict: 5,
+  approvalPending: 6,
+} as const;
+
+export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
+
+export class CliExit extends Schema.TaggedError<CliExit>()("CliExit", { code: Schema.Int }) {
+  override get [Runtime.errorExitCode]() {
+    return this.code;
+  }
+
+  override readonly [Runtime.errorReported] = false;
+}
+
+export const stop = (code: ExitCode, message: string) =>
+  Console.error(message).pipe(Effect.andThen(CliExit.make({ code })));
+
+export const usage = (message: string) => stop(EXIT.invalid, `error: ${message}`);
+
+const BY_STATUS: Readonly<Record<number, ExitCode>> = {
+  202: EXIT.approvalPending,
+  400: EXIT.invalid,
+  401: EXIT.denied,
+  403: EXIT.denied,
+  404: EXIT.notFound,
+  409: EXIT.conflict,
+  413: EXIT.invalid,
+  415: EXIT.invalid,
+  421: EXIT.invalid,
+  422: EXIT.invalid,
+};
+
+export const ofStatus = (status: number): ExitCode =>
+  BY_STATUS[status] ?? (status >= 200 && status < 300 ? EXIT.ok : EXIT.failed);
+
+const isCliExit = Schema.is(CliExit);
+
+const describeFailure = (error: unknown) =>
+  Predicate.hasProperty(error, "message") &&
+  Predicate.isString(error.message) &&
+  error.message !== ""
+    ? error.message
+    : String(error);
+
+/** Runs `command` over `argv`, normalizing unexpected failures onto stderr so stdout stays clean for MCP and `--json`. */
+export const run = <Name extends string, Input, ContextInput, E, R>(
+  command: Command.Command<Name, Input, ContextInput, E, R>,
+  argv: ReadonlyArray<string>,
+) =>
+  Command.runWith(command, { version: VERSION })(argv).pipe(
+    Effect.catchIf(CliError.isCliError, () => CliExit.make({ code: EXIT.invalid })),
+    Effect.catchIf(
+      (error): error is Exclude<typeof error, CliExit> => !isCliExit(error),
+      (error) => stop(EXIT.failed, `error: ${describeFailure(error)}`),
+    ),
+    Effect.provideService(Logger.LogToStderr, true),
+  );

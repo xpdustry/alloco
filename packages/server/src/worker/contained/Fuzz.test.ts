@@ -1,0 +1,96 @@
+/**
+ * The storage-paths audit's fuzzer, directory-swap race and round trip, bounded: a few hundred
+ * seeded cases here, the full run with `pnpm fuzz:archives` (its sizes in `vitest.config.ts`).
+ */
+import * as NodePath from "node:path";
+import * as NodeProcess from "node:process";
+
+import { assert, describe, it } from "@effect/vitest";
+
+import { caseOf, Rng, runCase, runRace, runRoundTrip } from "./TestFuzz.ts";
+import { scratch, tarOf } from "./TestTrees.ts";
+
+const count = (name: string, fallback: number) => {
+  // oxlint-disable-next-line effecttsgo/process-env -- a plain Vitest file: the full run's size comes from its command line
+  const set = Number(NodeProcess.env[name] ?? "");
+  return Number.isSafeInteger(set) && set > 0 ? set : fallback;
+};
+
+const CASES = count("ALLOCO_FUZZ_CASES", 300);
+const RACES = count("ALLOCO_RACE_RUNS", 24);
+const ROUND_TRIPS = count("ALLOCO_ROUND_TRIPS", 150);
+const SEED = count("ALLOCO_FUZZ_SEED", 404);
+/** The slowest a case may be: the deepest path any archive may hold is a few hundred directories. */
+const CASE_MS = 5000;
+const LONG = 30 * 60_000;
+
+describe("Extract under fuzzing", () => {
+  it(
+    `keeps every invariant over ${CASES} seeded archives, hostile and valid`,
+    async () => {
+      const work = NodePath.join(scratch(), "case");
+      const statuses: Record<string, number> = {};
+      const failures: Array<string> = [];
+      for (let i = 0; i < CASES; i += 1) {
+        const seed = SEED * 1_000_003 + i;
+        const made = caseOf(seed, i % 2 === 0 ? 0.8 : 0);
+        const flags = new Rng(seed ^ 0x5eed);
+        const outcome = await runCase(work, made.data, flags.chance(0.5), flags.chance(0.2));
+        const key = `${made.zip ? "zip" : "tar"}:${outcome.status}`;
+        statuses[key] = (statuses[key] ?? 0) + 1;
+        const problems = [
+          ...outcome.problems,
+          ...(outcome.ms > CASE_MS ? [`took ${Math.round(outcome.ms)} ms`] : []),
+        ];
+        if (problems.length > 0) {
+          failures.push(`seed ${seed} (${made.notes.join(",")}): ${problems.join(" | ")}`);
+        }
+      }
+      assert.deepStrictEqual(failures, []);
+      // Both verdicts come up: the generator still reaches past the checks and through them.
+      assert.isAbove((statuses["tar:ok"] ?? 0) + (statuses["zip:ok"] ?? 0), CASES / 10);
+      assert.isAbove((statuses["tar:refused"] ?? 0) + (statuses["zip:refused"] ?? 0), CASES / 10);
+    },
+    LONG,
+  );
+
+  it(
+    `keeps everything outside while a directory is swapped for a symlink, ${RACES} runs`,
+    async () => {
+      const work = NodePath.join(scratch(), "race");
+      const entries = [
+        ...Array.from({ length: 50 }, (_, f) => ({ name: `sub/n${f}`, content: "NEW" })),
+        { name: "sub/deeper/written", content: "NEW" },
+      ];
+      const archive = await tarOf(...entries);
+      const failures: Array<string> = [];
+      for (let i = 0; i < RACES; i += 1) {
+        const mode = i % 2 === 0 ? "compress" : "extract";
+        const { status, problems } = await runRace(work, mode, archive);
+        if (problems.length > 0) failures.push(`${mode} ${i} (${status}): ${problems.join(" | ")}`);
+      }
+      assert.deepStrictEqual(failures, []);
+    },
+    LONG,
+  );
+
+  it(
+    `lands every tree it packs exactly as it was, or refuses naming the entry, ${ROUND_TRIPS} trees`,
+    async () => {
+      const work = NodePath.join(scratch(), "round");
+      const statuses: Record<string, number> = {};
+      const failures: Array<string> = [];
+      for (let i = 0; i < ROUND_TRIPS; i += 1) {
+        const seed = SEED * 1_000_003 + i;
+        const { status, format, problems } = await runRoundTrip(work, seed);
+        statuses[status] = (statuses[status] ?? 0) + 1;
+        if (problems.length > 0) failures.push(`seed ${seed} ${format}: ${problems.join(" | ")}`);
+      }
+      assert.deepStrictEqual(failures, []);
+      // Both verdicts come up: most trees travel, and the names that cannot are reached.
+      assert.isAbove(statuses["ok"] ?? 0, ROUND_TRIPS / 4);
+      assert.isAbove(statuses["refused"] ?? 0, ROUND_TRIPS / 10);
+    },
+    LONG,
+  );
+});

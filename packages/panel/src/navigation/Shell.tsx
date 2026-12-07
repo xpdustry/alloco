@@ -1,0 +1,435 @@
+import { useQuery } from "@tanstack/react-query";
+import { Search } from "lucide-react";
+import {
+  Fragment,
+  lazy,
+  Suspense,
+  useDeferredValue,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from "react";
+
+import { orgQuery, orgsQuery } from "../api/catalog.ts";
+import type { Schemas } from "../api/client.ts";
+import { useAwaitedStream, useLiveness } from "../api/events.ts";
+import { refused } from "../api/problem.ts";
+import { whileFailing } from "../api/queryClient.ts";
+import { Home } from "../home/Home.tsx";
+import { ORG_TAB_LABELS } from "../org/tabs.ts";
+import { ProjectPage } from "../projects/ProjectPage.tsx";
+import { Projects } from "../projects/Projects.tsx";
+import { Announcer } from "../ui/Announcer.tsx";
+import { cn } from "../ui/cn.ts";
+import { EmptyState } from "../ui/EmptyState.tsx";
+import { Loaded } from "../ui/Loaded.tsx";
+import { focusPageHeading } from "../ui/Page.tsx";
+import { ScrollArea } from "../ui/ScrollArea.tsx";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "../ui/shadcn/breadcrumb.tsx";
+import { Button } from "../ui/shadcn/button.tsx";
+import { Kbd } from "../ui/shadcn/kbd.tsx";
+import { Separator } from "../ui/shadcn/separator.tsx";
+import { SidebarInset, SidebarProvider, SidebarTrigger } from "../ui/shadcn/sidebar.tsx";
+import { Spinner } from "../ui/shadcn/spinner.tsx";
+import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
+import { StatusDot } from "../ui/StatusDot.tsx";
+import { formatRelative, useNow } from "../ui/Time.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
+import { usePlaceCrumbs, type Crumb } from "./crumbs.ts";
+import { Link } from "./Link.tsx";
+import { MeContext } from "./me.ts";
+import { setPalette } from "./palette.ts";
+import { Palette } from "./Palette.tsx";
+import { parseRoute, paths, useRoutePath, type Route } from "./router.ts";
+import { Sidebar } from "./Sidebar.tsx";
+import { Stream } from "./Stream.tsx";
+
+const Approvals = lazy(() =>
+  import("../approvals/Approvals.tsx").then((module) => ({ default: module.Approvals })),
+);
+const Account = lazy(() =>
+  import("../auth/Account.tsx").then((module) => ({ default: module.Account })),
+);
+const NodePage = lazy(() =>
+  import("../node/NodePage.tsx").then((module) => ({ default: module.NodePage })),
+);
+const OrgPage = lazy(() =>
+  import("../org/OrgPage.tsx").then((module) => ({ default: module.OrgPage })),
+);
+const OrgsPage = lazy(() =>
+  import("../org/OrgsPage.tsx").then((module) => ({ default: module.OrgsPage })),
+);
+const OrgHistory = lazy(() =>
+  import("../history/OrgHistory.tsx").then((module) => ({ default: module.OrgHistory })),
+);
+const RecipesPage = lazy(() =>
+  import("../recipes/RecipesPage.tsx").then((module) => ({ default: module.RecipesPage })),
+);
+const RecipeDetailPage = lazy(() =>
+  import("../recipes/RecipeDetailPage.tsx").then((module) => ({
+    default: module.RecipeDetailPage,
+  })),
+);
+const NewServer = lazy(() =>
+  import("../projects/NewServer.tsx").then((module) => ({ default: module.NewServer })),
+);
+const AcceptInvite = lazy(() =>
+  import("../auth/Invite.tsx").then((module) => ({ default: module.AcceptInvite })),
+);
+const AlreadySetUp = lazy(() =>
+  import("../auth/Bootstrap.tsx").then((module) => ({ default: module.AlreadySetUp })),
+);
+const SharedPage = lazy(() =>
+  import("../shares/SharedPage.tsx").then((module) => ({ default: module.SharedPage })),
+);
+const ServerPage = lazy(() =>
+  import("../units/ServerPage.tsx").then((module) => ({ default: module.ServerPage })),
+);
+
+const LOADING_SCREEN = (
+  <div className="grid place-items-center py-24">
+    <Spinner className="text-muted-foreground" />
+  </div>
+);
+
+function AwaitedStream({ scope, failed }: { readonly scope: string; readonly failed: boolean }) {
+  useAwaitedStream(scope, failed ? "down" : "connecting");
+  return null;
+}
+
+function OrgStream({ org }: { readonly org: string }) {
+  const snapshot = useQuery({ ...orgQuery(org), refetchInterval: whileFailing });
+  const scope = `org:${org}`;
+  if (snapshot.data !== undefined) return <Stream scope={scope} cursor={snapshot.data.cursor} />;
+  if (snapshot.isError && refused(snapshot.error)) return null;
+  return <AwaitedStream scope={scope} failed={snapshot.isError} />;
+}
+
+const firstOrg = (list: Schemas["OrganisationList"] | undefined) =>
+  list?.organisations[0]?.id ?? null;
+
+function Root() {
+  return (
+    <Loaded query={useQuery(orgsQuery)} className="m-6">
+      {(list) => {
+        const first = firstOrg(list);
+        return first === null ? (
+          <EmptyState icon="folder" title="You're not in an organisation yet" className="py-24">
+            Ask an organisation owner for an invite link to get started.
+          </EmptyState>
+        ) : (
+          <Home org={first} />
+        );
+      }}
+    </Loaded>
+  );
+}
+
+function NotFound({ org }: { readonly org: string | null }) {
+  return (
+    <EmptyState
+      icon="alert"
+      title="Page not found"
+      className="py-24"
+      action={
+        org === null ? undefined : (
+          <Link to={`/o/${org}`} className="text-sm underline">
+            Go home
+          </Link>
+        )
+      }
+    >
+      The page you're looking for doesn't exist or you don't have access to it.
+    </EmptyState>
+  );
+}
+
+interface Frame {
+  readonly me: Schemas["Me"];
+  readonly org: string | null;
+}
+
+type RouteOf = { readonly [R in Route as R["page"]]: R };
+
+const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame) => ReactNode } = {
+  root: () => <Root />,
+  home: (route) => <Home org={route.org} />,
+  projects: (route) => <Projects org={route.org} />,
+  history: (route) => <OrgHistory org={route.org} />,
+  project: (route) => (
+    <ProjectPage key={route.project} org={route.org} project={route.project} tab={route.tab} />
+  ),
+  "new-server": (route) => (
+    <NewServer key={route.project} org={route.org} project={route.project} />
+  ),
+  server: (route) => (
+    <ServerPage key={route.unit} org={route.org} unit={route.unit} tab={route.tab} />
+  ),
+  org: (route, { me }) => (
+    <OrgPage key={route.org} org={route.org} me={me} tab={route.tab} role={route.role} />
+  ),
+  shared: (route) => <SharedPage key={route.org} org={route.org} />,
+  approvals: () => <Approvals />,
+  account: (_route, { me, org }) => <Account me={me} org={org} />,
+  orgs: (_route, { org }) => <OrgsPage current={org} />,
+  recipes: (_route, { me }) => <RecipesPage me={me} />,
+  recipe: (route, { me }) => <RecipeDetailPage key={route.recipe} me={me} recipe={route.recipe} />,
+  node: (route, { me, org }) =>
+    me.person.nodeAdmin ? <NodePage me={me.person.id} tab={route.tab} /> : <NotFound org={org} />,
+  bootstrap: (_route, { org }) => <AlreadySetUp org={org} />,
+  invite: () => <AcceptInvite />,
+  "not-found": (_route, { org }) => <NotFound org={org} />,
+};
+
+const screenOf = <P extends keyof RouteOf>(page: P, route: RouteOf[P], frame: Frame) =>
+  SCREENS[page](route, frame);
+
+const SECTIONS: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => string } = {
+  root: () => "Home",
+  home: () => "Home",
+  projects: () => "Projects",
+  history: () => "History",
+  project: () => "Projects",
+  "new-server": () => "New server",
+  server: () => "Servers",
+  org: (route) => ORG_TAB_LABELS[route.tab],
+  shared: () => "Shared",
+  approvals: () => "Requests",
+  account: () => "Account",
+  orgs: () => "Organisations",
+  recipes: () => "Recipes",
+  recipe: () => "Recipe",
+  node: () => "Node",
+  bootstrap: () => "Setup",
+  invite: () => "Invite",
+  "not-found": () => "Not found",
+};
+
+const sectionOf = <P extends keyof RouteOf>(page: P, route: RouteOf[P]) => SECTIONS[page](route);
+
+/** Routes differing only by tab show the same screen: switching tabs keeps focus on the tab strip. */
+const screenKey = (route: Route) =>
+  Object.entries(route)
+    .filter(([key]) => key !== "tab")
+    .join("|");
+
+const PENDING_LINE = (
+  <div
+    aria-hidden
+    className="pointer-events-none absolute inset-x-0 -bottom-px h-0.5 animate-in bg-primary/70 delay-150 duration-300 fill-mode-both fade-in motion-reduce:duration-0"
+  />
+);
+
+const LIVENESS_WORDS = {
+  offline: "Offline",
+  reconnecting: "Reconnecting",
+  connecting: "Connecting",
+};
+
+function LivePill({
+  state,
+  since,
+}: {
+  readonly state: keyof typeof LIVENESS_WORDS;
+  readonly since: number | null;
+}) {
+  const now = useNow();
+  const detail =
+    since === null
+      ? undefined
+      : `Disconnected ${formatRelative(new Date(since).toISOString(), now)}`;
+  return (
+    <Tooltip content={detail} className="min-w-0 shrink">
+      <span
+        role="status"
+        className="flex min-w-0 shrink animate-in items-center gap-1.5 rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-xs whitespace-nowrap text-warning-foreground delay-1000 duration-300 fill-mode-both fade-in motion-reduce:duration-0"
+      >
+        <StatusDot tone={state === "offline" ? "danger" : "warn"} className="size-1.5 shrink-0" />
+        <span className="truncate">{LIVENESS_WORDS[state]}</span>
+      </span>
+    </Tooltip>
+  );
+}
+
+function LiveNotice() {
+  const live = useLiveness();
+  if (live.state === "live" || (live.state === "connecting" && live.since === null)) return null;
+  return <LivePill state={live.state} since={live.since} />;
+}
+
+function CrumbLabel({ crumb, last }: { readonly crumb: Crumb; readonly last: boolean }) {
+  if (last) return <BreadcrumbPage className="truncate">{crumb.label}</BreadcrumbPage>;
+  return crumb.to === undefined ? (
+    <span className="truncate">{crumb.label}</span>
+  ) : (
+    <BreadcrumbLink render={<Link to={crumb.to} />} className="truncate">
+      {crumb.label}
+    </BreadcrumbLink>
+  );
+}
+
+function TopBar({
+  route,
+  org,
+  pending,
+}: {
+  readonly route: Route;
+  readonly org: string | null;
+  readonly pending: boolean;
+}) {
+  const place = usePlaceCrumbs(route);
+  const orgs = useQuery(orgsQuery);
+  const name = orgs.data?.organisations.find((each) => each.id === org)?.name;
+  const current = place.at(-1)?.label ?? sectionOf(route.page, route);
+  return (
+    <header className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur md:rounded-t-xl">
+      <title>{`${current} - alloco`}</title>
+      <SidebarTrigger className="-ml-1" />
+      <Separator
+        orientation="vertical"
+        className="mr-1 data-vertical:h-4 data-vertical:self-center"
+      />
+      <Breadcrumb className="min-w-0 flex-1">
+        <BreadcrumbList className="flex-nowrap">
+          {org === null || name === undefined || !("org" in route) ? null : (
+            <>
+              <BreadcrumbItem className="hidden min-w-0 md:inline-flex">
+                <BreadcrumbLink render={<Link to={paths.home(org)} />} className="truncate">
+                  {name}
+                </BreadcrumbLink>
+              </BreadcrumbItem>
+              <BreadcrumbSeparator className="hidden md:flex" />
+            </>
+          )}
+          {place.length === 0 ? (
+            <BreadcrumbItem className="min-w-0">
+              <BreadcrumbPage className="truncate">{current}</BreadcrumbPage>
+            </BreadcrumbItem>
+          ) : (
+            place.map((crumb, index) => (
+              <Fragment key={crumb.label}>
+                {index > 0 ? <BreadcrumbSeparator className="hidden md:flex" /> : null}
+                <BreadcrumbItem
+                  className={index < place.length - 1 ? "hidden min-w-0 md:inline-flex" : "min-w-0"}
+                >
+                  <CrumbLabel crumb={crumb} last={index === place.length - 1} />
+                </BreadcrumbItem>
+              </Fragment>
+            ))
+          )}
+        </BreadcrumbList>
+      </Breadcrumb>
+      <LiveNotice />
+      <Button
+        variant="outline"
+        size="sm"
+        className="hidden gap-2 pr-1 text-muted-foreground md:inline-flex"
+        onClick={() => setPalette(true)}
+      >
+        <Search />
+        Search
+        <Kbd className="ml-4">⌘K</Kbd>
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        className="md:hidden"
+        aria-label="Search"
+        onClick={() => setPalette(true)}
+      >
+        <Search />
+      </Button>
+      {pending ? PENDING_LINE : null}
+    </header>
+  );
+}
+
+function SkipLink() {
+  return (
+    <a
+      href="#main"
+      className="fixed -top-12 left-2 z-50 rounded-md border bg-background px-3 py-2 text-sm font-medium outline-none focus:top-2 focus:ring-3 focus:ring-ring"
+      onClick={(event) => {
+        event.preventDefault();
+        document.getElementById("main")?.focus();
+      }}
+    >
+      Skip to content
+    </a>
+  );
+}
+
+const sidebarOpenAtLoad = () => !document.cookie.split("; ").includes("sidebar_state=false");
+
+export function Shell({ me }: { readonly me: Schemas["Me"] }) {
+  const path = useRoutePath();
+  const shownPath = useDeferredValue(path);
+  const route = parseRoute(path);
+  const shown = parseRoute(shownPath);
+  const orgs = useQuery(orgsQuery);
+  const org = "org" in route ? route.org : firstOrg(orgs.data);
+  const shownOrg = "org" in shown ? shown.org : firstOrg(orgs.data);
+  const pending = shownPath !== path;
+  const shownKey = screenKey(shown);
+  const leaving = shownKey !== screenKey(route);
+  const screen = useRef<HTMLDivElement>(null);
+  const focusedKey = useRef(shownKey);
+  const viewport = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- drops focus from the outgoing screen as it turns inert, before it paints.
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (leaving && focused instanceof HTMLElement && screen.current?.contains(focused) === true)
+      focused.blur();
+  }, [leaving]);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- scrolls to the top once the new screen commits, before it paints.
+  useLayoutEffect(() => {
+    if (shownPath !== "" && viewport.current !== null) viewport.current.scrollTop = 0;
+  }, [shownPath]);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- hands focus to the new screen's heading once it commits, never on first load.
+  useLayoutEffect(() => {
+    if (focusedKey.current === shownKey || screen.current === null) return;
+    focusedKey.current = shownKey;
+    focusPageHeading(screen.current);
+  }, [shownKey, focusedKey]);
+  return (
+    <MeContext value={me}>
+      <TooltipProvider>
+        <SidebarProvider defaultOpen={sidebarOpenAtLoad()} className="h-dvh overflow-hidden">
+          <SkipLink />
+          <Stream key="me" scope="me" cursor={me.cursor} />
+          {org === null ? null : <OrgStream key={org} org={org} />}
+          <Sidebar me={me} org={org} route={route} />
+          <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+            <TopBar route={route} org={org} pending={pending} />
+            <main id="main" tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
+              <ScrollArea
+                className="flex-1"
+                viewportClassName="*:flex *:flex-col"
+                viewportRef={viewport}
+              >
+                <div
+                  ref={screen}
+                  inert={leaving}
+                  className={cn("flex min-w-0 flex-1 flex-col", leaving && "pointer-events-none")}
+                >
+                  <Suspense fallback={LOADING_SCREEN}>
+                    {screenOf(shown.page, shown, { me, org: shownOrg })}
+                  </Suspense>
+                </div>
+              </ScrollArea>
+            </main>
+          </SidebarInset>
+          <Palette org={org} admin={me.person.nodeAdmin} />
+          <Announcer />
+        </SidebarProvider>
+      </TooltipProvider>
+    </MeContext>
+  );
+}

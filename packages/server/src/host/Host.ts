@@ -1,0 +1,60 @@
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodePath from "@effect/platform-node/NodePath";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import * as TxScope from "#locks/TxScope.ts";
+
+import * as LiveHost from "./LiveHost.ts";
+import type { HostShape } from "./Results.ts";
+
+type Shape = HostShape;
+
+export class Host extends Context.Service<Host, Shape>()("alloco/host/Host") {}
+
+export const fence = (host: HostShape): HostShape => {
+  const fenced = <Args extends ReadonlyArray<unknown>, A, E, R>(
+    name: string,
+    fn: (...args: Args) => Effect.Effect<A, E, R>,
+  ) => TxScope.fenced(`Host.${name}`, fn);
+  return {
+    acquireStoreLock: fenced("acquireStoreLock", host.acquireStoreLock),
+    probeNode: fenced("probeNode", host.probeNode),
+    storageOf: fenced("storageOf", host.storageOf),
+    probeIpv6: Effect.andThen(TxScope.assertOutsideWriteTx("Host.probeIpv6"), host.probeIpv6),
+    portsInUse: Effect.andThen(TxScope.assertOutsideWriteTx("Host.portsInUse"), host.portsInUse),
+    ensureVolumeDir: fenced("ensureVolumeDir", host.ensureVolumeDir),
+    setVolumeQuota: fenced("setVolumeQuota", host.setVolumeQuota),
+    getVolumeQuotaUsage: fenced("getVolumeQuotaUsage", host.getVolumeQuotaUsage),
+    getVolumeProject: fenced("getVolumeProject", host.getVolumeProject),
+    walkDiskUsage: fenced("walkDiskUsage", host.walkDiskUsage),
+    walkTree: fenced("walkTree", host.walkTree),
+    invalidateDiskUsageCache: host.invalidateDiskUsageCache,
+    ensureNestedDir: fenced("ensureNestedDir", host.ensureNestedDir),
+    writeFileAt: fenced("writeFileAt", host.writeFileAt),
+    createFileAt: fenced("createFileAt", host.createFileAt),
+    writeStreamToFile: (root, relPath, content, options) =>
+      Effect.andThen(
+        TxScope.assertOutsideWriteTx("Host.writeStreamToFile"),
+        host.writeStreamToFile(root, relPath, content, options),
+      ),
+    verifyNoSymlinkPath: fenced("verifyNoSymlinkPath", host.verifyNoSymlinkPath),
+    statPath: fenced("statPath", host.statPath),
+    statRoot: fenced("statRoot", host.statRoot),
+    listDir: fenced("listDir", host.listDir),
+    readFile: fenced("readFile", host.readFile),
+    removePath: fenced("removePath", host.removePath),
+    removeTree: fenced("removeTree", host.removeTree),
+    removeTreeAt: fenced("removeTreeAt", host.removeTreeAt),
+    readCgroupMetrics: fenced("readCgroupMetrics", host.readCgroupMetrics),
+  };
+};
+
+const make = (options?: LiveHost.Options) => Effect.map(LiveHost.make(options), fence);
+
+export const layer = (options?: LiveHost.Options) =>
+  Layer.effect(Host, make(options)).pipe(
+    Layer.provide(NodeFileSystem.layer),
+    Layer.provide(NodePath.layer),
+  );

@@ -1,0 +1,88 @@
+/**
+ * Node › Health says when Docker would leave alloco down after the next crash or reboot, and when
+ * the last update rolled back, each with what to type.
+ */
+import { assert, describe, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+
+import * as TestStore from "#store/TestStore.ts";
+
+import { NodeSelf } from "./NodeContainer.ts";
+import { NodeProbe, SECCOMP_GUARD_OK_LINE } from "./NodeProbe.ts";
+import * as TestLifecycle from "./TestLifecycle.ts";
+
+const at = Date.UTC(2026, 11, 4, 5, 0, 0);
+
+const checked = (self: typeof NodeSelf.Service | undefined) =>
+  TestLifecycle.world(
+    () =>
+      Effect.gen(function* () {
+        const probe = yield* NodeProbe;
+        const report = yield* probe.runSystem;
+        const byId = (id: string) =>
+          Option.getOrUndefined(Arr.findFirst(report.checks, (check) => check.id === id));
+        return { restart: byId("node-restart-policy"), update: byId("last-update") };
+      }).pipe(self === undefined ? (effect) => effect : Effect.provideService(NodeSelf, self)),
+    {
+      probes: true,
+      helpers: () => Effect.succeed({ exitCode: 0, logs: `${SECCOMP_GUARD_OK_LINE}\n` }),
+    },
+  );
+
+layer(TestStore.platform, { buildPerTest: true })("the node's own container", (it) => {
+  describe("Node Health", () => {
+    it.effect(
+      "names a restart policy that leaves alloco down, with the command that fixes it",
+      () =>
+        Effect.gen(function* () {
+          const { restart, update } = yield* checked({
+            container: Effect.succeedSome({ name: "edge", restartPolicy: "no" }),
+            lastUpdate: Effect.succeedSome({
+              stage: "rolled_back",
+              version: "0.0.90",
+              failure: "0.0.90 is not ready: after 60s, store: never ready",
+              at,
+            }),
+          });
+          assert.deepInclude(restart, {
+            status: "degraded",
+            fix: "docker update --restart always edge",
+          });
+          assert.include(restart?.found, "uses restart policy `no`");
+          assert.deepInclude(update, { status: "report" });
+          assert.include(
+            update?.found,
+            "The update to 0.0.90 rolled back at 2026-12-04T05:00:00.000Z: 0.0.90 is not ready",
+          );
+        }),
+    );
+
+    it.effect("passes a node Docker restarts always, and a done update", () =>
+      Effect.gen(function* () {
+        const { restart, update } = yield* checked({
+          container: Effect.succeedSome({ name: "alloco", restartPolicy: "always" }),
+          lastUpdate: Effect.succeedSome({ stage: "done", version: "0.0.1", failure: null, at }),
+        });
+        assert.deepInclude(restart, { status: "pass", fix: null });
+        assert.deepInclude(update, { status: "pass", fix: null });
+      }),
+    );
+
+    it.effect("says when Docker did not answer, and judges nothing outside a container", () =>
+      Effect.gen(function* () {
+        const unknown = yield* checked({
+          container: Effect.fail("the engine is offline"),
+          lastUpdate: Effect.succeedNone,
+        });
+        assert.deepInclude(unknown.restart, { status: "report" });
+        assert.include(unknown.restart?.found, "the engine is offline");
+        assert.isUndefined(unknown.update);
+        const outside = yield* checked(undefined);
+        assert.isUndefined(outside.restart);
+        assert.isUndefined(outside.update);
+      }),
+    );
+  });
+});

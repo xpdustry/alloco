@@ -1,0 +1,2360 @@
+import { FileMode, Ownership, Ids } from "@alloco/contract";
+import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Order from "effect/Order";
+import * as Queue from "effect/Queue";
+import * as Record from "effect/Record";
+import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
+import { SqlClient } from "effect/sql";
+import * as TestClock from "effect/testing/TestClock";
+
+import { Authenticator } from "#access/Authenticator.ts";
+import { Organisations } from "#access/Organisations.ts";
+import * as TestAccess from "#access/TestAccess.ts";
+import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
+import { asOf, NodeHealth, STALE_AFTER_MS } from "#catalog/NodeHealth.ts";
+import { Projects } from "#catalog/Projects.ts";
+import { Units } from "#catalog/Units.ts";
+import { Variables } from "#catalog/Variables.ts";
+import { ConsoleBroker } from "#console/ConsoleBroker.ts";
+import { Engine } from "#engine/Engine.ts";
+import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import { Label, objectName } from "#engine/Labels.ts";
+import { findStrays } from "#engine/UnitContainer.ts";
+import * as EventBus from "#events/EventBus.ts";
+import { CaddySync } from "#gateway/CaddySync.ts";
+import * as FakeHost from "#host/FakeHost.ts";
+import { FakeHostControl } from "#host/FakeHost.ts";
+import { hostGid, hostUid } from "#host/Ownership.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
+import * as RecipeParser from "#recipe-format/Parser.ts";
+import { ManagedFiles } from "#storage/ManagedFiles.ts";
+import { QuotaGuard } from "#storage/QuotaGuard.ts";
+import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
+import * as Volumes from "#storage/Volumes.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
+import { Failpoints } from "#store/Failpoints.ts";
+import { ReadDb } from "#store/ReadDb.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import * as ContainerSpec from "./ContainerSpec.ts";
+import { EngineWatcher } from "./EngineWatcher.ts";
+import { MetricsLoop } from "./MetricsLoop.ts";
+import {
+  gatewayPorts,
+  NodeProbe,
+  storageHeadroom,
+  organisationBudgets,
+  parseSeccompGuardOutput,
+  SECCOMP_GUARD_OK_LINE,
+} from "./NodeProbe.ts";
+import { NOT_ENOUGH_BUDGET } from "./reconciler/Causes.ts";
+import {
+  awaitActivity,
+  awaitStarted,
+  budgetOf,
+  cell,
+  CGROUP,
+  check,
+  containerOf,
+  desire,
+  exactRuns,
+  GiB,
+  historyOf,
+  holdByOperation,
+  idleHooks,
+  IMAGE,
+  isRunning,
+  killedInto,
+  machine,
+  MANAGED,
+  MiB,
+  mount,
+  onNode,
+  recorded,
+  RING_HORIZON_MS,
+  runsOf,
+  runtimeOf,
+  server,
+  SPEC,
+  startNow,
+  startsOf,
+  stopNow,
+  straysNow,
+  toMinuteBoundary,
+  unitIs,
+  volume,
+  write,
+  zone,
+} from "./TestLifecycleHarness.ts";
+import * as UnitContainersLayer from "./UnitContainers.ts";
+import { UnitContainers } from "./UnitContainers.ts";
+import { UnitReconciler } from "./UnitReconciler.ts";
+import { specOfRecipe } from "./UnitSpecs.ts";
+import * as VolumeMounters from "./VolumeMounters.ts";
+
+layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics", (it) => {
+  it.effect("reads a container's cgroup where its process says it is, when alloco can see it", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        const container = yield* containerOf(paper.id);
+        const host = yield* FakeHostControl;
+        const own = `/machine.slice/docker-${container}.scope`;
+        yield* host.addDirectory("/proc");
+        yield* host.addDirectory("/proc/4242");
+        yield* host.addFile("/proc/4242/cgroup", new TextEncoder().encode(`0::${own}\n`));
+        yield* host.setCgroup(`${CGROUP}${own}`, FakeHost.freshCgroup);
+        const before = (yield* scene.logged).length;
+        yield* (yield* MetricsLoop).tickOnce;
+        yield* check(scene.logged, (actual) =>
+          assert.notInclude(actual.slice(before), "unit.cgroup.missing"),
+        );
+        const fallback = ContainerSpec.cgroupPathOf(CGROUP, "cgroupfs", container);
+        assert.notStrictEqual(fallback, `${CGROUP}${own}`);
+      }),
+    ),
+  );
+
+  it.effect("reports engine objects the database does not know, and leaves them in place", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const known = yield* server(scene, "paper");
+        yield* startNow(known.id);
+        yield* volume(scene, "paper-data");
+        const engine = yield* Engine;
+        const lostUnit = yield* Ids.make("unt");
+        const lostVolume = yield* Ids.make("vol");
+        const lostBuild = yield* Ids.make("bld");
+        const containerName = objectName(engine.installation, lostUnit);
+        const volumeName = objectName(engine.installation, lostVolume);
+        const scratchName = objectName(engine.installation, lostBuild, "scratch");
+        yield* engine.createContainer({
+          name: containerName,
+          kind: "server",
+          image: IMAGE,
+          labels: { [Label.unit]: lostUnit },
+          user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+          resources: { cpuMillis: 1000, memoryBytes: 1024 * MiB, pidsLimit: 256 },
+          network: { mode: "none" },
+        });
+        yield* engine.createVolume({
+          name: volumeName,
+          kind: "volume",
+          labels: { [Label.volume]: lostVolume },
+        });
+        yield* engine.createVolume({
+          name: scratchName,
+          kind: "build-scratch",
+          labels: { [Label.build]: lostBuild },
+        });
+        // A Git build's BuildKit and fetch workers carry their operation, its image reader its build.
+        const lostBuildOp = yield* Ids.make("op");
+        const lostFetchOp = yield* Ids.make("op");
+        const lostReadBuild = yield* Ids.make("bld");
+        const builderName = objectName(engine.installation, lostBuildOp, "1");
+        const fetchName = objectName(engine.installation, lostFetchOp, "0");
+        const readerName = objectName(engine.installation, lostReadBuild, "image-read");
+        const worker = {
+          image: IMAGE,
+          user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+          resources: { cpuMillis: 1000, memoryBytes: 256 * MiB, pidsLimit: 64 },
+          network: { mode: "none" },
+        } as const;
+        yield* engine.createContainer({
+          ...worker,
+          name: builderName,
+          kind: "builder",
+          labels: { [Label.operation]: lostBuildOp, [Label.step]: "1" },
+        });
+        yield* engine.createContainer({
+          ...worker,
+          name: fetchName,
+          kind: "helper",
+          labels: { [Label.operation]: lostFetchOp, [Label.step]: "0" },
+        });
+        yield* engine.createContainer({
+          ...worker,
+          name: readerName,
+          kind: "helper",
+          labels: { [Label.build]: lostReadBuild },
+        });
+        const containersBefore = yield* engine.listContainers();
+        const volumesBefore = yield* engine.listVolumes();
+
+        const report = yield* (yield* NodeProbe).runSystem;
+        const found = Arr.findFirst(report.checks, (check) => check.id === "orphaned-objects");
+        assert.isTrue(Option.isSome(found));
+        if (Option.isSome(found)) {
+          assert.strictEqual(found.value.status, "report");
+          assert.strictEqual(
+            found.value.found,
+            `4 containers and 2 volumes the database does not know: ${Arr.join(
+              Arr.sort(
+                [containerName, builderName, fetchName, readerName, volumeName, scratchName],
+                Order.String,
+              ),
+              ", ",
+            )}`,
+          );
+        }
+        const containersAfter = yield* engine.listContainers();
+        const volumesAfter = yield* engine.listVolumes();
+        assert.deepStrictEqual(containersAfter, containersBefore);
+        assert.deepStrictEqual(volumesAfter, volumesBefore);
+      }),
+    ),
+  );
+
+  it.effect("reports a prepared volume whose engine volume is lost, and never makes it again", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const kept = yield* volume(scene, "kept");
+        const lost = yield* volume(scene, "lost");
+        const engine = yield* Engine;
+        const probe = yield* NodeProbe;
+        const passing = (yield* probe.runSystem).checks.find(
+          (check) => check.id === "lost-volumes",
+        );
+        assert.strictEqual(passing?.status, "pass");
+        yield* engine.removeVolume(objectName(engine.installation, lost.id));
+        const report = yield* probe.runSystem;
+        const found = report.checks.find((check) => check.id === "lost-volumes");
+        assert.strictEqual(found?.status, "degraded");
+        assert.include(found?.found ?? "", lost.id);
+        assert.include(found?.found ?? "", lost.directory);
+        assert.notInclude(found?.found ?? "", kept.id);
+        const again = yield* Effect.flip(
+          engine.inspectVolume(objectName(engine.installation, lost.id)),
+        );
+        assert.strictEqual(again._tag, "EngineNotFound");
+      }),
+    ),
+  );
+
+  it.effect(
+    "persists Node › Health with degraded, reported and passing checks, and announces it",
+    () =>
+      onNode(() =>
+        Effect.gen(function* () {
+          const host = yield* FakeHostControl;
+          yield* host.setProbe({
+            projectQuota: {
+              supported: false,
+              fsType: "btrfs",
+              detail: "btrfs at /srv/alloco/volumes is not mounted with project quotas",
+            },
+          });
+          yield* (yield* FakeBuildKit.FakeBuildKitControl).setProbe({
+            usable: false,
+            detail: "rootlesskit could not map its subordinate IDs",
+          });
+          const bus = yield* EventBus.EventBus;
+          const live = yield* bus.subscribe({});
+          const report = yield* (yield* NodeProbe).runSystem;
+          const status = Record.fromEntries(
+            Arr.map(report.checks, (check) => [check.id, check.status] as const),
+          );
+          assert.deepStrictEqual(status, {
+            "cgroup-v2": "pass",
+            "cgroup-io": "pass",
+            lsm: "pass",
+            seccomp: "pass",
+            "project-quotas": "degraded",
+            builder: "degraded",
+            "gateway-ports": "pass",
+            "userns-remap": "pass",
+            "address-pool": "degraded",
+            "cgroup-driver": "pass",
+            "logging-driver": "pass",
+            "storage-headroom": "pass",
+            "organisation-budgets": "pass",
+            "image-store": "pass",
+            "orphaned-objects": "pass",
+            "image-space": "pass",
+            "stray-servers": "pass",
+            "lost-volumes": "pass",
+          });
+          assert.deepStrictEqual(
+            Arr.map(Arr.take(report.checks, 3), (check) => check.status),
+            ["degraded", "degraded", "degraded"],
+          );
+          const stored = yield* cell(
+            TestAccess.select`SELECT health_checks_json FROM installation`,
+          );
+          assert.include(String(stored), "project-quotas");
+          const [signal] = yield* Queue.clear(live);
+          assert.deepInclude(signal?._tag === "event" ? signal.event : signal, {
+            type: "resource.changed",
+            data: { kind: "node_health" },
+          });
+          yield* host.setStorage("/var/lib/containerd", Option.none());
+          const unseen = yield* (yield* NodeProbe).runSystem;
+          const store = Arr.findFirst(unseen.checks, (check) => check.id === "image-store");
+          assert.isTrue(Option.isSome(store));
+          if (Option.isSome(store)) {
+            assert.strictEqual(store.value.status, "degraded");
+            assert.include(store.value.found, "/var/lib/containerd");
+          }
+        }),
+      ),
+  );
+
+  it("rates a full filesystem degraded, a low one reported, a roomy one passing", () => {
+    const of = (availableBytes: number) =>
+      storageHeadroom({
+        storageHeadroom: {
+          availableBytes,
+          totalBytes: 100 * GiB,
+          blockBytes: 4096,
+          availableFiles: 1,
+          totalFiles: 1,
+          device: "/",
+        },
+      }).status;
+    assert.deepStrictEqual([of(0), of(GiB), of(50 * GiB)], ["degraded", "report", "pass"]);
+  });
+
+  it.effect("passes ports 80 and 443 held by alloco's own serving gateway, not anyone's", () =>
+    onNode(() =>
+      Effect.gen(function* () {
+        const host = yield* FakeHostControl;
+        const probe = yield* NodeProbe;
+        const gateway = yield* CaddySync;
+        yield* host.setProbe({ portsFree: { http: false, https: false } });
+        const status = yield* gateway.reconcileNow;
+        assert.isNotNull(status.appliedRevision);
+        const report = yield* probe.runSystem;
+        const own = Arr.findFirst(report.checks, (check) => check.id === "gateway-ports");
+        assert.deepInclude(Option.getOrUndefined(own), {
+          status: "pass",
+          found: "80 and 443 held by alloco's gateway, which serves",
+        });
+        const taken = { portsFree: { http: false, https: true } };
+        assert.deepInclude(gatewayPorts(taken, false), {
+          status: "degraded",
+          found: "80 in use, and alloco's gateway is not serving",
+        });
+        const free = { portsFree: { http: true, https: true } };
+        assert.deepInclude(gatewayPorts(free, false), { status: "pass" });
+      }),
+    ),
+  );
+
+  it.effect(
+    "reports when organisation budgets exceed physical host capacity, and passes when they fit",
+    () =>
+      Effect.sync(() => {
+        const none = { cpu: 0, memory: 0, disk: 0 };
+        const host = {
+          cpuMillis: 4000,
+          memoryBytes: 7941 * MiB + 500_000,
+          diskBytes: 204_800 * MiB,
+        };
+        const within = organisationBudgets(
+          { cpuMillis: 2000, memoryBytes: 2048 * MiB, diskBytes: 102_400 * MiB, unlimited: none },
+          host,
+        );
+        assert.deepInclude(within, {
+          id: "organisation-budgets",
+          status: "pass",
+          found:
+            "Organisation budgets (2000m / 4000m CPU, 2048 / 7941 MiB memory, 102400 / 204800 MiB disk) fit within host capacity",
+          fix: null,
+        });
+
+        const cpuOver = organisationBudgets(
+          { cpuMillis: 6000, memoryBytes: 2048 * MiB, diskBytes: 102_400 * MiB, unlimited: none },
+          host,
+        );
+        assert.deepInclude(cpuOver, {
+          status: "report",
+          found: "CPU budgets 6000m exceed host 4000m",
+        });
+        assert.isNotNull(cpuOver.fix);
+
+        const memoryOver = organisationBudgets(
+          { cpuMillis: 4000, memoryBytes: 12_288 * MiB, diskBytes: 102_400 * MiB, unlimited: none },
+          host,
+        );
+        assert.deepInclude(memoryOver, {
+          status: "report",
+          found: "memory budgets 12288 MiB exceed host 7941 MiB",
+        });
+
+        const diskOver = organisationBudgets(
+          { cpuMillis: 4000, memoryBytes: 4096 * MiB, diskBytes: 256_000 * MiB, unlimited: none },
+          host,
+        );
+        assert.deepInclude(diskOver, {
+          status: "report",
+          found: "disk budgets 256000 MiB exceed host 204800 MiB",
+        });
+
+        const bothCpuAndMemoryOver = organisationBudgets(
+          { cpuMillis: 6000, memoryBytes: 12_288 * MiB, diskBytes: 102_400 * MiB, unlimited: none },
+          host,
+        );
+        assert.deepInclude(bothCpuAndMemoryOver, {
+          status: "report",
+          found:
+            "CPU budgets 6000m exceed host 4000m; memory budgets 12288 MiB exceed host 7941 MiB",
+        });
+
+        const allOver = organisationBudgets(
+          { cpuMillis: 6000, memoryBytes: 12_288 * MiB, diskBytes: 256_000 * MiB, unlimited: none },
+          host,
+        );
+        assert.deepInclude(allOver, {
+          status: "report",
+          found:
+            "CPU budgets 6000m exceed host 4000m; memory budgets 12288 MiB exceed host 7941 MiB; disk budgets 256000 MiB exceed host 204800 MiB",
+        });
+
+        const unknown = organisationBudgets(
+          { cpuMillis: 2000, memoryBytes: 2048 * MiB, diskBytes: 102_400 * MiB, unlimited: none },
+          { cpuMillis: 0, memoryBytes: 0, diskBytes: 0 },
+        );
+        assert.strictEqual(unknown.status, "report");
+
+        // One unlimited organisation beside a capped one: the capped sum still fits, and the
+        // unlimited axes are named rather than silently left out of the sum.
+        const open = organisationBudgets(
+          {
+            cpuMillis: 2000,
+            memoryBytes: 2048 * MiB,
+            diskBytes: 102_400 * MiB,
+            unlimited: { cpu: 1, memory: 1, disk: 0 },
+          },
+          host,
+        );
+        assert.deepInclude(open, {
+          status: "pass",
+          found:
+            "Organisation budgets (2000m / 4000m CPU plus 1 unlimited, 2048 / 7941 MiB memory plus 1 unlimited, 102400 / 204800 MiB disk) fit within host capacity",
+          effect:
+            "Capped organisations together cannot reserve more than the host physically has; unlimited ones are bounded only by their servers' own limits.",
+        });
+        const openOver = organisationBudgets(
+          {
+            cpuMillis: 6000,
+            memoryBytes: 2048 * MiB,
+            diskBytes: 102_400 * MiB,
+            unlimited: { cpu: 1, memory: 1, disk: 1 },
+          },
+          host,
+        );
+        assert.deepInclude(openOver, {
+          status: "report",
+          found: "CPU budgets 6000m exceed host 4000m",
+        });
+      }),
+  );
+
+  it.effect(
+    "warns in Node › Health when live organisation budgets overcommit the host without blocking starts",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const probe = yield* NodeProbe;
+          const orgs = yield* Organisations;
+          const engineControl = yield* FakeEngineControl;
+          const budgetCheck = Effect.map(probe.runSystem, (report) =>
+            Option.getOrThrow(
+              Arr.findFirst(report.checks, (check) => check.id === "organisation-budgets"),
+            ),
+          );
+
+          // Single bootstrapped org (8000m, 16384 MiB, 102400 MiB) fits on 8 vCPU / 16 GiB / 200 GiB.
+          assert.strictEqual((yield* budgetCheck).status, "pass");
+
+          // A second org pushes combined CPU and memory past host capacity without blocking starts.
+          const second = yield* orgs.create(scene.admin, {
+            name: "overflow",
+            budget: { cpuMillis: 4000, memoryMiB: 4096, diskMiB: 102_400 },
+          });
+          const over = yield* budgetCheck;
+          assert.deepInclude(over, {
+            status: "report",
+            found:
+              "CPU budgets 12000m exceed host 8000m; memory budgets 20480 MiB exceed host 16384 MiB",
+          });
+
+          const paper = yield* server(scene, "paper");
+          yield* startNow(paper.id);
+          assert.strictEqual((yield* runtimeOf(paper.id)).state, "running");
+
+          // Inflating disk budget past the volumes filesystem is also reported.
+          yield* TestAccess.setBudget(scene.admin, second.id, {
+            cpuMillis: 0,
+            memoryMiB: 0,
+            diskMiB: 153_600,
+          });
+          const diskOver = yield* budgetCheck;
+          assert.deepInclude(diskOver, {
+            status: "report",
+            found: "disk budgets 256000 MiB exceed host 204800 MiB",
+          });
+
+          // Deleting the second org removes its budgets from the sum.
+          yield* orgs.delete(scene.admin, second.id);
+          assert.strictEqual((yield* budgetCheck).status, "pass");
+
+          // An unlimited organisation beside the capped one is named, never summed as over.
+          const open = yield* orgs.create(scene.admin, {
+            name: "open",
+            budget: { cpuMillis: null, memoryMiB: null, diskMiB: null },
+          });
+          const named = yield* budgetCheck;
+          assert.strictEqual(named.status, "pass");
+          assert.include(named.found, "8000m / 8000m CPU plus 1 unlimited");
+          yield* orgs.delete(scene.admin, open.id);
+
+          // Shrinking host capacity below the remaining org triggers the warning too.
+          yield* engineControl.setCapacity({ ncpu: 4, memTotalBytes: 8 * 1024 * MiB });
+          const shrunk = yield* budgetCheck;
+          assert.deepInclude(shrunk, {
+            status: "report",
+            found:
+              "CPU budgets 8000m exceed host 4000m; memory budgets 16384 MiB exceed host 8192 MiB",
+          });
+        }),
+      ),
+  );
+
+  it.effect("removes the probe containers a killed earlier process left behind", () =>
+    onNode(() =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const control = yield* FakeEngineControl;
+        const probe = yield* NodeProbe;
+        const owned = { [Label.installation]: engine.installation, [Label.kind]: "helper" };
+        const leftover = yield* control.plantForeignContainer(
+          objectName(engine.installation, "seccomp-probe", "1", "2", "3"),
+          owned,
+        );
+        const unrelated = yield* control.plantForeignContainer(
+          objectName(engine.installation, "other-helper"),
+          owned,
+        );
+
+        yield* probe.runSystem;
+
+        const gone = yield* Effect.flip(engine.inspectContainer(leftover));
+        assert.strictEqual(gone._tag, "EngineNotFound");
+        const kept = yield* engine.inspectContainer(unrelated);
+        assert.strictEqual(kept.id, unrelated);
+        const probes = yield* engine.listContainers({ [Label.kind]: "helper" });
+        assert.notInclude(
+          probes.map((found) => found.id),
+          leftover,
+        );
+      }),
+    ),
+  );
+
+  it.effect(
+    "gates hard project quotas on the seccomp guard probe and parses every probe failure mode",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          assert.isTrue(parseSeccompGuardOutput(0, `${SECCOMP_GUARD_OK_LINE}\n`).passed);
+          assert.isFalse(parseSeccompGuardOutput(1, `${SECCOMP_GUARD_OK_LINE}\n`).passed);
+          assert.isFalse(parseSeccompGuardOutput(0, "no marker").passed);
+          for (const bad of [
+            SECCOMP_GUARD_OK_LINE.replace("fionread=ok", "fionread=1"),
+            SECCOMP_GUARD_OK_LINE.replace("fsgetxattr=ok", "fsgetxattr=1"),
+            SECCOMP_GUARD_OK_LINE.replace("fssetxattr=1", "fssetxattr=ok"),
+            SECCOMP_GUARD_OK_LINE.replace("setflags=1", "setflags=25"),
+            SECCOMP_GUARD_OK_LINE.replace("setflags32=1", "setflags32=25"),
+            SECCOMP_GUARD_OK_LINE.replace("uid=1000", "uid=0"),
+            SECCOMP_GUARD_OK_LINE.replace("caps=0000000000000000", "caps=0000000000000001"),
+            SECCOMP_GUARD_OK_LINE.replace("nnp=1", "nnp=0"),
+            SECCOMP_GUARD_OK_LINE.replace("seccomp=2", "seccomp=0"),
+          ]) {
+            assert.isFalse(parseSeccompGuardOutput(0, `${bad}\n`).passed, bad);
+          }
+
+          const engineControl = yield* FakeEngineControl;
+          const probe = yield* NodeProbe;
+          const quotaGuard = yield* QuotaGuard;
+          const volumes = yield* Volumes.Volumes;
+          const operationRunner = yield* OperationRunner;
+          const prepared = Effect.fn("prepared")(function* (name: string) {
+            const created = yield* volumes.create(scene.admin, scene.project.id, {
+              name,
+              capBytes: 64 * MiB,
+              ownerUid: Ownership.containerUid(1000),
+              ownerGid: Ownership.containerGid(1000),
+            });
+            const opId = yield* operationRunner.submit(
+              scene.admin,
+              "volume.create",
+              { project: scene.project.id },
+              {
+                kind: "volume.prepare",
+                scope: `project:${scene.project.id}`,
+                steps: [
+                  {
+                    tag: VolumeProvisioner.PREPARATION_STEPS.allocate,
+                    input: { volumeId: created.id, workerImage: "alloco/alloco:1" },
+                  },
+                ],
+                locks: [],
+                input: { volumeId: created.id },
+              },
+            );
+            const finished = yield* operationRunner.awaitOperation(opId);
+            assert.strictEqual(finished.state, "done");
+            const reloaded = yield* volumes.get(scene.admin, created.id);
+            return reloaded.value.allocation?.preparation.quota;
+          });
+
+          // No probe has answered yet: the guard says no, and the first allocation probes first.
+          const unprobed = yield* quotaGuard.hardQuotasAllowed;
+          const first = yield* prepared("hard-after-its-own-probe");
+          const probed = yield* quotaGuard.hardQuotasAllowed;
+          assert.deepStrictEqual([unprobed, first, probed], [false, "hard", true]);
+
+          // Missing seccomp degrades both Seccomp and Project Quotas and forces soft allocation.
+          yield* engineControl.setSecurityOptions(["name=apparmor", "name=cgroupns"]);
+          const degraded = yield* probe.runSystem;
+          const byId = Record.fromEntries(
+            Arr.map(degraded.checks, (check) => [check.id, check] as const),
+          );
+          assert.strictEqual(byId["seccomp"]?.status, "degraded");
+          assert.strictEqual(byId["project-quotas"]?.status, "degraded");
+          assert.include(byId["project-quotas"]?.found ?? "", "seccomp guard degraded");
+          const degradedCaps = yield* probe.capabilities;
+          const degradedAllowed = yield* quotaGuard.hardQuotasAllowed;
+          assert.isFalse(Option.getOrUndefined(degradedCaps)?.projectQuotas);
+          assert.isFalse(degradedAllowed);
+          const underDegraded = yield* prepared("soft-under-degraded-seccomp");
+          assert.strictEqual(underDegraded, "soft");
+
+          // Restoring seccomp re-enables hard quotas on the next probe.
+          yield* engineControl.setSecurityOptions([
+            "name=apparmor",
+            "name=seccomp,profile=builtin",
+            "name=cgroupns",
+          ]);
+          const recovered = yield* probe.runSystem;
+          const recoveredById = Record.fromEntries(
+            Arr.map(recovered.checks, (check) => [check.id, check] as const),
+          );
+          assert.strictEqual(recoveredById["seccomp"]?.status, "pass");
+          assert.strictEqual(recoveredById["project-quotas"]?.status, "pass");
+          const recoveredCaps = yield* probe.capabilities;
+          const recoveredAllowed = yield* quotaGuard.hardQuotasAllowed;
+          assert.isTrue(Option.getOrUndefined(recoveredCaps)?.projectQuotas);
+          assert.isTrue(recoveredAllowed);
+        }),
+      ),
+  );
+
+  it.effect("checks alloco's userns offset against the engine's remap and /etc/subuid", () =>
+    Effect.gen(function* () {
+      const remapOf = (offset: number, options: ReadonlyArray<string>, start: number) =>
+        onNode(
+          () =>
+            Effect.gen(function* () {
+              const host = yield* FakeHostControl;
+              const control = yield* FakeEngineControl;
+              const range = [{ name: "dockremap", start, count: 65_536 }];
+              yield* host.setProbe({ subordinateIds: { uid: range, gid: range } });
+              yield* control.setSecurityOptions(options);
+              const report = yield* (yield* NodeProbe).runSystem;
+              return Arr.findFirst(report.checks, (check) => check.id === "userns-remap").pipe(
+                Option.map((check) => [check.status, check.found] as const),
+                Option.getOrUndefined,
+              );
+            }),
+          { usernsRemapOffset: offset },
+        );
+      const userns = ["name=seccomp,profile=builtin", "name=userns"];
+      const lab = yield* remapOf(0, userns, 165_536);
+      assert.deepStrictEqual(lab, [
+        "degraded",
+        "the engine remaps user ids (userns-remap), but ALLOCO_USERNS_OFFSET is 0",
+      ]);
+      const matched = yield* remapOf(165_536, userns, 165_536);
+      assert.strictEqual(matched?.[0], "pass");
+      const wrong = yield* remapOf(100_000, userns, 165_536);
+      assert.deepStrictEqual(wrong, [
+        "degraded",
+        "alloco shifts ids by 100000, which no remap range in /etc/subuid and /etc/subgid starts",
+      ]);
+      const unused = yield* remapOf(165_536, ["name=seccomp,profile=builtin"], 165_536);
+      assert.strictEqual(unused?.[0], "degraded");
+    }),
+  );
+
+  it.effect("refuses a rootless daemon on engine-back and touches nothing on it", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const paper = yield* server(scene, "paper");
+        yield* write(
+          SqlClient.SqlClient.use(
+            (sql) => sql`UPDATE units SET wanted_state = 'running' WHERE id = ${paper.id}`,
+          ),
+        );
+        const control = yield* FakeEngineControl;
+        yield* control.setRootless(true);
+        const before = (yield* control.calls).length;
+        const watcher = yield* EngineWatcher;
+        yield* watcher.onEngineBack;
+        const calls = yield* Effect.map(control.calls, Arr.drop(before));
+        assert.deepStrictEqual(calls, ["ping", "info"]);
+        yield* check(watcher.status, (actual) => assert.strictEqual(actual, "rootless"));
+        yield* check(watcher.passes, (actual) => assert.strictEqual(actual, 0));
+        yield* check(scene.logged, (actual) => assert.include(actual, "engine.rootless"));
+      }),
+    ),
+  );
+
+  it.effect(
+    "notices a dockerd restart between two pings: the exit it missed is restarted, events flow again",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const watcher = yield* EngineWatcher;
+          const supervisor = yield* UnitReconciler;
+          const activity = yield* supervisor.activity;
+          const control = yield* FakeEngineControl;
+          const paper = yield* server(scene, "paper");
+          yield* startNow(paper.id);
+          const container = yield* containerOf(paper.id);
+          yield* watcher.start;
+          // Joins the pass the first ping began, so nothing else races the restart below.
+          yield* watcher.onEngineBack;
+          const before = yield* watcher.passes;
+
+          yield* control.restartDaemon(control.exit(container, { exitCode: 1 }));
+          const ended = yield* awaitActivity(activity, (entry) => entry._tag === "eventsEnded");
+          assert.deepStrictEqual(ended, { _tag: "eventsEnded", reason: "closed" });
+          yield* unitIs(paper.id, (unit) => unit.run?.generation === 2);
+          yield* watcher.onEngineBack;
+          const passes = yield* watcher.passes;
+          assert.isAbove(passes, before);
+          assert.strictEqual((yield* runtimeOf(paper.id)).state, "running");
+
+          yield* control.exit(container, { exitCode: 1 });
+          yield* awaitActivity(
+            activity,
+            (entry) => entry._tag === "observed" && entry.action === "die",
+          );
+          yield* recorded;
+          const runs = yield* runsOf(paper.id);
+          assert.deepStrictEqual(
+            Arr.map(runs, ([generation, cause]) => [generation, cause]),
+            [
+              [1, "engine restart"],
+              [2, "crash"],
+            ],
+          );
+        }),
+      ),
+  );
+
+  it.effect("backs off when the events stream keeps ending while the engine still answers", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const watcher = yield* EngineWatcher;
+        const supervisor = yield* UnitReconciler;
+        const activity = yield* supervisor.activity;
+        const control = yield* FakeEngineControl;
+        const ended = awaitActivity(activity, (entry) => entry._tag === "eventsEnded");
+        yield* watcher.start;
+        yield* watcher.onEngineBack;
+        const before = yield* watcher.passes;
+
+        yield* Ref.set(scene.hooks.deadEvents, true);
+        yield* control.restartDaemon();
+        // The first end recovers at once; the stream it reopens ends again.
+        yield* ended;
+        yield* ended;
+        yield* check(watcher.passes, (actual) => assert.strictEqual(actual, before + 1));
+        yield* TestClock.adjust("999 millis");
+        yield* check(watcher.passes, (actual) => assert.strictEqual(actual, before + 1));
+        yield* TestClock.adjust("1 millis");
+        yield* ended;
+        yield* check(watcher.passes, (actual) => assert.strictEqual(actual, before + 2));
+        yield* TestClock.adjust("1999 millis");
+        yield* check(watcher.passes, (actual) => assert.strictEqual(actual, before + 2));
+        yield* check(scene.logged, (actual) => assert.include(actual, "engine.events.backoff"));
+
+        // Events flow again; one delivered event proves the stream healthy and resets the wait.
+        yield* Ref.set(scene.hooks.deadEvents, false);
+        yield* TestClock.adjust("1 millis");
+        // Joins the pass the backoff let through, and runs one after it: the stream is open.
+        yield* watcher.onEngineBack;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        yield* awaitActivity(
+          activity,
+          (entry) => entry._tag === "observed" && entry.action === "start",
+        );
+        const healthy = yield* watcher.passes;
+        yield* Ref.set(scene.hooks.deadEvents, true);
+        yield* control.restartDaemon();
+        yield* ended;
+        yield* ended;
+        yield* check(watcher.passes, (actual) => assert.strictEqual(actual, healthy + 1));
+      }),
+    ),
+  );
+
+  it.effect("coalesces engine-back triggers during a pass into one trailing pass", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const watcher = yield* EngineWatcher;
+        const held = yield* Deferred.make<void>();
+        yield* Ref.set(scene.hooks.info, Option.some(held));
+        const fork = Effect.forkChild({ startImmediately: true });
+        const first = yield* fork(watcher.onEngineBack);
+        const more = yield* Effect.forEach([1, 2, 3], () => fork(watcher.onEngineBack), {
+          concurrency: 1,
+        });
+        yield* Deferred.succeed(held, undefined);
+        yield* Fiber.join(first);
+        yield* Effect.forEach(more, Fiber.join, { concurrency: 1, discard: true });
+        yield* check(watcher.passes, (actual) => assert.strictEqual(actual, 2));
+        yield* check(watcher.status, (actual) => assert.strictEqual(actual, "ready"));
+      }),
+    ),
+  );
+
+  it.effect(
+    "on engine-back reconciles, starts in Starts after order, and admits what did not run",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const supervisor = yield* UnitReconciler;
+          const watcher = yield* EngineWatcher;
+          const control = yield* FakeEngineControl;
+          const db = yield* server(scene, "db");
+          const web = yield* server(scene, "web", { startsAfter: [db.id] });
+          const locked = yield* server(scene, "locked");
+          const huge = yield* server(scene, "huge", {
+            limits: { cpuMillis: 9000, memoryMiB: 1024, pidsLimit: 64 },
+          });
+
+          const operation = yield* Ids.make("op");
+          const lockKey = `unit:${locked.id}`;
+          const envelope = `{"input":null}`;
+          yield* write(
+            SqlClient.SqlClient.use((sql) =>
+              Effect.all(
+                [
+                  sql`UPDATE units SET wanted_state = 'running' WHERE id IN (${db.id}, ${web.id}, ${locked.id}, ${huge.id})`,
+                  sql`
+                INSERT INTO operations (id, kind, actor, state, scope, input_json, created_at)
+                VALUES (${operation}, 'update', 'system', 'needs_attention',
+                  ${`unit:${locked.id}`}, ${envelope}, 0)
+              `,
+                  sql`INSERT INTO operation_locks (resource_key, operation_id, acquired_at) VALUES (${lockKey}, ${operation}, 0)`,
+                ],
+                { concurrency: 1, discard: true },
+              ),
+            ),
+          );
+          const before = (yield* control.calls).length;
+
+          yield* watcher.onEngineBack;
+          yield* recorded;
+
+          const calls = yield* control.calls;
+          const starts = Arr.filter(Arr.drop(calls, before), (call) => call === "start container");
+          assert.strictEqual(starts.length, 2);
+          const order = yield* TestAccess.select`
+            SELECT u.name FROM runs r JOIN units u ON u.id = r.unit_id
+            WHERE r.cause IS NULL ORDER BY r.started_at, r.rowid
+          `;
+          assert.deepStrictEqual(
+            Arr.map(order, ([name]) => name),
+            ["db", "web"],
+          );
+          yield* check(runtimeOf(huge.id), (actual) =>
+            assert.deepInclude(actual, {
+              state: "stopped",
+              cause: NOT_ENOUGH_BUDGET,
+              wanted: "running",
+            }),
+          );
+          const lockedNow = yield* supervisor.view(locked.id);
+          assert.isNull(Option.getOrThrow(lockedNow).run);
+          // Held by its operation, it counts though it does not run; huge never did.
+          yield* check(budgetOf(locked.id), (actual) =>
+            assert.deepStrictEqual(actual, [[1000, 1024]]),
+          );
+          yield* check(budgetOf(huge.id), (actual) => assert.deepStrictEqual(actual, []));
+          yield* check(watcher.status, (actual) => assert.strictEqual(actual, "ready"));
+        }),
+      ),
+  );
+
+  it.effect("hydrates once: a later bootOnce keeps what memory learned since", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const supervisor = yield* UnitReconciler;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        yield* write(
+          SqlClient.SqlClient.use(
+            (sql) => sql`UPDATE units SET observed_state = 'stopped' WHERE id = ${paper.id}`,
+          ),
+        );
+        yield* supervisor.boot;
+        assert.strictEqual((yield* runtimeOf(paper.id)).state, "running");
+      }),
+    ),
+  );
+
+  it.effect(
+    "cancels and joins a start blocked in docker start before Stop returns: nothing runs, nothing stays reserved",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const supervisor = yield* UnitReconciler;
+          const paper = yield* server(scene, "paper");
+          const held = yield* Deferred.make<void>();
+          yield* Ref.set(scene.hooks.start, Option.some(held));
+          yield* supervisor.start(scene.admin, paper.id);
+          yield* unitIs(paper.id, (unit) => unit.starting);
+          const container = yield* containerOf(paper.id);
+
+          yield* supervisor.stop(scene.admin, paper.id);
+          yield* Deferred.succeed(held, undefined);
+          yield* check(isRunning(container), (running) => assert.isFalse(running));
+          yield* check(startsOf, (actual) => assert.strictEqual(actual, 0));
+          yield* check(runtimeOf(paper.id), (actual) =>
+            assert.deepInclude(actual, {
+              wanted: "stopped",
+              state: "stopped",
+              starting: false,
+              run: null,
+            }),
+          );
+          yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, []));
+          const wanted = yield* cell(
+            TestAccess.select`SELECT wanted_state FROM units WHERE id = ${paper.id}`,
+          );
+          assert.strictEqual(wanted, "stopped");
+        }),
+      ),
+  );
+
+  it.effect("says nothing for a stop that changes nothing, as a resumed backup's", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const reconciler = yield* UnitReconciler;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        const operation = yield* Ids.make("op");
+        const by = { operationId: operation, reason: "Stopped for a backup." };
+        yield* reconciler.stopFor(paper.id, by);
+        yield* reconciler.stopFor(paper.id, by);
+        yield* reconciler.stop(scene.admin, paper.id);
+        yield* reconciler.stop(scene.admin, paper.id);
+        yield* check(historyOf(paper.id), (actual) =>
+          assert.deepStrictEqual(actual, ["unit.start", "unit.stop", "unit.stop"]),
+        );
+        // The person's first Stop changed what is wanted: it says so; the second does not.
+        const unit = yield* runtimeOf(paper.id);
+        assert.deepInclude(unit, { state: "stopped", cause: "Stopped.", wanted: "stopped" });
+      }),
+    ),
+  );
+
+  it.effect(
+    "refuses Stop and Restart while another operation holds the unit, before any intent",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const supervisor = yield* UnitReconciler;
+          const paper = yield* server(scene, "paper");
+          yield* startNow(paper.id);
+          const container = yield* containerOf(paper.id);
+          yield* holdByOperation(paper.id);
+
+          const stop = yield* TestAccess.refusal(supervisor.stop(scene.admin, paper.id));
+          assert.strictEqual(stop, "OperationBusy");
+          const restart = yield* TestAccess.refusal(supervisor.restart(scene.admin, paper.id));
+          assert.strictEqual(restart, "OperationBusy");
+          yield* check(TestAccess.select`SELECT count(*) FROM stop_intents`, (actual) =>
+            assert.deepStrictEqual(actual, [[0]]),
+          );
+          yield* check(isRunning(container), (running) => assert.isTrue(running));
+          assert.strictEqual((yield* runtimeOf(paper.id)).state, "running");
+        }),
+      ),
+  );
+
+  it.effect("replaces a failed create's leftover a person disconnected from its network", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const failpoints = yield* Failpoints;
+        const control = yield* FakeEngineControl;
+        const engine = yield* Engine;
+        const paper = yield* server(scene, "paper");
+        const network = ContainerSpec.networkName(engine.installation, scene.project.id);
+        yield* Ref.set(scene.hooks.afterCreate, Option.some(failpoints.armHere("beforeCommit")));
+        const failed = yield* TestAccess.refusal(startNow(paper.id));
+        assert.strictEqual(failed, "FailpointTriggered");
+        const [leftover] = yield* control.created;
+        assert.isDefined(leftover);
+        if (leftover === undefined) return;
+        yield* control.detachNetwork(leftover.id, network);
+
+        const started = yield* startNow(paper.id);
+        assert.strictEqual(started._tag, "started");
+        const created = yield* control.created;
+        assert.lengthOf(created, 2);
+        const replacement = yield* containerOf(paper.id);
+        assert.notStrictEqual(replacement, leftover.id);
+        const inspected = yield* engine.inspectContainer(replacement);
+        assert.hasAllKeys(inspected.networks, [network]);
+        const gone = yield* Effect.flip(engine.inspectContainer(leftover.id));
+        assert.strictEqual(gone._tag, "EngineNotFound");
+      }),
+    ),
+  );
+
+  it.effect(
+    "adopts a running container left under the unit's name instead of killing it, on the next start",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const failpoints = yield* Failpoints;
+          const control = yield* FakeEngineControl;
+          const engine = yield* Engine;
+          const paper = yield* server(scene, "paper");
+          yield* startNow(paper.id);
+          yield* stopNow(paper.id);
+          const recorded = yield* containerOf(paper.id);
+          // The recorded container is gone, and another runs under the unit's name that SQLite
+          // never recorded: a create whose commit failed, then started by hand.
+          yield* engine.removeContainer(recorded);
+          yield* Ref.set(scene.hooks.afterCreate, Option.some(failpoints.armHere("beforeCommit")));
+          yield* check(TestAccess.refusal(startNow(paper.id)), (actual) =>
+            assert.strictEqual(actual, "FailpointTriggered"),
+          );
+          const created = yield* control.created;
+          const stray = Option.getOrThrow(Arr.last(created)).id;
+          yield* engine.startContainer(stray);
+
+          const started = yield* startNow(paper.id);
+          assert.strictEqual(started._tag, "alreadyRunning");
+          yield* check(containerOf(paper.id), (actual) => assert.strictEqual(actual, stray));
+          yield* check(isRunning(stray), (running) => assert.isTrue(running));
+          const calls = yield* control.calls;
+          assert.notInclude(calls, "kill container");
+          yield* unitIs(
+            paper.id,
+            (unit) => unit.state === "running" && unit.run?.containerId === stray,
+          );
+          yield* check(
+            TestAccess.select`SELECT applied_container_id FROM units WHERE id = ${paper.id}`,
+            (actual) => assert.deepStrictEqual(actual, [[stray]]),
+          );
+          yield* check(historyOf(paper.id), (actual) =>
+            assert.deepStrictEqual(Arr.takeRight(actual, 3), [
+              "unit.start",
+              "unit.start.failed",
+              "unit.start",
+            ]),
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "leaves a unit whose start is under way to that start: a full pass neither inspects nor records it",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const supervisor = yield* UnitReconciler;
+          const control = yield* FakeEngineControl;
+          const paper = yield* server(scene, "paper");
+          yield* startNow(paper.id);
+          yield* stopNow(paper.id);
+          const held = yield* Deferred.make<void>();
+          yield* Ref.set(scene.hooks.start, Option.some(held));
+          const starting = yield* startNow(paper.id).pipe(Effect.forkChild);
+          // Held at `docker start`: the start holds the unit, its container still stopped.
+          yield* unitIs(paper.id, (unit) => unit.starting);
+          const before = (yield* control.calls).length;
+          yield* supervisor.reconcileAll;
+          // The pass the old supervisor raced here cannot run: it waits on the unit's lock.
+          const calls = yield* control.calls;
+          const during = Arr.drop(calls, before);
+          assert.notInclude(during, "inspect container");
+          yield* Deferred.succeed(held, undefined);
+          assert.strictEqual((yield* Fiber.join(starting))._tag, "started");
+          yield* recorded;
+          assert.strictEqual((yield* runtimeOf(paper.id)).run?.generation, 2);
+          yield* check(exactRuns(paper.id), (actual) =>
+            assert.deepStrictEqual(actual, [
+              [1, 0, "planned stop", 143, 0, 0],
+              [2, 1, null, null, 0, 0],
+            ]),
+          );
+          yield* stopNow(paper.id);
+          yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, []));
+        }),
+      ),
+  );
+
+  it.effect(
+    "reads the container again when it starts between a start's inspect and its removal, never killing it",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const control = yield* FakeEngineControl;
+          const engine = yield* Engine;
+          const activity = yield* (yield* UnitReconciler).activity;
+          const paper = yield* server(scene, "paper");
+          yield* startNow(paper.id);
+          const container = yield* containerOf(paper.id);
+          yield* stopNow(paper.id);
+          yield* awaitActivity(
+            activity,
+            (entry) =>
+              entry._tag === "observed" &&
+              entry.action === "stop" &&
+              entry.containerId === container,
+          );
+          // Made from another spec, it is replaced on the next start rather than kept.
+          yield* desire(paper.id, { ...SPEC, cmd: ["java", "-Xmx1G", "-jar", "paper.jar"] });
+          const shown = yield* engine.inspectContainer(container);
+          yield* Ref.set(
+            scene.hooks.inspect,
+            Option.some({
+              id: container,
+              result: Effect.gen(function* () {
+                // As the start reads it stopped, someone starts it by hand.
+                yield* Ref.set(scene.hooks.inspect, Option.none());
+                yield* engine.startContainer(container);
+                return shown;
+              }).pipe(Effect.orDie),
+            }),
+          );
+
+          const started = yield* startNow(paper.id);
+          assert.strictEqual(started._tag, "alreadyRunning");
+          yield* check(containerOf(paper.id), (actual) => assert.strictEqual(actual, container));
+          yield* check(isRunning(container), (running) => assert.isTrue(running));
+          const calls = yield* control.calls;
+          assert.include(calls, "remove container", "the removal was tried, and refused");
+          assert.notInclude(calls, "kill container");
+          yield* unitIs(paper.id, (unit) => unit.state === "running");
+        }),
+      ),
+  );
+
+  it.effect(
+    "binds a running server a VM snapshot made again under a new id on engine back, never stopping it",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const control = yield* FakeEngineControl;
+          const paper = yield* server(scene, "paper");
+          yield* startNow(paper.id);
+          const before = yield* containerOf(paper.id);
+          const recreated = yield* Ref.make(before);
+          yield* control.restartDaemon(
+            Effect.flatMap(control.recreate(before), (id) => Ref.set(recreated, id)),
+          );
+          const after = yield* Ref.get(recreated);
+          assert.notStrictEqual(after, before);
+
+          yield* (yield* EngineWatcher).onEngineBack;
+          yield* recorded;
+          yield* check(containerOf(paper.id), (actual) => assert.strictEqual(actual, after));
+          yield* check(isRunning(after), (running) => assert.isTrue(running));
+          yield* check(runtimeOf(paper.id), (unit) =>
+            assert.deepInclude(unit, { state: "running", wanted: "running" }),
+          );
+          assert.strictEqual((yield* runtimeOf(paper.id)).run?.containerId, after);
+          const calls = yield* control.calls;
+          assert.notInclude(calls, "stop container");
+          assert.notInclude(calls, "kill container");
+          assert.strictEqual((yield* budgetOf(paper.id)).length, 1);
+          yield* check(runsOf(paper.id), (actual) =>
+            assert.deepStrictEqual(actual, [
+              [1, "engine restart", 0, 0],
+              [2, null, 0, 0],
+            ]),
+          );
+          // Nothing wedges on the old id: a start finds it running, a stop stops the new one.
+          assert.strictEqual((yield* startNow(paper.id))._tag, "alreadyRunning");
+          yield* stopNow(paper.id);
+          yield* check(isRunning(after), (running) => assert.isFalse(running));
+          yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, []));
+        }),
+      ),
+  );
+
+  it.effect("binds a server made again under a new id as its container starts", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const control = yield* FakeEngineControl;
+        const engine = yield* Engine;
+        const activity = yield* (yield* UnitReconciler).activity;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        yield* stopNow(paper.id);
+        const before = yield* containerOf(paper.id);
+        const after = yield* control.recreate(before);
+        // Its start event names the unit: wanted stopped, it is bound, then stopped as drift.
+        yield* engine.startContainer(after);
+        yield* awaitActivity(
+          activity,
+          (entry) => entry._tag === "driftStopped" && entry.containerId === after,
+        );
+        yield* check(isRunning(after), (running) => assert.isFalse(running));
+        yield* check(
+          TestAccess.select`SELECT applied_container_id FROM units WHERE id = ${paper.id}`,
+          (actual) => assert.deepStrictEqual(actual, [[after]]),
+        );
+      }),
+    ),
+  );
+
+  it.effect("reads a server's writers on the container holding its name, whatever its id", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const control = yield* FakeEngineControl;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        const before = yield* containerOf(paper.id);
+        const after = yield* control.recreate(before);
+        const { runtimeOf: writersOf } = yield* VolumeMounters.make;
+        yield* check(writersOf(paper.id), (runtime) =>
+          assert.deepInclude(runtime, { container: after, state: "running" }),
+        );
+      }),
+    ),
+  );
+
+  it.effect("records a start that failed in the background in History, with its reason", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const control = yield* FakeEngineControl;
+        const supervisor = yield* UnitReconciler;
+        const live = yield* (yield* EventBus.EventBus).subscribe({});
+        const paper = yield* server(scene, "paper");
+        yield* control.failNext("create container");
+        yield* supervisor.start(scene.admin, paper.id);
+        yield* unitIs(paper.id, (unit) => unit.state === "stopped");
+        const { cause } = yield* runtimeOf(paper.id);
+        assert.isNotNull(cause);
+        yield* check(historyOf(paper.id), (actual) =>
+          assert.deepStrictEqual(actual, ["unit.start", "unit.start.failed"]),
+        );
+        const failed =
+          yield* TestAccess.select`SELECT actor, json_extract(detail_json, '$.reason') FROM history_entries WHERE unit_id = ${paper.id} AND verb = 'unit.start.failed'`;
+        assert.deepStrictEqual(failed, [["system", cause]]);
+        // The stream tells whoever asked for the start, in the same commit.
+        const asker = yield* cell(
+          TestAccess.select`SELECT actor FROM history_entries WHERE unit_id = ${paper.id} AND verb = 'unit.start'`,
+        );
+        assert.match(String(asker), /^person:/u);
+        const signals = yield* Queue.clear(live);
+        const told = Arr.flatMap(signals, (signal) =>
+          signal._tag === "event" && signal.event.type === "unit.start.failed"
+            ? [signal.event]
+            : [],
+        );
+        assert.strictEqual(told.length, 1);
+        assert.deepInclude(told[0], { scope: String(asker), resourceId: paper.id });
+        assert.deepStrictEqual(told[0]?.data, { reason: cause, actor: asker });
+      }),
+    ),
+  );
+
+  it.effect("removes every container the unit's labels name when the unit is discarded", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const failpoints = yield* Failpoints;
+        const control = yield* FakeEngineControl;
+        const engine = yield* Engine;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        yield* stopNow(paper.id);
+        const recorded = yield* containerOf(paper.id);
+        yield* engine.removeContainer(recorded);
+        yield* Ref.set(scene.hooks.afterCreate, Option.some(failpoints.armHere("beforeCommit")));
+        yield* check(TestAccess.refusal(startNow(paper.id)), (actual) =>
+          assert.strictEqual(actual, "FailpointTriggered"),
+        );
+        const created = yield* control.created;
+        const stray = Option.getOrThrow(Arr.last(created)).id;
+        yield* engine.startContainer(stray);
+
+        const built = yield* Layer.build(UnitContainersLayer.layer);
+        const containers = Context.get(built, UnitContainers);
+        yield* containers.discard(paper.id);
+        const left = yield* engine.listContainers({ [Label.unit]: paper.id });
+        assert.deepStrictEqual(left, []);
+      }),
+    ),
+  );
+
+  it.effect(
+    "takes over the container a failed create left behind on the next start, and replaces a stale one",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const failpoints = yield* Failpoints;
+          const control = yield* FakeEngineControl;
+          const engine = yield* Engine;
+          const paper = yield* server(scene, "paper");
+          const failNextCommit = Ref.set(
+            scene.hooks.afterCreate,
+            Option.some(failpoints.arm("beforeCommit")),
+          );
+          yield* failNextCommit;
+          const failed = yield* TestAccess.refusal(startNow(paper.id));
+          assert.strictEqual(failed, "FailpointTriggered");
+          const [leftover] = yield* control.created;
+          assert.isDefined(leftover);
+
+          const adopted = yield* startNow(paper.id);
+          assert.deepInclude(adopted, { _tag: "started", containerId: leftover.id });
+          assert.strictEqual((yield* control.created).length, 1);
+          yield* stopNow(paper.id);
+          // The stop's buffered rows land now, not on the commit the failpoint is armed for.
+          yield* recorded;
+
+          yield* desire(paper.id, { ...SPEC, cmd: ["java", "-Xmx2G", "-jar", "paper.jar"] });
+          yield* failNextCommit;
+          yield* check(TestAccess.refusal(startNow(paper.id)), (actual) =>
+            assert.strictEqual(actual, "FailpointTriggered"),
+          );
+          yield* desire(paper.id, { ...SPEC, cmd: ["java", "-Xmx3G", "-jar", "paper.jar"] });
+          const replaced = yield* startNow(paper.id);
+          assert.strictEqual(replaced._tag, "started");
+          const created = yield* control.created;
+          assert.strictEqual(created.length, 3);
+          const left = yield* engine.listContainers({ [Label.unit]: paper.id });
+          assert.deepStrictEqual(
+            Arr.map(left, (container) => container.id),
+            [created[2]?.id],
+          );
+        }),
+      ),
+  );
+
+  it.effect("keeps a crash restart's reservation through an engine-back pass in its backoff", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const supervisor = yield* UnitReconciler;
+        const activity = yield* supervisor.activity;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        const reserved = yield* budgetOf(paper.id);
+        assert.strictEqual(reserved.length, 1);
+        const container = yield* containerOf(paper.id);
+        yield* (yield* FakeEngineControl).exit(container, { exitCode: 7 });
+        yield* awaitActivity(activity, (entry) => entry._tag === "restartScheduled");
+        yield* (yield* EngineWatcher).onEngineBack;
+        yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, reserved));
+        yield* TestClock.adjust(1000);
+        yield* awaitActivity(activity, (entry) => entry._tag === "restarted");
+        assert.deepInclude((yield* runtimeOf(paper.id)).run, { generation: 2 });
+        yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, reserved));
+        yield* stopNow(paper.id);
+        yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, []));
+      }),
+    ),
+  );
+
+  it.effect(
+    "keeps an operation's admitted start reservation through an engine-back pass before Docker runs it",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const paper = yield* server(scene, "paper");
+          const operation = yield* holdByOperation(paper.id);
+          const held = yield* Deferred.make<void>();
+          yield* Ref.set(scene.hooks.start, Option.some(held));
+          const reconciler = yield* UnitReconciler;
+          const starting = yield* Effect.forkChild(
+            reconciler.startFor(paper.id, { operationId: operation }),
+          );
+          yield* unitIs(paper.id, (unit) => unit.starting);
+          const reserved = yield* budgetOf(paper.id);
+          assert.strictEqual(reserved.length, 1);
+          yield* (yield* EngineWatcher).onEngineBack;
+          yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, reserved));
+          yield* Deferred.succeed(held, undefined);
+          const outcome = yield* Fiber.join(starting);
+          assert.strictEqual(outcome._tag, "started");
+          yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, reserved));
+          yield* write(
+            SqlClient.SqlClient.use(
+              (sql) => sql`DELETE FROM operation_locks WHERE operation_id = ${operation}`,
+            ),
+          );
+          yield* stopNow(paper.id);
+          yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, []));
+        }),
+      ),
+  );
+
+  it.effect(
+    "frees a failed start's reservation when nothing runs, but never one an operation owns",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const shared = yield* volume(scene, "shared");
+          const blocked = yield* server(scene, "blocked");
+          const owned = yield* server(scene, "owned");
+          yield* mount(blocked.id, shared.id, "/srv");
+          yield* mount(owned.id, shared.id, "/srv");
+          // Managed files that cannot land: a folder of the server's sits at each path.
+          const files = yield* ManagedFiles;
+          const host = yield* FakeHostControl;
+          yield* host.addDirectory(`${shared.directory}/ops.json`);
+          yield* host.addDirectory(`${shared.directory}/owned.json`);
+          yield* files.create(scene.admin, blocked.id, { target: "/srv/ops.json", content: "[]" });
+          yield* files.create(scene.admin, owned.id, { target: "/srv/owned.json", content: "[]" });
+
+          const refused = yield* Effect.flip(startNow(blocked.id));
+          assert.strictEqual(refused._tag, "Conflict");
+          assert.include(refused.message, "/srv/ops.json: a directory is in the way");
+          yield* check(budgetOf(blocked.id), (actual) => assert.deepStrictEqual(actual, []));
+          yield* check(runtimeOf(blocked.id), (actual) =>
+            assert.deepInclude(actual, { state: "stopped" }),
+          );
+          // Failed before `docker start`: the container was made, and never ran.
+          const made = yield* containerOf(blocked.id);
+          assert.isFalse((yield* (yield* Engine).inspectContainer(made)).state.running);
+
+          const operation = yield* holdByOperation(owned.id);
+          const ownedRefusal = yield* TestAccess.refusal(
+            (yield* UnitReconciler).startFor(owned.id, { operationId: operation }),
+          );
+          assert.strictEqual(ownedRefusal, "Conflict");
+          yield* check(budgetOf(owned.id), (actual) => assert.strictEqual(actual.length, 1));
+        }),
+      ),
+  );
+
+  it.effect(
+    "writes secret managed files for the remapped uid, keeping +x, and plain ones for root",
+    () =>
+      onNode(
+        (scene) =>
+          Effect.gen(function* () {
+            const paper = yield* server(scene, "paper");
+            const variables = yield* Variables;
+            yield* variables.edit(scene.admin, { kind: "unit", id: paper.id }, [
+              { op: "set", key: "RCON_PASSWORD", kind: "secret", value: "hunter2" },
+            ]);
+            const files = yield* ManagedFiles;
+            const secret = yield* files.create(scene.admin, paper.id, {
+              target: "/data/rcon.properties",
+              content: "rcon.password={{RCON_PASSWORD}}\n",
+              templated: true,
+            });
+            const script = yield* files.create(scene.admin, paper.id, {
+              target: "/data/start.sh",
+              content: "#!/bin/sh\nexec java -jar server.jar\n",
+              executable: true,
+            });
+            const secretScript = yield* files.create(scene.admin, paper.id, {
+              target: "/data/rcon.sh",
+              content: "#!/bin/sh\nrcon -p {{RCON_PASSWORD}} save-all\n",
+              templated: true,
+              executable: true,
+            });
+            yield* startNow(paper.id);
+            const host = yield* FakeHostControl;
+            yield* check(host.entry(`${MANAGED}/${paper.id}/${secret.id}`), (actual) =>
+              assert.deepInclude(actual, {
+                mode: FileMode.fromStat(0o400),
+                uid: hostUid(101_000),
+                gid: hostGid(101_000),
+              }),
+            );
+            yield* check(host.entry(`${MANAGED}/${paper.id}/${secretScript.id}`), (actual) =>
+              assert.deepInclude(actual, {
+                mode: FileMode.fromStat(0o500),
+                uid: hostUid(101_000),
+                gid: hostGid(101_000),
+              }),
+            );
+            yield* check(host.entry(`${MANAGED}/${paper.id}/${script.id}`), (actual) =>
+              assert.deepInclude(actual, {
+                mode: FileMode.fromStat(0o755),
+                uid: hostUid(0),
+                gid: hostGid(0),
+              }),
+            );
+
+            // Clearing executable re-materializes on stop/start even when reusing the container.
+            const before = yield* containerOf(paper.id);
+            yield* files.update(scene.admin, paper.id, script.id, { executable: false });
+            yield* files.update(scene.admin, paper.id, secretScript.id, { executable: false });
+            yield* stopNow(paper.id);
+            yield* startNow(paper.id);
+            const after = yield* containerOf(paper.id);
+            assert.strictEqual(after, before);
+            yield* check(host.entry(`${MANAGED}/${paper.id}/${script.id}`), (actual) =>
+              assert.deepInclude(actual, {
+                mode: FileMode.fromStat(0o644),
+                uid: hostUid(0),
+                gid: hostGid(0),
+              }),
+            );
+            yield* check(host.entry(`${MANAGED}/${paper.id}/${secretScript.id}`), (actual) =>
+              assert.deepInclude(actual, {
+                mode: FileMode.fromStat(0o400),
+                uid: hostUid(101_000),
+                gid: hostGid(101_000),
+              }),
+            );
+          }),
+        { usernsRemapOffset: 100_000 },
+      ),
+  );
+
+  it.effect("rolls up the traffic of every run in a minute: 100 then 50 bytes make 150", () =>
+    Effect.flatMap(toMinuteBoundary, (minute) =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const paper = yield* server(scene, "paper");
+          yield* startNow(paper.id);
+          const container = yield* containerOf(paper.id);
+          const host = yield* FakeHostControl;
+          yield* host.setCgroup(
+            ContainerSpec.cgroupPathOf(CGROUP, "cgroupfs", container),
+            FakeHost.freshCgroup,
+          );
+          const control = yield* FakeEngineControl;
+          const received = (rxBytes: number) =>
+            control.setStats(container, {
+              networks: { rxBytes, txBytes: 0 },
+              cpuUsageNanos: 0,
+              memoryBytes: 0,
+              pids: 1,
+            });
+          const metrics = yield* MetricsLoop;
+          yield* received(0);
+          yield* metrics.tickOnce;
+          yield* TestClock.adjust(2000);
+          yield* received(100);
+          yield* metrics.tickOnce;
+          yield* stopNow(paper.id);
+          yield* startNow(paper.id);
+          yield* TestClock.adjust(2000);
+          yield* received(50);
+          yield* metrics.tickOnce;
+
+          yield* TestClock.adjust(60_000);
+          yield* metrics.flushRollups;
+          const rollups =
+            yield* TestAccess.select`SELECT bucket, rx_bytes FROM metric_rollups WHERE unit_id = ${paper.id}`;
+          assert.deepStrictEqual(rollups, [[minute, 150]]);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("expires a stopped server's samples past the ring's hour, like a running one's", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        const container = yield* containerOf(paper.id);
+        const host = yield* FakeHostControl;
+        yield* host.setCgroup(
+          ContainerSpec.cgroupPathOf(CGROUP, "cgroupfs", container),
+          FakeHost.freshCgroup,
+        );
+        const metrics = yield* MetricsLoop;
+        yield* metrics.tickOnce;
+        yield* stopNow(paper.id);
+        const kept = yield* metrics.readMetrics(scene.admin, paper.id);
+        assert.strictEqual(kept.value.samples.length, 1);
+
+        yield* TestClock.adjust(RING_HORIZON_MS + 1);
+        yield* metrics.tickOnce;
+        const expired = yield* metrics.readMetrics(scene.admin, paper.id);
+        assert.deepStrictEqual(expired.value.samples, []);
+      }),
+    ),
+  );
+
+  it.effect("frees the latest coalesced reservation when a repeated Start fails safety", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const supervisor = yield* UnitReconciler;
+        const shared = yield* volume(scene, "shared");
+        const db = yield* server(scene, "db");
+        const nester = yield* server(scene, "nester", { startsAfter: [db.id] });
+        yield* mount(nester.id, shared.id, "/srv");
+        yield* (yield* FakeHostControl).addDirectory(`${shared.directory}/ops.json`);
+        yield* (yield* ManagedFiles).create(scene.admin, nester.id, {
+          target: "/srv/ops.json",
+          content: "[]",
+        });
+
+        yield* supervisor.start(scene.admin, nester.id);
+        yield* unitIs(nester.id, (unit) => unit.state === "waiting");
+        yield* supervisor.start(scene.admin, nester.id);
+        yield* startNow(db.id);
+        yield* unitIs(nester.id, (unit) => unit.state === "stopped");
+        yield* check(budgetOf(nester.id), (actual) => assert.deepStrictEqual(actual, []));
+        yield* check(runtimeOf(nester.id), (actual) =>
+          assert.deepInclude(actual, { state: "stopped" }),
+        );
+      }),
+    ),
+  );
+
+  it.effect("survives concurrent first starts racing to create their project network", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const first = yield* server(scene, "first");
+        const second = yield* server(scene, "second");
+        const gate = yield* Deferred.make<void>();
+        yield* Ref.set(scene.hooks.createNetwork, Option.some(gate));
+        const fiberA = yield* Effect.forkChild(startNow(first.id));
+        yield* Effect.yieldNow;
+        const outcomeB = yield* startNow(second.id);
+        assert.strictEqual(outcomeB._tag, "started");
+        yield* Deferred.succeed(gate, undefined);
+        const outcomeA = yield* Fiber.join(fiberA);
+        assert.strictEqual(outcomeA._tag, "started");
+      }),
+    ),
+  );
+
+  it.effect("stops a recreated running replacement when Stop interrupts a waiting start", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const control = yield* FakeEngineControl;
+        const engine = yield* Engine;
+        const supervisor = yield* UnitReconciler;
+        const db = yield* server(scene, "db");
+        const app = yield* server(scene, "app", { startsAfter: [db.id] });
+        yield* startNow(db.id);
+        yield* startNow(app.id);
+        yield* stopNow(app.id);
+        yield* stopNow(db.id);
+        const oldId = yield* containerOf(app.id);
+
+        yield* supervisor.start(scene.admin, app.id);
+        yield* unitIs(app.id, (unit) => unit.state === "waiting");
+
+        const replacement = yield* control.recreate(oldId);
+        yield* engine.startContainer(replacement);
+        yield* supervisor.stop(scene.admin, app.id);
+
+        const inspected = yield* engine.inspectContainer(replacement);
+        assert.isFalse(inspected.state.running);
+        yield* check(budgetOf(app.id), (actual) => assert.deepStrictEqual(actual, []));
+        yield* check(runtimeOf(app.id), (actual) =>
+          assert.deepInclude(actual, { state: "stopped" }),
+        );
+      }),
+    ),
+  );
+});
+
+layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (it) => {
+  it.effect(
+    "settles and starts again a server whose death no event reported, Docker answering",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const watcher = yield* EngineWatcher;
+          const supervisor = yield* UnitReconciler;
+          yield* watcher.start;
+          yield* watcher.onEngineBack;
+          const activity = yield* supervisor.activity;
+          const paper = yield* server(scene, "paper");
+          yield* startNow(paper.id);
+          const id = yield* containerOf(paper.id);
+          yield* awaitStarted(activity, [id]);
+          const passes = yield* watcher.passes;
+          yield* (yield* FakeEngineControl).exitUnseen(id);
+          yield* TestClock.adjust("90 seconds");
+          yield* check(watcher.status, (actual) => assert.strictEqual(actual, "ready"));
+          yield* check(watcher.passes, (actual) =>
+            assert.strictEqual(actual, passes, "no engine-back pass was needed"),
+          );
+          yield* recorded;
+          yield* check(exactRuns(paper.id), (actual) =>
+            assert.deepStrictEqual(
+              Arr.map(actual, ([generation, open, cause]) => [generation, open, cause]),
+              [
+                [1, 0, "unknown"],
+                [2, 1, null],
+              ],
+            ),
+          );
+          yield* check(isRunning(id), (actual) => assert.isTrue(actual));
+          assert.strictEqual((yield* runtimeOf(paper.id)).state, "running");
+        }),
+      ),
+  );
+
+  it.effect("settles a run on its destroy when Docker dropped its die", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const control = yield* FakeEngineControl;
+        const activity = yield* (yield* UnitReconciler).activity;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        const id = yield* containerOf(paper.id);
+        yield* awaitStarted(activity, [id]);
+        yield* control.exitUnseen(id);
+        yield* (yield* Engine).removeContainer(id);
+        yield* awaitActivity(
+          activity,
+          (entry) => entry._tag === "observed" && entry.action === "destroy",
+        );
+        // Its end unknown, it is wanted running: it starts again.
+        yield* unitIs(paper.id, (unit) => unit.run?.generation === 2);
+        yield* check(runsOf(paper.id), (actual) =>
+          assert.deepStrictEqual(
+            Arr.map(actual, ([generation, cause]) => [generation, cause]),
+            [
+              [1, "unknown"],
+              [2, null],
+            ],
+          ),
+        );
+      }),
+    ),
+  );
+
+  it.effect("replaces an events subscription Docker took but never answered", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const watcher = yield* EngineWatcher;
+        const control = yield* FakeEngineControl;
+        const activity = yield* (yield* UnitReconciler).activity;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        const id = yield* containerOf(paper.id);
+        yield* awaitStarted(activity, [id]);
+        yield* watcher.start;
+        scene.hooks.hangEvents.on = true;
+        yield* control.restartDaemon();
+        yield* TestClock.adjust("20 seconds");
+        scene.hooks.hangEvents.on = false;
+        yield* TestClock.adjust("2 minutes");
+        yield* control.exit(id, { exitCode: 1 });
+        // Only a live stream reports a `die`: the reconciliation would only read the exit.
+        yield* awaitActivity(
+          activity,
+          (entry) => entry._tag === "observed" && entry.action === "die",
+        );
+      }),
+    ),
+  );
+
+  it.effect("starts a wanted server again once the inspect Docker failed answers", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const watcher = yield* EngineWatcher;
+        const control = yield* FakeEngineControl;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        const id = yield* containerOf(paper.id);
+        yield* control.exitUnseen(id);
+        yield* control.failNext("inspect container", 3, "server");
+        yield* watcher.onEngineBack;
+        yield* watcher.start;
+        yield* TestClock.adjust("3 minutes");
+        yield* check(isRunning(id), (actual) =>
+          assert.isTrue(actual, "wanted running, started again"),
+        );
+        const unit = yield* runtimeOf(paper.id);
+        assert.strictEqual(unit.state, "running");
+        assert.strictEqual(unit.run?.generation, 2);
+      }),
+    ),
+  );
+
+  it.effect("finishes a stop Docker failed once, on the next reconciliation", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const watcher = yield* EngineWatcher;
+        yield* watcher.start;
+        yield* watcher.onEngineBack;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        const id = yield* containerOf(paper.id);
+        yield* (yield* FakeEngineControl).failNext("stop container", 1, "server");
+        const failed = yield* Effect.flip(stopNow(paper.id));
+        assert.strictEqual(failed._tag, "EngineError");
+        yield* check(isRunning(id), (actual) => assert.isTrue(actual));
+        yield* TestClock.adjust("1 minute");
+        yield* check(isRunning(id), (actual) =>
+          assert.isFalse(actual, "the durable stop intent was carried out"),
+        );
+        assert.strictEqual((yield* runtimeOf(paper.id)).state, "stopped");
+        const open = yield* (yield* ReadDb).read(
+          SqlClient.SqlClient.use(
+            (sql) => sql`SELECT unit_id FROM stop_intents WHERE ended_at IS NULL`.values,
+          ),
+        );
+        assert.deepStrictEqual(open, [], "no stop left unfinished");
+      }),
+    ),
+  );
+
+  it.effect("notices the engine go away while an engine-back start waits on its dependencies", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const watcher = yield* EngineWatcher;
+        const control = yield* FakeEngineControl;
+        const db = yield* server(scene, "db");
+        const web = yield* server(scene, "web", { startsAfter: [db.id] });
+        yield* write(
+          SqlClient.SqlClient.use(
+            (sql) => sql`UPDATE units SET wanted_state = 'running' WHERE id = ${web.id}`,
+          ),
+        );
+        yield* watcher.start;
+        yield* unitIs(web.id, (unit) => unit.state === "waiting");
+        yield* control.disconnect;
+        yield* TestClock.adjust("15 seconds");
+        yield* check(watcher.status, (actual) => assert.strictEqual(actual, "offline"));
+      }),
+    ),
+  );
+
+  it.effect("keeps a renamed server's reservation, and reports it as a stray", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        const id = yield* containerOf(paper.id);
+        yield* check(budgetOf(paper.id), (actual) => assert.lengthOf(actual, 1));
+        Object.assign(scene.hooks.renamed, { id, name: "paper-by-hand" });
+        yield* (yield* EngineWatcher).onEngineBack;
+        yield* check(isRunning(id), (actual) => assert.isTrue(actual));
+        assert.strictEqual((yield* runtimeOf(paper.id)).state, "running");
+        yield* check(budgetOf(paper.id), (actual) => assert.lengthOf(actual, 1));
+        const strays = yield* straysNow;
+        assert.deepStrictEqual(
+          Arr.map(strays.containers, (container) => container.id),
+          [id],
+        );
+      }),
+    ),
+  );
+
+  it.effect(
+    "never touches a server container that maps to no server: a sweep passes it, Health names it",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const engine = yield* Engine;
+          const control = yield* FakeEngineControl;
+          const paper = yield* server(scene, "paper");
+          yield* startNow(paper.id);
+          // Left by a server deleted while alloco was down, under that server's own name.
+          const ghost = yield* Ids.make("unt");
+          const left = yield* engine.createContainer({
+            name: objectName(engine.installation, ghost),
+            kind: "server",
+            image: IMAGE,
+            labels: { [Label.unit]: ghost },
+            resources: { cpuMillis: 100, memoryBytes: 64 * MiB },
+            user: SPEC.user,
+            network: { mode: "none" },
+          });
+          yield* engine.startContainer(left);
+          const before = (yield* control.calls).length;
+
+          yield* (yield* EngineWatcher).reconcile;
+          yield* recorded;
+          const calls = yield* control.calls;
+          const touched = Arr.filter(Arr.drop(calls, before), (call) =>
+            ["stop container", "kill container", "remove container", "start container"].includes(
+              call,
+            ),
+          );
+          assert.deepStrictEqual(touched, [], "alloco never acts on what maps to no server");
+          yield* check(isRunning(left), (running) => assert.isTrue(running));
+          const report = yield* (yield* NodeProbe).runSystem;
+          const orphans = Option.getOrThrow(
+            Arr.findFirst(report.checks, (found) => found.id === "orphaned-objects"),
+          );
+          assert.include(orphans.found, objectName(engine.installation, ghost));
+        }),
+      ),
+  );
+
+  it.effect("reports a second container under a server's labels, and leaves it running", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        const id = yield* containerOf(paper.id);
+        // `docker run` with the server's labels under another name: Docker refuses only the name.
+        const copy = yield* engine.createContainer({
+          name: "paper-copy",
+          kind: "server",
+          image: IMAGE,
+          labels: { [Label.unit]: paper.id },
+          resources: { cpuMillis: 100, memoryBytes: 64 * MiB },
+          user: SPEC.user,
+          network: { mode: "none" },
+        });
+        yield* engine.startContainer(copy);
+        const listedStrays = yield* findStrays(engine);
+        assert.deepStrictEqual(
+          Arr.map(listedStrays, (container) => container.id),
+          [copy],
+        );
+        yield* (yield* EngineWatcher).reconcile;
+        const strays = yield* straysNow;
+        assert.deepStrictEqual(
+          Arr.map(strays.containers, (container) => [container.id, container.name]),
+          [[copy, "paper-copy"]],
+        );
+        assert.isNotNull(strays.observedAt);
+        const report = yield* (yield* NodeProbe).runSystem;
+        const stray = Option.getOrThrow(
+          Arr.findFirst(report.checks, (found) => found.id === "stray-servers"),
+        );
+        assert.strictEqual(stray.status, "report");
+        assert.include(stray.found, "paper-copy");
+        const orphans = Arr.findFirst(report.checks, (found) => found.id === "orphaned-objects");
+        assert.strictEqual(Option.getOrThrow(orphans).status, "pass");
+        yield* check(isRunning(copy), (actual) =>
+          assert.isTrue(actual, "alloco never stops what it does not own"),
+        );
+        yield* check(isRunning(id), (actual) => assert.isTrue(actual));
+        assert.strictEqual((yield* runtimeOf(paper.id)).run?.containerId, id);
+      }),
+    ),
+  );
+
+  it.effect("counts crashes on the monotonic clock, which a wall-clock step does not move", () =>
+    TestClock.testClockWith((timer) => {
+      let wallOffset = 0;
+      const millis = () => timer.currentTimeMillisUnsafe() + wallOffset;
+      const nanos = () => timer.currentTimeNanosUnsafe() + BigInt(wallOffset) * 1_000_000n;
+      return onNode((scene) =>
+        Effect.gen(function* () {
+          const supervisor = yield* UnitReconciler;
+          const activity = yield* supervisor.activity;
+          const control = yield* FakeEngineControl;
+          const paper = yield* server(scene, "paper");
+          yield* startNow(paper.id);
+          const id = yield* containerOf(paper.id);
+          yield* awaitStarted(activity, [id]);
+          const crash = Effect.andThen(
+            control.exit(id, { exitCode: 1 }),
+            awaitActivity(activity, (entry) => entry._tag === "observed" && entry.action === "die"),
+          );
+          for (const delay of [1000, 2000]) {
+            yield* crash;
+            yield* awaitActivity(activity, (entry) => entry._tag === "restartScheduled");
+            yield* timer.adjust(delay);
+            yield* awaitActivity(activity, (entry) => entry._tag === "restarted");
+          }
+          yield* awaitStarted(activity, [id]);
+          wallOffset += 3 * 60 * 60 * 1000;
+          yield* crash;
+          assert.strictEqual((yield* runtimeOf(paper.id)).state, "halted");
+        }),
+      ).pipe(
+        Effect.provideService(Clock.Clock, {
+          currentTimeMillisUnsafe: millis,
+          currentTimeMillis: Effect.sync(millis),
+          currentTimeNanosUnsafe: nanos,
+          currentTimeNanos: Effect.sync(nanos),
+          monotonicTimeNanos: timer.monotonicTimeNanos,
+          monotonicTimeNanosUnsafe: () => timer.monotonicTimeNanosUnsafe(),
+          sleep: (duration) => timer.sleep(duration),
+        }),
+      );
+    }),
+  );
+
+  it.effect("runs a stopped server whose Restart failed between its stop and its start", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const watcher = yield* EngineWatcher;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        yield* (yield* FakeEngineControl).failNext("start container", 1, "server");
+        const failed = yield* Effect.flip((yield* UnitReconciler).restart(scene.admin, paper.id));
+        assert.strictEqual(failed._tag, "EngineError");
+        yield* check(
+          TestAccess.select`SELECT wanted_state FROM units WHERE id = ${paper.id}`,
+          (actual) => assert.deepStrictEqual(actual, [["running"]]),
+        );
+        yield* watcher.start;
+        yield* TestClock.adjust("1 minute");
+        const after = yield* containerOf(paper.id);
+        yield* check(isRunning(after), (actual) => assert.isTrue(actual));
+        yield* check(budgetOf(paper.id), (actual) => assert.lengthOf(actual, 1));
+      }),
+    ),
+  );
+
+  it.effect(
+    "refuses a person's Stop while the store refuses writes, and says why a crash waits for it",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const reconciler = yield* UnitReconciler;
+          const failpoints = yield* Failpoints;
+          const commits = yield* CommitCoordinator;
+          const paper = yield* server(scene, "paper");
+          yield* startNow(paper.id);
+          const id = yield* containerOf(paper.id);
+          yield* failpoints.arm("sqliteFull", 1000);
+
+          // Nothing is signalled before its stop is recorded: the server keeps running.
+          const stop = yield* TestAccess.refusal(reconciler.stop(scene.admin, paper.id));
+          assert.strictEqual(stop, "StoreFull");
+          yield* check(isRunning(id), (running) => assert.isTrue(running));
+          const refusing = yield* commits.refusing;
+          assert.deepStrictEqual(refusing, Option.some("the disk is full"));
+
+          // A crash it cannot record is not restarted, and the view says why.
+          const starts = yield* startsOf;
+          yield* (yield* FakeEngineControl).exit(id, { exitCode: 1 });
+          yield* unitIs(
+            paper.id,
+            (unit) => unit.cause === "Can't save changes: storage is refusing writes.",
+          );
+          yield* TestClock.adjust("5 seconds");
+          yield* check(startsOf, (actual) => assert.strictEqual(actual, starts));
+
+          // Writes again: the crash is recorded and restarted, and Stop works.
+          yield* failpoints.disarm("sqliteFull");
+          yield* TestClock.adjust("30 seconds");
+          yield* unitIs(paper.id, (unit) => unit.run?.generation === 2);
+          const writes = yield* commits.refusing;
+          assert.isTrue(Option.isNone(writes));
+          yield* check(runsOf(paper.id), (actual) =>
+            assert.deepStrictEqual(
+              Arr.map(actual, ([generation, cause]) => [generation, cause]),
+              [
+                [1, "crash"],
+                [2, null],
+              ],
+            ),
+          );
+          yield* reconciler.stop(scene.admin, paper.id);
+          yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, []));
+        }),
+      ),
+  );
+
+  it.effect(
+    "keeps a server a person stopped outside alloco stopped, through an engine restart",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const watcher = yield* EngineWatcher;
+          const activity = yield* (yield* UnitReconciler).activity;
+          yield* watcher.start;
+          yield* watcher.onEngineBack;
+          const paper = yield* server(scene, "paper");
+          yield* startNow(paper.id);
+          const id = yield* containerOf(paper.id);
+          yield* awaitStarted(activity, [id]);
+          yield* TestClock.adjust("2 minutes");
+          yield* (yield* Engine).stopContainer(id);
+          yield* TestClock.adjust("5 minutes");
+          yield* check(isRunning(id), (actual) => assert.isFalse(actual));
+          const stopped = yield* runtimeOf(paper.id);
+          assert.deepInclude(stopped, {
+            cause: "Stopped outside alloco.",
+            wanted: "stopped",
+          });
+          yield* (yield* FakeEngineControl).restartDaemon();
+          yield* TestClock.adjust("1 minute");
+          yield* check(isRunning(id), (actual) => assert.isFalse(actual));
+          assert.strictEqual((yield* runtimeOf(paper.id)).wanted, "stopped");
+        }),
+      ),
+  );
+
+  it.effect("pulls by its digest a pinned image the host lacks, then starts the server", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const control = yield* FakeEngineControl;
+        const paper = yield* server(scene, "paper");
+        // As on a node restored onto a new host: the pinned image is not there.
+        yield* control.missingImage(IMAGE);
+        yield* control.failNext("pull image", 1, "server");
+        const refused = yield* Effect.flip(startNow(paper.id));
+        assert.include(refused.message, "pull image");
+        assert.strictEqual((yield* runtimeOf(paper.id)).state, "stopped");
+
+        yield* startNow(paper.id);
+        const container = yield* containerOf(paper.id);
+        const calls = yield* control.calls;
+        const pulled = calls.lastIndexOf("pull image");
+        assert.isAtLeast(pulled, 0);
+        assert.isAbove(calls.lastIndexOf("create container"), pulled, "made once pulled");
+        const found = yield* (yield* Engine).inspectContainer(container);
+        assert.isTrue(found.state.running);
+      }),
+    ),
+  );
+
+  it.effect("tries a start that keeps failing again later and later, not on every pass", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const watcher = yield* EngineWatcher;
+        const control = yield* FakeEngineControl;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        const id = yield* containerOf(paper.id);
+        yield* control.exitUnseen(id);
+        yield* control.failNext("start container", 1000, "server");
+        yield* watcher.start;
+        yield* TestClock.adjust("10 minutes");
+        // Reconciliations every 30 s; retries after 30 s, 1, 2 and 4 minutes.
+        const calls = yield* control.calls;
+        const attempts = Arr.filter(calls, (call) => call === "start container");
+        assert.isAtMost(attempts.length, 1 + 6);
+        assert.isAtLeast(attempts.length, 1 + 3);
+      }),
+    ),
+  );
+
+  it.effect("turns every Node › Health verdict unknown while Docker is away, and when stale", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const watcher = yield* EngineWatcher;
+        const health = yield* NodeHealth;
+        const control = yield* FakeEngineControl;
+        yield* watcher.start;
+        yield* watcher.onEngineBack;
+        // The database's own check is read live and asks Docker nothing: it stays as it is.
+        const statuses = Effect.map(health.read(scene.admin), (seen) =>
+          Arr.dedupe(
+            Arr.map(
+              Arr.filter(seen.value.checks, (check) => check.id !== "store-integrity"),
+              (check) => check.status,
+            ),
+          ),
+        );
+        yield* check(statuses, (actual) => assert.notInclude(actual, "unknown"));
+        yield* control.disconnect;
+        yield* TestClock.adjust("10 seconds");
+        yield* check(statuses, (actual) => assert.deepStrictEqual(actual, ["unknown"]));
+        const down = (yield* health.read(scene.admin)).value.checks[0];
+        assert.include(down?.found, "Docker stopped answering at");
+        yield* control.reconnect;
+        yield* TestClock.adjust("10 seconds");
+        yield* check(statuses, (actual) => assert.notInclude(actual, "unknown"));
+        const ranAt = DateTime.toEpochMillis(
+          Option.getOrThrow(Arr.head((yield* health.read(scene.admin)).value.checks)).ranAt,
+        );
+        const fresh = Arr.filter(
+          (yield* health.read(scene.admin)).value.checks,
+          (check) => check.id !== "store-integrity",
+        );
+        assert.deepStrictEqual(asOf(fresh, ranAt + STALE_AFTER_MS), fresh);
+        assert.deepStrictEqual(
+          Arr.dedupe(Arr.map(asOf(fresh, ranAt + STALE_AFTER_MS + 1), (check) => check.status)),
+          ["unknown"],
+        );
+        // While the engine answers, the checks run again before they go stale.
+        yield* TestClock.adjust(STALE_AFTER_MS + 60_000);
+        yield* check(statuses, (actual) => assert.notInclude(actual, "unknown"));
+      }),
+    ),
+  );
+
+  it.effect("reports a server SQLite last saw running as unknown until Docker is read again", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const copy = yield* TestStore.dataDir;
+      const hooks = yield* idleHooks;
+      const logged = yield* Ref.make<ReadonlyArray<string>>([]);
+      const outside = yield* machine;
+      const unitId = yield* Effect.gen(function* () {
+        const { admin, org } = yield* TestAccess.bootstrapped;
+        const project = yield* (yield* Projects).create(admin, org, { name: "games" });
+        const scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };
+        yield* (yield* FakeEngineControl).addImage(IMAGE);
+        const supervisor = yield* UnitReconciler;
+        yield* supervisor.boot;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        yield* recorded;
+        yield* killedInto(directory, copy);
+        return paper.id;
+      }).pipe(TestStore.boot(zone(directory, hooks, logged, {}, outside)));
+      yield* Effect.gen(function* () {
+        const control = yield* FakeEngineControl;
+        const supervisor = yield* UnitReconciler;
+        const session = yield* (yield* Authenticator).login(
+          TestAccess.ADMIN.username,
+          TestAccess.ADMIN.password,
+        );
+        const units = yield* Units;
+        const shown = Effect.map(units.get(session.principal, unitId), (seen) => [
+          seen.value.observedState,
+          seen.value.runtime.cause,
+        ]);
+        const stored = TestAccess.select`SELECT observed_state FROM units WHERE id = ${unitId}`;
+        yield* control.disconnect;
+        yield* supervisor.boot;
+        yield* check(shown, (actual) =>
+          assert.deepStrictEqual(actual, [null, "Not read from Docker since alloco started."]),
+        );
+        // What must assume it may still run reads it as it last was.
+        yield* check(stored, (actual) => assert.deepStrictEqual(actual, [["running"]]));
+        assert.strictEqual((yield* runtimeOf(unitId)).state, "running");
+        yield* control.reconnect;
+        yield* (yield* EngineWatcher).onEngineBack;
+        yield* recorded;
+        yield* check(shown, (actual) => assert.deepStrictEqual(actual, ["running", null]));
+      }).pipe(TestStore.boot(zone(copy, hooks, logged, {}, outside)));
+    }),
+  );
+});
+
+layer(TestStore.platform, { buildPerTest: true })("lifecycle start and stop guards", (it) => {
+  it.effect("gives a process that ignores SIGTERM its whole stop grace before SIGKILL", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const parsed = RecipeParser.parse(`
+slug: stubborn
+name: Stubborn
+runtime:
+  image: registry.example/paper:1.21
+  user: { uid: 1000, gid: 1000 }
+  cmd: ["java", "-jar", "paper.jar"]
+  workingDir: /data
+  stopGraceSeconds: 8
+volumes:
+  - name: world
+    target: /data
+install: []
+`);
+        if (Result.isFailure(parsed)) return assert.fail(parsed.failure.message);
+        const paper = yield* server(scene, "paper");
+        yield* desire(paper.id, specOfRecipe(parsed.success.recipe));
+        yield* startNow(paper.id);
+        const id = yield* containerOf(paper.id);
+        yield* (yield* FakeEngineControl).ignoreStopSignal(id);
+        const stopping = yield* stopNow(paper.id).pipe(Effect.forkScoped);
+        yield* TestClock.adjust("7 seconds");
+        yield* check(isRunning(id), (actual) => assert.isTrue(actual, "inside its 8 s grace"));
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(stopping);
+        assert.deepStrictEqual(scene.hooks.stopTimeouts, [8]);
+        const ended = yield* (yield* Engine).inspectContainer(id);
+        assert.isFalse(ended.state.running);
+        assert.strictEqual(ended.state.exitCode, 137);
+      }),
+    ),
+  );
+
+  it.effect("counts a server once across a restart's stop and start", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        const before = yield* budgetOf(paper.id);
+        assert.lengthOf(before, 1);
+        yield* (yield* UnitReconciler).restart(scene.admin, paper.id);
+        yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, before));
+      }),
+    ),
+  );
+
+  it.effect("lets go of the console it attached when docker start fails", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const broker = yield* ConsoleBroker;
+        const paper = yield* server(scene, "paper");
+        yield* (yield* FakeEngineControl).failNext("start container", 1, "server");
+        yield* Effect.flip(startNow(paper.id));
+        yield* check(broker.active(paper.id), (active) => assert.isTrue(Option.isNone(active)));
+      }),
+    ),
+  );
+
+  it.effect("refuses a crash restart whose managed-file source went missing", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const host = yield* FakeHostControl;
+        const files = yield* ManagedFiles;
+        const supervisor = yield* UnitReconciler;
+        const activity = yield* supervisor.activity;
+        const paper = yield* server(scene, "paper");
+        const world = yield* volume(scene, "world");
+        yield* mount(paper.id, world.id, "/data");
+        const ops = yield* files.create(scene.admin, paper.id, {
+          target: "/etc/ops.json",
+          content: "[]",
+        });
+        yield* startNow(paper.id);
+        const id = yield* containerOf(paper.id);
+        yield* awaitStarted(activity, [id]);
+        yield* host.removeEntry(`${MANAGED}/${paper.id}/${ops.id}`);
+        yield* (yield* FakeEngineControl).exit(id, { exitCode: 1 });
+        yield* awaitActivity(activity, (entry) => entry._tag === "restartScheduled");
+        yield* TestClock.adjust("1 second");
+        const failed = yield* awaitActivity(
+          activity,
+          (entry) => entry._tag === "restartFailed" || entry._tag === "restarted",
+        );
+        assert.strictEqual(failed._tag, "restartFailed");
+        assert.include(failed._tag === "restartFailed" ? failed.reason : "", "is missing");
+        yield* check(isRunning(id), (actual) => assert.isFalse(actual));
+      }),
+    ),
+  );
+
+  it.effect("records the desired spec of a running container it adopts only if made from it", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const failpoints = yield* Failpoints;
+        const control = yield* FakeEngineControl;
+        const engine = yield* Engine;
+        for (const made of ["desired", "other"] as const) {
+          const unit = yield* server(scene, `paper-${made}`);
+          // Its first create commits nothing: no applied spec, a container under its name.
+          yield* Ref.set(scene.hooks.afterCreate, Option.some(failpoints.arm("beforeCommit")));
+          yield* Effect.flip(startNow(unit.id));
+          const all = yield* control.created;
+          const created = Option.getOrThrow(Arr.last(all));
+          if (made === "other") yield* desire(unit.id, { ...SPEC, cmd: ["java", "-Xmx1G"] });
+          yield* engine.startContainer(created.id);
+          const started = yield* startNow(unit.id);
+          assert.strictEqual(started._tag, "alreadyRunning");
+          const specs = yield* TestAccess.select`
+            SELECT applied_spec_id = desired_spec_id, applied_container_id FROM units
+            WHERE id = ${unit.id}
+          `;
+          assert.deepStrictEqual(specs, [[made === "desired" ? 1 : null, created.id]]);
+        }
+      }),
+    ),
+  );
+});

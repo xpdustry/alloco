@@ -1,0 +1,169 @@
+import { type Events, FileMode } from "@alloco/contract";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodePath from "@effect/platform-node/NodePath";
+import { assert } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import { Reactivity } from "effect/reactivity";
+import { SqlClient } from "effect/sql";
+
+import * as Commit from "./Commit.ts";
+import * as CommitHooks from "./CommitHooks.ts";
+import * as Failpoints from "./Failpoints.ts";
+import * as KeyRing from "./KeyRing.ts";
+import * as ReadDb from "./ReadDb.ts";
+import * as Secrets from "./Secrets.ts";
+import * as WriteDb from "./WriteDb.ts";
+
+export const platform = Layer.mergeAll(NodeFileSystem.layer, NodePath.layer, Reactivity.layer);
+
+// Prefer RAM-backed `/dev/shm` so `PRAGMA synchronous = FULL` does not stall tests on disk.
+const tempDirectory = Effect.fnUntraced(function* (fs: FileSystem.FileSystem) {
+  const shm = yield* fs.access("/dev/shm", { writable: true }).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+  return shm ? "/dev/shm" : undefined;
+});
+
+export const dataDir = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const directory = yield* tempDirectory(fs);
+  return yield* fs.makeTempDirectoryScoped({
+    prefix: "alloco-store-",
+    ...(directory === undefined ? {} : { directory }),
+  });
+});
+
+export const databaseFile = (directory: string) => `${directory}/alloco.db`;
+export const keyFile = (directory: string) => `${directory}/master.key`;
+
+const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
+
+let migrated: Uint8Array | undefined;
+
+const template = Effect.suspend(() =>
+  migrated === undefined
+    ? Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const directory = yield* dataDir;
+          yield* Layer.build(WriteDb.layer({ filename: databaseFile(directory) })).pipe(
+            Effect.scoped,
+          );
+          const bytes = yield* fs.readFile(databaseFile(directory));
+          migrated = bytes;
+          return bytes;
+        }),
+      )
+    : Effect.succeed(migrated),
+);
+
+// Copy a once-per-worker migrated template DB to skip ~20 ms of schema DDL per test.
+const seeded = (directory: string) =>
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const file = databaseFile(directory);
+      if (!(yield* fs.exists(directory)) || (yield* fs.exists(file))) return;
+      const bytes = yield* template;
+      yield* fs.writeFile(file, bytes, { flag: "wx", mode: PRIVATE_FILE });
+    }).pipe(Effect.orDie),
+  );
+
+export const database = (
+  directory: string,
+  hooks: Layer.Layer<CommitHooks.CommitHooks> = CommitHooks.layer,
+) =>
+  Commit.layer.pipe(
+    Layer.provideMerge(ReadDb.layer),
+    Layer.provideMerge(
+      WriteDb.layer({ filename: databaseFile(directory) }).pipe(Layer.provide(seeded(directory))),
+    ),
+    Layer.provideMerge(Failpoints.layerTest),
+    Layer.provide(hooks),
+  );
+
+export const layer = (directory: string) =>
+  Secrets.layer.pipe(
+    Layer.provideMerge(KeyRing.layer({ path: keyFile(directory) })),
+    Layer.provideMerge(database(directory)),
+  );
+
+/**
+ * What holds in every committed state, mid-crash included: no dangling foreign key, and no
+ * `operation_locks` row (which also holds the unit's budget) left behind by an operation that
+ * ended. `needs_attention` keeps its locks on purpose until a person retries or abandons it.
+ */
+const invariants = (readDb: ReadDb.ReadDb["Service"]) =>
+  readDb
+    .read(
+      SqlClient.SqlClient.use((sql) =>
+        Effect.all(
+          {
+            danglingKeys: sql`PRAGMA foreign_key_check`.values,
+            strandedLocks: sql`
+              SELECT l.resource_key, o.id, o.state FROM operation_locks l
+              JOIN operations o ON o.id = l.operation_id
+              WHERE o.state NOT IN ('running', 'needs_attention')
+            `.values,
+          },
+          { concurrency: 1 },
+        ),
+      ),
+    )
+    .pipe(
+      Effect.map((found) =>
+        assert.deepStrictEqual(found, { danglingKeys: [], strandedLocks: [] }, "store invariants"),
+      ),
+      // A file a test damaged on purpose holds no committed state left to check.
+      Effect.catchTags({ StoreError: () => Effect.void }),
+      Effect.orDie,
+    );
+
+/** Builds `store`, runs `effect` in it, then checks `invariants` if it passed and `store` has a `ReadDb`. */
+export const boot =
+  <ROut, E2, RIn>(store: Layer.Layer<ROut, E2, RIn>) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    store.pipe(
+      Layer.build,
+      Effect.flatMap((context) =>
+        Effect.provideContext(
+          Effect.tap(effect, () =>
+            Effect.flatMap(Effect.serviceOption(ReadDb.ReadDb), (readDb) =>
+              Option.isSome(readDb) ? invariants(readDb.value) : Effect.void,
+            ),
+          ),
+          context,
+        ),
+      ),
+      Effect.scoped,
+    );
+
+export const recording = (
+  onEvents: (events: ReadonlyArray<Events.SequencedEvent>) => Effect.Effect<void>,
+) => Layer.succeed(CommitHooks.CommitHooks, CommitHooks.CommitHooks.of({ onEvents }));
+
+export const draft = (
+  type: "rights.changed" | "resource.deleted" | "capabilities.invalidated",
+  resourceId: string,
+): Events.EventDraft => ({
+  type,
+  at: DateTime.makeUnsafe(0),
+  scope: "node",
+  resourceId,
+  revision: null,
+  data: {},
+});
+
+export const insertOrganisation = (id: string, name: string) =>
+  SqlClient.SqlClient.use(
+    (sql) => sql`
+      INSERT INTO organisations
+        (id, name, budget_cpu_millis, budget_memory_bytes, budget_disk_bytes, created_at, updated_at)
+      VALUES (${id}, ${name}, 0, 0, 0, 0, 0)
+    `,
+  );

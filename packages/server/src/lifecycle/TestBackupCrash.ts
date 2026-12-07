@@ -1,0 +1,585 @@
+/**
+ * Crash-recovery sweep harness for backups and restores.
+ *
+ * Injects a crash at every engine, host, backup-store, and commit boundary, reboots on the same
+ * persistent state, runs recovery, and verifies operations finish with all locks released, budgets
+ * restored, and servers returned to their prior states.
+ */
+import { Ids } from "@alloco/contract";
+import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import { HttpClient } from "effect/http";
+import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql";
+
+import * as AccessLayer from "#access/AccessLayer.ts";
+import type { Principal } from "#access/PrincipalLoader.ts";
+import * as TestAccess from "#access/TestAccess.ts";
+import * as BackupStore from "#backup-store/BackupStore.ts";
+import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
+import * as CatalogLayer from "#catalog/CatalogLayer.ts";
+import { Projects } from "#catalog/Projects.ts";
+import * as TestCatalog from "#catalog/TestCatalog.ts";
+import { Units } from "#catalog/Units.ts";
+import * as ConsoleBrokerLayer from "#console/ConsoleBroker.ts";
+import { sha256Hex } from "#crypto/Crypto.ts";
+import { Engine } from "#engine/Engine.ts";
+import * as FakeEngine from "#engine/FakeEngine.ts";
+import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import type { CreateBody } from "#engine/Hardening.ts";
+import { Label } from "#engine/Labels.ts";
+import { ContainerId } from "#engine/Objects.ts";
+import { archive, entry } from "#engine/TestTar.ts";
+import * as EventBus from "#events/EventBus.ts";
+import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
+import * as FakeHost from "#host/FakeHost.ts";
+import { Host } from "#host/Host.ts";
+import { silent } from "#observability/Logger.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
+import * as TestCrash from "#ops/TestCrash.ts";
+import * as TestOps from "#ops/TestOps.ts";
+import * as StorageLayer from "#storage/StorageLayer.ts";
+import * as VolumeMounts from "#storage/VolumeMounts.ts";
+import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
+import * as Volumes from "#storage/Volumes.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
+import * as CommitHooks from "#store/CommitHooks.ts";
+import * as KeyRing from "#store/KeyRing.ts";
+import { ReadDb } from "#store/ReadDb.ts";
+import * as Rows from "#store/Rows.ts";
+import * as Secrets from "#store/Secrets.ts";
+import * as TestStore from "#store/TestStore.ts";
+import * as TestWorker from "#worker/TestWorker.ts";
+
+import * as BackupPoliciesLayer from "./BackupPolicies.ts";
+import { Backups } from "./Backups.ts";
+import * as BackupsLayer from "./Backups.ts";
+import * as BackupSteps from "./BackupSteps.ts";
+import { EngineWatcher } from "./EngineWatcher.ts";
+import * as LifecycleLayer from "./LifecycleLayer.ts";
+import * as TestLifecycle from "./TestLifecycle.ts";
+import { desire } from "./TestLifecycle.ts";
+
+const MiB = 1024 * 1024;
+const WORKER = "alloco/alloco:1";
+const IMAGE = "registry.example/paper@sha256:abc";
+const VOLUME_ARCHIVE = archive(
+  entry({ name: "./", type: "directory" }),
+  entry({ name: "./level.dat", content: "the world as it was" }),
+);
+
+type Outside = FakeHost.FakeHostControl | Host | FakeEngineControl | Engine;
+
+interface Machine {
+  readonly directory: string;
+  readonly volumesDir: string;
+  readonly backupsDir: string;
+  readonly outside: Context.Context<Outside>;
+  readonly starts: Queue.Queue<ContainerId>;
+  readonly restores: () => number;
+  readonly unsafe: () => ReadonlyArray<string>;
+  readonly violations: () => ReadonlyArray<string>;
+}
+
+interface Seen {
+  restores: number;
+  readonly unsafe: Array<string>;
+}
+
+const serversOutside = Effect.fn("serversOutside")(function* (
+  allowed: ReadonlyArray<string>,
+  during: string,
+) {
+  const control = yield* FakeEngineControl;
+  const engine = yield* Engine;
+  const created = yield* control.created;
+  const live = yield* TestWorker.live;
+  const servers = Arr.filter(live, (id) =>
+    Arr.some(created, (body) => body.id === id && body.body.Labels[Label.kind] === "server"),
+  );
+  const states = yield* Effect.forEach(
+    servers,
+    (id) =>
+      Effect.map(
+        Effect.orDie(engine.inspectContainer(id)),
+        (inspected) => `${id} ${inspected.state.status} during a ${during}`,
+      ),
+    { concurrency: 1 },
+  );
+  return Arr.filter(states, (state) => !Arr.some(allowed, (ok) => state.includes(` ${ok} `)));
+});
+
+const helperOf = (seen: Seen) =>
+  Effect.fn("helper")(function* (body: CreateBody) {
+    const mounted = (target: string) =>
+      Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === target);
+    const out = mounted("/out");
+    if (Option.isSome(out)) {
+      const outside = yield* serversOutside(["exited", "paused"], "copy");
+      seen.unsafe.push(...outside);
+      const fs = yield* FileSystem.FileSystem;
+      yield* Effect.orDie(fs.makeDirectory(out.value.Source, { recursive: true }));
+      yield* Effect.orDie(fs.writeFile(`${out.value.Source}/archive.tar`, VOLUME_ARCHIVE));
+    }
+    if (Option.isSome(mounted("/in"))) {
+      const outside = yield* serversOutside(["exited"], "restore");
+      seen.unsafe.push(...outside);
+      seen.restores += 1;
+    }
+    return { exitCode: 0, logs: "" };
+  });
+
+const runHelper = (decide: ReturnType<typeof helperOf>) =>
+  Effect.fn("runHelper")(function* (id: ContainerId) {
+    const control = yield* FakeEngineControl;
+    const created = yield* control.created;
+    const found = Arr.findFirst(created, (candidate) => candidate.id === id);
+    if (Option.isNone(found)) return;
+    const kind = found.value.body.Labels[Label.kind];
+    if (kind !== "helper" && kind !== "installer") return;
+    const outcome = yield* decide(found.value.body);
+    yield* TestWorker.exit(id, outcome.exitCode);
+  });
+
+const tempDir = Effect.flatMap(FileSystem.FileSystem, (fs) =>
+  fs.makeTempDirectoryScoped({ prefix: "alloco-backups-crash-" }),
+);
+
+const messageOf = (message: unknown) => Arr.join(Arr.map(Arr.ensure(message), String), " ");
+
+const machine = Effect.gen(function* () {
+  const directory = yield* TestStore.dataDir;
+  const volumesDir = yield* tempDir;
+  const backupsDir = yield* tempDir;
+  const outside = yield* Layer.build(Layer.merge(FakeHost.layer, FakeEngine.layer()));
+  const starts = yield* Queue.unbounded<ContainerId>();
+  const seen: Seen = { restores: 0, unsafe: [] };
+  yield* Queue.take(starts).pipe(
+    Effect.flatMap(runHelper(helperOf(seen))),
+    Effect.forever,
+    Effect.provideContext(outside),
+    Effect.forkScoped,
+  );
+  const violations: Array<string> = [];
+  const recorder = Logger.make(({ message }) => {
+    const text = messageOf(message);
+    if (text.includes("lock order violation")) violations.push(text);
+  });
+  const found: Machine = {
+    directory,
+    volumesDir,
+    backupsDir,
+    outside,
+    starts,
+    restores: () => seen.restores,
+    unsafe: () => [...seen.unsafe],
+    violations: () => [...violations],
+  };
+  return { machine: found, loggers: new Set([recorder]) };
+});
+
+const toRing = Layer.effect(
+  CommitHooks.CommitHooks,
+  Effect.map(EventBus.EventBus, (bus) => CommitHooks.CommitHooks.of({ onEvents: bus.publish })),
+);
+
+// Local-only sweeps never touch S3, so stub HTTP to avoid spinning up an Undici pool per boot.
+const noHttp = Layer.succeed(
+  HttpClient.HttpClient,
+  HttpClient.make(() => Effect.die("unexpected HTTP call in local backup crash sweep")),
+);
+
+const boot = (machine: Machine, crash: TestCrash.Crash, watching: Deferred.Deferred<void>) => {
+  const { directory, volumesDir, backupsDir, outside, starts } = machine;
+  const lifecycle = { volumesDir, cgroupRoot: "/sys/fs/cgroup" };
+  const engine = Context.get(outside, Engine);
+  const starting = Engine.of({
+    ...engine,
+    startContainer: (id) => Effect.tap(engine.startContainer(id), () => Queue.offer(starts, id)),
+    events: (filters) =>
+      Effect.tap(engine.events(filters), () => Deferred.succeed(watching, undefined)),
+  });
+  const wrapped = crash.wrap("engine", starting);
+  // Exclude read-only engine calls from crash points since they leave no partial state.
+  const engineCounted = Engine.of({
+    ...wrapped,
+    inspectContainer: starting.inspectContainer,
+    listContainers: starting.listContainers,
+  });
+  const counted = outside.pipe(
+    Context.add(Host, crash.wrap("host", Context.get(outside, Host))),
+    Context.add(Engine, engineCounted),
+  );
+  const ring = EventBus.layer({});
+  return Layer.mergeAll(
+    BackupsLayer.layer({ workerImage: WORKER, backupsDir, volumesDir }),
+    BackupPoliciesLayer.layer,
+  ).pipe(
+    Layer.provideMerge(LifecycleLayer.top(lifecycle)),
+    Layer.provideMerge(
+      TestOps.operationRunner(
+        Effect.map(
+          Effect.all([VolumeProvisioner.VolumeProvisioner, BackupSteps.BackupSteps], {
+            concurrency: 1,
+          }),
+          ([preparation, backups]) => ({ steps: { ...preparation.steps, ...backups.steps } }),
+        ),
+      ),
+    ),
+    Layer.provideMerge(BackupSteps.layer({ volumesDir, backupsDir })),
+    Layer.provideMerge(LifecycleLayer.core(lifecycle)),
+    Layer.provideMerge(FakeBuildKit.layer),
+    Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
+    Layer.provideMerge(StorageLayer.layer({ volumesDir })),
+    Layer.provideMerge(
+      Layer.effect(
+        BackupStore.BackupStore,
+        Effect.map(BackupStore.BackupStore, (store) => crash.wrap("store", store)),
+      ).pipe(Layer.provideMerge(BackupStore.layer.pipe(Layer.provide(noHttp)))),
+    ),
+    Layer.provideMerge(TestOps.workersOn),
+    Layer.provideMerge(
+      TestCatalog.gateway({
+        adminSocket: "/run/alloco/gateway/admin.sock",
+        panelPort: 4180,
+        records: new Map(),
+      }),
+    ),
+    Layer.provideMerge(CatalogLayer.layer.pipe(Layer.provideMerge(FakeCloudflareDns.layer()))),
+    Layer.provideMerge(TestCatalog.hostPorts),
+    Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
+    Layer.provideMerge(Secrets.layer),
+    Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
+    Layer.provideMerge(
+      Layer.effect(
+        CommitCoordinator,
+        Effect.map(CommitCoordinator, (commits) => crash.wrap("commit", commits)),
+      ),
+    ),
+    Layer.provideMerge(TestStore.database(directory, toRing.pipe(Layer.provide(ring)))),
+    Layer.provideMerge(ring),
+    Layer.provideMerge(Layer.succeedContext(counted)),
+    Layer.provideMerge(silent),
+  );
+};
+
+type Booted = Layer.Success<ReturnType<typeof boot>>;
+
+const run = <A, E>(
+  machine: Machine,
+  crash: TestCrash.Crash,
+  body: Effect.Effect<A, E, Booted | FileSystem.FileSystem>,
+) =>
+  Effect.flatMap(Deferred.make<void>(), (watching) =>
+    Effect.flatMap(EngineWatcher, (watcher) => watcher.onEngineBack).pipe(
+      // Wait for the event stream subscription before arming the crash so boot reconciliation doesn't race it.
+      Effect.andThen(Deferred.await(watching)),
+      Effect.andThen(TestLifecycle.recorded),
+      Effect.andThen(body),
+      TestStore.boot(boot(machine, crash, watching)),
+      Effect.orDie,
+    ),
+  );
+
+interface Scene {
+  readonly admin: Principal;
+  readonly volume: Ids.VolumeId;
+  readonly servers: ReadonlyArray<Ids.UnitId>;
+  readonly backup: Ids.BackupId;
+  readonly budget: ReadonlyArray<ReadonlyArray<unknown>>;
+}
+
+const server = Effect.fn("server")(function* (
+  admin: Principal,
+  project: Ids.ProjectId,
+  volume: Ids.VolumeId,
+  [name, kind]: readonly [string, "game" | "app"],
+) {
+  const units = yield* Units;
+  const unit = yield* units.create(admin, project, {
+    name,
+    kind,
+    limits: { cpuMillis: 500, memoryMiB: 512, pidsLimit: 256 },
+  });
+  yield* desire(unit.id);
+  const commits = yield* CommitCoordinator;
+  yield* commits.commit(
+    Effect.as(
+      VolumeMounts.attachMount({
+        unitId: unit.id,
+        volumeId: volume,
+        target: "/data",
+        readOnly: false,
+        user: { uid: 1000, gid: 1000 },
+        shareGroupGid: null,
+      }),
+      { result: undefined },
+    ),
+  );
+  yield* TestLifecycle.startNow(unit.id);
+  yield* TestLifecycle.started(unit.id);
+  return unit.id;
+});
+
+const BackupIdRow = Schema.Struct({ id: Ids.BackupId });
+
+const budgetHeld = TestOps.budgetHolds;
+
+const arrange = Effect.gen(function* () {
+  const control = yield* FakeEngineControl;
+  yield* control.addImage(IMAGE);
+  yield* control.addImage(WORKER);
+  const { admin, org } = yield* TestAccess.bootstrapped;
+  const projects = yield* Projects;
+  const project = yield* projects.create(admin, org, { name: "games" });
+  const volumes = yield* Volumes.Volumes;
+  const created = yield* volumes.create(admin, project.id, {
+    name: "world",
+    capBytes: 64 * MiB,
+    ownerUid: 1000,
+    ownerGid: 1000,
+  });
+  const operationRunner = yield* OperationRunner;
+  const preparing = yield* VolumeProvisioner.prepare(admin, created, {
+    workerImage: WORKER,
+  });
+  yield* operationRunner.awaitOperation(preparing);
+  const servers = yield* Effect.forEach(
+    [
+      ["paper", "game"],
+      ["web", "app"],
+    ] as const,
+    (spec) => server(admin, project.id, created.id, spec),
+    { concurrency: 1 },
+  );
+  const backups = yield* Backups;
+  const taken = yield* backups.backup(admin, created.id);
+  yield* operationRunner.awaitOperation(taken);
+  const readDb = yield* ReadDb;
+  const [first] = yield* readDb.read(
+    SqlClient.SqlClient.use((sql) => sql`SELECT id FROM backups`.pipe(Rows.all(BackupIdRow))),
+  );
+  if (first === undefined) return yield* Effect.die("the first backup was never recorded");
+  const budget = yield* budgetHeld;
+  const scene: Scene = { admin, volume: created.id, servers, backup: first.id, budget };
+  return scene;
+});
+
+const calls = {
+  backup: {
+    kind: "volume.backup",
+    call: (scene: Scene) =>
+      Effect.flatMap(Backups, (backups) => backups.backup(scene.admin, scene.volume)),
+  },
+  restore: {
+    kind: "volume.restore",
+    call: (scene: Scene) =>
+      Effect.flatMap(Backups, (backups) =>
+        backups.restore(scene.admin, scene.backup, { keepStopped: false }),
+      ),
+  },
+} as const;
+
+type Scenario = keyof typeof calls;
+
+const OperationIdRow = Schema.Struct({ id: Ids.OperationId });
+
+const operationsOf = (scenario: Scenario) =>
+  Effect.flatMap(ReadDb, (readDb) =>
+    readDb.read(
+      SqlClient.SqlClient.use((sql) =>
+        sql`SELECT id FROM operations WHERE kind = ${calls[scenario].kind} ORDER BY created_at, id`.pipe(
+          Rows.all(OperationIdRow),
+          Effect.map(Arr.map((row) => row.id)),
+        ),
+      ),
+    ),
+  );
+
+const submitted = Effect.fn("submitted")(function* (scenario: Scenario, scene: Scene) {
+  const id = yield* calls[scenario].call(scene);
+  const operationRunner = yield* OperationRunner;
+  return yield* operationRunner.awaitOperation(id);
+});
+
+const finished = Effect.fn("finished")(function* (
+  scenario: Scenario,
+  scene: Scene,
+  known: ReadonlyArray<Ids.OperationId>,
+) {
+  const operationRunner = yield* OperationRunner;
+  const operations = yield* operationsOf(scenario);
+  const started = Arr.findFirst(operations, (id) => !known.includes(id));
+  const stopped = Option.isSome(started)
+    ? yield* operationRunner.awaitOperation(started.value)
+    : yield* submitted(scenario, scene);
+  if (stopped.state !== "needs_attention") return { operation: stopped, retried: false };
+  yield* operationRunner.recover(scene.admin, stopped.id, "retry");
+  const operation = yield* operationRunner.awaitOperation(stopped.id);
+  return { operation, retried: true };
+});
+
+const statesOf = Effect.fn("statesOf")(function* (units: ReadonlyArray<Ids.UnitId>) {
+  const engine = yield* Engine;
+  return yield* Effect.forEach(
+    units,
+    (unit) =>
+      Effect.flatMap(
+        TestAccess.select`SELECT applied_container_id FROM units WHERE id = ${unit}`,
+        (rows) => {
+          const container: unknown = rows[0]?.[0];
+          return typeof container === "string"
+            ? Effect.map(
+                Effect.orDie(engine.inspectContainer(ContainerId.make(container))),
+                (inspected) => inspected.state.status,
+              )
+            : Effect.succeed("none");
+        },
+      ),
+    { concurrency: 1 },
+  );
+});
+
+const helpersLeft = Effect.gen(function* () {
+  const control = yield* FakeEngineControl;
+  const created = yield* control.created;
+  const live = yield* TestWorker.live;
+  return Arr.filter(live, (id) =>
+    Arr.some(created, (body) => body.id === id && body.body.Labels[Label.kind] === "helper"),
+  );
+});
+
+const expectedBackups = (scenario: Scenario, calls: number) => [
+  ["manual", "done"],
+  ...Arr.replicate([scenario === "backup" ? "manual" : "safety", "done"], calls),
+];
+
+const converged = Effect.fn("converged")(function* (
+  scenario: Scenario,
+  scene: Scene,
+  machine: Machine,
+  calls: number,
+) {
+  const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+  assert.deepStrictEqual(locks, []);
+  const budget = yield* budgetHeld;
+  assert.deepStrictEqual(budget, scene.budget);
+  const states = yield* statesOf(scene.servers);
+  assert.deepStrictEqual(states, ["running", "running"]);
+  const left = yield* helpersLeft;
+  assert.deepStrictEqual(left, []);
+  const backups = yield* TestAccess.select`SELECT kind, state FROM backups ORDER BY created_at, id`;
+  assert.deepStrictEqual(backups, expectedBackups(scenario, calls));
+  const [[latest] = []] =
+    yield* TestAccess.select`SELECT object_key FROM backups ORDER BY created_at DESC, id DESC LIMIT 1`;
+  const fs = yield* FileSystem.FileSystem;
+  const stored = yield* fs.readFile(`${machine.backupsDir}/${String(latest)}`);
+  assert.strictEqual(sha256Hex(stored), sha256Hex(VOLUME_ARCHIVE));
+  if (scenario === "restore") assert.strictEqual(machine.restores(), calls);
+  assert.deepStrictEqual(machine.unsafe(), []);
+  assert.deepStrictEqual(machine.violations(), []);
+});
+
+interface Shard {
+  readonly index: number;
+  readonly of: number;
+}
+
+const sweep = Effect.fn("TestBackupCrash.sweep")(function* (scenario: Scenario, shard: Shard) {
+  const { machine: node, loggers } = yield* machine;
+  return yield* Effect.gen(function* () {
+    const scene = yield* run(node, TestCrash.make(), arrange);
+    const counted = Effect.fn("counted")(function* () {
+      const crash = TestCrash.make();
+      const operation = yield* run(
+        node,
+        crash,
+        Effect.andThen(
+          Effect.sync(() => crash.arm(undefined)),
+          submitted(scenario, scene),
+        ),
+      );
+      assert.strictEqual(operation.state, "done", operation.error ?? "");
+      return crash.calls();
+    });
+    const total = yield* counted();
+    const points = Arr.filter(Arr.range(1, total), (call) => (call - 1) % shard.of === shard.index);
+    const retried: Array<number> = [];
+    let known: ReadonlyArray<Ids.OperationId> = [];
+    let last: number | undefined;
+    for (const [done, call] of points.entries()) {
+      const crash = TestCrash.make();
+      const previous = last;
+      yield* run(
+        node,
+        crash,
+        Effect.gen(function* () {
+          if (previous !== undefined) {
+            const ended = yield* finished(scenario, scene, known);
+            assert.strictEqual(ended.operation.state, "done", ended.operation.error ?? "");
+            if (ended.retried) retried.push(previous);
+          }
+          yield* converged(scenario, scene, node, done + 1);
+          known = yield* operationsOf(scenario);
+          yield* crash.attempt(
+            Effect.andThen(
+              Effect.sync(() => crash.arm(call)),
+              submitted(scenario, scene),
+            ),
+          );
+        }),
+      ).pipe(
+        Effect.catchCause((cause) =>
+          Effect.die(
+            `${scenario}: ${previous === undefined ? "after the clean run" : `after a crash at call ${previous} of ${total}`}: ${Cause.pretty(cause)}`,
+          ),
+        ),
+      );
+      assert.isTrue(crash.crashed(), `${scenario}: call ${call} of ${total} never came`);
+      last = call;
+    }
+    yield* run(
+      node,
+      TestCrash.make(),
+      Effect.gen(function* () {
+        const ended = yield* finished(scenario, scene, known);
+        if (ended.retried) retried.push(last ?? 0);
+        yield* converged(scenario, scene, node, points.length + 1);
+      }),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Effect.die(
+          `${scenario}: after a crash at call ${last ?? 0} of ${total}: ${Cause.pretty(cause)}`,
+        ),
+      ),
+    );
+    const again = yield* counted();
+    assert.strictEqual(again, total, `${scenario}: a clean run made other calls the second time`);
+    assert.deepStrictEqual(retried, [], `${scenario}: crashes left operations waiting on a person`);
+    return total;
+  }).pipe(Effect.provideService(Logger.CurrentLoggers, loggers));
+});
+
+/** Per-shard timeout (boots ~20 crash points; up to ~26s under CPU contention). */
+const SWEEP_BUDGET = 120_000;
+
+export const suite = (scenario: Scenario, shard: Shard) =>
+  layer(TestStore.platform)(`${scenario} crash sweep`, (it) => {
+    it.effect(
+      `converges after a crash at any one call, every ${shard.of} from call ${shard.index + 1}`,
+      () =>
+        Effect.map(sweep(scenario, shard), (total) => {
+          assert.isAbove(total, 40);
+        }),
+      SWEEP_BUDGET,
+    );
+  });

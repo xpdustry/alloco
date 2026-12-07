@@ -1,0 +1,350 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- NodeHttpServer.layer takes Node's own createServer.
+import * as NodeHttp from "node:http";
+
+import { type Catalog, type Ids, Ownership } from "@alloco/contract";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodePath from "@effect/platform-node/NodePath";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import { HttpRouter } from "effect/http";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+
+import { Authenticator } from "#access/Authenticator.ts";
+import type * as Credentials from "#access/Credentials.ts";
+import type * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import * as Router from "#api/Router.ts";
+import * as WebSocketTransport from "#api/WebSocketTransport.ts";
+import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
+import * as GitReach from "#builds/GitReach.ts";
+import * as DnsCheck from "#catalog/DnsCheck.ts";
+import * as GatewayLayer from "#catalog/GatewayLayer.ts";
+import * as NodeIdentity from "#catalog/NodeIdentity.ts";
+import { Projects } from "#catalog/Projects.ts";
+import { Recipes } from "#catalog/Recipes.ts";
+import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import type { CreateBody } from "#engine/Hardening.ts";
+import { archive, entry } from "#engine/TestTar.ts";
+import * as EventBus from "#events/EventBus.ts";
+import * as FakeCaddy from "#gateway/FakeCaddy.ts";
+import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
+import * as TestCloudflare from "#gateway/TestCloudflare.ts";
+import * as FakeHost from "#host/FakeHost.ts";
+import * as LogFile from "#host/LogFile.ts";
+import { hostGid, hostUid } from "#host/Ownership.ts";
+import { BackupPolicies } from "#lifecycle/BackupPolicies.ts";
+import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
+import * as FakeHelpers from "#lifecycle/FakeHelpers.ts";
+import { UnitChanges } from "#lifecycle/UnitChanges.ts";
+import * as Logger from "#observability/Logger.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
+import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
+import { fetchVolume } from "#storage/VolumeRows.ts";
+import { Volumes } from "#storage/Volumes.ts";
+import * as Commit from "#store/Commit.ts";
+import * as CommitHooks from "#store/CommitHooks.ts";
+import * as Failpoints from "#store/Failpoints.ts";
+import * as KeyRing from "#store/KeyRing.ts";
+import * as ReadDb from "#store/ReadDb.ts";
+import * as Secrets from "#store/Secrets.ts";
+import * as TestStore from "#store/TestStore.ts";
+import * as WriteDb from "#store/WriteDb.ts";
+import * as AllocoWorker from "#worker/AllocoWorker.ts";
+import * as TestWorker from "#worker/TestWorker.ts";
+
+import * as Assembly from "./Assembly.ts";
+import * as FakeUpdates from "./FakeUpdates.ts";
+
+const FAKE_ADMIN = { username: "admin", password: "alloco-fake-admin" } as const;
+
+const WORKER = "alloco/alloco:fake";
+const GAME_IMAGE = "registry.example/paper@sha256:fake";
+const APP_IMAGE = "registry.example/web:1";
+const MiB = 1024 * 1024;
+/** RFC 5737 and RFC 3849 documentation addresses so ports format as full addresses without routing anywhere. */
+const NODE = { name: "fake-node", addresses: ["203.0.113.7", "2001:db8::7"] };
+
+const RECIPE = `
+slug: paper
+name: Paper
+runtime:
+  image: ${GAME_IMAGE}
+  user: { uid: 1000, gid: 1000 }
+  cmd: ["java", "-jar", "paper.jar"]
+  workingDir: /data
+  console: true
+volumes:
+  - name: world
+    target: /data
+install:
+  - name: Download
+    shell: { script: "echo downloading paper" }
+update:
+  - name: Upgrade
+    shell: { script: "echo upgrading paper" }
+`;
+
+export interface Options {
+  readonly port: number;
+  readonly dataDir: string;
+  readonly panelDir: string;
+  readonly origins?: ReadonlyArray<URL> | undefined;
+  readonly passwordHash?: Credentials.PasswordHash | undefined;
+}
+
+const PASSWD = `root:x:0:0:root:/root:/bin/bash
+daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin
+nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin
+app:x:1000:1000::/home/app:/bin/sh
+`;
+const IMAGE_USERS: Readonly<Record<string, string>> = {
+  "/etc/passwd": PASSWD,
+  "/etc/group": "root:x:0:\napp:x:1000:\n",
+};
+
+const WORLD_ARCHIVE = archive(
+  entry({ name: "./", type: "directory" }),
+  entry({ name: "./level.dat", content: "a fake world" }),
+);
+
+const ARCHIVE_JOBS = new Set(["extract", "compress"]);
+
+const helpers = Effect.fn("FakeNode.helpers")(function* (body: CreateBody) {
+  const done = Option.orElse(FakeHelpers.succeeded(body), () => FakeHelpers.refusesReplacing(body));
+  if (Option.isSome(done)) return done.value;
+  const command = Arr.join(body.Cmd ?? [], " ");
+  if (AllocoWorker.isWorker(body.Entrypoint) && ARCHIVE_JOBS.has(body.Cmd?.[0] ?? "")) {
+    return { exitCode: 0, logs: `ran: ${command}\n${AllocoWorker.RESULT_PREFIX}{"status":"ok"}\n` };
+  }
+  const out = Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === "/out");
+  if (body.Cmd?.[0] === "backup" && Option.isSome(out)) {
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.makeDirectory(out.value.Source, { recursive: true });
+    yield* fs.writeFile(`${out.value.Source}/archive.tar`, WORLD_ARCHIVE);
+  }
+  const exit = /\bexit ([1-9]\d*)\s*$/u.exec(command)?.[1];
+  return { exitCode: exit === undefined ? 0 : Number(exit), logs: `ran: ${command}\n` };
+}, Effect.orDie);
+
+/** Bridges `store/` commits to `EventBus` here because `store/` cannot import `events/`. */
+const storeOf = (dataDir: string) => {
+  const hooks = Layer.effect(
+    CommitHooks.CommitHooks,
+    Effect.map(EventBus.EventBus, (bus) => CommitHooks.CommitHooks.of({ onEvents: bus.publish })),
+  );
+  return Secrets.layer.pipe(
+    Layer.provideMerge(KeyRing.layer({ path: `${dataDir}/master.key` })),
+    Layer.provideMerge(Commit.layer),
+    Layer.provideMerge(ReadDb.layer),
+    Layer.provideMerge(WriteDb.layer({ filename: `${dataDir}/alloco.db` })),
+    Layer.provide(Failpoints.layer),
+    Layer.provide(hooks),
+    Layer.provideMerge(EventBus.layer()),
+  );
+};
+
+const logDirOf = (options: Options) => `${options.dataDir}/${LogFile.DIRECTORY}`;
+
+const domainOf = (options: Options) =>
+  Assembly.buildDomain(
+    {
+      volumesDir: `${options.dataDir}/volumes`,
+      managedDir: `${options.dataDir}/managed`,
+      cgroupRoot: "/sys/fs/cgroup",
+      usernsRemapOffset: 0,
+      backupsDir: `${options.dataDir}/backups`,
+      consoleDir: `${options.dataDir}/console`,
+      logDir: logDirOf(options),
+      workerImage: WORKER,
+      passwordHash: options.passwordHash,
+      gitLookup: GitReach.fakeLookup,
+      update: { dataDir: options.dataDir },
+    },
+    {
+      engine: TestWorker.scripted(helpers),
+      host: FakeHost.layer,
+      gateway: GatewayLayer.layer({
+        adminSocket: `${options.dataDir}/gateway.sock`,
+        panelPort: options.port,
+        cloudflareEvery: null,
+      }).pipe(
+        Layer.provideMerge(DnsCheck.layer({ nodeAddresses: NODE.addresses })),
+        Layer.provideMerge(NodeIdentity.layer(NODE)),
+        Layer.provideMerge(FakeCaddy.layer()),
+        Layer.provideMerge(TestCloudflare.layer()),
+      ),
+      httpClient: NodeHttpClient.layerUndici,
+      cloudflareDns: FakeCloudflareDns.layer(),
+      buildKit: FakeBuildKit.layer,
+      selfContainers: FakeUpdates.selfContainers(options.dataDir),
+      releases: FakeUpdates.releases,
+    },
+  );
+
+const created = Effect.fn("FakeNode.created")(function* (
+  principal: PrincipalLoader.Principal,
+  projectId: Ids.ProjectId,
+  input: Catalog.UnitCreate,
+) {
+  const change = yield* (yield* UnitChanges).create(principal, projectId, input);
+  if (change.operationId === null) return;
+  yield* (yield* OperationRunner).awaitOperation(change.operationId);
+});
+
+const MINUTE = 60;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+const WORLD_FILES: ReadonlyArray<{
+  readonly path: string;
+  readonly ago: number;
+  readonly content?: string;
+}> = [
+  { path: "eula.txt", ago: 12 * DAY, content: "eula=true\n" },
+  { path: "server.properties", ago: 2 * HOUR, content: "motd=Welcome to the fake node\n" },
+  { path: "world", ago: 5 * MINUTE },
+  { path: "world/level.dat", ago: 5 * MINUTE, content: "a fake world" },
+  { path: "logs", ago: 3 * MINUTE },
+  {
+    path: "logs/latest.log",
+    ago: 3 * MINUTE,
+    content: '[INFO] Done (3.2s)! For help, type "help"\n',
+  },
+];
+
+const seedWorld = Effect.fn("FakeNode.seedWorld")(function* (volume: Ids.VolumeId) {
+  const host = yield* FakeHost.FakeHostControl;
+  const readDb = yield* ReadDb.ReadDb;
+  const record = yield* readDb.read(fetchVolume(volume));
+  if (record.allocation === null) return;
+  const nowMs = yield* Clock.currentTimeMillis;
+  const now = Math.floor(nowMs / 1000);
+  const owner = { uid: hostUid(1000), gid: hostGid(1000) };
+  for (const file of WORLD_FILES) {
+    const path = `${record.allocation.directory}/${file.path}`;
+    if (file.content === undefined) yield* host.addDirectory(path);
+    else yield* host.addFile(path, new TextEncoder().encode(file.content), owner);
+    yield* host.setModifiedAt(path, now - file.ago);
+  }
+});
+
+const seed = Effect.fn("FakeNode.seed")(function* () {
+  const control = yield* FakeEngineControl;
+  yield* Effect.forEach([WORKER, GAME_IMAGE, APP_IMAGE], (image) => control.addImage(image), {
+    concurrency: 1,
+    discard: true,
+  });
+  for (const image of [GAME_IMAGE, APP_IMAGE]) {
+    for (const [path, text] of Object.entries(IMAGE_USERS)) {
+      yield* control.setImageFile(image, path, text);
+    }
+  }
+  yield* Effect.flatMap(EngineWatcher, (watcher) => watcher.onEngineBack);
+
+  const authenticator = yield* Authenticator;
+  const code = yield* authenticator.createBootstrapToken;
+  const { organisationId: org } = yield* authenticator.bootstrap({
+    token: code,
+    username: FAKE_ADMIN.username,
+    password: Redacted.make(FAKE_ADMIN.password),
+    organisationName: "Fake Games",
+    budget: { cpuMillis: 8000, memoryMiB: 16 * 1024, diskMiB: 64 * 1024 },
+  });
+  const session = yield* authenticator.login(
+    FAKE_ADMIN.username,
+    Redacted.make(FAKE_ADMIN.password),
+  );
+  const admin = session.principal;
+
+  const project = yield* (yield* Projects).create(admin, org, { name: "survival" });
+  const volumes = yield* Volumes;
+  const world = yield* volumes.create(admin, project.id, {
+    name: "world",
+    capBytes: 2048 * MiB,
+    ownerUid: 1000,
+    ownerGid: 1000,
+  });
+  const operationRunner = yield* OperationRunner;
+  const preparing = yield* VolumeProvisioner.prepare(admin, world, {
+    workerImage: WORKER,
+  });
+  yield* operationRunner.awaitOperation(preparing);
+  yield* seedWorld(world.id);
+  const policy = yield* (yield* BackupPolicies).create(admin, org, {
+    name: "nightly",
+    tiers: { daily: 7, weekly: 4 },
+    destination: { kind: "local" },
+  });
+  const { value: seeded } = yield* volumes.get(admin, world.id);
+  yield* volumes.setBackupPolicy(admin, world.id, {
+    backupPolicyId: policy.id,
+    revision: seeded.revision,
+  });
+
+  const recipe = yield* (yield* Recipes).create(admin, {
+    slug: "paper",
+    name: "Paper",
+    yaml: RECIPE,
+  });
+  yield* created(admin, project.id, {
+    name: "paper",
+    kind: "game",
+    recipeRevisionId: recipe.latestRevision.id,
+    mounts: [{ volumeId: world.id, target: "/data" }],
+    ports: [{ containerPort: 25565, protocol: "tcp" }],
+    variables: [{ key: "MOTD", kind: "value", value: "Welcome to the fake node" }],
+    start: true,
+  });
+  yield* created(admin, project.id, {
+    name: "map",
+    kind: "app",
+    process: {
+      image: APP_IMAGE,
+      user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+      cmd: ["serve", "--port", "8080"],
+    },
+    ports: [{ containerPort: 8080, protocol: "tcp", http: true }],
+  });
+  return { org, project: project.id };
+});
+
+const announce = (options: Options, seeded: { readonly org: Ids.OrgId }) =>
+  Effect.logInfo(
+    [
+      `alloco (fake) on http://127.0.0.1:${options.port}`,
+      `sign in as ${FAKE_ADMIN.username} / ${FAKE_ADMIN.password}`,
+      `organisation ${seeded.org}; data in ${options.dataDir} (deleted on exit)`,
+    ].join("\n  "),
+  );
+
+export const layer = (options: Options) => {
+  const routes = HttpRouter.serve(
+    Router.layer({ port: options.port, origins: options.origins ?? [] }, { dir: options.panelDir }),
+    { disableLogger: true },
+  );
+  const seeded = Layer.effectDiscard(
+    Effect.flatMap(seed(), (made) => announce(options, made)).pipe(Effect.orDie),
+  );
+  const server = NodeHttpServer.layer(NodeHttp.createServer, {
+    host: "127.0.0.1",
+    port: options.port,
+    websocket: WebSocketTransport.serverOptions,
+  });
+  const store = storeOf(options.dataDir);
+  return Layer.mergeAll(routes, seeded).pipe(
+    Layer.provide(Assembly.background),
+    Layer.provideMerge(server),
+    Layer.provideMerge(domainOf(options)),
+    Layer.provideMerge(store),
+    Layer.provide(Logger.keepingLayer(LogFile.writer(logDirOf(options)).write)),
+    Layer.provideMerge(NodeFileSystem.layer),
+    Layer.provideMerge(NodePath.layer),
+  );
+};
+
+export const tempDataDir = TestStore.dataDir;

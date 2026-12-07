@@ -1,0 +1,871 @@
+/**
+ * Direct per-server requests: create, edit (against the revision the caller read), delete, and
+ * recipe runs. A create commits its catalog rows together with the operation that does the rest
+ * (pin, prepare, install, start). An edit that must pin an image or prepare volumes first saves
+ * nothing until its operation has done that (`UnitEdits`). Saving never restarts a server: the
+ * container keeps its old config until the next restart, and `config.pendingRestart` says so.
+ */
+import { Access, Catalog, type Events, Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import { SqlClient, type SqlError } from "effect/sql";
+import * as Struct from "effect/Struct";
+
+import { type Check, Authorizer, type Refusal, type RunOptions } from "#access/Authorizer.ts";
+import { NodePorts, refuseUnallowedRecipe } from "#access/Organisations.ts";
+import * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import type { ActionTargets } from "#access/Targets.ts";
+import * as HostPorts from "#catalog/HostPorts.ts";
+import { fetchProject } from "#catalog/Projects.ts";
+import { fetchUnit } from "#catalog/UnitRows.ts";
+import { callerSees, insertPort, insertUnit, refuseDependants } from "#catalog/Units.ts";
+import * as Crypto from "#crypto/Crypto.ts";
+import { canonicalJson } from "#engine/CanonicalJson.ts";
+import type { EngineOffline } from "#engine/Errors.ts";
+import { resourceChanged } from "#events/Drafts.ts";
+import * as BudgetUsage from "#ops/BudgetUsage.ts";
+import * as Locks from "#ops/Locks.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
+import type * as Steps from "#ops/Steps.ts";
+import type { Recipe, Volume as RecipeVolume } from "#recipe-format/Schema.ts";
+import { ManagedFiles, refuseSharedPlaces } from "#storage/ManagedFiles.ts";
+import { preparationSteps } from "#storage/VolumeProvisioner.ts";
+import { DEFAULT_VOLUMES_DIR, volumeChanged, writersOf } from "#storage/VolumeRows.ts";
+import type { Invalid, StoreFailure } from "#store/Errors.ts";
+import { ReadDb } from "#store/ReadDb.ts";
+import * as Rows from "#store/Rows.ts";
+import { Secrets } from "#store/Secrets.ts";
+
+import { backupSteps, refuseIfDestinationGone } from "./Backups.ts";
+import { RECIPE_STEPS, type RecipePhase } from "./RecipeSteps.ts";
+import { appendHistory } from "./reconciler/ReconcileRows.ts";
+import * as UnitEdits from "./UnitEdits.ts";
+import { mountRefusal, projectVolume, requireRecipeMounts } from "./UnitEdits.ts";
+import {
+  type AskedSpec,
+  declaredFiles,
+  declaredShareGroup,
+  invalid,
+  limitsOfRecipe,
+  mountsOf,
+  NO_FILES,
+  recipeIdOf,
+  recipeOf,
+  refuseMisfit,
+  runningRecipe,
+  specOfProcess,
+  specOfRecipe,
+  startable,
+  unitVariables,
+} from "./UnitSpecs.ts";
+import { UNIT_STEPS } from "./UnitSteps.ts";
+import { attachOwned, insertVolume, writeFiles, writeVariable } from "./UnitWrites.ts";
+
+export interface Options {
+  /**
+   * alloco's own pinned image, used for volume preparation, recipe steps and image-user lookups.
+   */
+  readonly workerImage: string;
+  /** The parent directory for volumes created with a new server. */
+  readonly volumesDir?: string | undefined;
+}
+
+/**
+ * A requested mount with its volume id resolved (pre-generated for volumes created with the
+ * server).
+ */
+interface AskedMount {
+  readonly volumeId: Ids.VolumeId;
+  readonly target: string;
+  readonly readOnly: boolean;
+  readonly create: { readonly name: string; readonly capBytes: number } | null;
+}
+
+/** One request's change: its checks, locks and writes, and the operation steps that follow. */
+interface Change<A extends Access.Action, E> {
+  readonly action: A;
+  readonly targets: ActionTargets[A];
+  /** What an approval pins: the caller's request, never ids generated per attempt. */
+  readonly request: unknown;
+  readonly kind: string;
+  readonly unitId: Ids.UnitId;
+  readonly scope: Events.EventScope;
+  readonly checks: ReadonlyArray<Check>;
+  readonly locks: ReadonlyArray<Locks.ResourceLockKey>;
+  readonly steps: ReadonlyArray<Steps.StepDefinition>;
+  /**
+   * Extra operation input recorded beside the server and request, for its steps and later readers.
+   */
+  readonly input?: Readonly<Record<string, unknown>>;
+  /**
+   * The catalog writes, run in the authorizing commit; receives the operation id if one follows.
+   */
+  readonly write: (
+    operationId: Ids.OperationId | null,
+  ) => Effect.Effect<ReadonlyArray<Events.EventDraft>, E, SqlClient.SqlClient>;
+}
+
+/** An identical request's operation is still running; the repeat returns that operation. */
+class AlreadyRunning extends Schema.TaggedError<AlreadyRunning>()("AlreadyRunning", {
+  operationId: Ids.OperationId,
+}) {}
+
+const isAlreadyRunning = Schema.is(AlreadyRunning);
+
+const OperationRow = Schema.Struct({ id: Ids.OperationId });
+
+/** Failed by `checkOnly` to roll back its savepoint; never escapes it. */
+class CheckedOnly extends Schema.TaggedError<CheckedOnly>()("CheckedOnly", {}) {}
+
+const isCheckedOnly = Schema.is(CheckedOnly);
+
+/**
+ * Runs `effect` in a savepoint of the caller's transaction, then rolls back everything it wrote.
+ * Used to fully validate an edit that its operation saves later.
+ */
+const checkOnly = <E, R>(
+  effect: Effect.Effect<unknown, E, R>,
+): Effect.Effect<void, E | SqlError.SqlError, R | SqlClient.SqlClient> =>
+  SqlClient.SqlClient.use((sql) =>
+    sql.withTransaction(Effect.andThen(effect, Effect.fail(CheckedOnly.make()))),
+  ).pipe(Effect.catchIf(isCheckedOnly, () => Effect.void));
+
+/** Host ports in use, for requests that publish no port and so need no read. */
+const NOTHING_HELD: HostPorts.InUse = { tcp: new Set(), udp: new Set() };
+
+const requestKey = (kind: string, unitId: Ids.UnitId, request: unknown) =>
+  Crypto.sha256Hex(canonicalJson([kind, unitId, request]));
+
+const runningOf = (key: string) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT id FROM operations WHERE finished_at IS NULL AND request_key = ${key}
+      ORDER BY created_at DESC LIMIT 1
+    `.pipe(Rows.oneOption(OperationRow)),
+  );
+
+/**
+ * A repeated request whose operation is still running (lost reply, double click) returns that
+ * operation. Any other request proceeds and is refused as busy if it needs the same locks.
+ */
+const answerRepeat = (key: string) =>
+  Effect.flatMap(runningOf(key), (found) =>
+    Option.isSome(found)
+      ? Effect.fail(AlreadyRunning.make({ operationId: found.value.id }))
+      : Effect.void,
+  );
+
+/**
+ * Prepares every mounted volume; each phase skips work already done. `pinnedBy` names the step
+ * that pinned the image an app's volumes are seeded from, if the unit does not record it yet.
+ */
+const prepareAll = (
+  unitId: Ids.UnitId,
+  mounts: ReadonlyArray<{ readonly volumeId: Ids.VolumeId; readonly target: string }>,
+  game: boolean,
+  workerImage: string,
+  pinnedBy?: string,
+) =>
+  Arr.flatMap(mounts, (mount) =>
+    preparationSteps(mount.volumeId, {
+      workerImage,
+      // Seed an app's empty volume from the image's contents where the image declares that VOLUME.
+      seed: game ? undefined : { unitId, path: mount.target, optional: true, pinnedBy },
+    }),
+  );
+
+/** Runs a game's recipe on its writable volumes, stopping their other writers meanwhile. */
+const recipeRun = (
+  unitId: Ids.UnitId,
+  revision: Ids.RecipeRevisionId,
+  recipe: Recipe,
+  phase: RecipePhase,
+  writable: ReadonlyArray<Ids.VolumeId>,
+  workerImage: string,
+  between: ReadonlyArray<Steps.StepDefinition>,
+): ReadonlyArray<Steps.StepDefinition> => [
+  { tag: RECIPE_STEPS.stopWriters, input: { unitId, volumeIds: writable } },
+  ...between,
+  ...Arr.map(
+    phase === "install" ? recipe.install : (recipe[phase] ?? recipe.install),
+    (_, index) => ({
+      tag: RECIPE_STEPS.step,
+      input: { unitId, recipeRevisionId: revision, phase, index, workerImage },
+    }),
+  ),
+  { tag: RECIPE_STEPS.restartWriters, input: { unitId } },
+];
+
+const otherWriters = Effect.fn("UnitChanges.otherWriters")(function* (
+  unitId: Ids.UnitId,
+  volumes: ReadonlyArray<Ids.VolumeId>,
+) {
+  const writers = yield* Effect.forEach(volumes, writersOf, { concurrency: 1 });
+  return Arr.filter(
+    Arr.dedupe(Arr.map(Arr.flatten(writers), (writer) => writer.unitId)),
+    (unit) => unit !== unitId,
+  );
+});
+
+const recipeIdIfAny = (revision: Ids.RecipeRevisionId | undefined) =>
+  revision === undefined ? Effect.succeed(null) : recipeIdOf(revision);
+
+const filesOf = (recipe: Recipe | undefined) =>
+  recipe === undefined ? NO_FILES : declaredFiles(recipe);
+
+const createdLimits = (input: Catalog.UnitCreate, recipe: Recipe | undefined) =>
+  input.limits ?? (recipe === undefined ? Catalog.DEFAULT_LIMITS : limitsOfRecipe(recipe));
+
+const when = <A>(condition: boolean, items: ReadonlyArray<A>): ReadonlyArray<A> =>
+  condition ? items : [];
+
+const createChecks = (
+  projectId: Ids.ProjectId,
+  input: Catalog.UnitCreate,
+  mounts: ReadonlyArray<AskedMount>,
+  publishes: boolean,
+  writers: ReadonlyArray<Ids.UnitId>,
+): ReadonlyArray<Check> => {
+  const existing = Arr.filter(mounts, (mount) => mount.create === null);
+  return [
+    // Whatever its kind, a server without a recipe revision runs what its creator names.
+    ...when(input.recipeRevisionId === undefined, [
+      { action: "unit.custom" as const, targets: { project: projectId } },
+    ]),
+    ...Arr.map(existing, (mount) => ({
+      action: "volume.update" as const,
+      targets: { volume: mount.volumeId },
+    })),
+    ...when(existing.length < mounts.length, [
+      { action: "volume.create" as const, targets: { project: projectId } },
+    ]),
+    ...when(publishes, [
+      { action: "network.write" as const, targets: { scope: Access.projectScope(projectId) } },
+    ]),
+    ...when(input.start === true, [
+      { action: "power.startNew" as const, targets: { project: projectId } },
+    ]),
+    ...Arr.map(writers, (unit) => ({ action: "power.restart" as const, targets: { unit } })),
+  ];
+};
+
+type Shape = Effect.Success<ReturnType<typeof make>>;
+
+/**
+ * The pre-check for a change that starts an operation, given its extra checks: the API verifies
+ * the caller's rights to all of them first, then engine readiness, so a refused caller never
+ * learns the engine's state. A no-op in tests.
+ */
+type Ready = (
+  checks: ReadonlyArray<Check>,
+) => Effect.Effect<void, Refusal | Invalid | StoreFailure | EngineOffline>;
+
+export class UnitChanges extends Context.Service<UnitChanges, Shape>()(
+  "alloco/lifecycle/UnitChanges",
+) {}
+
+const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
+  const volumesDir = options.volumesDir ?? DEFAULT_VOLUMES_DIR;
+  const { workerImage } = options;
+  const authorizer = yield* Authorizer;
+  const operationRunner = yield* OperationRunner;
+  const readDb = yield* ReadDb;
+  const secrets = yield* Secrets;
+  const nodePorts = yield* NodePorts;
+  const hostPorts = yield* HostPorts.HostPorts;
+  const managedFiles = yield* ManagedFiles;
+
+  /**
+   * Commits `change` as one authorized transaction, together with its follow-up operation (steps
+   * and locks) if it has one. A repeated request whose operation is still running returns that
+   * operation instead of starting another. A change that runs an operation first checks `ready`,
+   * before writing, locking or journaling anything.
+   */
+  const commit = <A extends Access.Action, E>(
+    principal: PrincipalLoader.Principal,
+    change: Change<A, E>,
+    runOptions: RunOptions | undefined,
+    ready: Ready,
+  ) => {
+    const key = requestKey(change.kind, change.unitId, change.request);
+    return change.steps.length === 0
+      ? authorizer
+          .run(
+            principal,
+            change.action,
+            change.targets,
+            change.request,
+            () =>
+              answerRepeat(key).pipe(
+                Effect.andThen(Locks.assertUnlocked(change.locks)),
+                Effect.andThen(change.write(null)),
+                Effect.map((events) => {
+                  const result: Ids.OperationId | null = null;
+                  return { result, events };
+                }),
+              ),
+            { ...runOptions, additionalChecks: change.checks },
+          )
+          .pipe(Effect.catchIf(isAlreadyRunning, (running) => Effect.succeed(running.operationId)))
+      : ready(change.checks).pipe(
+          Effect.andThen(
+            operationRunner.submit<A, E | AlreadyRunning | SqlError.SqlError>(
+              principal,
+              change.action,
+              change.targets,
+              {
+                kind: change.kind,
+                scope: change.scope,
+                steps: change.steps,
+                locks: change.locks,
+                requiredChecks: change.checks,
+                request: change.request,
+                refs: { requestKey: key },
+                input: change.input,
+                beforeInsert: () => answerRepeat(key),
+                afterInsert: (operationId) => change.write(operationId),
+              },
+              runOptions,
+            ),
+          ),
+          Effect.catchIf(isAlreadyRunning, (running) => Effect.succeed(running.operationId)),
+        );
+  };
+
+  /**
+   * The step that pins and records `spec`, if needed. For a create, its failure undoes the create,
+   * including the volumes created with it.
+   */
+  const processStep = (
+    unitId: Ids.UnitId,
+    spec: AskedSpec | undefined,
+    recipeRevisionId: Ids.RecipeRevisionId | null,
+    creating?: { readonly volumes: ReadonlyArray<Ids.VolumeId> },
+  ): ReadonlyArray<Steps.StepDefinition> =>
+    spec === undefined
+      ? []
+      : [
+          {
+            tag: UNIT_STEPS.process,
+            input: { unitId, spec, recipeRevisionId, workerImage, ...(creating && { creating }) },
+          },
+        ];
+
+  const answer = (unitId: Ids.UnitId, operationId: Ids.OperationId | null) =>
+    Effect.map(readDb.read(fetchUnit(unitId)), (located): Catalog.UnitChange => ({
+      unit: located.unit,
+      operationId,
+    }));
+
+  /**
+   * Reads what a new server runs before its commit; safe because recipe revisions are immutable.
+   */
+  const createdProcess = Effect.fn("UnitChanges.createdProcess")(function* (
+    project: Ids.ProjectId,
+    input: Catalog.UnitCreate,
+  ) {
+    const revision = input.recipeRevisionId;
+    if (revision !== undefined && input.kind !== "game") {
+      return yield* invalid("Only a game runs a recipe.");
+    }
+    if (revision !== undefined && input.process !== undefined) {
+      return yield* invalid(
+        "A game runs its recipe's process: name a process or a recipe revision.",
+      );
+    }
+    // The recipe revision was validated when written, by the same parser used here.
+    const recipe = revision === undefined ? undefined : yield* readDb.read(recipeOf(revision));
+    const asked =
+      input.process === undefined
+        ? undefined
+        : yield* readDb.read(specOfProcess(project, input.process));
+    if (asked !== undefined) yield* startable(asked);
+    const spec: AskedSpec | undefined = recipe !== undefined ? specOfRecipe(recipe) : asked;
+    if (input.start === true && spec === undefined) {
+      return yield* invalid("A server starts once it names its process or recipe revision.");
+    }
+    return { revision, recipe, spec };
+  });
+
+  const askedMounts = (mounts: ReadonlyArray<Catalog.CreateMountInput>) =>
+    Effect.forEach(
+      mounts,
+      (mount): Effect.Effect<AskedMount> =>
+        "create" in mount
+          ? Effect.map(Ids.make("vol"), (volumeId) => ({
+              volumeId,
+              target: mount.target,
+              readOnly: mount.readOnly ?? false,
+              create: mount.create,
+            }))
+          : Effect.succeed({
+              volumeId: mount.volumeId,
+              target: mount.target,
+              readOnly: mount.readOnly ?? false,
+              create: null,
+            }),
+      { concurrency: 1 },
+    );
+
+  /**
+   * Records each mount, creating its volume first if needed. The volume is owned by the unit's
+   * user once known, and refused if another user owns it. Returns the volume events to publish.
+   */
+  const attachAsked = Effect.fn("UnitChanges.attachAsked")(function* (
+    project: Catalog.Project,
+    unitId: Ids.UnitId,
+    mounts: ReadonlyArray<AskedMount>,
+    declared: ReadonlyArray<RecipeVolume>,
+    user: { readonly uid: number; readonly gid: number } | null,
+    now: number,
+  ) {
+    const events: Array<Events.EventDraft> = [];
+    for (const mount of mounts) {
+      const shareGroupGid = declaredShareGroup(declared, mount.target);
+      if (mount.create === null) {
+        yield* projectVolume(project.id, mount.volumeId);
+      } else {
+        const made = { volumeId: mount.volumeId, ...mount.create, shareGroupGid };
+        yield* insertVolume(project, made, volumesDir, now);
+        events.push(volumeChanged(project.id, mount.volumeId, 1, now));
+      }
+      const request = { unitId, ...Struct.omit(mount, ["create"]), user, shareGroupGid };
+      const adopted = yield* attachOwned(request, now).pipe(
+        Effect.catchTags({
+          NestedMountInvalid: mountRefusal,
+          VolumeOwnershipConflict: mountRefusal,
+        }),
+      );
+      events.push(...adopted);
+    }
+    return events;
+  });
+
+  const createBody = Effect.fn("UnitChanges.createBody")(function* (
+    principal: PrincipalLoader.Principal,
+    unitId: Ids.UnitId,
+    projectId: Ids.ProjectId,
+    input: Catalog.UnitCreate,
+    process: Effect.Success<ReturnType<typeof createdProcess>>,
+    mounts: ReadonlyArray<AskedMount>,
+    ports: ReadonlyArray<Catalog.PortCreate>,
+    inUse: HostPorts.InUse,
+    operationId: Ids.OperationId | null,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const project = yield* fetchProject(projectId);
+    const { recipe, revision, spec } = process;
+    const values = input.values ?? {};
+    const given = input.variables ?? [];
+    const limits = createdLimits(input, recipe);
+    const recipeId = yield* recipeIdIfAny(revision);
+    if (recipeId !== null) yield* refuseUnallowedRecipe(project.organisationId, recipeId);
+    yield* insertUnit(principal, unitId, project, { ...input, recipeId, limits });
+    const declared = recipe?.volumes ?? [];
+    yield* requireRecipeMounts(declared, mounts);
+    const volumeEvents = yield* attachAsked(
+      project,
+      unitId,
+      mounts,
+      declared,
+      spec?.user ?? null,
+      now,
+    );
+    const located = yield* fetchUnit(unitId);
+    for (const port of ports) yield* insertPort(located, port, { nodePorts, inUse });
+    const org = project.organisationId;
+    const variables = yield* unitVariables(secrets, org, recipe, values, given);
+    for (const variable of variables) yield* writeVariable(unitId, variable, now);
+    if (recipe !== undefined) yield* refuseMisfit(unitId, recipe, {});
+    yield* writeFiles(unitId, filesOf(recipe), now);
+    yield* refuseSharedPlaces(unitId);
+    // Admit against the org budget if creation will start the server or run recipe install steps.
+    const runsInstall = recipe !== undefined && recipe.install.length > 0;
+    if ((input.start === true || runsInstall) && operationId !== null) {
+      yield* BudgetUsage.admitUnit(unitId, limits);
+    }
+    // File History under the server, alongside the operation that creates it.
+    const { actor } = yield* PrincipalLoader.loadSubject(principal, now);
+    const created = yield* appendHistory({
+      unitId,
+      actor: PrincipalLoader.actorKey(actor),
+      verb: "unit.created",
+      detail: {},
+      at: now,
+      operationId,
+    });
+    const made = yield* fetchUnit(unitId);
+    const events = [
+      resourceChanged({
+        scope: Access.projectScope(project.id),
+        resourceId: unitId,
+        revision: located.unit.revision,
+        kind: "unit",
+        now,
+      }),
+      ...volumeEvents,
+      created,
+    ];
+    return { unit: made.unit, events };
+  });
+
+  const create = Effect.fn("UnitChanges.create")(function* (
+    principal: PrincipalLoader.Principal,
+    projectId: Ids.ProjectId,
+    input: Catalog.UnitCreate,
+    runOptions?: RunOptions,
+    ready: Ready = () => Effect.void,
+  ) {
+    const process = yield* createdProcess(projectId, input);
+    const { recipe, revision, spec } = process;
+    const unitId = yield* Ids.make("unt");
+    const mounts = yield* askedMounts(input.mounts ?? []);
+    const ports: ReadonlyArray<Catalog.PortCreate> =
+      input.ports ??
+      Arr.map(recipe?.ports ?? [], (port) => ({
+        containerPort: port.containerPort,
+        protocol: port.protocol,
+      }));
+    const publishes = Arr.some(ports, (port) => (port.hostPort ?? null) !== null);
+    const inUse = publishes ? yield* hostPorts.inUse : NOTHING_HELD;
+    const game = input.kind === "game";
+    const writable = Arr.map(
+      Arr.filter(mounts, (mount) => !mount.readOnly),
+      (mount) => mount.volumeId,
+    );
+    const writers = recipe === undefined ? [] : yield* readDb.read(otherWriters(unitId, writable));
+    const checks = createChecks(projectId, input, mounts, publishes, writers);
+    const madeVolumes = Arr.filterMap(mounts, (mount) =>
+      mount.create === null ? Result.failVoid : Result.succeed(mount.volumeId),
+    );
+    const steps: ReadonlyArray<Steps.StepDefinition> = [
+      ...processStep(unitId, spec, revision ?? null, { volumes: madeVolumes }),
+      ...prepareAll(unitId, mounts, game, workerImage),
+      ...(recipe === undefined || revision === undefined
+        ? []
+        : recipeRun(unitId, revision, recipe, "install", writable, workerImage, [])),
+      ...when(input.start === true, [
+        { tag: UNIT_STEPS.restart, input: { unitId, mode: "start" } },
+      ]),
+    ];
+    // The server as committed; keep it because its operation may undo it before we could re-read
+    // it.
+    let made: Catalog.Unit | undefined;
+    const operationId = yield* commit(
+      principal,
+      {
+        action: "unit.create",
+        targets: { project: projectId },
+        request: input,
+        kind: "unit.create",
+        unitId,
+        // Scoped to the new server, so its History and operations show how it was created.
+        scope: Access.unitScope(unitId),
+        // What a delete must undo if the server's setup never completed.
+        input: { made: madeVolumes },
+        checks,
+        locks: [
+          Locks.unitLock(unitId),
+          ...Arr.map(mounts, (mount) => Locks.volumeLock(mount.volumeId)),
+          ...Arr.map(writers, Locks.unitLock),
+        ],
+        steps,
+        write: (operationId) =>
+          Effect.map(
+            createBody(
+              principal,
+              unitId,
+              projectId,
+              input,
+              process,
+              mounts,
+              ports,
+              inUse,
+              operationId,
+            ),
+            (written) => {
+              made = written.unit;
+              return written.events;
+            },
+          ),
+      },
+      runOptions,
+      ready,
+    );
+    // No commit of our own (approved elsewhere, or a repeat of a running request): read it.
+    if (made === undefined) return yield* answer(unitId, operationId);
+    const change: Catalog.UnitChange = { unit: made, operationId };
+    return change;
+  });
+
+  const applyFresh = (
+    principal: PrincipalLoader.Principal,
+    unitId: Ids.UnitId,
+    input: Catalog.UnitUpdate,
+  ) =>
+    fetchUnit(unitId).pipe(
+      Effect.flatMap((current) => UnitEdits.planEdit(current, input)),
+      Effect.flatMap((plan) =>
+        UnitEdits.applyEdit(plan, input, { sees: callerSees(principal), secrets, pinned: null }),
+      ),
+    );
+
+  /**
+   * Edits a server against the revision the caller read.
+   * - A catalog-only edit is saved by the request itself.
+   * - An edit that also changes the running container's limits is saved the same way, then an
+   *   operation applies the limits.
+   * - An edit that must first pin an image or prepare volumes (a "staged" edit) runs an operation
+   *   that does that, then saves the whole edit in one commit. Until then nothing in the server's
+   *   configuration is saved (volume ownership claims and preparation from `resolve` do persist
+   *   once disk permissions are written). The request still validates a staged edit in a
+   *   rolled-back savepoint before starting the operation.
+   */
+  const update = Effect.fn("UnitChanges.update")(function* (
+    principal: PrincipalLoader.Principal,
+    unitId: Ids.UnitId,
+    input: Catalog.UnitUpdate,
+    runOptions?: RunOptions,
+    ready: Ready = () => Effect.void,
+  ) {
+    const located = yield* readDb.read(fetchUnit(unitId));
+    const plan = yield* readDb.read(UnitEdits.planEdit(located, input));
+    const staged = UnitEdits.needsSteps(plan);
+    const mounts = plan.mounts;
+    const touched =
+      mounts === null
+        ? []
+        : Arr.dedupe([...Arr.map(mounts.attach, (mount) => mount.volumeId), ...mounts.detach]);
+    const lockedVolumes = Arr.dedupe([
+      ...(mounts === null ? [] : Arr.map(mounts.wanted, (mount) => mount.volumeId)),
+      ...touched,
+      ...Arr.map(plan.unprepared, (mount) => mount.volumeId),
+    ]);
+    const volumeLocks = Arr.map(lockedVolumes, Locks.volumeLock);
+    const limits: ReadonlyArray<Steps.StepDefinition> = plan.liveLimits
+      ? [{ tag: UNIT_STEPS.limits, input: { unitId } }]
+      : [];
+    const pinning = Option.isSome(plan.spec);
+    const steps: ReadonlyArray<Steps.StepDefinition> = staged
+      ? [
+          {
+            tag: UNIT_STEPS.resolve,
+            input: {
+              unitId,
+              spec: Option.getOrNull(plan.spec),
+              workerImage,
+              volumes: yield* readDb.read(UnitEdits.mountedAfter(plan)),
+            },
+          },
+          ...prepareAll(
+            unitId,
+            plan.unprepared,
+            located.unit.kind === "game",
+            workerImage,
+            pinning ? UNIT_STEPS.resolve : undefined,
+          ),
+          { tag: UNIT_STEPS.commitEdit, input: { unitId, request: input } },
+          ...limits,
+        ]
+      : limits;
+    const checks: ReadonlyArray<Check> = [
+      ...(plan.moved
+        ? [{ action: "config.write" as const, targets: { scope: Access.unitScope(unitId) } }]
+        : []),
+      ...(pinning && located.unit.recipeId === null
+        ? [{ action: "unit.custom" as const, targets: { project: located.unit.projectId } }]
+        : []),
+      ...Arr.map(touched, (volume) => ({ action: "volume.update" as const, targets: { volume } })),
+    ];
+    const operationId = yield* commit(
+      principal,
+      {
+        action: "unit.update",
+        targets: { unit: unitId },
+        request: input,
+        kind: "unit.update",
+        unitId,
+        scope: Access.unitScope(unitId),
+        checks,
+        // A staged edit locks its volumes while preparing them; other edits only need them
+        // unlocked while saving.
+        locks: staged ? [Locks.unitLock(unitId), ...volumeLocks] : [Locks.unitLock(unitId)],
+        steps,
+        write: () =>
+          staged
+            ? Effect.as(checkOnly(applyFresh(principal, unitId, input)), [])
+            : Effect.andThen(
+                Locks.assertUnlocked(volumeLocks),
+                applyFresh(principal, unitId, input),
+              ),
+      },
+      runOptions,
+      ready,
+    );
+    // Already saved: redact secret files it stopped managing now (or on the watcher's next pass).
+    if (!staged) {
+      yield* managedFiles.redactDropped(unitId, null).pipe(
+        Effect.catchTags({
+          HostFsError: (error) => Effect.logWarning("a dropped managed file stayed", error),
+          SymlinkRefused: (error) => Effect.logWarning("a dropped managed file stayed", error),
+        }),
+      );
+    }
+    return yield* answer(unitId, operationId);
+  });
+
+  const remove = Effect.fn("UnitChanges.remove")(function* (
+    principal: PrincipalLoader.Principal,
+    unitId: Ids.UnitId,
+    runOptions?: RunOptions,
+  ) {
+    const located = yield* readDb.read(fetchUnit(unitId));
+    const operationId = yield* commit(
+      principal,
+      {
+        action: "unit.delete",
+        targets: { unit: unitId },
+        request: {},
+        kind: "unit.delete",
+        unitId,
+        scope: Access.projectScope(located.unit.projectId),
+        checks: [],
+        // Lock its volumes too: once the container is gone, the delete redacts any secret-holding
+        // managed files it rendered in them (plain files stay intact).
+        locks: [
+          Locks.unitLock(unitId),
+          ...Arr.map(located.unit.config.mounts, (mount) => Locks.volumeLock(mount.volumeId)),
+        ],
+        steps: [{ tag: UNIT_STEPS.delete, input: { unitId } }],
+        write: () => Effect.as(Effect.flatMap(fetchUnit(unitId), refuseDependants), []),
+      },
+      runOptions,
+      // The API already refuses this while the engine is down.
+      () => Effect.void,
+    );
+    if (operationId === null) return yield* Effect.die("a delete always runs an operation");
+    return operationId;
+  });
+
+  /** The recipe's wipe set; refused if it touches a volume the unit mounts read-only. */
+  const refuseReadOnlyWipe = (
+    recipe: Recipe,
+    mounts: ReadonlyArray<{ readonly target: string; readonly read_only: 0 | 1 }>,
+  ) => {
+    const blocked = Arr.findFirst(recipe.wipe, (entry) => {
+      const target = Arr.findFirst(recipe.volumes, (volume) => volume.name === entry.volume).pipe(
+        Option.map((volume) => volume.target),
+        Option.getOrNull,
+      );
+      return Arr.some(mounts, (mount) => mount.target === target && mount.read_only === 1);
+    });
+    return Option.isSome(blocked)
+      ? Effect.fail(invalid(`The wipe set's ${blocked.value.volume} volume is mounted read-only.`))
+      : Effect.void;
+  };
+
+  /**
+   * Install, update or reinstall: checks the values the run hands its workers, prepares the unit's
+   * volumes, stops their writers, takes a verified safety backup of each writable volume (except
+   * on install), and wipes the wipe set on a reinstall.
+   */
+  const runRecipe = Effect.fn("UnitChanges.runRecipe")(function* (
+    principal: PrincipalLoader.Principal,
+    unitId: Ids.UnitId,
+    phase: RecipePhase,
+    runOptions?: RunOptions,
+  ) {
+    const plan = yield* readDb.read(
+      Effect.gen(function* () {
+        const located = yield* fetchUnit(unitId);
+        const { revision, recipe } = yield* runningRecipe(located.unit.id, located.unit.kind);
+        const mounts = yield* mountsOf(unitId);
+        if (phase === "reinstall") yield* refuseReadOnlyWipe(recipe, mounts);
+        const writable = Arr.map(
+          Arr.filter(mounts, (mount) => mount.read_only === 0),
+          (mount) => mount.volume_id,
+        );
+        const writers = yield* otherWriters(unitId, writable);
+        const backups =
+          phase === "install"
+            ? []
+            : yield* Effect.forEach(
+                writable,
+                (volume) => backupSteps(volume, "safety", workerImage),
+                {
+                  concurrency: 1,
+                },
+              );
+        return { located, revision, recipe, mounts, writable, writers, backups };
+      }),
+    );
+    const { located, revision, recipe, mounts, writable, writers, backups } = plan;
+    const kind = `unit.${phase}`;
+    const operationId = yield* commit(
+      principal,
+      {
+        action: "power.update",
+        targets: { unit: unitId },
+        request: { phase },
+        kind,
+        unitId,
+        scope: Access.unitScope(unitId),
+        checks: [
+          ...Arr.map(writers, (unit) => ({ action: "power.restart" as const, targets: { unit } })),
+          ...Arr.map(backups, (backup) => ({
+            action: "backup.create" as const,
+            targets: { scope: Access.projectScope(backup.volume.projectId) },
+          })),
+        ],
+        locks: [
+          Locks.unitLock(unitId),
+          ...Arr.map(mounts, (mount) => Locks.volumeLock(mount.volume_id)),
+          ...Arr.map(writers, Locks.unitLock),
+        ],
+        steps: [
+          { tag: RECIPE_STEPS.check, input: { unitId, recipeRevisionId: revision } },
+          ...prepareAll(
+            unitId,
+            Arr.map(mounts, (mount) => ({ volumeId: mount.volume_id, target: mount.target })),
+            true,
+            workerImage,
+          ),
+          ...recipeRun(unitId, revision, recipe, phase, writable, workerImage, [
+            ...Arr.flatMap(backups, (backup) => backup.steps),
+            ...(phase === "reinstall"
+              ? [{ tag: RECIPE_STEPS.wipe, input: { unitId, recipeRevisionId: revision } }]
+              : []),
+          ]),
+        ],
+        // The steps stop only the locked writers, so refuse if a new writer appeared since.
+        write: Effect.fn("UnitChanges.recheckWriters")(function* () {
+          const now = yield* otherWriters(unitId, writable);
+          if (!Arr.every(now, (unit) => writers.includes(unit))) {
+            return yield* invalid("Another server started writing to these volumes: try again.");
+          }
+          for (const backup of backups) {
+            yield* refuseIfDestinationGone(backup.destination);
+          }
+          yield* fetchUnit(located.unit.id);
+          const none: ReadonlyArray<Events.EventDraft> = [];
+          return none;
+        }),
+      },
+      runOptions,
+      // The API already refuses this while the engine is down.
+      () => Effect.void,
+    );
+    if (operationId === null) return yield* Effect.die("a recipe run always runs an operation");
+    return operationId;
+  });
+
+  return { create, update, remove, runRecipe };
+});
+
+export const layer = (options: Options) => Layer.effect(UnitChanges, make(options));

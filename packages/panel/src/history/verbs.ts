@@ -1,0 +1,240 @@
+import type { ServerTab } from "../navigation/router.ts";
+import { humanize } from "../operations/OperationDetail.tsx";
+
+export type Tone = "up" | "down" | "cycle" | "self" | "domain" | "plain";
+
+export type Glyph =
+  | "start"
+  | "stop"
+  | "halt"
+  | "lost"
+  | "warn"
+  | "disk"
+  | "person"
+  | "backup"
+  | "delete"
+  | "recover"
+  | "other";
+
+export interface Reading {
+  readonly before: string;
+  readonly after: string;
+  readonly glyph: Glyph;
+  readonly tone: Tone;
+  readonly note: string | null;
+}
+
+type Detail = Readonly<Record<string, string | number | boolean | null>>;
+
+const minutes = (ms: unknown) =>
+  typeof ms === "number" ? ` (${Math.round(ms / 60_000)} min)` : "";
+
+const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : null);
+
+const ending = (detail: Detail) => {
+  const cause = text(detail["cause"]);
+  const code = typeof detail["exitCode"] === "number" ? `exit code ${detail["exitCode"]}` : null;
+  if (cause !== null && code !== null) return `${cause.replace(/\.+$/u, "")} (${code})`;
+  return cause ?? code;
+};
+
+const standaloneEnding = (detail: Detail) => {
+  const summary = ending(detail);
+  return summary === null ? null : summary.charAt(0).toUpperCase() + summary.slice(1);
+};
+
+const READINGS: Readonly<Record<string, (detail: Detail) => Reading>> = {
+  "unit.created": () => ({
+    before: "Created",
+    after: "",
+    glyph: "other",
+    tone: "plain",
+    note: null,
+  }),
+  "unit.start": () => ({ before: "Started", after: "", glyph: "start", tone: "up", note: null }),
+  "unit.start.now": () => ({
+    before: "Started",
+    after: "without waiting for dependencies",
+    glyph: "start",
+    tone: "up",
+    note: null,
+  }),
+  "unit.start.waitTimedOut": (detail) => ({
+    before: "Started",
+    after: `after dependency wait timed out${minutes(detail["waitedMs"])}`,
+    glyph: "warn",
+    tone: "self",
+    note: null,
+  }),
+  "unit.start.failed": (detail) => ({
+    before: "Failed to start",
+    after: "",
+    glyph: "lost",
+    tone: "down",
+    note: text(detail["reason"]),
+  }),
+  "unit.start.cancelled": () => ({
+    before: "Cancelled start of",
+    after: "",
+    glyph: "stop",
+    tone: "plain",
+    note: null,
+  }),
+  "unit.stop": (detail) => ({
+    before: "Stopped",
+    after: "",
+    glyph: "stop",
+    tone: "plain",
+    note: text(detail["reason"]),
+  }),
+  "unit.stopped.outside": () => ({
+    before: "Stopped",
+    after: "outside alloco",
+    glyph: "stop",
+    tone: "self",
+    note: null,
+  }),
+  "unit.restarted.outside": () => ({
+    before: "Restarted",
+    after: "outside alloco",
+    glyph: "start",
+    tone: "self",
+    note: null,
+  }),
+  "unit.restarted.applied": () => ({
+    before: "Restarted",
+    after: "after a crash, with saved changes",
+    glyph: "recover",
+    tone: "self",
+    note: null,
+  }),
+  "unit.stopped.drift": () => ({
+    before: "Stopped",
+    after: "(started outside alloco)",
+    glyph: "stop",
+    tone: "self",
+    note: null,
+  }),
+  "unit.halted": (detail) => {
+    const crashes = detail["crashes"];
+    return {
+      before: "Halted",
+      after:
+        typeof crashes === "number"
+          ? `after ${crashes} ${crashes === 1 ? "crash" : "crashes"}`
+          : "",
+      glyph: "halt",
+      tone: "down",
+      note: standaloneEnding(detail),
+    };
+  },
+  "unit.exited.unknown": (detail) => {
+    const how = ending(detail);
+    return {
+      before: "Lost track of",
+      after: "as it exited",
+      glyph: "lost",
+      tone: "down",
+      note: `Alloco could not determine how it exited${how === null ? "" : ` (${how})`}, so this does not count as a crash.`,
+    };
+  },
+  "unit.stopped.diskLimit": (detail) => ({
+    before: "Stopped",
+    after: "(disk limit exceeded)",
+    glyph: "disk",
+    tone: "self",
+    note: text(detail["volumes"]),
+  }),
+  "person.created": () => ({
+    before: "Created an account",
+    after: "",
+    glyph: "person",
+    tone: "plain",
+    note: null,
+  }),
+  "person.updated": () => ({
+    before: "Updated an account",
+    after: "",
+    glyph: "person",
+    tone: "plain",
+    note: null,
+  }),
+  "person.passwordReset": () => ({
+    before: "Reset an account password",
+    after: "",
+    glyph: "person",
+    tone: "plain",
+    note: null,
+  }),
+  "person.signedOut": () => ({
+    before: "Signed an account out of all sessions",
+    after: "",
+    glyph: "person",
+    tone: "plain",
+    note: null,
+  }),
+  "system.backup.created": () => ({
+    before: "Backed up the alloco database",
+    after: "",
+    glyph: "backup",
+    tone: "plain",
+    note: null,
+  }),
+  "system.backup.deleted": () => ({
+    before: "Deleted an alloco database backup",
+    after: "",
+    glyph: "delete",
+    tone: "plain",
+    note: null,
+  }),
+  "system.update.started": (detail) => ({
+    before: `Started an update to alloco ${text(detail["version"]) ?? ""}`.trim(),
+    after: "",
+    glyph: "recover",
+    tone: "plain",
+    note: null,
+  }),
+  "secret.revealed": (detail) => ({
+    before: `Revealed secret ${text(detail["key"]) ?? ""}`.trim(),
+    after: "",
+    glyph: "person",
+    tone: "plain",
+    note: null,
+  }),
+  "operation.recovered": (detail) => ({
+    before: "Resolved a stuck operation",
+    after: "",
+    glyph: "recover",
+    tone: "plain",
+    note: text(detail["decision"]),
+  }),
+};
+
+const detailLine = (detail: Detail) => {
+  const parts = Object.entries(detail)
+    .filter(([, value]) => value !== null && value !== "")
+    .map(([key, value]) => `${humanize(key).toLowerCase()} ${String(value)}`);
+  return parts.length === 0 ? null : parts.join(", ");
+};
+
+export const readVerb = (verb: string, detail: Detail): Reading =>
+  READINGS[verb]?.(detail) ?? {
+    before: humanize(verb),
+    after: "",
+    glyph: "other",
+    tone: "plain",
+    note: detailLine(detail),
+  };
+
+export const namesServer = (verb: string) => verb.startsWith("unit.") && verb in READINGS;
+
+const GLYPH_TAB: Readonly<Partial<Record<Glyph, ServerTab>>> = {
+  halt: "console",
+  lost: "console",
+  warn: "console",
+  disk: "volumes",
+  backup: "backups",
+};
+
+export const serverTabOf = (reading: Reading): ServerTab =>
+  reading.tone === "domain" ? "network" : (GLYPH_TAB[reading.glyph] ?? "overview");

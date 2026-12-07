@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+
+import type { Schemas } from "../api/client.ts";
+import { seenIn } from "../api/seen.ts";
+import {
+  blankDraft,
+  createOf,
+  draftOf,
+  isReady,
+  isUnencrypted,
+  updateOf,
+} from "./integrationDraft.ts";
+
+const minio: Schemas["Integration"] = {
+  id: "int_01m85gqsfzechbs1mkz6dfye63",
+  organisationId: "org_01m85gqsfzechbs1mkz6dfye63",
+  name: "MinIO",
+  kind: "s3",
+  address: "http://192.168.1.20:9000",
+  accessKeyId: "minioadmin",
+  hasCredential: true,
+  revision: 3,
+  createdAt: "2026-11-24T00:00:00.000Z",
+  updatedAt: "2026-11-24T00:00:00.000Z",
+};
+
+describe("integration drafts", () => {
+  it("sends an s3 store's key id beside its secret, and a zone's token alone", () => {
+    const s3 = {
+      ...blankDraft("s3"),
+      name: " MinIO ",
+      address: " https://s3.example.com ",
+      accessKeyId: " AKIA0EXAMPLE ",
+      secret: "secret",
+    };
+    expect(createOf(s3)).toEqual({
+      name: "MinIO",
+      kind: "s3",
+      address: "https://s3.example.com",
+      accessKeyId: "AKIA0EXAMPLE",
+      credential: "secret",
+    });
+    const zone = { ...s3, kind: "cloudflare" as const, address: "example.com" };
+    expect(createOf(zone)).not.toHaveProperty("accessKeyId");
+  });
+
+  it("needs an s3 store's key id, and a new integration's secret", () => {
+    const s3 = { ...blankDraft("s3"), name: "MinIO", address: "http://nas:9000", secret: "s" };
+    expect(isReady(s3, "create")).toBe(false);
+    expect(isReady({ ...s3, accessKeyId: "ak" }, "create")).toBe(true);
+    expect(isReady({ ...s3, accessKeyId: "ak", secret: "" }, "create")).toBe(false);
+    expect(isReady({ ...s3, accessKeyId: "ak", secret: "" }, "edit")).toBe(true);
+    const zone = { ...blankDraft("cloudflare"), name: "Main", address: "example.com", secret: "t" };
+    expect(isReady(zone, "create")).toBe(true);
+  });
+
+  it("warns only for an s3 store over plain http", () => {
+    expect(isUnencrypted({ ...blankDraft("s3"), address: " HTTP://nas:9000" })).toBe(true);
+    expect(isUnencrypted({ ...blankDraft("s3"), address: "https://nas:9000" })).toBe(false);
+    expect(isUnencrypted({ ...blankDraft("git"), address: "http://git.example" })).toBe(false);
+  });
+
+  it("sends only what changed, keeping the sealed secret and the key id left alone", () => {
+    expect(updateOf(minio, draftOf(minio), seenIn(minio))).toEqual({ revision: 3 });
+    expect(
+      updateOf(minio, { ...draftOf(minio), accessKeyId: " ak2 ", secret: "sk2" }, seenIn(minio)),
+    ).toEqual({
+      revision: 3,
+      accessKeyId: "ak2",
+      credential: "sk2",
+    });
+    expect(
+      updateOf(minio, { ...draftOf(minio), address: "https://s3.example.com" }, seenIn(minio)),
+    ).toEqual({
+      revision: 3,
+      address: "https://s3.example.com",
+    });
+  });
+});

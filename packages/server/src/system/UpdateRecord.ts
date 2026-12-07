@@ -1,0 +1,135 @@
+/**
+ * Persists `/data/update.json` outside SQLite so boot can read it before opening the store.
+ * Writes atomically via temp file, fsync, rename, and directory fsync.
+ */
+import { FileMode } from "@alloco/contract";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import { ContainerId } from "#engine/Objects.ts";
+import { ImageId } from "#engine/SelfContainers.ts";
+import { Host } from "#host/Host.ts";
+
+const FILE = "update.json";
+export const DATABASE_COPY = "update.alloco.db";
+export const SETTINGS_COPY = "update.settings.json";
+
+const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
+const MAX_BYTES = 1024 * 1024;
+
+export const LaunchSettings = Schema.Struct({
+  name: Schema.NonEmptyString,
+  env: Schema.Record(Schema.String, Schema.String),
+  binds: Schema.Array(Schema.String),
+  networkMode: Schema.NonEmptyString,
+  /** Set to `"host"` so the control container can share host networking under `userns-remap`. */
+  usernsMode: Schema.NonEmptyString.pipe(Schema.optionalKey),
+  labels: Schema.Record(Schema.String, Schema.String).pipe(Schema.optionalKey),
+  /** Extra Linux capabilities such as `SYS_ADMIN` for project quotas (`quotactl_fd`). */
+  capAdd: Schema.Array(Schema.NonEmptyString).pipe(Schema.optionalKey),
+});
+export type LaunchSettings = typeof LaunchSettings.Type;
+
+export const LaunchSettingsJson = Schema.fromJsonString(LaunchSettings);
+
+/**
+ * Update lifecycle stages:
+ * - `running`: swaps the old node for the candidate; only the candidate may boot.
+ * - `rolling_back`: removes the candidate and restores pre-update copies; no node may boot.
+ * - `awaiting_previous`: store holds the restored copy; only the recreated previous node may boot.
+ * - `done` and `rolled_back`: terminal stages, written only after the active node answers ready.
+ */
+export const Stage = Schema.Literals([
+  "running",
+  "rolling_back",
+  "awaiting_previous",
+  "done",
+  "rolled_back",
+]);
+export type Stage = typeof Stage.Type;
+
+export const UpdateRecord = Schema.Struct({
+  updateId: Schema.NonEmptyString,
+  stage: Stage,
+  from: Schema.Struct({
+    containerId: ContainerId,
+    name: Schema.String,
+    image: Schema.String,
+    imageId: ImageId,
+    digest: Schema.NullOr(Schema.String),
+  }),
+  to: Schema.Struct({
+    image: Schema.NonEmptyString,
+    version: Schema.NonEmptyString,
+    digest: Schema.NonEmptyString,
+  }),
+  imageId: ImageId,
+  settingsFile: Schema.NonEmptyString,
+  /** SHA-256 digests of the pre-update database and settings copies; rollback verifies both before restoring. */
+  backup: Schema.NullOr(Schema.Struct({ database: Schema.String, settings: Schema.String })),
+  failure: Schema.NullOr(Schema.String),
+  startedAt: Schema.Int,
+  updatedAt: Schema.Int,
+});
+export type UpdateRecord = typeof UpdateRecord.Type;
+
+export const isFinal = (stage: Stage) => stage === "done" || stage === "rolled_back";
+
+export type Role = "candidate" | "previous";
+
+/**
+ * Builds the ticket stored in `ALLOCO_UPDATE_ID` and the `alloco.update` label so `BootGuard`
+ * admits only the container created for the active stage.
+ */
+export const ticketOf = (updateId: string, role: Role) =>
+  role === "candidate" ? updateId : `${updateId}.previous`;
+
+const RecordJson = Schema.fromJsonString(UpdateRecord);
+const decodeRecord = Schema.decodeUnknownEffect(RecordJson);
+const encodeRecord = Schema.encodeEffect(RecordJson);
+
+class UpdateRecordUnreadable extends Schema.TaggedError<UpdateRecordUnreadable>()(
+  "UpdateRecordUnreadable",
+  { path: Schema.String, detail: Schema.String },
+) {
+  override get message() {
+    return `${this.path} is unreadable (${this.detail}); repair or remove it by hand before going on.`;
+  }
+}
+
+export const read = Effect.fn("UpdateRecord.read")(function* (dataDir: string) {
+  const host = yield* Host;
+  const unreadable = (detail: string) =>
+    UpdateRecordUnreadable.make({ path: `${dataDir}/${FILE}`, detail });
+  const found = yield* host
+    .readFile(dataDir, FILE, { maxBytes: MAX_BYTES })
+    .pipe(Effect.mapError((error) => unreadable(error.message)));
+  if (Option.isNone(found)) return Option.none<UpdateRecord>();
+  const text = new TextDecoder().decode(found.value.content);
+  const record = yield* decodeRecord(text).pipe(
+    Effect.mapError((error) => unreadable(error.message)),
+  );
+  return Option.some(record);
+});
+
+/** Returns true when an update is in progress or `update.json` is unreadable (matching `BootGuard`). */
+export const unsettled = (dataDir: string) =>
+  read(dataDir).pipe(
+    Effect.map(Option.exists((record) => !isFinal(record.stage))),
+    Effect.catchTags({
+      UpdateRecordUnreadable: (error) =>
+        Effect.as(Effect.logWarning("update record unreadable", error.message), true),
+    }),
+  );
+
+export const write = Effect.fn("UpdateRecord.write")(function* (
+  dataDir: string,
+  record: UpdateRecord,
+) {
+  const host = yield* Host;
+  const text = yield* Effect.orDie(encodeRecord(record));
+  yield* host.writeFileAt(dataDir, FILE, new TextEncoder().encode(`${text}\n`), {
+    mode: PRIVATE_FILE,
+  });
+});

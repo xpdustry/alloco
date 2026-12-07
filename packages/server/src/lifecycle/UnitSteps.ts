@@ -1,0 +1,546 @@
+/**
+ * Operation steps for direct server changes:
+ * - create: pin and record a new server's process;
+ * - edit: pin the process and claim volumes, then save the whole edit in one commit;
+ * - apply limits to the running container;
+ * - start or restart;
+ * - delete.
+ * Each step is idempotent and checks the current state when it runs, not what the request saw.
+ */
+import { Access, Catalog, type Events, Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql";
+
+import { Authorizer } from "#access/Authorizer.ts";
+import { refuseCustomProcess } from "#access/Organisations.ts";
+import * as UnitConfig from "#catalog/UnitConfig.ts";
+import { fetchUnit, type Located } from "#catalog/UnitRows.ts";
+import { refuseDependants, retireUnit } from "#catalog/Units.ts";
+import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
+import { RouteSignal } from "#gateway/RouteSignal.ts";
+import { StepFailed, StepRefused } from "#ops/Errors.ts";
+import * as Journal from "#ops/Journal.ts";
+import * as Steps from "#ops/Steps.ts";
+import { backupsHolding } from "#storage/BackupRecords.ts";
+import { ManagedFiles, placesOf, recordRedactions } from "#storage/ManagedFiles.ts";
+import { claimVolume, settleOwnership } from "#storage/VolumeMounts.ts";
+import { fetchVolume } from "#storage/VolumeRows.ts";
+import { Volumes } from "#storage/Volumes.ts";
+import { ReadDb } from "#store/ReadDb.ts";
+import { Secrets } from "#store/Secrets.ts";
+
+import * as ContainerSpec from "./ContainerSpec.ts";
+import * as ImagePins from "./ImagePins.ts";
+import { UnitContainers, writeDesired } from "./UnitContainers.ts";
+import * as UnitEdits from "./UnitEdits.ts";
+import { UnitReconciler } from "./UnitReconciler.ts";
+import { AskedSpec, recordedProcess } from "./UnitSpecs.ts";
+import * as VolumeMounters from "./VolumeMounters.ts";
+
+export const UNIT_STEPS = {
+  process: "lifecycle.unit.process",
+  resolve: "lifecycle.unit.resolve",
+  commitEdit: "lifecycle.unit.commitEdit",
+  limits: "lifecycle.unit.limits",
+  delete: "lifecycle.unit.delete",
+  restart: "lifecycle.unit.restart",
+} as const;
+
+const ProcessInput = Schema.Struct({
+  unitId: Ids.UnitId,
+  spec: AskedSpec,
+  recipeRevisionId: Schema.NullOr(Ids.RecipeRevisionId),
+  /**
+   * alloco's own pinned image, used to read the image's user database when `spec` names no user.
+   */
+  workerImage: Schema.String,
+  /**
+   * Set for a create, with the volumes it created. Nothing outside the catalog exists until this
+   * step records the process, so a failure here undoes the whole create.
+   */
+  creating: Schema.optionalKey(Schema.Struct({ volumes: Schema.Array(Ids.VolumeId) })),
+});
+
+const UnitInput = Schema.Struct({ unitId: Ids.UnitId });
+
+const ResolveInput = Schema.Struct({
+  unitId: Ids.UnitId,
+  /** The process the edit pins; `null` to keep the recorded one. */
+  spec: Schema.NullOr(AskedSpec),
+  workerImage: Schema.String,
+  /**
+   * The volumes the unit mounts after the edit; each must be owned by the unit's user to prepare.
+   */
+  volumes: Schema.Array(Ids.VolumeId),
+});
+
+/**
+ * The resolve step's checkpoint: the pinned image and the spec resolved from it.
+ * `storage/VolumeProvisioner.ts` (`PinnedState`) reads `imageDigest` from this checkpoint.
+ */
+const Resolved = Schema.Struct({
+  imageDigest: Schema.String,
+  spec: Schema.optionalKey(ContainerSpec.UnitSpec),
+});
+const decodeResolved = Schema.decodeUnknownEffect(Resolved);
+
+const CommitEditInput = Schema.Struct({ unitId: Ids.UnitId, request: Catalog.UnitUpdate });
+const CommitEditCheckpoint = Schema.Struct({ committed: Schema.Boolean });
+
+const CreateInput = Schema.Struct({ made: Schema.Array(Ids.VolumeId) });
+const decodeCreateInput = Schema.decodeUnknownOption(CreateInput);
+
+const RestartInput = Schema.Struct({
+  unitId: Ids.UnitId,
+  /**
+   * `start` starts a stopped unit; `restart` restarts a running unit and leaves a stopped one
+   * alone.
+   */
+  mode: Schema.Literals(["start", "restart"]),
+});
+
+const RestartCheckpoint = Schema.Struct({ running: Schema.Boolean });
+
+/** Maps a refusal to `StepRefused`: the step wrote nothing, and retrying would not help. */
+const refuse = (refused: { readonly message: string }) =>
+  StepRefused.make({ reason: refused.message });
+
+/**
+ * The request already checked that its caller sees every unit the edit starts after, so the
+ * commit step does not check it again.
+ */
+const ALREADY_CHECKED = () => Effect.succeed(true);
+
+interface Shape {
+  readonly steps: Readonly<Record<string, Steps.StepHandler>>;
+}
+
+export class UnitSteps extends Context.Service<UnitSteps, Shape>()("alloco/lifecycle/UnitSteps") {}
+
+const make = Effect.gen(function* () {
+  const readDb = yield* ReadDb;
+  const secrets = yield* Secrets;
+  const authorizer = yield* Authorizer;
+  const routeSignal = yield* RouteSignal;
+  const reconciler = yield* UnitReconciler;
+  const containers = yield* UnitContainers;
+  const managedFiles = yield* ManagedFiles;
+  const volumes = yield* Volumes;
+  const { runtimeOf } = yield* VolumeMounters.make;
+  const { pinOnce, digestIn, concrete } = yield* ImagePins.make;
+
+  /**
+   * Records the pinned process as the unit's desired spec and claims every mounted volume for the
+   * unit's user, refusing a volume another user owns. This happens here because the image's
+   * default user is only known now.
+   */
+  const recordBody = Effect.fn("UnitSteps.recordBody")(function* (
+    input: typeof ProcessInput.Type,
+    spec: ContainerSpec.UnitSpec,
+    imageDigest: string,
+    now: number,
+  ) {
+    const located = yield* fetchUnit(input.unitId);
+    if (input.recipeRevisionId === null) yield* refuseCustomProcess(located.organisationId);
+    yield* writeDesired({
+      unitId: input.unitId,
+      recipeRevisionId: input.recipeRevisionId,
+      imageDigest: yield* digestIn(located.unit.projectId, spec.image, imageDigest),
+      spec,
+      specId: yield* Ids.make("spc"),
+      now,
+    });
+    const adopted = yield* settleOwnership(input.unitId, spec.user, now);
+    return {
+      result: undefined,
+      events: [
+        resourceChanged({
+          scope: Access.unitScope(input.unitId),
+          resourceId: input.unitId,
+          revision: located.unit.revision,
+          kind: "unit",
+          now,
+        }),
+        ...adopted,
+      ],
+    };
+  });
+
+  /** Removes the unit and the volumes its create made, leaving the same state as a delete. */
+  const undoBody = Effect.fn("UnitSteps.undoBody")(function* (
+    unitId: Ids.UnitId,
+    made: ReadonlyArray<Ids.VolumeId>,
+    now: number,
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    const located = yield* fetchUnit(unitId);
+    const { events } = yield* retireUnit(authorizer, located, now);
+    const project = Access.projectScope(located.unit.projectId);
+    for (const volume of made) {
+      yield* sql`
+        UPDATE volumes SET deleted_at = ${now}, updated_at = ${now}
+        WHERE id = ${volume} AND deleted_at IS NULL
+      `;
+    }
+    const gone = Arr.map(made, (resourceId) =>
+      resourceDeleted({ scope: project, resourceId, now }),
+    );
+    return { result: undefined, events: [...events, ...gone] };
+  });
+
+  /** Undoes a create whose process could not be recorded; the failure is reported to the caller. */
+  const undoCreate = Effect.fn("UnitSteps.undoCreate")(function* (
+    context: Steps.StepContext,
+    input: typeof ProcessInput.Type,
+    made: ReadonlyArray<Ids.VolumeId>,
+    failure: Steps.StepError,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    // On a re-run after the undo committed, the unit is already gone.
+    yield* context
+      .commitStepData(undoBody(input.unitId, made, now))
+      .pipe(Effect.catchTags({ NotFound: () => Effect.void }));
+    yield* managedFiles.removeSources(input.unitId).pipe(Effect.ignore);
+    // The volumes never reached the disk; free their allocations now instead of on the next sweep.
+    if (made.length > 0) yield* volumes.finishDeletes.pipe(Effect.ignore);
+    return yield* StepRefused.make({ reason: failure.message });
+  });
+
+  const recordProcess = Effect.fn("UnitSteps.recordProcess")(function* (
+    context: Steps.StepContext,
+    input: typeof ProcessInput.Type,
+    checkpoint: Steps.Checkpoint<typeof ImagePins.PinnedImage.Type>,
+  ) {
+    const located = yield* readDb.read(fetchUnit(input.unitId));
+    const saved = yield* checkpoint.read;
+    const imageDigest = yield* pinOnce(
+      saved,
+      checkpoint.write,
+      located.unit.projectId,
+      input.spec.image,
+    );
+    const spec = yield* concrete(context, input.spec, imageDigest, input.workerImage);
+    const now = yield* Clock.currentTimeMillis;
+    yield* context
+      .commitStepData(recordBody(input, spec, imageDigest, now))
+      .pipe(Effect.catchTags({ Conflict: refuse, VolumeOwnershipConflict: refuse }));
+  });
+
+  const process = Steps.define(ProcessInput, {
+    state: ImagePins.PinnedImage,
+    run: (context, input, checkpoint) => {
+      const recorded = recordProcess(context, input, checkpoint);
+      const made = input.creating?.volumes;
+      return made === undefined
+        ? recorded
+        : recorded.pipe(Effect.catch((failure) => undoCreate(context, input, made, failure)));
+    },
+  });
+
+  /** Pins and resolves an edit's spec once; the step checkpoint keeps the result. */
+  const resolvedSpec = Effect.fn("UnitSteps.resolvedSpec")(function* (
+    context: Steps.StepContext,
+    unitId: Ids.UnitId,
+    spec: AskedSpec,
+    workerImage: string,
+    checkpoint: Steps.Checkpoint<typeof Resolved.Type>,
+  ) {
+    const saved = yield* checkpoint.read;
+    if (Option.isSome(saved) && saved.value.spec !== undefined) return saved.value.spec;
+    const located = yield* readDb.read(fetchUnit(unitId));
+    const imageDigest = yield* pinOnce(saved, checkpoint.write, located.unit.projectId, spec.image);
+    const resolved = yield* concrete(context, spec, imageDigest, workerImage);
+    yield* checkpoint.write({ imageDigest, spec: resolved });
+    return resolved;
+  });
+
+  const editUser = Effect.fn("UnitSteps.editUser")(function* (
+    context: Steps.StepContext,
+    input: typeof ResolveInput.Type,
+    checkpoint: Steps.Checkpoint<typeof Resolved.Type>,
+  ) {
+    if (input.spec !== null) {
+      const spec = yield* resolvedSpec(
+        context,
+        input.unitId,
+        input.spec,
+        input.workerImage,
+        checkpoint,
+      );
+      return spec.user;
+    }
+    const { before } = yield* readDb.read(recordedProcess(input.unitId));
+    if (before === null) {
+      return yield* StepRefused.make({
+        reason: `${input.unitId} has no process to mount volumes for yet.`,
+      });
+    }
+    return before.user;
+  });
+
+  /**
+   * An edit's first step, before anything is saved: pins the new image, resolves its user, and
+   * claims each volume the unit will mount for that user. Preparation only chowns a volume to the
+   * owner recorded in the catalog, so the owner must be claimed here first.
+   */
+  const resolve = Steps.define(ResolveInput, {
+    state: Resolved,
+    run: Effect.fn("UnitSteps.resolve")(function* (context, input, checkpoint) {
+      const user = yield* editUser(context, input, checkpoint);
+      if (input.volumes.length === 0) return;
+      const now = yield* Clock.currentTimeMillis;
+      yield* context
+        .commitStepData(
+          Effect.map(
+            Effect.forEach(input.volumes, (volume) => claimVolume(volume, user, now), {
+              concurrency: 1,
+            }),
+            (claimed) => ({ result: undefined, events: Arr.flatten(claimed) }),
+          ),
+        )
+        .pipe(Effect.catchTags({ VolumeOwnershipConflict: refuse }));
+    }),
+  });
+
+  const neverResolved = () => StepFailed.make({ reason: "the edit's process was never resolved" });
+
+  const pinnedFor = Effect.fn("UnitSteps.pinnedFor")(function* (
+    operationId: Ids.OperationId,
+    plan: UnitEdits.EditPlan,
+  ) {
+    if (Option.isNone(plan.spec)) return null;
+    const state = yield* Journal.stepStateByTag(operationId, UNIT_STEPS.resolve);
+    if (Option.isNone(state)) return yield* neverResolved();
+    const resolved = yield* decodeResolved(state.value).pipe(
+      Effect.mapError((error) =>
+        StepFailed.make({ reason: `Cannot read the resolved process. ${error.message}` }),
+      ),
+    );
+    if (resolved.spec === undefined) return yield* neverResolved();
+    const spec = resolved.spec;
+    const imageDigest = yield* digestIn(
+      plan.located.unit.projectId,
+      spec.image,
+      resolved.imageDigest,
+    );
+    const pinned: UnitEdits.Pinned = { spec, imageDigest };
+    return pinned;
+  });
+
+  /**
+   * Saves the edit in one commit, after its process is pinned and its volumes are prepared. The
+   * plan is rebuilt inside the transaction. The whole edit is refused (nothing written) if the
+   * unit's revision changed since the request read it, or the edit no longer fits the node's
+   * current state. Writes `committed: true` to the step checkpoint in the same transaction, so a
+   * crash before the runner marks the step `done` never replays the edit.
+   */
+  const commitBody = Effect.fn("UnitSteps.commitBody")(function* (
+    operationId: Ids.OperationId,
+    stepIdx: number,
+    input: typeof CommitEditInput.Type,
+  ) {
+    const located = yield* fetchUnit(input.unitId);
+    const plan = yield* UnitEdits.planEdit(located, input.request);
+    const pinned = yield* pinnedFor(operationId, plan);
+    const events = yield* UnitEdits.applyEdit(plan, input.request, {
+      sees: ALREADY_CHECKED,
+      secrets,
+      pinned,
+    });
+    yield* Journal.writeStepStateInTx(operationId, stepIdx, '{"committed":true}');
+    return { result: undefined, events };
+  });
+
+  const commitEdit = Steps.define(CommitEditInput, {
+    state: CommitEditCheckpoint,
+    run: Effect.fn("UnitSteps.commitEdit")(function* (context, input, checkpoint) {
+      const saved = yield* checkpoint.read;
+      if (Option.isNone(saved)) {
+        yield* context
+          .commitStepData(commitBody(context.operationId, context.stepIdx, input))
+          .pipe(Effect.catchTags({ Invalid: refuse, Conflict: refuse, NotFound: refuse }));
+      }
+      // The edit is saved. If the host refuses to remove a file, the watcher retries it later.
+      yield* managedFiles.redactDropped(input.unitId, context.operationId).pipe(
+        Effect.catchTags({
+          HostFsError: (error) => Effect.logWarning("a dropped managed file stayed", error),
+          SymlinkRefused: (error) => Effect.logWarning("a dropped managed file stayed", error),
+        }),
+      );
+    }),
+  });
+
+  /**
+   * Applies the unit's recorded limits to its running container, then records them as applied.
+   * Until Docker confirms, the server shows as needing a restart.
+   */
+  const limits = Steps.define(UnitInput, {
+    run: Effect.fn("UnitSteps.limits")(function* (context, input) {
+      yield* containers.applyLimits(input.unitId);
+      yield* context.commitStepData(
+        Effect.gen(function* () {
+          yield* UnitConfig.recordAppliedLimits(input.unitId);
+          return { result: undefined };
+        }),
+      );
+    }),
+  });
+
+  /**
+   * The volumes created with `located` if its setup never completed. A delete removes them too,
+   * as a failed create would have.
+   */
+  const unfinishedVolumes = Effect.fn("UnitSteps.unfinishedVolumes")(function* (located: Located) {
+    const setup = located.unit.setup;
+    if (setup === null || setup.state === "done") return [];
+    const operation = yield* Journal.readOperation(setup.operationId);
+    const input = Option.flatMap(operation, (found) => decodeCreateInput(found.input));
+    return Option.match(input, { onNone: () => [], onSome: (found) => found.made });
+  });
+
+  /**
+   * Deletes each of `volumes` no other server mounts and no backup holds, inside the caller's
+   * transaction. Returns the deletions to publish.
+   */
+  const deleteUnheld = Effect.fn("UnitSteps.deleteUnheld")(function* (
+    volumes: ReadonlyArray<Ids.VolumeId>,
+    now: number,
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    const events: Array<Events.EventDraft> = [];
+    for (const id of volumes) {
+      const volume = yield* fetchVolume(id).pipe(
+        Effect.asSome,
+        Effect.catchTags({ NotFound: () => Effect.succeedNone }),
+      );
+      if (Option.isNone(volume) || volume.value.mounters.length > 0) continue;
+      const backups = yield* backupsHolding(id);
+      if (Arr.some(backups, (backup) => backup.state !== "failed")) continue;
+      yield* sql`
+        UPDATE volumes SET deleted_at = ${now}, updated_at = ${now}
+        WHERE id = ${id} AND deleted_at IS NULL
+      `;
+      events.push(
+        resourceDeleted({
+          scope: Access.projectScope(volume.value.projectId),
+          resourceId: id,
+          now,
+        }),
+      );
+    }
+    return events;
+  });
+
+  /**
+   * Tombstones the unit and its configuration rows, records secret-holding files in its volumes
+   * for redaction, and deletes volumes from an unfinished create.
+   */
+  const retireBody = Effect.fn("UnitSteps.retireBody")(function* (unitId: Ids.UnitId, now: number) {
+    const located = yield* fetchUnit(unitId);
+    yield* refuseDependants(located);
+    const before = yield* placesOf(unitId);
+    const made = yield* unfinishedVolumes(located);
+    const { events, routed } = yield* retireUnit(authorizer, located, now);
+    // The redactions are due once this commits, whatever happens to the rest of the delete.
+    yield* recordRedactions(unitId, before);
+    const deleted = yield* deleteUnheld(made, now);
+    return { result: { routed, deleted: deleted.length }, events: [...events, ...deleted] };
+  });
+
+  /** Cleanup after the retirement commit; also runs on a retry after it committed. */
+  const afterRetire = Effect.fn("UnitSteps.afterRetire")(function* (
+    unitId: Ids.UnitId,
+    operationId: Ids.OperationId,
+  ) {
+    yield* managedFiles.removeSources(unitId);
+    yield* managedFiles.redactDropped(unitId, operationId);
+    // Volumes deleted with it were never used: remove their directories now, not on the next sweep.
+    yield* volumes.finishDeletes;
+  });
+
+  const remove = Steps.define(UnitInput, {
+    run: Effect.fn("UnitSteps.delete")(function* (context, input) {
+      const found = yield* readDb
+        .read(fetchUnit(input.unitId))
+        .pipe(Effect.asSome, Effect.catchTags({ NotFound: () => Effect.succeedNone }));
+      // A retry after the retirement committed: the container is already gone.
+      if (Option.isNone(found)) return yield* afterRetire(input.unitId, context.operationId);
+      // Refuse before stopping anything if a server that starts after this one was added since the
+      // request.
+      yield* readDb
+        .read(refuseDependants(found.value))
+        .pipe(Effect.catchTags({ Invalid: (invalid) => invalid.pipe(refuse, Effect.fail) }));
+      yield* reconciler.stopFor(input.unitId, {
+        operationId: context.operationId,
+        reason: "Deleted.",
+        wanted: "stopped",
+      });
+      yield* containers.discard(input.unitId);
+      const now = yield* Clock.currentTimeMillis;
+      const retired = yield* context
+        .commitStepData(retireBody(input.unitId, now))
+        .pipe(Effect.catchTags({ Invalid: refuse }));
+      yield* reconciler.retired(input.unitId);
+      if (retired.routed > 0) yield* routeSignal.wake;
+      yield* afterRetire(input.unitId, context.operationId);
+    }),
+  });
+
+  /** Whether the step must leave the unit running; decided on the first attempt, before acting. */
+  const owesRunning = Effect.fn("UnitSteps.owesRunning")(function* (
+    input: typeof RestartInput.Type,
+    checkpoint: Steps.Checkpoint<typeof RestartCheckpoint.Type>,
+  ) {
+    const saved = yield* checkpoint.read;
+    if (Option.isSome(saved)) return saved.value.running;
+    const running = input.mode === "start" || (yield* runtimeOf(input.unitId)).state === "running";
+    yield* checkpoint.write({ running });
+    return running;
+  });
+
+  const restart = Steps.define(RestartInput, {
+    state: RestartCheckpoint,
+    run: Effect.fn("UnitSteps.restart")(function* (context, input, checkpoint) {
+      if (!(yield* owesRunning(input, checkpoint))) return;
+      const by = { operationId: context.operationId };
+      const runtime = yield* runtimeOf(input.unitId);
+      if (input.mode === "restart" && runtime.state === "running") {
+        yield* reconciler.restartFor(input.unitId, by);
+      } else {
+        yield* reconciler.startFor(input.unitId, by);
+      }
+    }),
+    // The postcondition is that alloco wants the unit running, so supervision keeps restarting
+    // it. A server that exits immediately, backs off or halts was still started; reporting that
+    // is the supervisor's job, not a reason to fail this step.
+    postcondition: Effect.fn("UnitSteps.restartHolds")(function* (_context, input, checkpoint) {
+      if (!(yield* owesRunning(input, checkpoint))) return;
+      const wanted = yield* readDb.read(fetchUnit(input.unitId)).pipe(
+        Effect.map((located) => located.unit.wantedState === "running"),
+        Effect.catchTags({ NotFound: () => Effect.succeed(false) }),
+      );
+      if (!wanted) {
+        return yield* StepFailed.make({ reason: `${input.unitId} is not wanted running` });
+      }
+    }),
+  });
+
+  return UnitSteps.of({
+    steps: {
+      [UNIT_STEPS.process]: process,
+      [UNIT_STEPS.resolve]: resolve,
+      [UNIT_STEPS.commitEdit]: commitEdit,
+      [UNIT_STEPS.limits]: limits,
+      [UNIT_STEPS.delete]: remove,
+      [UNIT_STEPS.restart]: restart,
+    },
+  });
+});
+
+export const layer = Layer.effect(UnitSteps, make);

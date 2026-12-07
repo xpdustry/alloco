@@ -1,0 +1,53 @@
+{
+  "name": "alloco",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "lint": "node packages/panel/genApi.ts && effect-tsgo oxlint --type-aware --deny-warnings --report-unused-disable-directives",
+    "lint:fix": "node packages/panel/genApi.ts && effect-tsgo oxlint --type-aware --fix",
+    "typecheck": "node packages/panel/genApi.ts && pnpm run --no-bail --aggregate-output \"/^typecheck:/\"",
+    "typecheck:contract": "effect-tsgo tsrs -p packages/contract",
+    "typecheck:server": "effect-tsgo tsrs -p packages/server",
+    "typecheck:panel": "tsrs -p packages/panel",
+    "typecheck:e2e": "tsrs -p packages/panel/e2e",
+    "typecheck:oxlint": "tsrs -p oxlint",
+    "fallow": "node packages/panel/genApi.ts && fallow",
+    "test": "vitest run --project=!deep",
+    "test:deep": "vitest run --project=deep",
+    "test:root": "vitest run --mode root --configLoader native --no-cache --no-fsModuleCache",
+    "test:docker": "vitest run --config vitest.docker.config.ts",
+    "test:canary": "vitest run --config vitest.canary.config.ts",
+    "test:integration": "node packages/server/src/app/docker-labs/Dind.ts",
+    "fuzz:archives": "vitest run --mode fuzz packages/server/src/worker/contained/Fuzz.test.ts",
+    "gen:api": "pnpm --filter @alloco/contract gen:api && pnpm --filter @alloco/panel gen:api",
+    "gen:api:check": "pnpm --filter @alloco/contract gen:api:check",
+    "build:panel": "pnpm --filter @alloco/panel build",
+    "serve:fake": "pnpm build:panel && node packages/server/src/app/ServeFake.ts",
+    "check": "node packages/panel/genApi.ts && pnpm run --no-bail --aggregate-output \"/^(format:check|gen:api:check|lint|typecheck|fallow|test)$/\"",
+    "test:e2e": "pnpm --filter @alloco/panel test:e2e"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.76.0",
+    "@effect/vitest": "4.2.0",
+    "@oxlint/plugins": "1.96.0",
+    "@shadcn/lint": "0.2.5",
+    "@types/node": "26.6.6",
+    "effect": "4.2.0",
+    "esbuild": "0.28.2",
+    "fallow": "3.39.0",
+    "happy-dom": "21.0.4",
+    "oxfmt": "0.79.0",
+    "oxlint": "1.96.0",
+    "tsrs": "7.1.0-beta.tsrs9",
+    "vite": "8.3.7",
+    "vitest": "5.1.0"
+  },
+  "engines": {
+    "node": ">=26.9.0"
+  },
+  "packageManager": "pnpm@12.5.1"
+}

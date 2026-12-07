@@ -1,0 +1,176 @@
+import type { Ids } from "@alloco/contract";
+import { assert, layer } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import { SqlClient } from "effect/sql";
+
+import { BuildKit, imageTag } from "#builds/BuildKit.ts";
+import { Builds } from "#builds/Builds.ts";
+import { canonicalJson } from "#engine/CanonicalJson.ts";
+import { Engine } from "#engine/Engine.ts";
+import { Label } from "#engine/Labels.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
+import { ReadDb } from "#store/ReadDb.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import { decodeAccepted } from "../TestNode.ts";
+import * as Lab from "./Lab.ts";
+
+const SOURCE = { repository: "https://github.com/traefik/whoami.git", ref: "v1.11.0" };
+const EARLIER = { ...SOURCE, ref: "v1.10.4" };
+
+const clean = Effect.gen(function* () {
+  const engine = yield* Engine;
+  const containers = yield* engine.listContainers({ [Label.kind]: "builder" });
+  const helpers = yield* engine.listContainers({ [Label.kind]: "helper" });
+  const volumes = yield* engine.listVolumes({ [Label.kind]: "build-scratch" });
+  assert.deepStrictEqual(containers, []);
+  assert.deepStrictEqual(helpers, []);
+  assert.deepStrictEqual(volumes, []);
+  const db = yield* ReadDb;
+  const locks = yield* db.read(
+    SqlClient.SqlClient.use(
+      (sql) => sql`SELECT * FROM operation_locks WHERE resource_key = 'node:builds'`,
+    ),
+  );
+  assert.strictEqual(locks.length, 0);
+});
+
+/** A build's image goes with the installation that built it, as its containers and volumes do. */
+const goneWithItsInstallation = Effect.fn("BuildsLab.goneWithItsInstallation")(function* (
+  built: Ids.BuildId | undefined,
+) {
+  if (built === undefined) return assert.fail("nothing was built");
+  const left = yield* Lab.docker(["images", "--quiet", imageTag(built)]);
+  assert.strictEqual(left, "", `${imageTag(built)} outlived its installation`);
+});
+
+layer(TestStore.platform, { excludeTestServices: true })(
+  "Lab 5: Git builds in rootless BuildKit",
+  (it) => {
+    it.effect(
+      "builds a real Git app, loads its image and deploys it as a server made from the build",
+      () =>
+        Lab.live(() =>
+          Effect.gen(function* () {
+            const scene = yield* Lab.setUp("/etc/eula.txt");
+            const buildKit = yield* BuildKit;
+            assert.isTrue((yield* buildKit.probe).usable);
+            const configured = yield* scene.send("/v1/system/builds", {
+              method: "PUT",
+              cookie: scene.cookie,
+              json: {
+                cpuMillis: 2000,
+                memoryBytes: 4 * 1024 ** 3,
+                diskBytes: 8 * 1024 ** 3,
+                timeoutMinutes: 3,
+                revision: 1,
+              },
+            });
+            assert.strictEqual(configured.status, 200);
+            const sent = yield* scene.send(`/v1/projects/${scene.project.id}/builds`, {
+              method: "POST",
+              cookie: scene.cookie,
+              json: SOURCE,
+            });
+            assert.strictEqual(sent.status, 202, canonicalJson(sent.json));
+            const { operationId } = yield* decodeAccepted(sent.json);
+            const builds = yield* Builds;
+            const busy = yield* Effect.flip(builds.create(scene.admin, scene.project.id, EARLIER));
+            assert.deepInclude(busy, { _tag: "Conflict", code: "build_busy" });
+            const finished = yield* (yield* OperationRunner).awaitOperation(operationId);
+            assert.strictEqual(finished.state, "done", finished.error ?? "");
+            const [build] = (yield* builds.list(scene.admin, scene.project.id)).value;
+            assert.isDefined(build);
+            if (build === undefined) return;
+            const log = yield* builds.log(scene.admin, build.id, undefined);
+            yield* Effect.logInfo("real Git build", build, log);
+            assert.strictEqual(build.state, "succeeded", build.error ?? "");
+            assert.match(build.commit ?? "", /^[a-f0-9]{40}$/u);
+            assert.isTrue(build.imageAvailable);
+            const fs = yield* FileSystem.FileSystem;
+            const { dir } = yield* Lab.settings;
+            yield* fs.writeFileString(
+              `${dir}/git-build-evidence.json`,
+              canonicalJson({ build, operation: finished, log }),
+            );
+            yield* clean;
+
+            const unit = yield* Lab.created(scene, {
+              name: "whoami",
+              kind: "app",
+              process: { buildId: build.id, user: { uid: 1000, gid: 1000 }, cmd: ["--port=8080"] },
+              limits: { cpuMillis: 500, memoryMiB: 128, pidsLimit: 512 },
+              start: true,
+            });
+            assert.strictEqual(unit.config?.process?.imageDigest, build.imageId);
+            assert.strictEqual(unit.observedState, "running");
+            const engine = yield* Engine;
+            const [container] = yield* engine.listContainers({
+              [Label.unit]: unit.id,
+              [Label.kind]: "server",
+            });
+            assert.isDefined(container);
+            if (container === undefined) return;
+            assert.strictEqual((yield* engine.inspectContainer(container.id)).image, build.imageId);
+            const health = yield* Lab.docker(["exec", container.id, "/whoami", "--help"]);
+            assert.include(health, "port");
+            yield* Lab.noLockOrderViolations;
+            return build.id;
+          }),
+        ).pipe(Effect.flatMap(goneWithItsInstallation)),
+    );
+
+    it.effect(
+      "fails a missing Git ref and cancels a running BuildKit build, releasing all build resources",
+      () =>
+        Lab.live(() =>
+          Effect.gen(function* () {
+            const scene = yield* Lab.setUp("/etc/eula.txt");
+            const builds = yield* Builds;
+            const operationRunner = yield* OperationRunner;
+            const { operationId: absent } = yield* builds.create(scene.admin, scene.project.id, {
+              ...SOURCE,
+              ref: "alloco-absent-ref-20261123",
+            });
+            // The operation fails as its build did.
+            const missed = yield* operationRunner.awaitOperation(absent);
+            assert.strictEqual(missed.state, "failed");
+            assert.strictEqual(
+              (yield* builds.list(scene.admin, scene.project.id)).value[0]?.state,
+              "failed",
+            );
+            yield* clean;
+
+            const { operationId: active } = yield* builds.create(
+              scene.admin,
+              scene.project.id,
+              SOURCE,
+            );
+            const engine = yield* Engine;
+            yield* Lab.eventually(
+              engine
+                .listContainers({ [Label.operation]: active, [Label.step]: "2" })
+                .pipe(
+                  Effect.flatMap((containers) =>
+                    Effect.fromOption(
+                      Option.fromNullishOr(
+                        containers.find((container) => container.state === "running"),
+                      ),
+                    ),
+                  ),
+                ),
+            );
+            const [build] = (yield* builds.list(scene.admin, scene.project.id)).value;
+            if (build === undefined) return yield* Effect.die("no active build");
+            yield* builds.cancel(scene.admin, build.id);
+            assert.strictEqual((yield* operationRunner.awaitOperation(active)).state, "done");
+            assert.strictEqual((yield* builds.get(scene.admin, build.id)).value.state, "cancelled");
+            yield* clean;
+            yield* Lab.noLockOrderViolations;
+          }),
+        ),
+    );
+  },
+);

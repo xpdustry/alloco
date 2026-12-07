@@ -1,0 +1,85 @@
+import { assert, layer } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+
+import { Organisations } from "#access/Organisations.ts";
+import { Domains } from "#catalog/Domains.ts";
+import { Projects } from "#catalog/Projects.ts";
+import { Units } from "#catalog/Units.ts";
+import { ManagedFiles } from "#storage/ManagedFiles.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import * as TestLifecycle from "./TestLifecycle.ts";
+import { UnitReconciler } from "./UnitReconciler.ts";
+
+/** A recipe whose HTTP port is its `game-web` port. */
+const RECIPE = `
+slug: web-game
+name: Web game
+runtime:
+  image: registry.example/paper@sha256:abc
+  user: { uid: 1000, gid: 1000 }
+  cmd: [java, -jar, paper.jar]
+  workingDir: /data
+volumes:
+  - { name: world, target: /data }
+ports:
+  - { name: game-web, containerPort: 8080, protocol: tcp }
+  - { name: query, containerPort: 25565, protocol: udp }
+install:
+  - name: Download
+    shell: { script: "echo installing" }
+`;
+
+const TEMPLATE =
+  "port={{ALLOCO_PORT_GAME_WEB}}\ndomain={{ALLOCO_DOMAIN}}\nurl={{ALLOCO_URL}}\nname={{ALLOCO_SERVER}}\n";
+
+layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", (it) => {
+  it.effect("fills a published port by its recipe name and the primary domain on start", () =>
+    TestLifecycle.world((world) =>
+      Effect.gen(function* () {
+        const project = yield* (yield* Projects).create(world.admin, world.org, { name: "games" });
+        yield* (yield* Organisations).addPortRange(world.admin, world.org, {
+          fromPort: 30_000,
+          toPort: 30_100,
+        });
+        const units = yield* Units;
+        const unit = yield* units.create(world.admin, project.id, {
+          name: "arena",
+          kind: "game",
+          limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 256 },
+        });
+        const web = yield* units.addPort(world.admin, unit.id, {
+          containerPort: 8080,
+          protocol: "tcp",
+          http: true,
+          hostPort: 30_080,
+        });
+        // Declared but unpublished: it fills nothing.
+        yield* units.addPort(world.admin, unit.id, { containerPort: 25_565, protocol: "udp" });
+        const domains = yield* Domains;
+        yield* domains.claim(world.admin, unit.id, {
+          portId: web.id,
+          hostname: "play.example.com",
+        });
+        yield* domains.claim(world.admin, unit.id, { portId: web.id, hostname: "www.example.com" });
+        const revision = yield* TestLifecycle.recipeRevision(RECIPE);
+        yield* TestLifecycle.desire(unit.id, revision);
+        const file = yield* (yield* ManagedFiles).create(world.admin, unit.id, {
+          target: "/srv/motd.txt",
+          content: TEMPLATE,
+          templated: true,
+        });
+
+        yield* (yield* UnitReconciler).start(world.admin, unit.id);
+        yield* TestLifecycle.started(unit.id);
+        const rendered = yield* TestLifecycle.onHost(
+          `${TestLifecycle.MANAGED}/${unit.id}/${file.id}`,
+        );
+        assert.strictEqual(
+          rendered,
+          "port=30080\ndomain=play.example.com\nurl=https://play.example.com\nname=arena\n",
+        );
+      }),
+    ),
+  );
+});

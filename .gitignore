@@ -1,0 +1,16 @@
+node_modules/
+dist/
+coverage/
+.fallow/
+*.tsbuildinfo
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+.idea/
+.alloco-data/
+test-results/
+playwright-report/
+# Written by `pnpm gen:api` (packages/panel/genApi.ts) from packages/contract/openapi.json.
+packages/panel/src/api/schema.d.ts*

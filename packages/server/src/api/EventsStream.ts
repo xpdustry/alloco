@@ -1,0 +1,624 @@
+/**
+ * Serves `GET /v1/events` as a scoped Server-Sent Events stream.
+ * Subscribes to the event bus before authorizing so no rights change slips in before the first
+ * event. Each transport pull waits for in-flight commits to publish, drains queued signals, and
+ * rechecks standing if the batch contains a `rights.changed` or overflow signal. Guarded event
+ * families (backups, network, non-unit operations) are filtered to match REST permissions, and
+ * credential expiry terminates the stream immediately regardless of pending waits.
+ */
+import { Access, Events, Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql";
+import * as Stream from "effect/Stream";
+import * as Str from "effect/String";
+
+import { type Check, Authorizer, type Viewer } from "#access/Authorizer.ts";
+import type { Principal } from "#access/PrincipalLoader.ts";
+import { EventBus, type Signal } from "#events/EventBus.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
+import * as Rows from "#store/Rows.ts";
+import { NodeBuild } from "#system/NodeBuild.ts";
+
+import { problems } from "./ProblemMap.ts";
+import { EVENTS_PATH } from "./RouteNames.ts";
+import { problemResponse } from "./Security.ts";
+import { authenticate, expiryOf, queryOf, untilExpiry } from "./StreamAdmission.ts";
+import { strayKeys } from "./Undeclared.ts";
+
+const HEARTBEAT = Duration.seconds(15);
+const SSE_HEADERS = { "cache-control": "no-store", "x-accel-buffering": "no" };
+
+type StreamScope = { readonly kind: "node" } | { readonly kind: "me" } | Access.ScopeRef;
+
+interface StreamTarget {
+  readonly scope: Events.EventScope;
+  readonly resourceId: Ids.AnyId | null;
+}
+
+interface Standing {
+  readonly scopes: ReadonlySet<string>;
+  /**
+   * Scopes whose deletion events this stream may still emit: current scopes plus those held before
+   * the last recheck, because a deletion's `rights.changed` precedes its commit.
+   */
+  readonly deletable: ReadonlySet<string>;
+  /** Parent scopes whose full descendant tree the caller can see, including deleted children. */
+  readonly covered: ReadonlySet<string>;
+  readonly target: StreamTarget;
+  readonly expiresAt: number | null;
+  readonly personId: Ids.PersonId;
+  /** `"all"` for node admins, or the set of organisations where the caller holds any access. */
+  readonly organisations: "all" | ReadonlySet<Ids.OrgId>;
+  readonly streamOrg: Ids.OrgId | null;
+  /** `<family>@<scope>` keys for guarded event families the caller may read. */
+  readonly reads: ReadonlySet<string>;
+}
+
+type Family = "backups" | "network" | "operations";
+
+const checkOf = (family: Family, scope: Access.Scope): Check => {
+  switch (family) {
+    case "backups":
+      return { action: "backup.list", targets: { scope } };
+    case "network":
+      return { action: "network.read", targets: { scope } };
+    case "operations":
+      return { action: "config.read", targets: { scope } };
+  }
+};
+
+const familiesOn = (scope: Access.Scope): ReadonlyArray<Family> => {
+  switch (Access.parseScope(scope).kind) {
+    case "project":
+      return ["backups", "operations"];
+    case "unit":
+      return ["network"];
+    case "org":
+      return ["network", "operations"];
+  }
+};
+
+const DELETED_FAMILIES = new Map<string, Family>([
+  ["bak", "backups"],
+  ["dom", "network"],
+  ["int", "network"],
+]);
+
+const prefixOf = (id: string) => id.slice(0, id.indexOf("_"));
+
+const deletedFamilyOf = (id: string | null) =>
+  id === null ? undefined : DELETED_FAMILIES.get(prefixOf(id));
+
+/** Unit operations are visible to anyone who sees the unit; project and org operations require `config.read`. */
+const operationsOn = (scope: string): Family | undefined =>
+  isScope(scope) && Access.parseScope(scope).kind !== "unit" ? "operations" : undefined;
+
+const FIXED_FAMILIES: Partial<Record<Events.CommittedEvent["type"], Family>> = {
+  "backup.changed": "backups",
+  "domain.changed": "network",
+};
+
+const familyOf = (event: Events.CommittedEvent): Family | undefined => {
+  if (event.type === "operation.changed") return operationsOn(event.scope);
+  if (event.type === "resource.changed") {
+    return event.data.kind === "integration" ? "network" : undefined;
+  }
+  if (event.type === "resource.deleted") return deletedFamilyOf(event.resourceId);
+  return FIXED_FAMILIES[event.type];
+};
+
+const reads = (standing: Standing, event: Events.CommittedEvent) => {
+  const family = familyOf(event);
+  return family === undefined || standing.reads.has(`${family}@${event.scope}`);
+};
+
+const readsOf = (viewer: Viewer, scopes: ReadonlyArray<string>) =>
+  Effect.map(
+    Effect.forEach(
+      Arr.flatMap(scopes, (scope): ReadonlyArray<readonly [Family, Access.Scope]> =>
+        isScope(scope) ? Arr.map(familiesOn(scope), (family) => [family, scope] as const) : [],
+      ),
+      ([family, scope]) =>
+        Effect.map(viewer.decide(checkOf(family, scope)), (decision) =>
+          decision.status === "allow" ? [`${family}@${scope}`] : [],
+        ),
+      { concurrency: 1 },
+    ),
+    (granted) => new Set(Arr.flatten(granted)),
+  );
+
+const isScope = Schema.is(Access.Scope);
+const IdRow = Schema.Struct({ id: Schema.String });
+const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
+const encodeEvent = Schema.encodeEffect(Schema.fromJsonString(Events.Event));
+
+const scopeOf = (raw: string | undefined): StreamScope | undefined => {
+  if (raw === "node" || raw === "me") return { kind: raw };
+  return raw !== undefined && isScope(raw) ? Access.parseScope(raw) : undefined;
+};
+
+/** Resolves the organisation for an event scope, including deleted resources whose rights changes still matter. */
+const orgOfScope = (scope: string) =>
+  SqlClient.SqlClient.use((sql) => {
+    if (!isScope(scope)) return Effect.succeed(null);
+    const ref = Access.parseScope(scope);
+    switch (ref.kind) {
+      case "org":
+        return Effect.succeed(ref.id);
+      case "project":
+        return sql`SELECT organisation_id FROM projects WHERE id = ${ref.id}`.pipe(
+          Rows.oneOption(OrgRow),
+          Effect.map((row) => Option.getOrNull(Option.map(row, (found) => found.organisation_id))),
+        );
+      case "unit":
+        return sql`
+        SELECT p.organisation_id FROM units u JOIN projects p ON p.id = u.project_id
+        WHERE u.id = ${ref.id}
+      `.pipe(
+          Rows.oneOption(OrgRow),
+          Effect.map((row) => Option.getOrNull(Option.map(row, (found) => found.organisation_id))),
+        );
+    }
+  });
+
+const holdsIn = (organisations: Standing["organisations"], org: Ids.OrgId | null) =>
+  org !== null && (organisations === "all" || organisations.has(org));
+
+/**
+ * Returns true when a rights change could affect this caller (their own person, an organisation
+ * they held or hold access in, or the stream's organisation), preventing cross-tenant leakage.
+ */
+const concerns = (
+  before: Standing,
+  after: Standing,
+  eventScope: string,
+  eventOrg: Ids.OrgId | null,
+) =>
+  eventScope === `person:${after.personId}` ||
+  (eventScope === "node" && after.target.scope === "node") ||
+  holdsIn(before.organisations, eventOrg) ||
+  holdsIn(after.organisations, eventOrg) ||
+  (eventOrg !== null && eventOrg === after.streamOrg);
+
+const CHILD_KINDS = new Map([
+  ["prj", "project"],
+  ["unt", "unit"],
+]);
+
+/** Hides child deletion events under a parent stream unless the caller could see that child or covers its parent. */
+const hiddenDeletion = (event: Events.CommittedEvent, standing: Standing) => {
+  if (event.type !== "resource.deleted" || event.resourceId === null) return false;
+  const kind = CHILD_KINDS.get(prefixOf(event.resourceId));
+  if (kind === undefined) return false;
+  return (
+    !standing.deletable.has(`${kind}:${event.resourceId}`) && !standing.covered.has(event.scope)
+  );
+};
+
+const readsChild = (viewer: Viewer, child: Access.Scope) => {
+  const ref = Access.parseScope(child);
+  const decision =
+    ref.kind === "unit"
+      ? viewer.decide({ action: "power.read", targets: { unit: ref.id } })
+      : viewer.decide({ action: "config.read", targets: { scope: child } });
+  return Effect.map(decision, ({ status }) => status === "allow");
+};
+
+const childScopes = (scope: Extract<StreamScope, { readonly kind: "org" | "project" }>) =>
+  SqlClient.SqlClient.use((sql) =>
+    (scope.kind === "org"
+      ? sql`
+        SELECT 'project:' || id AS id FROM projects
+        WHERE organisation_id = ${scope.id} AND deleted_at IS NULL
+        UNION ALL
+        SELECT 'unit:' || u.id FROM units u
+        JOIN projects p ON p.id = u.project_id AND p.deleted_at IS NULL
+        WHERE p.organisation_id = ${scope.id} AND u.deleted_at IS NULL
+      `
+      : sql`SELECT 'unit:' || id AS id FROM units WHERE project_id = ${scope.id} AND deleted_at IS NULL`
+    ).pipe(
+      Rows.all(IdRow),
+      Effect.map((rows) =>
+        Arr.filter(
+          Arr.map(rows, (row) => row.id),
+          isScope,
+        ),
+      ),
+    ),
+  );
+
+const withChildren = Effect.fn("EventsStream.withChildren")(function* (
+  viewer: Viewer,
+  scope: Extract<StreamScope, { readonly kind: "org" | "project" }>,
+  own: Access.Scope,
+) {
+  const candidates = yield* childScopes(scope);
+  const children = yield* Effect.filter(candidates, (child) => readsChild(viewer, child));
+  const parents = [own, ...Arr.filter(children, Str.startsWith("project:"))];
+  const covered = yield* Effect.filter(parents, (parent) =>
+    Effect.map(viewer.reach(parent), (reach) => reach === "covers"),
+  );
+  return view([own, ...children], { scope: own, resourceId: scope.id }, covered);
+});
+
+const view = (
+  scopes: ReadonlyArray<string>,
+  target: StreamTarget,
+  covered: ReadonlyArray<string> = [],
+) => ({ scopes, target, covered });
+
+const visible = Effect.fn("EventsStream.visible")(function* (viewer: Viewer, scope: StreamScope) {
+  switch (scope.kind) {
+    case "node":
+      yield* viewer.require("node.health.read", {});
+      return view(["node"], { scope: "node", resourceId: null });
+    case "me": {
+      const own: Events.EventScope = `person:${viewer.actor.personId}`;
+      return view([own], { scope: own, resourceId: viewer.actor.personId });
+    }
+    case "unit": {
+      const own = Access.unitScope(scope.id);
+      yield* viewer.require("power.read", { unit: scope.id });
+      return view([own], { scope: own, resourceId: scope.id });
+    }
+    case "project": {
+      const own = Access.projectScope(scope.id);
+      yield* viewer.reached(own);
+      return yield* withChildren(viewer, scope, own);
+    }
+    case "org": {
+      yield* viewer.require("org.read", { org: scope.id });
+      return yield* withChildren(viewer, scope, Access.orgScope(scope.id));
+    }
+  }
+});
+
+const childScopeOf = (event: Events.CommittedEvent): string | undefined => {
+  if (event.type !== "resource.changed" || event.resourceId === null) return undefined;
+  if (event.data.kind === "project") return `project:${event.resourceId}`;
+  if (event.data.kind === "unit") return `unit:${event.resourceId}`;
+  return undefined;
+};
+
+const frame = (event: Events.Event) =>
+  encodeEvent(event).pipe(
+    Effect.map((json) =>
+      "id" in event
+        ? `id: ${event.id}\nevent: ${event.type}\ndata: ${json}\n\n`
+        : `event: ${event.type}\ndata: ${json}\n\n`,
+    ),
+    Effect.catchTags({ SchemaError: Effect.die }),
+  );
+
+interface Step {
+  readonly frames: ReadonlyArray<string>;
+  readonly close: boolean;
+}
+
+const SILENT: Step = { frames: [], close: false };
+const CLOSED: Step = { frames: [], close: true };
+
+const send = (event: Events.Event, close = false) =>
+  Effect.map(frame(event), (line): Step => ({ frames: [line], close }));
+
+interface Settled {
+  readonly before: Standing;
+  readonly after: Standing;
+  readonly eventOrgs: ReadonlyMap<string, Ids.OrgId | null>;
+}
+
+const rightsScopeOf = (signal: Signal): ReadonlyArray<string> =>
+  signal._tag === "event" && signal.event.type === "rights.changed" ? [signal.event.scope] : [];
+
+const unsettles = (signal: Signal) =>
+  signal._tag === "overflow" || rightsScopeOf(signal).length > 0;
+
+/** Maximum re-evaluation passes per pull before emitting an overflow reset. */
+const REPLAYS = 4;
+
+const untilClose = (steps: ReadonlyArray<Step>) => {
+  const end = steps.findIndex((step) => step.close);
+  const kept = end === -1 ? steps : steps.slice(0, end + 1);
+  return { frames: Arr.flatMap(kept, (step) => step.frames), close: end !== -1 };
+};
+
+const drainUnsafe = (queue: Queue.Dequeue<Signal, Cause.Done>) => {
+  const taken: Array<Signal> = [];
+  let next = Queue.takeUnsafe(queue);
+  while (next !== undefined && Exit.isSuccess(next)) {
+    taken.push(next.value);
+    next = Queue.takeUnsafe(queue);
+  }
+  return taken;
+};
+
+export const layer = HttpRouter.use(
+  Effect.fn("EventsStream.route")(function* (router) {
+    const authorizer = yield* Authorizer;
+    const bus = yield* EventBus;
+    const commits = yield* CommitCoordinator;
+    const { buildId } = yield* NodeBuild;
+
+    const resetFrame = (reason: Events.ResetReason) =>
+      frame({ type: "reset", data: { reason, buildId } });
+    const reset = (reason: Events.ResetReason, close: boolean) =>
+      Effect.map(resetFrame(reason), (line): Step => ({ frames: [line], close }));
+
+    const standWith = (
+      principal: Principal,
+      scope: StreamScope,
+      eventScopes: ReadonlyArray<string> = [],
+    ) =>
+      Effect.map(
+        authorizer.read(principal, (viewer) =>
+          Effect.all(
+            {
+              view: Effect.flatMap(visible(viewer, scope), (seen) =>
+                Effect.map(readsOf(viewer, seen.scopes), (granted) => ({ ...seen, granted })),
+              ),
+              expiresAt: expiryOf(principal),
+              streamOrg:
+                scope.kind === "node" || scope.kind === "me"
+                  ? Effect.succeed(null)
+                  : orgOfScope(`${scope.kind}:${scope.id}`),
+              eventOrgs: Effect.forEach(
+                Arr.dedupe(eventScopes),
+                (eventScope) =>
+                  Effect.map(orgOfScope(eventScope), (org) => [eventScope, org] as const),
+                { concurrency: 1 },
+              ),
+              viewer: Effect.succeed(viewer),
+            },
+            { concurrency: 1 },
+          ),
+        ),
+        ({ value }) => {
+          const scopes = new Set(value.view.scopes);
+          const standing: Standing = {
+            scopes,
+            deletable: scopes,
+            covered: new Set(value.view.covered),
+            target: value.view.target,
+            expiresAt: value.expiresAt,
+            personId: value.viewer.actor.personId,
+            organisations: value.viewer.organisations,
+            streamOrg: value.streamOrg,
+            reads: value.view.granted,
+          };
+          return { standing, eventOrgs: new Map(value.eventOrgs) };
+        },
+      );
+
+    const stand = (principal: Principal, scope: StreamScope) =>
+      Effect.map(standWith(principal, scope), ({ standing }) => standing);
+
+    /**
+     * Pull-driven SSE body: drains and authorizes signals only when the transport pulls, so no
+     * authorized batch sits buffered. Pulls execute serially, so `standing` needs no lock.
+     */
+    const body = (
+      principal: Principal,
+      scope: StreamScope,
+      signals: Queue.Dequeue<Signal, Cause.Done>,
+      first: Standing,
+    ) => {
+      let standing = first;
+
+      /**
+       * Rechecks standing once per batch before emitting frames. Preserves prior scopes in
+       * `deletable` because a deletion's `rights.changed` precedes its commit.
+       */
+      const settle = Effect.fn("EventsStream.settle")(function* (pending: ReadonlyArray<Signal>) {
+        const before = standing;
+        const fresh = yield* Effect.option(
+          standWith(principal, scope, Arr.flatMap(pending, rightsScopeOf)),
+        );
+        if (Option.isNone(fresh)) return Option.none<Settled>();
+        const after: Standing = {
+          ...fresh.value.standing,
+          deletable: new Set([...before.scopes, ...fresh.value.standing.scopes]),
+        };
+        standing = after;
+        return Option.some<Settled>({ before, after, eventOrgs: fresh.value.eventOrgs });
+      });
+
+      /** Emits `capabilities.invalidated` under the subscriber's own target so cross-tenant IDs never leak. */
+      const announce = (settled: Settled, event: Events.CommittedEvent) =>
+        concerns(
+          settled.before,
+          settled.after,
+          event.scope,
+          settled.eventOrgs.get(event.scope) ?? null,
+        )
+          ? send({
+              id: event.id,
+              type: "capabilities.invalidated",
+              at: event.at,
+              scope: settled.after.target.scope,
+              resourceId: settled.after.target.resourceId,
+              revision: null,
+              data: {},
+            })
+          : Effect.succeed(SILENT);
+
+      const adoptChild = (event: Events.CommittedEvent, child: string) =>
+        stand(principal, scope).pipe(
+          Effect.flatMap((fresh) => {
+            standing = { ...fresh, deletable: new Set([...standing.deletable, ...fresh.scopes]) };
+            return fresh.scopes.has(child) ? send(event) : Effect.succeed(SILENT);
+          }),
+          Effect.orElseSucceed(() => CLOSED),
+        );
+
+      const committed = (event: Events.CommittedEvent) => {
+        if (!standing.scopes.has(event.scope) || hiddenDeletion(event, standing)) {
+          return Effect.succeed(SILENT);
+        }
+        if (!reads(standing, event)) return Effect.succeed(SILENT);
+        const child = childScopeOf(event);
+        return child !== undefined && !standing.scopes.has(child)
+          ? adoptChild(event, child)
+          : send(event);
+      };
+
+      const stepOf =
+        (settled: Settled | undefined) =>
+        (signal: Signal): Effect.Effect<Step> => {
+          switch (signal._tag) {
+            case "overflow":
+              return reset("overflow", true);
+            case "reset":
+              return reset(signal.reason, false);
+            case "metrics":
+              return standing.scopes.has(signal.event.scope)
+                ? send(signal.event)
+                : Effect.succeed(SILENT);
+            case "event":
+              if (signal.event.type !== "rights.changed") return committed(signal.event);
+              return settled === undefined
+                ? Effect.succeed(CLOSED)
+                : announce(settled, signal.event);
+          }
+        };
+
+      const batch = Effect.fn("EventsStream.batch")(function* (pending: ReadonlyArray<Signal>) {
+        const settled = pending.some(unsettles) ? yield* settle(pending) : Option.some(undefined);
+        if (Option.isNone(settled)) return [CLOSED];
+        const step = stepOf(settled.value);
+        // Evaluate lazily so each step sees the standing updated by preceding steps.
+        return yield* Effect.forEach(pending, (signal) => Effect.suspend(() => step(signal)), {
+          concurrency: 1,
+        });
+      });
+
+      /**
+       * Evaluates `initial`, then waits for any durable-but-unpublished commit and drains newly
+       * queued signals. If those signals contain a rights change or overflow, discards the batch
+       * and replays from the pull's starting standing (up to `REPLAYS` times before resetting).
+       */
+      const deliver = Effect.fn("EventsStream.deliver")(function* (initial: ReadonlyArray<Signal>) {
+        const start = standing;
+        const pending = [...initial];
+        for (let pass = 0; pass <= REPLAYS; pass++) {
+          const steps = yield* batch(pending);
+          const arrived = yield* commits.whenPublished(() => drainUnsafe(signals));
+          if (!arrived.some(unsettles)) return Option.some({ steps, carried: arrived });
+          standing = start;
+          pending.push(...arrived);
+        }
+        return Option.none();
+      });
+
+      const expiresAt = first.expiresAt;
+      return Stream.fromPull(
+        Effect.map(Clock.currentTimeMillis, (opened) => {
+          let carried: ReadonlyArray<Signal> = [];
+          let closed = false;
+          let beatAt = opened + Duration.toMillis(HEARTBEAT);
+          const expired = Effect.map(
+            Clock.currentTimeMillis,
+            (now) => expiresAt !== null && now >= expiresAt,
+          );
+          const wake = Effect.flatMap(Clock.currentTimeMillis, (now) =>
+            carried.length > 0
+              ? Effect.succeed("signals" as const)
+              : Effect.raceAll([
+                  Queue.peek(signals).pipe(
+                    Effect.as("signals" as const),
+                    Effect.orElseSucceed(() => "ended" as const),
+                  ),
+                  Effect.as(
+                    Effect.sleep(Duration.millis(Math.max(0, beatAt - now))),
+                    "beat" as const,
+                  ),
+                ]),
+          );
+          const pull = Effect.gen(function* () {
+            while (!closed && !(yield* expired)) {
+              const woke = yield* wake;
+              if (woke === "beat") {
+                beatAt = (yield* Clock.currentTimeMillis) + Duration.toMillis(HEARTBEAT);
+                return [": ping\n\n"] as const;
+              }
+              const pending = [...carried, ...drainUnsafe(signals)];
+              carried = [];
+              if (pending.length === 0) {
+                if (woke === "ended") break;
+                continue;
+              }
+              const delivery = yield* deliver(pending);
+              if (Option.isNone(delivery)) {
+                closed = true;
+                return [yield* resetFrame("overflow")] as const;
+              }
+              carried = delivery.value.carried;
+              const out = untilClose(delivery.value.steps);
+              closed = out.close;
+              if (yield* expired) break;
+              if (Arr.isArrayNonEmpty(out.frames)) return out.frames;
+            }
+            return yield* Cause.done();
+          });
+          return Effect.raceFirst(pull, Effect.andThen(untilExpiry(expiresAt), Cause.done()));
+        }),
+      );
+    };
+
+    const handle = Effect.fn("EventsStream.handle")(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const query = queryOf(request);
+      const principal = yield* authenticate(request);
+      const strays = strayKeys(request, ["scope", "after"]);
+      if (strays.length > 0) {
+        return problemResponse(
+          400,
+          "bad-request",
+          "Invalid query",
+          "Only the scope and after query parameters are supported.",
+        );
+      }
+      const raw = query.get("scope") ?? undefined;
+      const scope = scopeOf(raw);
+      if (scope === undefined || raw === undefined) {
+        return problemResponse(
+          400,
+          "bad-request",
+          "Invalid scope.",
+          "scope must be node, me, org:…, project:… or unit:…",
+        );
+      }
+      if (request.method === "HEAD") {
+        yield* problems(stand(principal, scope));
+        return HttpServerResponse.empty({
+          status: 200,
+          headers: { "content-type": "text/event-stream", ...SSE_HEADERS },
+        });
+      }
+      // Subscribe in the request scope so Effect closes it on failure or transfers it to the response stream.
+      const signals = yield* bus.subscribe({
+        lastEventId: request.headers["last-event-id"],
+        after: query.get("after") ?? undefined,
+      });
+      const first = yield* problems(stand(principal, scope));
+      const stream = Stream.make(": open\n\n").pipe(
+        Stream.concat(body(principal, scope, signals, first)),
+        Stream.encodeText,
+      );
+      return HttpServerResponse.stream(stream, {
+        contentType: "text/event-stream",
+        headers: SSE_HEADERS,
+      });
+    });
+
+    yield* router.add("GET", EVENTS_PATH, handle());
+  }),
+);

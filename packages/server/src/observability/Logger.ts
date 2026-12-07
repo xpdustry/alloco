@@ -1,0 +1,117 @@
+import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
+import * as Config from "effect/Config";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as EffectLogger from "effect/Logger";
+import type * as LogLevel from "effect/LogLevel";
+import * as Option from "effect/Option";
+import type * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
+import * as Str from "effect/String";
+
+type FieldValue = string | number | boolean | null | Redacted.Redacted<unknown>;
+type Fields = Readonly<Record<string, FieldValue>>;
+
+export type Level = "trace" | "debug" | "info" | "warn" | "error";
+
+interface Shape {
+  readonly emit: (event: string, fields: Fields, level?: Level) => Effect.Effect<void>;
+}
+
+export class Logger extends Context.Service<Logger, Shape>()("alloco/observability/Logger") {}
+
+const MINIMUM_LEVELS: Readonly<Record<string, LogLevel.LogLevel>> = {
+  trace: "Trace",
+  debug: "Debug",
+  info: "Info",
+  warn: "Warn",
+  warning: "Warn",
+  error: "Error",
+  fatal: "Fatal",
+  none: "None",
+};
+
+export const parseMinimumLevel = (text: string): Result.Result<LogLevel.LogLevel, string> => {
+  const normalized = Str.toLowerCase(Str.trim(text));
+  const parsed = MINIMUM_LEVELS[normalized];
+  return parsed === undefined
+    ? Result.fail("expected one of trace, debug, info, warn, error, fatal, none")
+    : Result.succeed(parsed);
+};
+
+export const minimumLevelConfig = (name: string) =>
+  Config.option(Config.String(name)).pipe(
+    Config.mapEffect((found) =>
+      Option.match(found, {
+        onNone: () => Effect.succeed<LogLevel.LogLevel>("Info"),
+        onSome: (text) =>
+          parseMinimumLevel(text).pipe(
+            Result.match({
+              onFailure: (reason) =>
+                Effect.fail(
+                  new Config.ConfigError(
+                    new ConfigProvider.SourceError({ message: `${name}: ${reason}` }),
+                  ),
+                ),
+              onSuccess: Effect.succeed,
+            }),
+          ),
+      }),
+    ),
+  );
+
+export const logAt = (level: Level, event: string): Effect.Effect<void> => {
+  switch (level) {
+    case "trace":
+      return Effect.logTrace(event);
+    case "debug":
+      return Effect.logDebug(event);
+    case "info":
+      return Effect.logInfo(event);
+    case "warn":
+      return Effect.logWarning(event);
+    case "error":
+      return Effect.logError(event);
+  }
+};
+
+const make = Effect.succeed(
+  Logger.of({
+    emit: (event, fields, level = "info") => logAt(level, event).pipe(Effect.annotateLogs(fields)),
+  }),
+);
+
+const isError = (value: unknown): value is Error => value instanceof Error;
+
+/** Moves `Error` values from the log message into `cause` so `formatJson` emits their stacks and nested causes instead of plain fields. */
+const line = EffectLogger.make((options) => {
+  const parts: ReadonlyArray<unknown> = Array.isArray(options.message)
+    ? options.message
+    : [options.message];
+  const errors = Arr.filter(parts, isError);
+  if (errors.length === 0) return EffectLogger.formatJson.log(options);
+  return EffectLogger.formatJson.log({
+    ...options,
+    message: Arr.filter(parts, (part) => !isError(part)),
+    cause: Arr.reduce(errors, options.cause, (cause, error) =>
+      Cause.combine(cause, Cause.die(error)),
+    ),
+  });
+});
+
+export const json = EffectLogger.withConsoleLog(line);
+
+const service = Layer.effect(Logger, make);
+
+export const layer = Layer.merge(service, EffectLogger.layer([json]));
+
+/** Writes every log line to both stdout and `keep` (used by `host/LogFile.ts` so `alloco recover logs` works independently of Docker). */
+export const keepingLayer = (keep: (line: string, at: number) => void) => {
+  const kept = EffectLogger.make((options) => keep(line.log(options), options.date.getTime()));
+  return Layer.merge(service, EffectLogger.layer([json, kept]));
+};
+
+export const silent = Layer.succeed(Logger, Logger.of({ emit: () => Effect.void }));

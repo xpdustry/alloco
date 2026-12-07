@@ -1,0 +1,63 @@
+# A Paper (Minecraft: Java Edition) server through PaperMC's Fill API: the latest stable build of
+# MC_VERSION, checked against its published SHA-256. An update fetches the latest build again.
+slug: paper
+name: Paper
+description: Paper, a high-performance Minecraft Java Edition server.
+runtime:
+  image: eclipse-temurin:25-jre
+  user: { uid: 1000, gid: 1000 }
+  cmd: [java, -XX:MaxRAMPercentage=75.0, -Dterminal.jline=false, -jar, paper.jar, --nogui]
+  workingDir: /data
+  console: true
+  stopGraceSeconds: 60
+limits: { cpuMillis: 2000, memoryMiB: 4096 }
+ports:
+  - { name: game, containerPort: 25565 }
+volumes:
+  - { name: data, target: /data, sizeGiB: 20 }
+tmpfs:
+  - { path: /tmp, sizeMiB: 256 }
+variables:
+  MC_VERSION:
+    description: The Minecraft version, such as 26.3 (Java 25) or 1.21.11 (Java 21).
+    default: "26.3"
+  ACCEPT_EULA:
+    description: Accept the Minecraft EULA (https://aka.ms/MinecraftEULA).
+    type: boolean
+    required: true
+keyPatches:
+  - target: /data/server.properties
+    format: properties
+    entries: [{ key: server-port, value: 25565 }]
+readiness:
+  doneLine: ")! For help, type"
+  timeoutMs: 300000
+lifecycle:
+  save: { command: save-all flush, doneLine: Saved the game }
+  stop: [stop]
+wipe:
+  - { volume: data, path: paper.jar }
+  - { volume: data, path: libraries }
+  - { volume: data, path: versions }
+  - { volume: data, path: cache }
+install:
+  - name: Accept the EULA
+    shell:
+      script: |
+        if [ "$ACCEPT_EULA" != true ]; then
+          echo "ACCEPT_EULA must be true to run a Minecraft server" >&2
+          exit 1
+        fi
+        echo eula=true > eula.txt
+  - name: Download Paper
+    shell:
+      script: |
+        ua="alloco/0.1 (+https://github.com/xpdustry/alloco)"
+        build=$(curl -fsSL -A "$ua" \
+          "https://fill.papermc.io/v3/projects/paper/versions/$MC_VERSION/builds" |
+          jq -er '[.[] | select(.channel == "STABLE")] | max_by(.id) // error("no stable build")')
+        url=$(printf '%s' "$build" | jq -er '.downloads."server:default".url')
+        sha=$(printf '%s' "$build" | jq -er '.downloads."server:default".checksums.sha256')
+        curl -fsSL -A "$ua" -o paper.jar.download "$url"
+        printf '%s  paper.jar.download\n' "$sha" | sha256sum -c -
+        mv -f paper.jar.download paper.jar

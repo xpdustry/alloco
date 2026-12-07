@@ -1,0 +1,483 @@
+import { Access, Catalog, Console, Events, Ids, Runtime, SESSION_COOKIE } from "@alloco/contract";
+import { assert } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import type * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import {
+  Cookies,
+  HttpEffect,
+  HttpRouter,
+  HttpServer,
+  HttpServerRequest,
+  type HttpServerResponse,
+} from "effect/http";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Queue from "effect/Queue";
+import * as Record from "effect/Record";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Socket from "effect/socket/Socket";
+import * as Stream from "effect/Stream";
+import * as Str from "effect/String";
+
+import { Authorizer } from "#access/Authorizer.ts";
+import { ADMIN } from "#access/TestAccess.ts";
+import * as Builds from "#builds/Builds.ts";
+import { ConsoleBroker } from "#console/ConsoleBroker.ts";
+import * as UnitChanges from "#lifecycle/UnitChanges.ts";
+import { Logger } from "#observability/Logger.ts";
+import * as TestSystem from "#system/TestSystem.ts";
+
+import * as Router from "./Router.ts";
+
+export const PORT = 4180;
+const WORKER_IMAGE = "alloco/alloco:1";
+export const HOST = `127.0.0.1:${PORT}`;
+export const ORIGIN = `http://${HOST}`;
+
+export const isCursor = Schema.is(Events.Cursor);
+const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+export const as =
+  <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S) =>
+  (input: unknown) =>
+    Schema.decodeUnknownEffect(schema)(input).pipe(Effect.orDie);
+
+export const asUnit = (json: unknown) =>
+  Effect.map(as(Catalog.UnitChange)(json), (change) => change.unit);
+
+export const Problem = Schema.Struct({
+  type: Schema.String,
+  title: Schema.String,
+  status: Schema.Int,
+});
+export const Pending = Schema.Struct({
+  status: Schema.Literal("approval_required"),
+  requestId: Ids.RequestId,
+});
+export const Created = Schema.Struct({ secret: Schema.String, token: Access.AgentToken });
+
+export interface Request {
+  readonly method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+  readonly json?: unknown;
+  readonly text?: string;
+  readonly bytes?: Uint8Array;
+  readonly stream?: ReadableStream<Uint8Array>;
+  readonly cookie?: string;
+  readonly bearer?: string;
+  /** `false` omits `Origin`; cookie mutations default to `ORIGIN`. */
+  readonly origin?: string | false;
+  readonly host?: string;
+  readonly remoteAddress?: string;
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+export interface Sent {
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly response: HttpServerResponse.HttpServerResponse;
+  readonly json: unknown;
+  readonly bytes: Uint8Array;
+}
+
+const when = <A>(value: A | undefined, render: (present: A) => string) =>
+  value === undefined ? undefined : render(value);
+
+const originOf = (request: Request) => {
+  if (request.origin === false) return undefined;
+  const method = request.method ?? "GET";
+  const cookieMutation = method !== "GET" && method !== "HEAD" && request.bearer === undefined;
+  return request.origin ?? (cookieMutation ? ORIGIN : undefined);
+};
+
+const headersOf = (request: Request): Record<string, string> =>
+  Record.filter(
+    {
+      host: request.host ?? HOST,
+      "content-type":
+        request.json !== undefined
+          ? "application/json"
+          : (when(request.text, () => "text/plain") ??
+            when(request.bytes ?? request.stream, () => "application/octet-stream")),
+      cookie: when(request.cookie, (cookie) => `${SESSION_COOKIE}=${cookie}`),
+      authorization: when(request.bearer, (bearer) => `Bearer ${bearer}`),
+      origin: originOf(request),
+      ...request.headers,
+    },
+    Predicate.isNotUndefined,
+  );
+
+export const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+export const answerText = (json: unknown) =>
+  encodeJson(json).pipe(
+    Effect.orDie,
+    Effect.map((text) =>
+      text.replaceAll(/urn:alloco:request:[0-9a-z]+/gu, "urn:alloco:request:<id>"),
+    ),
+  );
+
+export const harnessOf = Effect.fn("Api.harnessOf")(function* <E, R, DA, DE, DR>(
+  routes: Layer.Layer<never, E, R>,
+  domain: Layer.Layer<DA, DE, DR>,
+) {
+  const logged = yield* Ref.make<ReadonlyArray<string>>([]);
+  const logger = Layer.succeed(
+    Logger,
+    Logger.of({
+      emit: (event, fields) =>
+        Effect.flatMap(encodeJson({ event, ...fields }).pipe(Effect.orDie), (line) =>
+          Ref.update(logged, (all) => [...all, line]),
+        ),
+    }),
+  );
+  const broker = yield* ConsoleBroker;
+  const app = yield* HttpRouter.toHttpEffect(
+    routes.pipe(
+      Layer.provide(logger),
+      Layer.provide(HttpServer.layerServices),
+      Layer.provide(domain),
+    ),
+  );
+
+  const webOf = Effect.fn("Api.webOf")(function* (path: string, request: Request) {
+    const body =
+      request.json !== undefined
+        ? yield* encodeJson(request.json).pipe(Effect.orDie)
+        : (request.text ?? request.bytes);
+    const method = request.method ?? "GET";
+    return new globalThis.Request(`${ORIGIN}${path}`, {
+      method,
+      headers: headersOf(request),
+      ...(body === undefined ? {} : { body }),
+      ...(request.stream === undefined ? {} : { body: request.stream, duplex: "half" }),
+    });
+  });
+
+  const sentOf = Effect.fn("Api.sentOf")(function* (
+    response: HttpServerResponse.HttpServerResponse,
+  ) {
+    const bytes = response.body._tag === "Uint8Array" ? response.body.body : new Uint8Array();
+    const text = new TextDecoder().decode(bytes);
+    const json =
+      text === "" ? null : yield* decodeJson(text).pipe(Effect.orElseSucceed(() => text));
+    const sent: Sent = {
+      status: response.status,
+      headers: response.headers,
+      response,
+      json,
+      bytes,
+    };
+    return sent;
+  });
+
+  const send = Effect.fn("Api.send")(function* (path: string, request: Request = {}) {
+    const method = request.method ?? "GET";
+    const web = yield* webOf(path, request);
+    const answered = yield* Deferred.make<HttpServerResponse.HttpServerResponse>();
+    const serverRequest =
+      request.remoteAddress === undefined
+        ? HttpServerRequest.fromWeb(web)
+        : new Proxy(HttpServerRequest.fromWeb(web), {
+            get: (target, key) =>
+              key === "remoteAddress"
+                ? Option.some(request.remoteAddress)
+                : Reflect.get(target, key, target),
+          });
+    yield* HttpEffect.toHandled(app, (_request, response) =>
+      Deferred.succeed(
+        answered,
+        method === "HEAD" ? response : HttpEffect.scopeTransferToStream(response),
+      ),
+    ).pipe(
+      Effect.provideService(HttpServerRequest.HttpServerRequest, serverRequest),
+      // Refusals write their response before re-raising for server logging.
+      Effect.exit,
+    );
+    return yield* Effect.flatMap(Deferred.await(answered), sentOf);
+  });
+
+  const connect = Effect.fn("Api.connect")(function* (path: string, request: Request = {}) {
+    const web = yield* webOf(path, {
+      ...request,
+      origin: request.origin ?? (request.cookie === undefined ? false : ORIGIN),
+      headers: { upgrade: "websocket", connection: "Upgrade", ...request.headers },
+    });
+    const client = yield* socketPair();
+    const answered = yield* Deferred.make<HttpServerResponse.HttpServerResponse>();
+    const upgraded: HttpServerRequest.HttpServerRequest = new Proxy(
+      HttpServerRequest.fromWeb(web),
+      {
+        get: (target, key) =>
+          key === "upgrade" ? client.upgrade : Reflect.get(target, key, target),
+      },
+    );
+    yield* HttpEffect.toHandled(app, (_request, response) =>
+      Deferred.succeed(answered, response),
+    ).pipe(
+      Effect.provideService(HttpServerRequest.HttpServerRequest, upgraded),
+      Effect.exit,
+      Effect.forkScoped,
+    );
+    const opened = yield* Effect.raceFirst(
+      Effect.as(Deferred.await(client.opened), true),
+      Effect.as(Deferred.await(answered), false),
+    );
+    if (opened) return { sent: undefined, client: client.end };
+    const sent = yield* Effect.flatMap(Deferred.await(answered), sentOf);
+    return { sent, client: undefined };
+  });
+
+  return { send, connect, broker, logged: Ref.get(logged) };
+});
+
+export const ROUTER_OPTIONS = { port: PORT, origins: [] };
+
+export const routes = Router.layer(ROUTER_OPTIONS).pipe(
+  Layer.provide([UnitChanges.layer({ workerImage: WORKER_IMAGE }), Builds.layer]),
+);
+
+export const harness = harnessOf(routes, TestSystem.layer());
+
+export const harnessWithAuthorizer = (authorizer: Layer.Layer<Authorizer, never, Authorizer>) =>
+  harnessOf(routes.pipe(Layer.provide(authorizer)), TestSystem.layer());
+
+const decodeFrame = Schema.decodeUnknownEffect(Schema.fromJsonString(Console.ConsoleServerFrame));
+
+export interface Closed {
+  readonly code: number;
+  readonly reason: string | undefined;
+}
+
+export interface Client {
+  readonly next: Effect.Effect<Console.ConsoleServerFrame, Closed>;
+  readonly say: (frame: unknown) => Effect.Effect<void>;
+}
+
+export const socketPair = Effect.fn("Api.socketPair")(function* (capacity?: number) {
+  const toServer = yield* Queue.unbounded<string>();
+  const toClient = yield* capacity === undefined
+    ? Queue.unbounded<string | Closed>()
+    : Queue.bounded<string | Closed>(capacity);
+  const opened = yield* Deferred.make<void>();
+  const socket = Socket.make({
+    reader: Effect.succeed({
+      pull: Effect.map(Queue.take(toServer), (text) => [text] as const),
+      upgrade: Socket.SocketUpgradeError.unsupported,
+    }),
+    writer: Effect.succeed({
+      write: (chunk) =>
+        Socket.isCloseEvent(chunk)
+          ? Queue.offer(toClient, { code: chunk.code, reason: chunk.reason })
+          : Queue.offer(
+              toClient,
+              typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
+            ),
+      writeAll: (chunks) =>
+        Effect.forEach(
+          chunks,
+          (chunk) =>
+            Queue.offer(
+              toClient,
+              typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
+            ),
+          { concurrency: 1, discard: true },
+        ),
+    }),
+  });
+  const end: Client = {
+    next: Effect.flatMap(Queue.take(toClient), (item) =>
+      typeof item === "string" ? Effect.orDie(decodeFrame(item)) : Effect.fail(item),
+    ),
+    say: (frame) =>
+      Effect.flatMap(
+        typeof frame === "string" ? Effect.succeed(frame) : Effect.orDie(encodeJson(frame)),
+        (text) => Queue.offer(toServer, text),
+      ),
+  };
+  return { upgrade: Effect.as(Deferred.succeed(opened, undefined), socket), opened, end };
+});
+
+export const answers = <E, R>(call: Effect.Effect<Sent, E, R>, status: number) =>
+  Effect.map(call, (sent) => assert.strictEqual(sent.status, status));
+
+export const answersProblem = <E, R>(call: Effect.Effect<Sent, E, R>, status: number) =>
+  Effect.flatMap(call, (sent) =>
+    Effect.gen(function* () {
+      assert.strictEqual(sent.status, status);
+      assert.strictEqual(sent.headers["content-type"], "application/problem+json");
+      const problem = yield* as(Problem)(sent.json);
+      assert.strictEqual(problem.status, status);
+      return problem;
+    }),
+  );
+
+export type Send = Effect.Success<typeof harness>["send"];
+
+export const sessionOf = (sent: Sent) =>
+  Option.getOrThrow(Cookies.get(sent.response.cookies, SESSION_COOKIE));
+
+export const signIn = Effect.fn("Api.signIn")(function* (
+  send: Send,
+  username: string = ADMIN.username,
+) {
+  const sent = yield* send("/v1/auth/login", {
+    method: "POST",
+    json: { username, password: PASSWORD },
+  });
+  assert.strictEqual(sent.status, 200);
+  return sessionOf(sent).value;
+});
+
+export const PROJECT = { name: "main" };
+export const MiB = 1024 * 1024;
+
+const Refusal = Schema.Struct({ code: Schema.String, detail: Schema.String });
+
+export const refused = <E, R>(call: Effect.Effect<Sent, E, R>, status: 409 | 422) =>
+  Effect.flatMap(call, (sent) =>
+    Effect.andThen(answersProblem(Effect.succeed(sent), status), as(Refusal)(sent.json)),
+  );
+
+export const PASSWORD = "correct horse battery staple";
+
+const Revised = Schema.Struct({ revision: Schema.Int });
+
+export const revisionAt = (send: Send, cookie: string, url: string, field: string) =>
+  send(url, { cookie }).pipe(
+    Effect.flatMap((sent) => as(Schema.Record(Schema.String, Schema.Unknown))(sent.json)),
+    Effect.flatMap((json) => as(Revised)(json[field])),
+    Effect.map((read) => read.revision),
+  );
+
+export const inviteBob = Effect.fn("Api.inviteBob")(function* (
+  send: Send,
+  cookie: string,
+  scope: Access.Scope,
+  roleId: Ids.RoleId = Access.VIEWER_ROLE_ID,
+) {
+  const invite = yield* send("/v1/invites", {
+    method: "POST",
+    cookie,
+    json: { scope, roleId },
+  }).pipe(Effect.flatMap((sent) => as(Access.InviteCreated)(sent.json)));
+  return yield* send("/v1/invites/accept", {
+    method: "POST",
+    json: { code: invite.code, username: "bob", password: PASSWORD },
+  }).pipe(Effect.flatMap((sent) => as(Access.Membership)(sent.json)));
+});
+
+export const seed = Effect.fn("Api.seed")(function* (send: Send, cookie: string, org: Ids.OrgId) {
+  const project = yield* send(`/v1/orgs/${org}/projects`, {
+    method: "POST",
+    cookie,
+    json: PROJECT,
+  }).pipe(Effect.flatMap((sent) => as(Catalog.Project)(sent.json)));
+  const unit = (name: string) =>
+    send(`/v1/projects/${project.id}/units`, {
+      method: "POST",
+      cookie,
+      json: { name, kind: "game" },
+    }).pipe(Effect.flatMap((sent) => asUnit(sent.json)));
+  return { project, first: yield* unit("first"), second: yield* unit("second") };
+});
+
+export const makeVolume = (send: Send, cookie: string, project: Ids.ProjectId, name: string) =>
+  send(`/v1/projects/${project}/volumes`, {
+    method: "POST",
+    cookie,
+    json: { name, capBytes: 64 * MiB, ownerUid: 1000, ownerGid: 1000 },
+  }).pipe(Effect.flatMap((sent) => as(Runtime.Volume)(sent.json)));
+
+export const elsewhere = Effect.fn("Api.elsewhere")(function* (send: Send, cookie: string) {
+  const org = yield* send("/v1/orgs", {
+    method: "POST",
+    cookie,
+    json: { name: "elsewhere", budget: ADMIN.budget },
+  }).pipe(Effect.flatMap((sent) => as(Access.Organisation)(sent.json)));
+  const { project, first } = yield* seed(send, cookie, org.id);
+  return { org, project, unit: first };
+});
+
+export const jsonText = (value: unknown) => Effect.orDie(encodeJson(value));
+
+export const expectNext = (client: Client, expected: object) =>
+  Effect.map(Effect.orDie(client.next), (frame) => {
+    assert.deepInclude(frame, expected);
+    return frame;
+  });
+
+export const expectClosed = (client: Client, code: number, reason: string) =>
+  Effect.map(untilClosed(client), ({ frames, closed }) =>
+    assert.deepStrictEqual({ frames, closed }, { frames: [], closed: { code, reason } }),
+  );
+
+export const expectRefused = (
+  connected: { readonly sent: Sent | undefined; readonly client: Client | undefined },
+  status: number,
+) =>
+  connected.sent === undefined
+    ? Effect.die(`upgraded instead of answering ${status}`)
+    : answersProblem(Effect.succeed(connected.sent), status);
+
+export const untilClosed = Effect.fn("Api.untilClosed")(function* (client: Client) {
+  const frames: Array<Console.ConsoleServerFrame> = [];
+  for (;;) {
+    const next = yield* Effect.result(client.next);
+    if (next._tag === "Failure") return { frames, closed: next.failure };
+    frames.push(next.success);
+  }
+});
+
+export const lazyBody = (total: number, chunk = 64 * 1024) => {
+  let pulled = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull: (controller) => {
+      if (pulled >= total) return controller.close();
+      const size = Math.min(chunk, total - pulled);
+      pulled += size;
+      controller.enqueue(new Uint8Array(size));
+    },
+  });
+  return { stream, pulled: () => pulled };
+};
+
+export const framesOf = (sent: Sent) => {
+  const { body } = sent.response;
+  if (body._tag !== "Stream") return Stream.die("not a stream");
+  return body.stream.pipe(
+    Stream.orDie,
+    Stream.decodeText,
+    Stream.splitLines,
+    Stream.mapAccum(
+      (): ReadonlyArray<string> => [],
+      (lines, line) => (line === "" ? [[], [Arr.join(lines, "\n")]] : [[...lines, line], []]),
+    ),
+  );
+};
+
+export const watch = Effect.fn("Api.watch")(function* (sent: Sent) {
+  const frames = yield* Queue.make<string, Cause.Done>();
+  yield* framesOf(sent).pipe(
+    Stream.runForEach((frame) => Queue.offer(frames, frame)),
+    Effect.ensuring(Queue.end(frames)),
+    Effect.forkScoped,
+  );
+  return {
+    next: Queue.take(frames).pipe(Effect.orDie),
+    rest: Stream.fromQueue(frames).pipe(Stream.runCollect, Effect.map(Arr.fromIterable)),
+  };
+});
+
+export const typeOf = (frame: string) => {
+  const lines = Str.split(frame, "\n");
+  const field = (name: string) =>
+    Option.getOrUndefined(
+      Arr.findFirst(lines, (line) => Str.startsWith(`${name}: `)(line)).pipe(
+        Option.map((line) => Str.slice(name.length + 2)(line)),
+      ),
+    );
+  return field("event") ?? frame;
+};

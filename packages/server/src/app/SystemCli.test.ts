@@ -1,0 +1,427 @@
+/**
+ * `alloco update` and `alloco recover` end to end: the real root, real data directories, and the
+ * updater's containers and loopback node scripted, as the updater container would run them.
+ */
+import * as NodeHttp from "node:http";
+
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import { FetchHttpClient, HttpClient } from "effect/http";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+
+import * as Commands from "#cli/api/Commands.ts";
+import * as CliExit from "#cli/api/Exit.ts";
+import * as Settings from "#cli/api/Settings.ts";
+import * as Standalone from "#cli/system/Standalone.ts";
+import { updateCommand } from "#cli/system/UpdateCommand.ts";
+import { SelfContainers } from "#engine/SelfContainers.ts";
+import { Host } from "#host/Host.ts";
+import * as HostLayer from "#host/Host.ts";
+import { Logger } from "#observability/Logger.ts";
+import * as SelfUpdate from "#system/SelfUpdate.ts";
+import * as TestRecovery from "#system/TestRecovery.ts";
+import * as TestUpdater from "#system/TestUpdater.ts";
+
+import * as Cli from "./Cli.ts";
+import { ran } from "./TestOffline.ts";
+
+const decodeReport = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      problems: Schema.Array(Schema.String),
+      backups: Schema.Array(Schema.Struct({ id: Schema.String })),
+    }),
+  ),
+);
+
+/** One `alloco` run, with no environment but what `argv` says. */
+const alloco = (argv: ReadonlyArray<string>, stdin?: string) => ran(Cli.run(argv), stdin);
+
+/** The updater container's own runner, its exit code turned into the process's. */
+const standalone = (argv: ReadonlyArray<string>) =>
+  ran(
+    Effect.flatMap(Standalone.run(argv), (code) =>
+      code === 0 ? Effect.void : CliExit.CliExit.make({ code }),
+    ),
+    undefined,
+  );
+
+const expect = Effect.fn("expect")(function* (
+  code: number,
+  argv: ReadonlyArray<string>,
+  stdin?: string,
+) {
+  const result = yield* alloco(argv, stdin);
+  assert.strictEqual(
+    result.code,
+    code,
+    `alloco ${Arr.join(argv, " ")}\n${result.out}\n${result.err}`,
+  );
+  return result;
+});
+
+const holdingLock = (dataDir: string) =>
+  Effect.flatMap(Host, (host) => host.acquireStoreLock(`${dataDir}/store.lock`));
+
+describe("alloco recover", () => {
+  it.effect("doctor reports a sound directory as JSON, and exits 1 once something is wrong", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir, backupId } = yield* TestRecovery.seeded;
+      const base = ["recover", "doctor", "--data-dir", dataDir, "--backups-dir", backupsDir];
+      const healthy = yield* expect(0, [...base, "--json"]);
+      const report = yield* decodeReport(healthy.out);
+      assert.deepStrictEqual(report.problems, []);
+      assert.deepStrictEqual(
+        report.backups.map((backup) => backup.id),
+        [backupId],
+      );
+      yield* fs.remove(`${dataDir}/master.key`);
+      const broken = yield* expect(1, base);
+      assert.include(broken.out, "! there is no master.key");
+      assert.include(broken.out, "  fix: put back the original master.key");
+      assert.include(broken.err, "problem(s)");
+    }).pipe(Effect.scoped, Effect.provide([HostLayer.layer(), NodeServices.layer])),
+  );
+
+  it.effect("reset-password reads the password from stdin, and refuses beside a running node", () =>
+    Effect.gen(function* () {
+      const { dataDir } = yield* TestRecovery.seeded;
+      const argv = ["recover", "reset-password", "--data-dir", dataDir, "--username", "ada"];
+      const held = yield* Effect.scoped(
+        Effect.andThen(holdingLock(dataDir), alloco(argv, "s3cret\n")),
+      );
+      assert.strictEqual(held.code, 1);
+      assert.include(held.err, "Stop it before recovering");
+      yield* TestRecovery.yields(TestRecovery.sessionsOpen(dataDir), 2);
+      yield* expect(2, argv, "\n");
+      const done = yield* expect(0, [...argv, "--json"], "s3cret\n");
+      assert.include(done.out, '"sessionsRevoked": 2');
+      yield* TestRecovery.yields(TestRecovery.sessionsOpen(dataDir), 0);
+    }).pipe(Effect.scoped, Effect.provide([HostLayer.layer(), NodeServices.layer])),
+  );
+
+  it.effect("restore-db restores a backup by id and refuses one whose checksum is off", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir, backupId } = yield* TestRecovery.seeded;
+      const argv = [
+        "recover",
+        "restore-db",
+        "--data-dir",
+        dataDir,
+        "--backups-dir",
+        backupsDir,
+        "--backup",
+        backupId,
+      ];
+      const done = yield* expect(0, argv);
+      assert.match(done.out, /^previous\s+\S/mu);
+      yield* fs.writeFile(`${backupsDir}/${backupId}.db`, new TextEncoder().encode("x"), {
+        flag: "a",
+      });
+      const refused = yield* expect(1, argv);
+      assert.include(refused.err, "its manifest records");
+    }).pipe(Effect.scoped, Effect.provide([HostLayer.layer(), NodeServices.layer])),
+  );
+});
+
+describe("the standalone offline runner", () => {
+  it.effect("exits as the unified CLI does: 2 for bad usage, 1 for a failure, 0 when done", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dataDir = yield* fs.makeTempDirectoryScoped();
+      const partial = yield* standalone([
+        "update",
+        "run",
+        "--data-dir",
+        dataDir,
+        "--target-image",
+        "x",
+      ]);
+      assert.strictEqual(partial.code, 2);
+      assert.include(partial.err, "must be set together");
+      const unknown = yield* standalone(["update", "status", "--data-dir", dataDir, "--nope"]);
+      assert.strictEqual(unknown.code, 2);
+      // Removing its own container would SIGKILL the updater before it exits: no such flag.
+      const removing = yield* standalone([
+        "update",
+        "run",
+        "--data-dir",
+        dataDir,
+        "--remove-self",
+        "alloco-updater",
+      ]);
+      assert.strictEqual(removing.code, 2);
+      const doctor = yield* standalone([
+        "recover",
+        "doctor",
+        "--data-dir",
+        dataDir,
+        "--backups-dir",
+        dataDir,
+      ]);
+      assert.strictEqual(doctor.code, 1);
+      assert.include(doctor.err, "error: 1 problem(s)");
+      const status = yield* standalone(["update", "status", "--data-dir", dataDir, "--json"]);
+      assert.strictEqual(status.code, 0);
+      assert.strictEqual(status.out, "null");
+    }).pipe(Effect.scoped, Effect.provide([HostLayer.layer(), NodeServices.layer])),
+  );
+});
+
+describe("alloco update", () => {
+  /**
+   * `alloco update` over the scripted world: its containers, loopback node and data directory,
+   * from a one-shot container whose init is the updater itself unless `init` says otherwise.
+   */
+  const scriptedIn = Effect.fn("scriptedIn")(function* (
+    init: ReadonlyArray<string> = ["node", "/app/packages/server/src/app/Cli.ts", "update"],
+  ) {
+    const host = yield* Host;
+    const containers = yield* SelfContainers;
+    const logger = yield* Logger;
+    const platform = Context.make(Host, host).pipe(
+      Context.add(SelfContainers, containers),
+      Context.add(Logger, logger),
+    );
+    const http = yield* HttpClient.HttpClient;
+    const root = Commands.root([
+      updateCommand(Settings.Json, () => Layer.succeedContext(platform), Effect.succeed(init)),
+    ]);
+    const drive = yield* TestUpdater.driver;
+    return (argv: ReadonlyArray<string>) =>
+      ran(
+        drive(
+          CliExit.run(root, argv).pipe(Effect.provideService(HttpClient.HttpClient, http)),
+        ).pipe(Effect.flatten),
+        undefined,
+      );
+  });
+  const scripted = scriptedIn();
+
+  it.effect("runs an update to done, then reports it; a rolled back one exits 1", () =>
+    Effect.gen(function* () {
+      const world = yield* TestUpdater.UpdateWorld;
+      const update = yield* scripted;
+      const { dataDir } = world;
+      const none = yield* expect(0, ["update", "status", "--data-dir", dataDir, "--json"]);
+      assert.strictEqual(none.out, "null");
+      const target = [
+        "--target-image",
+        TestUpdater.TARGET.image,
+        "--target-version",
+        TestUpdater.TARGET.version,
+        "--target-digest",
+        TestUpdater.TARGET.digest,
+      ];
+      const bad = yield* update(["update", "run", "--data-dir", dataDir, "--target-image", "x"]);
+      assert.strictEqual(bad.code, 2);
+      const done = yield* update([
+        "update",
+        "run",
+        "--data-dir",
+        dataDir,
+        "--update-id",
+        "u1",
+        ...target,
+      ]);
+      assert.strictEqual(done.code, 0, done.err);
+      assert.match(done.out, /^stage\s+done$/mu);
+      const status = yield* expect(0, ["update", "status", "--data-dir", dataDir, "--json"]);
+      assert.include(status.out, '"stage": "done"');
+      world.script.newNode = "down";
+      const failed = yield* update([
+        "update",
+        "run",
+        "--data-dir",
+        dataDir,
+        "--update-id",
+        "u2",
+        "--deadline-seconds",
+        "5",
+        ...target,
+      ]);
+      assert.strictEqual(failed.code, 1);
+      assert.include(failed.err, "update u2 rolled back");
+    }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
+  );
+
+  it.effect("runs the command the node starts its updater container with, to done", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const world = yield* TestUpdater.UpdateWorld;
+      // The container's PID 1 is the image's `alloco` wrapper exec'ing Cli.ts, as `scripted` runs.
+      const update = yield* scripted;
+      const spec = SelfUpdate.updaterSpec(
+        {
+          name: "alloco",
+          env: { ALLOCO_DOCKER_SOCKET: "/host/docker-sock/docker.sock" },
+          binds: ["/srv/alloco/data:/data", "/var/run:/host/docker-sock:ro"],
+          networkMode: "host",
+        },
+        TestUpdater.IMAGE_ID,
+        "u-sibling",
+      );
+      if (typeof spec === "string") return yield* Effect.die(spec);
+      assert.strictEqual(spec.cmd?.[0], "alloco");
+      yield* fs.writeFileString(
+        `${world.dataDir}/${SelfUpdate.MANIFEST_FILE}`,
+        `{"version": "${TestUpdater.TARGET.version}", "images": {"alloco": "${TestUpdater.TARGET.image}"}}`,
+      );
+      // Only `/data`, the bind's mount point inside the container, differs from this test's root.
+      const argv = Arr.map(spec.cmd?.slice(1) ?? [], (arg) =>
+        arg.startsWith("/data") ? `${world.dataDir}${arg.slice("/data".length)}` : arg,
+      );
+      const done = yield* update(argv);
+      assert.strictEqual(done.code, 0, done.err);
+      assert.match(done.out, /^update\s+u-sibling$/mu);
+      assert.match(done.out, /^stage\s+done$/mu);
+    }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
+  );
+
+  it.effect(
+    "refuses to run inside the running node's own container, before touching anything",
+    () =>
+      Effect.gen(function* () {
+        const world = yield* TestUpdater.UpdateWorld;
+        const update = yield* scriptedIn(["node", "packages/server/src/app/Boot.ts"]);
+        const target = [
+          "--target-image",
+          TestUpdater.TARGET.image,
+          "--target-version",
+          TestUpdater.TARGET.version,
+          "--target-digest",
+          TestUpdater.TARGET.digest,
+        ];
+        for (const argv of [target, []]) {
+          const refused = yield* update(["update", "run", "--data-dir", world.dataDir, ...argv]);
+          assert.strictEqual(refused.code, 1, refused.err);
+          assert.include(refused.err, "Replacing the node would stop this command");
+          assert.include(refused.err, "docker run --rm");
+        }
+        const status = yield* expect(0, [
+          "update",
+          "status",
+          "--data-dir",
+          world.dataDir,
+          "--json",
+        ]);
+        assert.strictEqual(status.out, "null");
+      }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
+  );
+
+  it.effect("takes its target from a manifest, never beside the --target-* flags", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const world = yield* TestUpdater.UpdateWorld;
+      const update = yield* scripted;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-manifest-" });
+      const manifest = Effect.fn("manifest")(function* (name: string, content: string) {
+        yield* fs.writeFileString(`${dir}/${name}.json`, content);
+        return `${dir}/${name}.json`;
+      });
+      const shipped = (images: string) =>
+        `{"version": "${TestUpdater.TARGET.version}", "images": ${images}}`;
+      const base = ["update", "run", "--data-dir", world.dataDir, "--manifest"];
+
+      const refusals = [
+        [shipped('{"alloco": "registry.example/alloco:0.1.0"}'), "not pinned by digest"],
+        [shipped('"registry.example/alloco:0.1.0"'), "is not a release manifest"],
+        ['{"images": {"alloco": "x@sha256:new"}}', "is not a release manifest"],
+        ["{not json", "is not a release manifest"],
+      ] as const;
+      for (const [index, [content, refusal]] of refusals.entries()) {
+        const bad = yield* update([...base, yield* manifest(`bad-${index}`, content)]);
+        assert.strictEqual(bad.code, 2, `${content}: ${bad.err}`);
+        assert.include(bad.err, refusal, content);
+      }
+      const missing = yield* update([...base, `${dir}/missing.json`]);
+      assert.strictEqual(missing.code, 2);
+      assert.include(missing.err, "is not a release manifest: cannot read it");
+
+      const good = yield* manifest(
+        "manifest",
+        shipped(
+          `{"alloco": "${TestUpdater.TARGET.image}", "gateway": null, "builder": "moby/buildkit:v0.26.3-rootless"}`,
+        ),
+      );
+      const both = yield* update([
+        ...base,
+        good,
+        "--target-image",
+        TestUpdater.TARGET.image,
+        "--target-version",
+        TestUpdater.TARGET.version,
+        "--target-digest",
+        TestUpdater.TARGET.digest,
+      ]);
+      assert.strictEqual(both.code, 2);
+      assert.include(both.err, "not both");
+      const legacy = yield* update([
+        "update",
+        "run",
+        "--data-dir",
+        world.dataDir,
+        "--release",
+        good,
+      ]);
+      assert.strictEqual(legacy.code, 2);
+      const none = yield* expect(0, ["update", "status", "--data-dir", world.dataDir, "--json"]);
+      assert.strictEqual(none.out, "null");
+
+      const done = yield* update([...base, good, "--json"]);
+      assert.strictEqual(done.code, 0, done.err);
+      const status = yield* expect(0, ["update", "status", "--data-dir", world.dataDir, "--json"]);
+      assert.include(status.out, '"stage": "done"');
+      assert.include(status.out, `"digest": "${TestUpdater.TARGET.digest}"`);
+    }).pipe(Effect.scoped, Effect.provide(TestUpdater.layer)),
+  );
+
+  it.effect("probes loopback nodes on Fetch-blocked ports such as 4190", () =>
+    Effect.gen(function* () {
+      const fetchBlockedPorts = [4190, 6000, 6665, 6666, 6667, 6668, 6669, 6697, 10080];
+      const bindFirst = Effect.gen(function* () {
+        for (const port of fetchBlockedPorts) {
+          const opened = yield* Effect.callback<NodeHttp.Server | undefined>((resume) => {
+            const server = NodeHttp.createServer((_request, response) => {
+              response.writeHead(200, { "content-type": "application/json" });
+              response.end('{"version":"0.1.0"}');
+            });
+            server.once("error", () => resume(Effect.undefined));
+            server.listen(port, "127.0.0.1", () => resume(Effect.succeed(server)));
+          });
+          if (opened !== undefined) return { server: opened, port };
+        }
+        return undefined;
+      });
+      const bound = yield* Effect.acquireRelease(bindFirst, (entry) =>
+        entry === undefined
+          ? Effect.void
+          : Effect.callback<void>((resume) => {
+              entry.server.closeAllConnections();
+              entry.server.close(() => resume(Effect.void));
+            }),
+      );
+      if (bound === undefined) {
+        return assert.fail("at least one Fetch-blocked loopback port is free");
+      }
+      const url = `http://127.0.0.1:${bound.port}/v1/healthz`;
+      const fetchAttempt = yield* Effect.flatMap(HttpClient.HttpClient, (c) => c.get(url)).pipe(
+        Effect.provide(FetchHttpClient.layer),
+        Effect.exit,
+      );
+      assert.strictEqual(fetchAttempt._tag, "Failure");
+      const nodeResponse = yield* Effect.flatMap(HttpClient.HttpClient, (c) => c.get(url)).pipe(
+        Effect.provide(NodeHttpClient.layerNodeHttp),
+      );
+      assert.strictEqual(nodeResponse.status, 200);
+    }).pipe(Effect.scoped),
+  );
+});

@@ -1,0 +1,145 @@
+/** Test harness: fake node with one unit mounting a prepared volume (exclusive/shared, optional remap). */
+import type { Ids } from "@alloco/contract";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { SqlClient } from "effect/sql";
+
+import * as AccessLayer from "#access/AccessLayer.ts";
+import type { Principal } from "#access/PrincipalLoader.ts";
+import * as TestAccess from "#access/TestAccess.ts";
+import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import * as EventBus from "#events/EventBus.ts";
+import * as FakeHost from "#host/FakeHost.ts";
+import { FakeHostControl } from "#host/FakeHost.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
+import * as TestOps from "#ops/TestOps.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
+import * as KeyRing from "#store/KeyRing.ts";
+import { ReadDb } from "#store/ReadDb.ts";
+import * as Secrets from "#store/Secrets.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import * as Files from "./Files.ts";
+import * as FileSteps from "./files/WorkerSteps.ts";
+import * as QuotaGuard from "./QuotaGuard.ts";
+import * as StorageLayer from "./StorageLayer.ts";
+import * as VolumeMounts from "./VolumeMounts.ts";
+import * as VolumeProvisioner from "./VolumeProvisioner.ts";
+import * as VolumeRows from "./VolumeRows.ts";
+import * as Volumes from "./Volumes.ts";
+
+export const MiB = 1024 * 1024;
+const VOLUMES = "/srv/alloco/volumes";
+const WORKER = "alloco/alloco:1";
+
+export interface NodeOptions {
+  readonly softQuota?: boolean;
+  readonly shareGroupGid?: number;
+  readonly usernsRemapOffset?: number;
+}
+
+export interface Scene {
+  readonly admin: Principal;
+  readonly org: Ids.OrgId;
+  readonly unit: Ids.UnitId;
+  readonly volume: VolumeRows.VolumeRecord;
+  readonly directory: string;
+}
+
+const quiet = () =>
+  TestOps.scriptedWorkers(() =>
+    Effect.succeed({ exitCode: 0, logs: 'alloco-result {"status":"ok"}\n' }),
+  );
+
+const zone = (directory: string, options: NodeOptions) => {
+  const remap =
+    options.usernsRemapOffset === undefined ? {} : { usernsRemapOffset: options.usernsRemapOffset };
+  return Files.layer({ volumesDir: VOLUMES, workerImage: WORKER, ...remap }).pipe(
+    Layer.provideMerge(
+      TestOps.operationRunner(
+        Effect.gen(function* () {
+          const provisioner = yield* VolumeProvisioner.VolumeProvisioner;
+          const helpers = yield* FileSteps.steps;
+          return { steps: { ...provisioner.steps, ...helpers } };
+        }),
+      ),
+    ),
+    Layer.provideMerge(QuotaGuard.settled(true)),
+    Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES, ...remap })),
+    Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
+    Layer.provideMerge(
+      Secrets.layer.pipe(
+        Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
+        Layer.provideMerge(TestStore.database(directory)),
+      ),
+    ),
+    Layer.provideMerge(EventBus.layer()),
+    Layer.provideMerge(quiet()),
+    Layer.provideMerge(FakeHost.layer),
+  );
+};
+
+export const onNode = Effect.fn("TestFiles.onNode")(function* <A, E, R>(
+  test: (scene: Scene) => Effect.Effect<A, E, R>,
+  options: NodeOptions = {},
+) {
+  const directory = yield* TestStore.dataDir;
+  return yield* Effect.gen(function* () {
+    const { admin, org } = yield* TestAccess.bootstrapped;
+    const project = yield* TestAccess.project(org, "games");
+    const unit = yield* TestAccess.unit(project, "paper");
+    const commits = yield* CommitCoordinator;
+    yield* commits.commit(
+      SqlClient.SqlClient.use((sql) =>
+        Effect.as(
+          sql`UPDATE organisations SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
+          { result: undefined },
+        ),
+      ),
+    );
+    yield* Effect.flatMap(FakeEngineControl, (control) => control.addImage(WORKER));
+    if (options.softQuota === true) {
+      yield* Effect.flatMap(FakeHostControl, (host) => host.setQuotaUnavailable("no quotas"));
+    }
+    const shareGroupGid = options.shareGroupGid ?? null;
+    const volumes = yield* Volumes.Volumes;
+    const created = yield* volumes.create(admin, project, {
+      name: "world",
+      capBytes: 64 * MiB,
+      ownerUid: 1000,
+      ownerGid: 1000,
+      shareGroupGid,
+    });
+    const operationRunner = yield* OperationRunner;
+    const prepared = yield* VolumeProvisioner.prepare(admin, created, { workerImage: WORKER });
+    yield* operationRunner.awaitOperation(prepared);
+    yield* commits.commit(
+      Effect.map(
+        VolumeMounts.attachMount({
+          unitId: unit,
+          volumeId: created.id,
+          target: "/data",
+          readOnly: false,
+          user: { uid: 1000, gid: 1000 },
+          shareGroupGid,
+        }),
+        (result) => ({ result }),
+      ),
+    );
+    const readDb = yield* ReadDb;
+    const volume = yield* readDb.read(VolumeRows.fetchVolume(created.id));
+    const dir = volume.allocation?.directory ?? "";
+    return yield* test({ admin, org, unit, volume, directory: dir });
+  }).pipe(TestStore.boot(zone(directory, options)));
+});
+
+export const mountReadOnly = (unit: Ids.UnitId) =>
+  Effect.flatMap(CommitCoordinator, (commits) =>
+    commits.commit(
+      SqlClient.SqlClient.use((sql) =>
+        Effect.as(sql`UPDATE mounts SET read_only = 1 WHERE unit_id = ${unit}`, {
+          result: undefined,
+        }),
+      ),
+    ),
+  );

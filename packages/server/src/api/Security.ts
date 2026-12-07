@@ -1,0 +1,307 @@
+import { Ids, SESSION_COOKIE } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import {
+  HttpBody,
+  HttpEffect,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
+import type * as Types from "effect/Types";
+
+import { Domains } from "#catalog/Domains.ts";
+import { Logger, type Level as LogLevel } from "#observability/Logger.ts";
+import * as Metrics from "#observability/Metrics.ts";
+import * as Initiated from "#ops/Initiated.ts";
+
+import { routeOf } from "./RouteNames.ts";
+
+export interface Options {
+  readonly port: number;
+  readonly origins: ReadonlyArray<URL>;
+}
+
+const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "[::1]"] as const;
+const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const NO_STORE = { "cache-control": "no-store" };
+const PROBLEM_BASE = "https://alloco.dev/problems";
+const PROBLEM_CONTENT_TYPE = "application/problem+json";
+
+const PROBLEM_BY_STATUS: Readonly<
+  Record<number, { readonly slug: string; readonly title: string }>
+> = {
+  400: { slug: "bad-request", title: "Bad request" },
+  401: { slug: "unauthenticated", title: "Sign in or use a valid token" },
+  403: { slug: "forbidden", title: "Permission denied" },
+  404: { slug: "not-found", title: "Route not found" },
+  405: { slug: "method-not-allowed", title: "Method not allowed" },
+  413: { slug: "payload-too-large", title: "Request body too large" },
+  415: { slug: "unsupported-media-type", title: "Unsupported media type" },
+  421: { slug: "misdirected-request", title: "Unknown Host header" },
+};
+
+const problemPayload = (status: number, slug: string, title: string, detail?: string) =>
+  detail === undefined || detail === ""
+    ? { type: `${PROBLEM_BASE}/${slug}`, title, status }
+    : { type: `${PROBLEM_BASE}/${slug}`, title, status, detail };
+
+export const problemResponse = (status: number, slug: string, title: string, detail?: string) =>
+  HttpServerResponse.jsonUnsafe(problemPayload(status, slug, title, detail), {
+    status,
+    contentType: PROBLEM_CONTENT_TYPE,
+    headers: NO_STORE,
+  });
+
+const isProblem = (response: HttpServerResponse.HttpServerResponse) =>
+  Str.startsWith(PROBLEM_CONTENT_TYPE)(Str.toLowerCase(response.headers["content-type"] ?? ""));
+
+const textDetail = (response: HttpServerResponse.HttpServerResponse): string | undefined => {
+  if (response.status >= 500 || response.body._tag !== "Uint8Array") return undefined;
+  const contentType = Str.toLowerCase(response.headers["content-type"] ?? "");
+  if (contentType !== "" && !Str.startsWith("text/plain")(contentType)) return undefined;
+  const text = Str.trim(new TextDecoder().decode(response.body.body));
+  return text === "" ? undefined : text;
+};
+
+/** Ensures every 4xx/5xx answer carries an RFC 9457 body without exposing 5xx internals. */
+export const normalizeProblem = (
+  response: HttpServerResponse.HttpServerResponse,
+): HttpServerResponse.HttpServerResponse => {
+  if (response.status < 400 || isProblem(response)) return response;
+  const descriptor =
+    response.status >= 500
+      ? { slug: "internal-error", title: "Internal server error" }
+      : (PROBLEM_BY_STATUS[response.status] ?? { slug: "request-error", title: "Request failed" });
+  const body = HttpBody.jsonUnsafe(
+    problemPayload(response.status, descriptor.slug, descriptor.title, textDetail(response)),
+    PROBLEM_CONTENT_TYPE,
+  );
+  return HttpServerResponse.setBody(response, body);
+};
+
+export const REQUEST_ID_HEADER = "x-request-id";
+
+const decodeProblemBody = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+
+/** Stamps RFC 9457 `instance` with `urn:alloco:request:<requestId>` matching `x-request-id` and log annotations. */
+const withInstance = (response: HttpServerResponse.HttpServerResponse, requestId: string) =>
+  !isProblem(response) || response.body._tag !== "Uint8Array"
+    ? Effect.succeed(response)
+    : decodeProblemBody(new TextDecoder().decode(response.body.body)).pipe(
+        Effect.match({
+          onFailure: () => response,
+          onSuccess: (problem) =>
+            HttpServerResponse.setBody(
+              response,
+              HttpBody.jsonUnsafe(
+                { ...problem, instance: `urn:alloco:request:${requestId}` },
+                PROBLEM_CONTENT_TYPE,
+              ),
+            ),
+        }),
+      );
+
+const allowedOrigins = (options: Options): ReadonlySet<string> =>
+  new Set([
+    ...Arr.map(LOOPBACK_HOSTS, (host) => `http://${host}:${options.port}`),
+    ...Arr.map(options.origins, (url) => url.origin),
+  ]);
+
+const isLoopbackHost = (hostname: string) =>
+  hostname === "localhost" || hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/u.test(hostname);
+
+/**
+ * Determines whether configured origins require `Secure` session cookies.
+ * Decided from configuration rather than the request `Host` header (which a proxy can rewrite);
+ * plain HTTP on loopback cannot carry `Secure` cookies. A persisted panel hostname also enables
+ * `Secure` cookies (`Auth.ts`).
+ */
+export const secureCookies = (options: Options) =>
+  !Arr.every(options.origins, (url) => isLoopbackHost(url.hostname));
+
+const securityHeaders = (origins: ReadonlySet<string>): Readonly<Record<string, string>> => {
+  // CSP grammar forbids IPv6 literal hosts; 'self' already covers the page's own WebSocket origin.
+  const sockets = Arr.map(
+    Arr.filter(
+      Arr.fromIterable(origins),
+      (origin) => !Str.startsWith("[")(new URL(origin).hostname),
+    ),
+    (origin) => ` ws${Str.slice(4)(origin)}`,
+  );
+  const policy = [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "style-src-attr 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    `connect-src 'self'${Arr.join(sockets, "")}`,
+    "manifest-src 'self'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ];
+  return {
+    "content-security-policy": Arr.join(policy, "; "),
+    "x-frame-options": "DENY",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+  };
+};
+
+const refuse = (status: 403 | 421, reason: string) =>
+  status === 421
+    ? problemResponse(421, "misdirected-request", "Unknown Host header", reason)
+    : problemResponse(403, "forbidden-origin", "Origin not allowed.", reason);
+
+const bearerOf = (authorization: string | undefined) =>
+  authorization !== undefined && Str.toLowerCase(Str.slice(0, 7)(authorization)) === "bearer "
+    ? Str.trim(Str.slice(7)(authorization))
+    : undefined;
+
+/**
+ * Enforces CSRF origin checks for cookie-authenticated mutations and WebSocket upgrades.
+ * Any request that sends an `Origin` header must match an allowed origin; cookie-borne mutations
+ * and WebSocket upgrades require an `Origin` header because browsers attach cookies cross-site
+ * and WebSockets are not gated by CORS.
+ */
+const originRefusal = (
+  request: HttpServerRequest.HttpServerRequest,
+  origins: ReadonlySet<string>,
+  panelOrigin: string | undefined,
+): string | undefined => {
+  const origin = request.headers["origin"];
+  if (origin !== undefined) {
+    return origins.has(origin) || origin === panelOrigin ? undefined : "origin not allowed";
+  }
+  const cookieBorne = bearerOf(request.headers["authorization"]) === undefined;
+  const changes = MUTATING.has(request.method) || request.headers["upgrade"] !== undefined;
+  return changes && cookieBorne ? "origin required" : undefined;
+};
+
+/**
+ * Returns true when a request carries any `Authorization` header so authentication ignores any
+ * session cookie that accompanied it, across both `HttpApi` routes and streaming endpoints.
+ */
+export const judgedByAuthorization = (request: HttpServerRequest.HttpServerRequest) =>
+  request.headers["authorization"] !== undefined;
+
+export const credentialOf = (
+  request: HttpServerRequest.HttpServerRequest,
+):
+  | { readonly kind: "bearer" | "cookie"; readonly secret: Redacted.Redacted<string> }
+  | undefined => {
+  const bearer = bearerOf(request.headers["authorization"]);
+  if (bearer !== undefined && bearer !== "") {
+    return { kind: "bearer", secret: Redacted.make(bearer) };
+  }
+  const cookie = request.cookies[SESSION_COOKIE];
+  return cookie === undefined || cookie === "" || judgedByAuthorization(request)
+    ? undefined
+    : { kind: "cookie", secret: Redacted.make(cookie) };
+};
+
+/** Strips query parameters so tokens, invite codes, and cursors never appear in request logs. */
+const pathOf = (url: string) => Str.split(url, "?")[0];
+
+const requestLogLevel = (method: string, path: string, status: number): LogLevel => {
+  if (status >= 500) return "error";
+  if (status >= 400) return "info";
+  if (
+    path === "/v1/readyz" ||
+    path === "/v1/healthz" ||
+    path.startsWith("/assets/") ||
+    path.startsWith("/favicon")
+  ) {
+    return "trace";
+  }
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS" || path === "/v1/checks") {
+    return "debug";
+  }
+  return "info";
+};
+
+/**
+ * Global HTTP security and observability middleware.
+ * Checks `Host` first to block DNS rebinding against loopback, then checks `Origin` for CSRF.
+ * Applies security headers, `x-request-id`, RFC 9457 normalization, `Cache-Control: no-store`
+ * on `/v1/`, structured request logging, and route-template metrics to every response.
+ */
+export const layer = (options: Options) =>
+  HttpRouter.middleware(
+    Effect.gen(function* () {
+      const logger = yield* Logger;
+      const domains = yield* Domains;
+      const origins = allowedOrigins(options);
+      const hosts = new Set(Arr.map(Arr.fromIterable(origins), (origin) => new URL(origin).host));
+      const headers = securityHeaders(origins);
+
+      const finish =
+        (started: number, requestId: string, operations: () => ReadonlyArray<Ids.OperationId>) =>
+        (
+          request: HttpServerRequest.HttpServerRequest,
+          response: HttpServerResponse.HttpServerResponse,
+        ) =>
+          Effect.gen(function* () {
+            const path = pathOf(request.url);
+            const finished = yield* Clock.currentTimeMillis;
+            const initiated = operations();
+            yield* logger.emit(
+              "http.request",
+              {
+                requestId,
+                method: request.method,
+                path,
+                status: response.status,
+                durationMs: finished - started,
+                ...(initiated.length === 0 ? {} : { operationId: Arr.join(initiated, ",") }),
+              },
+              requestLogLevel(request.method, path, response.status),
+            );
+            yield* Metrics.httpRequest({
+              method: request.method,
+              route: routeOf(request.method, path),
+              status: response.status,
+              durationMs: finished - started,
+            });
+            const named = yield* withInstance(normalizeProblem(response), requestId);
+            const guarded = HttpServerResponse.setHeaders(named, {
+              ...headers,
+              [REQUEST_ID_HEADER]: requestId,
+            });
+            return Str.startsWith("/v1/")(path)
+              ? HttpServerResponse.setHeaders(guarded, NO_STORE)
+              : guarded;
+          });
+
+      // Admit the configured panel hostname dynamically because the gateway proxies it over HTTPS with its Host preserved.
+      const refusalOf = (request: HttpServerRequest.HttpServerRequest) =>
+        Effect.map(domains.panelHostname, (panel) => {
+          const host = Str.toLowerCase(request.headers["host"] ?? "");
+          if (!hosts.has(host) && host !== panel) return "unknown host";
+          return originRefusal(request, origins, panel === null ? undefined : `https://${panel}`);
+        });
+
+      return (httpEffect: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>) =>
+        Effect.flatMap(Ids.unprefixed(), (requestId) =>
+          Initiated.tracking((operations) =>
+            Effect.gen(function* () {
+              const request = yield* HttpServerRequest.HttpServerRequest;
+              const started = yield* Clock.currentTimeMillis;
+              yield* HttpEffect.appendPreResponseHandler(finish(started, requestId, operations));
+              const refusal = yield* refusalOf(request);
+              if (refusal === undefined) return yield* httpEffect;
+              return refuse(refusal === "unknown host" ? 421 : 403, refusal);
+            }),
+          ).pipe(Effect.annotateLogs("requestId", requestId)),
+        );
+    }),
+    { global: true },
+  );

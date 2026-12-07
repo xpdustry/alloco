@@ -1,0 +1,569 @@
+/**
+ * Swaps the node container to a new release, ending on either a settled candidate or a verified
+ * rollback to the previous release.
+ *
+ * Every node container is constructed solely from `launch.json` and an image ID (`nodeSpec`), so
+ * rollback recreates the previous node without relying on the old container still existing.
+ * Stages are recorded only after their postcondition is observed (`done` after `/v1/readyz` stays
+ * healthy for the settle window; `rolled_back` after the previous node answers ready).
+ *
+ * | stage               | invariant                                                | `alloco update run` (no target)                                        |
+ * | ------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------- |
+ * | none                | no update recorded                                       | refuses: a target starts one                                           |
+ * | `running`, no copy  | old node runs or is parked as `alloco-old`; only the     | stops old node, copies store and settings, then continues below        |
+ * |                     | candidate may boot; no other build wrote the store       |                                                                        |
+ * | `running`, copied   | pre-update copies are durable; old node is parked        | starts candidate and waits for settle window -> `done`, else           |
+ * |                     |                                                          | transitions to `rolling_back`                                          |
+ * | `rolling_back`      | no node may boot; candidate may have modified the store  | parks candidate, restores copies under `store.lock` ->                 |
+ * |                     |                                                          | `awaiting_previous`                                                    |
+ * | `awaiting_previous` | store holds pre-update copy; only recreated previous     | recreates/starts previous node (pulling image if pruned), waits for    |
+ * |                     | node may boot                                            | ready -> `rolled_back`, else stays here and fails                      |
+ * | `done`              | candidate stayed ready for the settle period             | removes old container and database copy; succeeds                      |
+ * | `rolled_back`       | previous node answered ready at `updatedAt`              | removes old container; fails                                           |
+ */
+import { Ids } from "@alloco/contract";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+
+import { ImageId, SelfContainers } from "#engine/SelfContainers.ts";
+import { Host } from "#host/Host.ts";
+import { Logger } from "#observability/Logger.ts";
+import * as Offline from "#store/Offline.ts";
+
+import {
+  baseUrlOf,
+  copyDurably,
+  DATABASE,
+  dropSidecars,
+  FAILED_NAME,
+  failedAs,
+  holdUpdaterLock,
+  lacking,
+  type NodeImage,
+  nodeSpec,
+  OLD_NAME,
+  parkContainer,
+  probeReady,
+  type ReadyAnswer,
+  readSettings,
+  refuse,
+  type Timing,
+  UPDATE_LABEL,
+  verifyCopy,
+} from "./UpdateParts.ts";
+import * as UpdateRecord from "./UpdateRecord.ts";
+
+export interface Target {
+  readonly image: string;
+  readonly version: string;
+  readonly digest: string;
+}
+
+export interface RunOptions {
+  readonly dataDir: string;
+  /** Optional idempotency key; rerunning with an already-finished `updateId` returns that record. */
+  readonly updateId?: string | undefined;
+  /** Target release to start; omit to resume an unfinished update in `update.json`. */
+  readonly target?: Target | undefined;
+  readonly settingsFile: string;
+  readonly deadlineSeconds: number;
+  /** Duration the candidate must stay ready consecutively before recording `done`. */
+  readonly settleSeconds?: number | undefined;
+  readonly container: string;
+  readonly pollEvery?: Duration.Duration | undefined;
+  readonly stopTimeoutSeconds?: number | undefined;
+}
+
+class UpdateRefused extends Schema.TaggedError<UpdateRefused>()("UpdateRefused", {
+  detail: Schema.String,
+}) {
+  override get message() {
+    return this.detail;
+  }
+}
+
+const DEFAULT_POLL = Duration.seconds(1);
+const DEFAULT_STOP_SECONDS = 30;
+const DEFAULT_SETTLE_SECONDS = 15;
+
+type Record = UpdateRecord.UpdateRecord;
+
+interface Run {
+  readonly dataDir: string;
+  readonly deadlineSeconds: number;
+  readonly settleSeconds: number;
+  readonly timing: Timing;
+  readonly settings: UpdateRecord.LaunchSettings;
+  readonly base: string;
+}
+
+const advance = Effect.fn("Updater.advance")(function* (run: Run, next: Record) {
+  const stamped: Record = { ...next, updatedAt: yield* Clock.currentTimeMillis };
+  yield* UpdateRecord.write(run.dataDir, stamped);
+  const logger = yield* Logger;
+  yield* logger.emit("update.stage", {
+    updateId: stamped.updateId,
+    stage: stamped.stage,
+    failure: stamped.failure,
+  });
+  return stamped;
+});
+
+const busyWith = Effect.fn("Updater.busyWith")(function* (dataDir: string) {
+  const path = yield* Path.Path;
+  const unfinished = yield* Offline.unfinishedOperations(path.join(dataDir, DATABASE));
+  if (unfinished.length === 0) return undefined;
+  const named = unfinished.map(
+    (operation) => `${operation.id} (${operation.kind}, ${operation.state})`,
+  );
+  return `${unfinished.length} unfinished operation(s): ${named.join(", ")}. Wait for them to finish or abandon them first.`;
+});
+
+const updaterLock = (dataDir: string) =>
+  holdUpdaterLock(dataDir).pipe(
+    Effect.catchTags({
+      LockHeld: () =>
+        UpdateRefused.make({
+          detail: `another updater or installer is running against ${dataDir}`,
+        }),
+    }),
+  );
+
+const storeLock = (dataDir: string) =>
+  Effect.flatMap(Effect.all([Host, Path.Path], { concurrency: 1 }), ([host, path]) =>
+    host.acquireStoreLock(path.join(dataDir, "store.lock")),
+  );
+
+const decodeImageId = Schema.decodeUnknownOption(ImageId);
+
+/** Removes an earlier update's failed candidate container once a new update starts. */
+const dropFailed = Effect.gen(function* () {
+  const containers = yield* SelfContainers;
+  const failed = yield* containers.inspect(FAILED_NAME);
+  if (Option.isSome(failed) && failed.value.labels[UPDATE_LABEL] !== undefined) {
+    yield* containers.remove(failed.value.id);
+  }
+});
+
+const begin = Effect.fn("Updater.begin")(function* (options: RunOptions, target: Target) {
+  const containers = yield* SelfContainers;
+  const image = yield* containers.inspectImage(target.image);
+  if (Option.isNone(image)) {
+    return yield* UpdateRefused.make({
+      detail: `${target.image} is not on this node. Pull it first.`,
+    });
+  }
+  const pinned =
+    image.value.id === target.digest ||
+    image.value.repoDigests.some((ref) => ref.endsWith(`@${target.digest}`));
+  if (!pinned)
+    return yield* UpdateRefused.make({ detail: `${target.image} is not ${target.digest}` });
+  const old = yield* containers.inspect(options.container);
+  if (Option.isNone(old) || !old.value.running) {
+    return yield* UpdateRefused.make({
+      detail: `Container ${options.container} is not running. Run \`docker start ${options.container}\` before updating.`,
+    });
+  }
+  const oldImage = decodeImageId(old.value.imageId);
+  if (Option.isNone(oldImage)) {
+    return yield* UpdateRefused.make({
+      detail: `Cannot roll back container ${options.container}. Its image ID ${old.value.imageId} is invalid.`,
+    });
+  }
+  const busy = yield* busyWith(options.dataDir);
+  if (busy !== undefined) return yield* UpdateRefused.make({ detail: busy });
+  yield* dropFailed;
+  const updateId = options.updateId ?? (yield* Ids.unprefixed());
+  const label = old.value.labels[UPDATE_LABEL];
+  if (label === updateId || label === UpdateRecord.ticketOf(updateId, "previous")) {
+    return yield* UpdateRefused.make({
+      detail: `Update ID ${updateId} is already in use by the running node. Choose a new ID.`,
+    });
+  }
+  const now = yield* Clock.currentTimeMillis;
+  const record: Record = {
+    updateId,
+    stage: "running",
+    from: {
+      containerId: old.value.id,
+      name: old.value.name,
+      image: old.value.image,
+      imageId: oldImage.value,
+      digest: old.value.env["ALLOCO_IMAGE_DIGEST"] ?? null,
+    },
+    to: target,
+    imageId: image.value.id,
+    settingsFile: options.settingsFile,
+    backup: null,
+    failure: null,
+    startedAt: now,
+    updatedAt: now,
+  };
+  return record;
+});
+
+const atName = Effect.fn("Updater.atName")(function* (run: Run) {
+  const containers = yield* SelfContainers;
+  return yield* containers.inspect(run.settings.name);
+});
+
+const parkOld = Effect.fn("Updater.parkOld")(function* (run: Run, record: Record) {
+  const containers = yield* SelfContainers;
+  const old = yield* containers.inspect(record.from.containerId);
+  if (Option.isNone(old)) return;
+  yield* parkContainer(old.value, run.timing);
+  if (old.value.name !== OLD_NAME) yield* containers.rename(old.value.id, OLD_NAME);
+});
+
+const handOver = Effect.fn("Updater.handOver")(function* (run: Run, record: Record) {
+  const containers = yield* SelfContainers;
+  const path = yield* Path.Path;
+  const old = yield* containers.inspect(record.from.containerId);
+  if (Option.isNone(old))
+    return yield* refuse("handover", `container ${record.from.containerId} is gone`);
+  yield* parkOld(run, record);
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      yield* storeLock(run.dataDir);
+      const busy = yield* busyWith(run.dataDir);
+      if (busy !== undefined) return yield* refuse("handover", busy);
+      const database = path.join(run.dataDir, DATABASE);
+      yield* Offline.checkpoint(database);
+      const backup = {
+        database: yield* copyDurably(database, run.dataDir, UpdateRecord.DATABASE_COPY),
+        settings: yield* copyDurably(record.settingsFile, run.dataDir, UpdateRecord.SETTINGS_COPY),
+      };
+      return yield* advance(run, { ...record, backup });
+    }),
+  );
+});
+
+/**
+ * Starts the container for `role`, creating it if absent. Parks the old node if it still holds
+ * `settings.name`, and refuses without touching any unrelated container holding that name.
+ */
+const ensureNode = Effect.fn("Updater.ensureNode")(function* (
+  run: Run,
+  record: Record,
+  role: UpdateRecord.Role,
+  image: NodeImage,
+) {
+  const containers = yield* SelfContainers;
+  const ticket = UpdateRecord.ticketOf(record.updateId, role);
+  const found = yield* atName(run);
+  if (Option.isSome(found) && found.value.id === record.from.containerId) {
+    yield* parkOld(run, record);
+  } else if (Option.isSome(found)) {
+    if (found.value.labels[UPDATE_LABEL] === ticket) return yield* containers.start(found.value.id);
+    return yield* refuse(
+      "start",
+      `container name ${run.settings.name} is taken by ${found.value.id}, which this update did not make: remove it (docker rm --force ${found.value.id}) and run the updater again`,
+    );
+  }
+  const id = yield* containers.create(
+    nodeSpec(run.settings, image, { updateId: record.updateId, role }),
+  );
+  yield* containers.start(id);
+});
+
+/** Uses the monotonic clock so wall-clock jumps mid-update cannot shift deadlines. */
+const monotonicMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n));
+
+/**
+ * Checks whether the started container exited or crash-looped; Docker resets `restartCount` on
+ * manual starts, so any nonzero count means startup failed.
+ */
+const exited = Effect.fn("Updater.exited")(function* (run: Run) {
+  const containers = yield* SelfContainers;
+  const found = yield* containers
+    .inspect(run.settings.name)
+    .pipe(Effect.orElseSucceed(Option.none));
+  if (Option.isNone(found)) return "the new container is missing";
+  const { running, restarting, restartCount } = found.value;
+  if (restartCount > 0) return `the container restarted ${restartCount} time(s) during startup`;
+  return running || restarting ? undefined : "the container exited during startup";
+});
+
+const awaitReady = Effect.fn("Updater.awaitReady")(function* (
+  run: Run,
+  settleSeconds: number,
+  wrong: (answer: ReadyAnswer) => string | undefined,
+) {
+  const deadline = (yield* monotonicMillis) + run.deadlineSeconds * 1000;
+  const settle = settleSeconds * 1000;
+  const endOf = (readySince: number | undefined) =>
+    readySince === undefined ? deadline : Math.max(deadline, readySince + settle);
+  let seen = "it never answered";
+  let readySince: number | undefined;
+  for (;;) {
+    const within = Math.max(endOf(readySince) - (yield* monotonicMillis), 1000);
+    const answer = yield* probeReady(run.base, Duration.millis(within));
+    const at = yield* monotonicMillis;
+    const missing = Option.match(answer, {
+      onNone: () => "it does not answer",
+      onSome: (found) => wrong(found) ?? (found.ready ? undefined : lacking(found)),
+    });
+    if (missing === undefined) {
+      readySince ??= at;
+      if (at - readySince >= settle) return undefined;
+    } else {
+      readySince = undefined;
+      seen = missing;
+      const gone = yield* exited(run);
+      if (gone !== undefined) return gone;
+    }
+    if (at >= endOf(readySince)) {
+      return readySince === undefined
+        ? `after ${run.deadlineSeconds}s, ${seen}`
+        : `it was ready, but not for ${settleSeconds}s in a row`;
+    }
+    yield* Effect.sleep(run.timing.pollEvery);
+  }
+});
+
+const check = Effect.fn("Updater.check")(function* (run: Run, record: Record) {
+  const failed = yield* awaitReady(run, run.settleSeconds, ({ version, buildId }) =>
+    version === record.to.version && buildId === record.to.digest
+      ? undefined
+      : `the node answering runs ${version} (${buildId})`,
+  );
+  if (failed === undefined) return;
+  return yield* refuse(
+    "check",
+    `${record.to.version} failed to start: ${failed}. Read its log: docker logs ${FAILED_NAME}`,
+  );
+});
+
+const removeOld = Effect.fn("Updater.removeOld")(function* (run: Run, record: Record) {
+  const containers = yield* SelfContainers;
+  const old = yield* containers.inspect(record.from.containerId);
+  if (Option.isNone(old)) return;
+  yield* parkContainer(old.value, run.timing);
+  yield* containers.remove(old.value.id);
+});
+
+const dropDatabaseCopy = Effect.fn("Updater.dropDatabaseCopy")(function* (run: Run) {
+  const host = yield* Host;
+  yield* host.removePath(run.dataDir, UpdateRecord.DATABASE_COPY);
+  yield* dropSidecars(run.dataDir, UpdateRecord.DATABASE_COPY);
+});
+
+/**
+ * Restores `restartPolicy` to `always` in case external host tooling changed it mid-update.
+ * Docker rejects policy changes between restarts; any failure is logged and retried on the next run.
+ */
+const restartAlways = Effect.fn("Updater.restartAlways")(function* (run: Run) {
+  const containers = yield* SelfContainers;
+  const node = yield* atName(run);
+  if (Option.isNone(node) || node.value.restartPolicy === "always") return;
+  yield* containers.setRestartPolicy(node.value.id, "always");
+});
+
+const clear = Effect.fn("Updater.clear")(function* (run: Run, record: Record) {
+  yield* restartAlways(run).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning(
+        `Container ${run.settings.name} may not restart automatically: ${error.message}. Run \`docker update --restart always ${run.settings.name}\``,
+      ),
+    ),
+  );
+  yield* removeOld(run, record).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning(`the old container stays stopped as ${OLD_NAME}: ${error.message}`),
+    ),
+  );
+  if (record.stage !== "done") return;
+  yield* dropDatabaseCopy(run).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning(`${UpdateRecord.DATABASE_COPY} stays: ${error.message}`),
+    ),
+  );
+});
+
+const startAndCheck = Effect.fn("Updater.startAndCheck")(function* (run: Run, record: Record) {
+  yield* ensureNode(run, record, "candidate", {
+    id: record.imageId,
+    digest: record.to.digest,
+  }).pipe(failedAs("start"));
+  yield* check(run, record);
+  const done = yield* advance(run, { ...record, stage: "done" }).pipe(failedAs("done"));
+  yield* clear(run, done);
+  return done;
+});
+
+const previousImage = Effect.fn("Updater.previousImage")(function* (record: Record) {
+  const containers = yield* SelfContainers;
+  const { image, imageId, digest } = record.from;
+  const wanted: NodeImage = { id: imageId, digest: digest ?? undefined };
+  const here = yield* containers.inspectImage(imageId);
+  if (Option.isSome(here)) return wanted;
+  // Only a digest-pinned reference guarantees pulling the exact previous image.
+  if (image.includes("@sha256:")) {
+    yield* containers.pullImage(image).pipe(Effect.ignore);
+    const pulled = yield* containers.inspectImage(image);
+    if (Option.isSome(pulled) && pulled.value.id === imageId) return wanted;
+  }
+  return yield* refuse(
+    "previous",
+    `the previous image ${imageId} is gone from this node: load or pull it again (docker pull ${image}), then run the updater again`,
+  );
+});
+
+const revive = Effect.fn("Updater.revive")(function* (run: Run, record: Record) {
+  const settings = yield* readSettings(record.settingsFile);
+  const revived: Run = { ...run, settings, base: baseUrlOf(settings) };
+  const image = yield* previousImage(record);
+  yield* ensureNode(revived, record, "previous", image);
+  const { digest } = record.from;
+  const failed = yield* awaitReady(revived, 0, ({ version, buildId }) =>
+    digest === null || buildId === digest
+      ? undefined
+      : `the node answering runs ${version} (${buildId}), not the previous build`,
+  );
+  if (failed !== undefined) {
+    return yield* refuse(
+      "previous",
+      `The previous release is not ready: ${failed}. Run \`docker logs ${settings.name}\`, then retry the update`,
+    );
+  }
+  const rolledBack = yield* advance(run, { ...record, stage: "rolled_back" });
+  yield* clear(run, rolledBack);
+  return rolledBack;
+});
+
+const restore = Effect.fn("Updater.restore")(function* (run: Run, record: Record) {
+  const containers = yield* SelfContainers;
+  const path = yield* Path.Path;
+  const found = yield* atName(run);
+  if (
+    Option.isSome(found) &&
+    found.value.labels[UPDATE_LABEL] === UpdateRecord.ticketOf(record.updateId, "candidate")
+  ) {
+    yield* parkContainer(found.value, run.timing);
+    yield* dropFailed;
+    yield* containers.rename(found.value.id, FAILED_NAME);
+  }
+  yield* parkOld(run, record);
+  const backup = record.backup;
+  if (backup !== null) {
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* storeLock(run.dataDir);
+        const databaseCopy = path.join(run.dataDir, UpdateRecord.DATABASE_COPY);
+        const settingsCopy = path.join(run.dataDir, UpdateRecord.SETTINGS_COPY);
+        yield* verifyCopy(databaseCopy, backup.database);
+        yield* verifyCopy(settingsCopy, backup.settings);
+        yield* dropSidecars(run.dataDir, DATABASE);
+        yield* copyDurably(databaseCopy, run.dataDir, DATABASE);
+        yield* copyDurably(
+          settingsCopy,
+          path.dirname(record.settingsFile),
+          path.basename(record.settingsFile),
+        );
+      }),
+    );
+  }
+  return yield* advance(run, { ...record, stage: "awaiting_previous" });
+});
+
+const rollBack = Effect.fn("Updater.rollBack")(function* (run: Run, record: Record) {
+  const awaiting = record.stage === "awaiting_previous" ? record : yield* restore(run, record);
+  return yield* revive(run, awaiting);
+}, failedAs("rollback"));
+
+const proceed = Effect.fn("Updater.proceed")(function* (run: Run, record: Record) {
+  return yield* Effect.gen(function* () {
+    const copied = record.backup === null ? yield* handOver(run, record) : record;
+    return yield* startAndCheck(run, copied);
+  }).pipe(
+    failedAs("handover"),
+    Effect.catchTags({
+      UpdateStepFailed: (error) =>
+        Effect.gen(function* () {
+          // Re-read the on-disk record because handOver may have persisted `backup` before failing.
+          const onDisk = yield* UpdateRecord.read(run.dataDir);
+          const current = Option.getOrElse(onDisk, () => record);
+          const rolling = yield* advance(run, {
+            ...current,
+            stage: "rolling_back",
+            failure: current.failure ?? error.message,
+          });
+          return yield* rollBack(run, rolling);
+        }).pipe(failedAs("rollback")),
+    }),
+  );
+});
+
+const forward = (run: Run, record: Record) => {
+  switch (record.stage) {
+    case "running":
+      return proceed(run, record);
+    case "rolling_back":
+    case "awaiting_previous":
+      return rollBack(run, record);
+    case "done":
+    case "rolled_back":
+      return Effect.as(clear(run, record), record);
+  }
+};
+
+const sameTarget = (record: Record, target: Target) =>
+  record.to.image === target.image &&
+  record.to.version === target.version &&
+  record.to.digest === target.digest;
+
+const runOf = Effect.fn("Updater.runOf")(function* (options: RunOptions, settingsFile: string) {
+  const path = yield* Path.Path;
+  // Fall back to the pre-update copy only when launch.json is missing; surface parse errors directly.
+  const settings = yield* readSettings(settingsFile).pipe(
+    Effect.catchIf(
+      (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
+      () => readSettings(path.join(options.dataDir, UpdateRecord.SETTINGS_COPY)),
+    ),
+    failedAs("settings"),
+  );
+  const run: Run = {
+    dataDir: options.dataDir,
+    deadlineSeconds: options.deadlineSeconds,
+    settleSeconds: options.settleSeconds ?? DEFAULT_SETTLE_SECONDS,
+    timing: {
+      pollEvery: options.pollEvery ?? DEFAULT_POLL,
+      stopTimeoutSeconds: options.stopTimeoutSeconds ?? DEFAULT_STOP_SECONDS,
+    },
+    settings,
+    base: baseUrlOf(settings),
+  };
+  return run;
+});
+
+export const run = Effect.fn("Updater.run")(function* (options: RunOptions) {
+  yield* updaterLock(options.dataDir);
+  const found = yield* UpdateRecord.read(options.dataDir);
+  if (Option.isSome(found)) {
+    const record = found.value;
+    const current = yield* runOf(options, record.settingsFile);
+    if (!UpdateRecord.isFinal(record.stage)) {
+      if (options.target !== undefined && !sameTarget(record, options.target)) {
+        return yield* UpdateRefused.make({
+          detail: `Update ${record.updateId} to ${record.to.version} is ${record.stage}. Run the updater without a target to finish it first.`,
+        });
+      }
+      return yield* forward(current, record);
+    }
+    yield* forward(current, record);
+    if (options.target === undefined || options.updateId === record.updateId) return record;
+  }
+  if (options.target === undefined) {
+    return yield* UpdateRefused.make({
+      detail: "No update in progress. Provide the target image, version and digest to start one.",
+    });
+  }
+  const current = yield* runOf(options, options.settingsFile);
+  const record = yield* begin(options, options.target);
+  const running = yield* advance(current, record).pipe(failedAs("record"));
+  return yield* proceed(current, running);
+}, Effect.scoped);

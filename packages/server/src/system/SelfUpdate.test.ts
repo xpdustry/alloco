@@ -1,0 +1,642 @@
+import { VERSION } from "@alloco/contract";
+import { assert, describe, it, layer } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+
+import { Authenticator } from "#access/Authenticator.ts";
+import * as TestAccess from "#access/TestAccess.ts";
+import { Users } from "#access/Users.ts";
+import { FakeSelfContainersControl } from "#engine/FakeSelfContainers.ts";
+import { ContainerId } from "#engine/Objects.ts";
+import { ImageId } from "#engine/SelfContainers.ts";
+import { FakeHostControl } from "#host/FakeHost.ts";
+import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import * as Releases from "./Releases.ts";
+import { MANIFEST_FILE, SelfUpdate, UPDATER_LABEL, UPDATER_NAME } from "./SelfUpdate.ts";
+import * as TestSystem from "./TestSystem.ts";
+import * as UpdateRecord from "./UpdateRecord.ts";
+
+const { RELEASE } = TestSystem;
+const RELEASE_ID = ImageId.make(`sha256:${"d".repeat(64)}`);
+const NODE_ID = "node-1";
+const DATA = "/srv/alloco/data";
+
+/** `launch.json` as `install.sh` writes it for `--root /srv/alloco`. */
+const LAUNCH: UpdateRecord.LaunchSettings = {
+  name: "alloco",
+  env: {
+    ALLOCO_DATA_DIR: "/data",
+    ALLOCO_PORT: "4180",
+    ALLOCO_DOCKER_SOCKET: "/host/docker-sock/docker.sock",
+  },
+  binds: [
+    `${DATA}:/data`,
+    "/srv/alloco/volumes:/srv/alloco/volumes",
+    "/sys/fs/cgroup:/host/sys/fs/cgroup:ro",
+    "/var/run:/host/docker-sock:ro",
+  ],
+  networkMode: "host",
+  usernsMode: "host",
+  capAdd: ["SYS_ADMIN"],
+};
+
+const encodeLaunch = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
+const decodeManifest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ version: Schema.String })),
+);
+
+interface Setup {
+  /** `launch.json`'s text; `null` leaves it out, as on a node `install.sh` did not make. */
+  readonly launch?: string | null;
+  readonly releases?: Layer.Layer<HttpClient.HttpClient>;
+  readonly manifestUrl?: string;
+  readonly imageDigest?: string;
+}
+
+/** A bootstrapped node whose data directory, own Docker and release feed `setup` describes. */
+const updating = <A, E, R>(
+  test: (world: TestLifecycle.World) => Effect.Effect<A, E, R>,
+  setup: Setup = {},
+) =>
+  TestLifecycle.world((world) =>
+    Effect.gen(function* () {
+      const host = yield* FakeHostControl;
+      yield* host.addDirectory(DATA);
+      const launch = setup.launch === undefined ? yield* encodeLaunch(LAUNCH) : setup.launch;
+      if (launch !== null) {
+        yield* host.addFile(`${DATA}/launch.json`, new TextEncoder().encode(launch));
+      }
+      return yield* Effect.gen(function* () {
+        const containers = yield* FakeSelfContainersControl;
+        containers.seed({
+          id: NODE_ID,
+          name: "alloco",
+          image: "ghcr.io/xpdustry/alloco:old",
+          running: true,
+          restartPolicy: "always",
+          labels: {},
+          env: {},
+        });
+        containers.addRemote(RELEASE.images.alloco, {
+          id: RELEASE_ID,
+          repoDigests: [RELEASE.images.alloco],
+          labels: { "org.opencontainers.image.version": RELEASE.version },
+        });
+        return yield* test(world);
+      }).pipe(
+        Effect.provide(
+          TestSystem.layer({
+            update: {
+              dataDir: DATA,
+              ...(setup.manifestUrl === undefined ? {} : { manifestUrl: setup.manifestUrl }),
+              ...(setup.imageDigest === undefined ? {} : { imageDigest: setup.imageDigest }),
+            },
+            ...(setup.releases === undefined ? {} : { releases: setup.releases }),
+          }),
+        ),
+      );
+    }),
+  );
+
+/** `call` fails with a conflict coded `code`, or with the error tagged `code`. */
+const refusedAs = <A, E extends { readonly _tag: string }, R>(
+  call: Effect.Effect<A, E, R>,
+  code: string,
+) =>
+  Effect.map(Effect.flip(call), (error) =>
+    assert.strictEqual(
+      "code" in error && typeof error.code === "string" ? error.code : error._tag,
+      code,
+    ),
+  );
+
+const detailOf = <A, E extends { readonly _tag: string }, R>(call: Effect.Effect<A, E, R>) =>
+  Effect.map(Effect.flip(call), (error) =>
+    "detail" in error && typeof error.detail === "string" ? error.detail : error._tag,
+  );
+
+const release = TestSystem.releaseFeed;
+
+const RECORD = (stage: UpdateRecord.Stage): UpdateRecord.UpdateRecord => ({
+  updateId: "u0",
+  stage,
+  from: {
+    containerId: ContainerId.make(NODE_ID),
+    name: "alloco",
+    image: "ghcr.io/xpdustry/alloco:old",
+    imageId: ImageId.make(`sha256:${"0".repeat(64)}`),
+    digest: null,
+  },
+  to: {
+    image: RELEASE.images.alloco,
+    version: RELEASE.version,
+    digest: `sha256:${"a".repeat(64)}`,
+  },
+  imageId: RELEASE_ID,
+  settingsFile: "/data/launch.json",
+  backup: null,
+  failure: stage === "rolled_back" ? "999.0.0 failed to start: it never answered" : null,
+  startedAt: 1,
+  updatedAt: 2,
+});
+
+describe("Releases", () => {
+  it("orders versions by semver precedence", () => {
+    const cases: ReadonlyArray<readonly [string, string, number | undefined]> = [
+      ["1.2.3", "1.2.3", 0],
+      ["1.2.4", "1.2.3", 1],
+      ["1.10.0", "1.9.9", 1],
+      ["2.0.0", "10.0.0", -1],
+      ["1.0.0-rc.1", "1.0.0", -1],
+      ["1.0.0-rc.2", "1.0.0-rc.10", -1],
+      ["1.0.0-alpha", "1.0.0-alpha.1", -1],
+      ["1.0.0-beta", "1.0.0-1", 1],
+      ["1.0.0+build.2", "1.0.0+build.1", 0],
+      ["nightly", "1.0.0", undefined],
+    ];
+    for (const [left, right, sign] of cases) {
+      const order = Releases.compareVersions(left, right);
+      assert.strictEqual(
+        order === undefined ? undefined : Math.sign(order),
+        sign,
+        `${left} ? ${right}`,
+      );
+    }
+  });
+
+  it("offers newer releases and rebuilds of the running one, never an older one", () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const of = (version: string) => ({
+      manifest: { version, images: { alloco: `x@${digest}` } },
+      digest,
+    });
+    assert.isFalse(Releases.isUpToDate(of("1.0.1"), { version: "1.0.0", digest }));
+    assert.isTrue(Releases.isUpToDate(of("0.9.0"), { version: "1.0.0", digest }));
+    assert.isTrue(Releases.isUpToDate(of("1.0.0"), { version: "1.0.0", digest }));
+    assert.isTrue(Releases.isUpToDate(of("1.0.0"), { version: "1.0.0", digest: undefined }));
+    assert.isFalse(
+      Releases.isUpToDate(of("1.0.0"), { version: "1.0.0", digest: `sha256:${"b".repeat(64)}` }),
+    );
+    assert.isFalse(Releases.isUpToDate(of("nightly-2"), { version: "nightly-1", digest }));
+  });
+
+  it("reaches only HTTPS, or plain HTTP on loopback, without credentials", () => {
+    const problem = (url: string) => Releases.urlProblem(new URL(url));
+    assert.isUndefined(
+      problem("https://github.com/xpdustry/alloco/releases/latest/download/m.json"),
+    );
+    assert.isUndefined(problem("http://127.0.0.1:8080/manifest.json"));
+    assert.isUndefined(problem("http://localhost/manifest.json"));
+    assert.isDefined(problem("http://github.com/manifest.json"));
+    assert.isDefined(problem("http://169.254.169.254/latest/meta-data"));
+    assert.isDefined(problem("file:///etc/passwd"));
+    assert.isDefined(problem("https://user:secret@example.com/manifest.json"));
+  });
+});
+
+layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
+  it.effect("says why a node install.sh did not make cannot update itself", () =>
+    updating(
+      ({ admin }) =>
+        Effect.gen(function* () {
+          const updates = yield* SelfUpdate;
+          const status = yield* updates.status(admin);
+          assert.strictEqual(status.version, VERSION);
+          assert.isFalse(status.supported);
+          assert.include(status.unsupportedReason ?? "", "launch.json");
+          assert.isNull(status.record);
+          assert.isNull(status.available);
+          assert.isFalse(status.inProgress);
+          // Checking still says what is out there; starting refuses before touching Docker.
+          const checked = yield* updates.check(admin);
+          assert.strictEqual(checked.available?.version, RELEASE.version);
+          yield* refusedAs(updates.start(admin), "update_unsupported");
+          const containers = yield* FakeSelfContainersControl;
+          assert.deepStrictEqual(containers.calls(), []);
+        }),
+      { launch: null },
+    ),
+  );
+
+  it.effect(
+    "reports the last update, flagging an unsettled one without a live updater for recovery",
+    () =>
+      updating(({ admin }) =>
+        Effect.gen(function* () {
+          const updates = yield* SelfUpdate;
+          yield* UpdateRecord.write(DATA, RECORD("rolled_back"));
+          const rolledBack = yield* updates.status(admin);
+          assert.isTrue(rolledBack.supported);
+          assert.deepStrictEqual(
+            rolledBack.record && {
+              ...rolledBack.record,
+              updatedAt: rolledBack.record.updatedAt.epochMilliseconds,
+            },
+            {
+              updateId: "u0",
+              stage: "rolled_back",
+              targetVersion: RELEASE.version,
+              failure: "999.0.0 failed to start: it never answered",
+              updatedAt: 2,
+            },
+          );
+          assert.isFalse(rolledBack.inProgress);
+          assert.isFalse(rolledBack.needsRecovery);
+          yield* UpdateRecord.write(DATA, RECORD("running"));
+          const interrupted = yield* updates.status(admin);
+          assert.isFalse(interrupted.inProgress);
+          assert.isTrue(interrupted.needsRecovery);
+        }),
+      ),
+  );
+
+  it.effect("checks the release feed and offers a newer release", () =>
+    updating(({ admin }) =>
+      Effect.gen(function* () {
+        const updates = yield* SelfUpdate;
+        const status = yield* updates.check(admin);
+        assert.isTrue(status.supported, status.unsupportedReason ?? "");
+        assert.isNull(status.unsupportedReason);
+        assert.deepInclude(status.available, {
+          version: RELEASE.version,
+          allocoImage: RELEASE.images.alloco,
+          gatewayImage: RELEASE.images.gateway,
+          builderImage: RELEASE.images.builder,
+          upToDate: false,
+        });
+        // The node remembers it until it restarts.
+        const remembered = yield* updates.status(admin);
+        assert.strictEqual(remembered.available?.version, RELEASE.version);
+      }),
+    ),
+  );
+
+  it.effect("calls the running release up to date, and refuses to start it", () =>
+    updating(
+      ({ admin }) =>
+        Effect.gen(function* () {
+          const updates = yield* SelfUpdate;
+          const status = yield* updates.check(admin);
+          assert.isTrue(status.available?.upToDate);
+          yield* refusedAs(updates.start(admin), "update_unavailable");
+        }),
+      { releases: release({ ...RELEASE, version: VERSION }) },
+    ),
+  );
+
+  describe("refuses a release feed answer that is not a pinned release", () => {
+    const pinned = `ghcr.io/xpdustry/alloco@sha256:${"a".repeat(64)}`;
+    const refusals: ReadonlyArray<readonly [string, Setup, string]> = [
+      [
+        "an unpinned alloco image",
+        {
+          releases: release({
+            version: "9.0.0",
+            images: { alloco: "ghcr.io/xpdustry/alloco:9.0.0" },
+          }),
+        },
+        "alloco image",
+      ],
+      [
+        "a digest too short",
+        {
+          releases: release({
+            version: "9.0.0",
+            images: { alloco: "ghcr.io/xpdustry/alloco@sha256:abc" },
+          }),
+        },
+        "not pinned",
+      ],
+      [
+        "an unpinned gateway image",
+        { releases: release({ version: "9.0.0", images: { alloco: pinned, gateway: "caddy:2" } }) },
+        "gateway image",
+      ],
+      [
+        "an unpinned builder image",
+        {
+          releases: release({
+            version: "9.0.0",
+            images: { alloco: pinned, builder: "moby/buildkit:latest" },
+          }),
+        },
+        "builder image",
+      ],
+      [
+        "an odd version",
+        { releases: release({ version: "9.0.0; rm -rf /", images: { alloco: pinned } }) },
+        "not a version",
+      ],
+      ["no images", { releases: release({ version: "9.0.0" }) }, "manifest"],
+      ["not JSON", { releases: TestSystem.feed("<html>rate limited</html>") }, "manifest"],
+      ["an error status", { releases: TestSystem.feed("{}", { status: 404 }) }, "404"],
+      [
+        "an answer over 64 KiB",
+        { releases: TestSystem.feed(`${" ".repeat(65 * 1024)}{}`) },
+        "64 KiB",
+      ],
+      [
+        "a feed over plain HTTP",
+        { manifestUrl: "http://releases.example.com/manifest.json" },
+        "HTTPS",
+      ],
+      ["a feed at a file URL", { manifestUrl: "file:///etc/passwd" }, "HTTPS"],
+    ];
+    it.effect.each(refusals)("%s", ([, setup, said]) =>
+      updating(
+        ({ admin }) =>
+          Effect.gen(function* () {
+            const updates = yield* SelfUpdate;
+            const error = yield* Effect.flip(updates.check(admin));
+            assert.strictEqual(error._tag, "UpdaterUnavailable");
+            assert.include("detail" in error ? error.detail : "", said);
+            const status = yield* updates.status(admin);
+            assert.isNull(status.available);
+          }),
+        setup,
+      ),
+    );
+  });
+
+  it.effect("follows the feed's HTTPS redirects, and never one down to plain HTTP", () => {
+    const hops = (to: string) =>
+      HttpClient.make((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            request.url.includes("/latest/")
+              ? new Response(null, { status: 302, headers: { location: to } })
+              : new Response(
+                  `{"version": "${RELEASE.version}", "images": {"alloco": "${RELEASE.images.alloco}"}}`,
+                ),
+          ),
+        ),
+      );
+    const followed = updating(
+      ({ admin }) =>
+        Effect.map(
+          Effect.flatMap(SelfUpdate, (updates) => updates.check(admin)),
+          (status) => assert.strictEqual(status.available?.version, RELEASE.version),
+        ),
+      {
+        releases: Layer.succeed(
+          HttpClient.HttpClient,
+          hops("https://objects.example.com/manifest.json"),
+        ),
+      },
+    );
+    const downgraded = updating(
+      ({ admin }) =>
+        Effect.map(
+          detailOf(Effect.flatMap(SelfUpdate, (updates) => updates.check(admin))),
+          (detail) => assert.include(detail, "HTTPS"),
+        ),
+      {
+        releases: Layer.succeed(
+          HttpClient.HttpClient,
+          hops("http://objects.example.com/manifest.json"),
+        ),
+      },
+    );
+    return Effect.andThen(followed, downgraded);
+  });
+
+  it.effect("starts the updater beside the node, built from launch.json alone", () =>
+    updating(({ admin }) =>
+      Effect.gen(function* () {
+        const updates = yield* SelfUpdate;
+        const containers = yield* FakeSelfContainersControl;
+        const host = yield* FakeHostControl;
+        yield* updates.check(admin);
+        const started = yield* updates.start(admin);
+        assert.strictEqual(started.targetVersion, RELEASE.version);
+        const updater = containers.byName(UPDATER_NAME);
+        assert.isDefined(updater);
+        assert.strictEqual(started.containerId, updater?.id);
+        assert.deepInclude(updater, {
+          image: RELEASE_ID,
+          running: true,
+          restartPolicy: "no",
+          networkMode: "host",
+          usernsMode: "host",
+          capAdd: undefined,
+          env: { ALLOCO_DOCKER_SOCKET: "/host/docker-sock/docker.sock" },
+          binds: [`${DATA}:/data`, "/var/run:/host/docker-sock:ro"],
+          labels: {
+            "org.opencontainers.image.version": RELEASE.version,
+            [UPDATER_LABEL]: started.updateId,
+          },
+          cmd: [
+            "alloco",
+            "update",
+            "run",
+            "--manifest",
+            `/data/${MANIFEST_FILE}`,
+            "--data-dir",
+            "/data",
+            "--container",
+            "alloco",
+            "--update-id",
+            started.updateId,
+          ],
+        });
+        assert.deepStrictEqual(containers.calls(), [
+          `pull:${RELEASE.images.alloco}`,
+          `create:${UPDATER_NAME}`,
+          `start:${UPDATER_NAME}`,
+        ]);
+        // The node itself is left to the updater.
+        assert.isTrue(containers.byName("alloco")?.running);
+        const written = yield* host.entry(`${DATA}/${MANIFEST_FILE}`);
+        assert.strictEqual(written?.type, "file");
+        if (written?.type === "file") {
+          assert.strictEqual(Number(written.mode) & 0o777, 0o600);
+          const manifest = yield* decodeManifest(new TextDecoder().decode(written.content));
+          assert.strictEqual(manifest.version, RELEASE.version);
+        }
+        const history =
+          yield* TestAccess.select`SELECT verb, organisation_id FROM history_entries WHERE verb LIKE 'system.update%'`;
+        assert.deepStrictEqual(history, [["system.update.started", null]]);
+        const running = yield* updates.status(admin);
+        assert.isTrue(running.inProgress);
+        // A second click while it runs starts nothing.
+        yield* refusedAs(updates.start(admin), "update_in_progress");
+      }),
+    ),
+  );
+
+  it.effect("refuses to start when the confirmed image no longer matches the checked release", () =>
+    updating(({ admin }) =>
+      Effect.gen(function* () {
+        const updates = yield* SelfUpdate;
+        const containers = yield* FakeSelfContainersControl;
+        yield* updates.check(admin);
+        yield* refusedAs(
+          updates.start(admin, {
+            allocoImage: `ghcr.io/xpdustry/alloco@sha256:${"9".repeat(64)}`,
+          }),
+          "update_unavailable",
+        );
+        assert.isUndefined(containers.byName(UPDATER_NAME));
+        assert.deepStrictEqual(containers.calls(), []);
+      }),
+    ),
+  );
+
+  it.effect("refuses to start before a check, or while an update is unsettled", () =>
+    updating(({ admin }) =>
+      Effect.gen(function* () {
+        const updates = yield* SelfUpdate;
+        const containers = yield* FakeSelfContainersControl;
+        yield* refusedAs(updates.start(admin), "update_unavailable");
+        yield* updates.check(admin);
+        for (const stage of ["running", "rolling_back", "awaiting_previous"] as const) {
+          yield* UpdateRecord.write(DATA, RECORD(stage));
+          yield* refusedAs(updates.start(admin), "update_in_progress");
+        }
+        yield* UpdateRecord.write(DATA, RECORD("rolled_back"));
+        yield* updates.start(admin);
+        assert.isDefined(containers.byName(UPDATER_NAME));
+      }),
+    ),
+  );
+
+  it.effect(
+    "removes the exited updater an earlier update left, never one alloco did not start",
+    () =>
+      updating(({ admin }) =>
+        Effect.gen(function* () {
+          const updates = yield* SelfUpdate;
+          const containers = yield* FakeSelfContainersControl;
+          yield* updates.check(admin);
+          const leftover = {
+            name: UPDATER_NAME,
+            image: RELEASE.images.alloco,
+            running: false,
+            restartPolicy: "no",
+            env: {},
+          };
+          containers.seed({ ...leftover, id: "stranger", labels: {} });
+          yield* refusedAs(updates.start(admin), "name_taken");
+          assert.strictEqual(containers.byName(UPDATER_NAME)?.id, "stranger");
+          containers.seed({ ...leftover, id: "stranger", labels: { [UPDATER_LABEL]: "u0" } });
+          const started = yield* updates.start(admin);
+          assert.include(containers.calls(), "remove:alloco-updater");
+          assert.strictEqual(
+            containers.byName(UPDATER_NAME)?.labels[UPDATER_LABEL],
+            started.updateId,
+          );
+        }),
+      ),
+  );
+
+  it.effect("leaves a running updater and the manifest it reads alone", () =>
+    updating(({ admin }) =>
+      Effect.gen(function* () {
+        const updates = yield* SelfUpdate;
+        const containers = yield* FakeSelfContainersControl;
+        const host = yield* FakeHostControl;
+        yield* updates.check(admin);
+        containers.seed({
+          id: "busy",
+          name: UPDATER_NAME,
+          image: RELEASE.images.alloco,
+          running: true,
+          restartPolicy: "no",
+          labels: { [UPDATER_LABEL]: "u0" },
+          env: {},
+        });
+        const status = yield* updates.status(admin);
+        assert.isTrue(status.inProgress);
+        yield* refusedAs(updates.start(admin), "update_in_progress");
+        const manifest = yield* host.entry(`${DATA}/${MANIFEST_FILE}`);
+        assert.isUndefined(manifest);
+        assert.deepStrictEqual(containers.calls(), []);
+      }),
+    ),
+  );
+
+  it.effect("calls a launch.json without the Docker socket's bind unable to update", () =>
+    Effect.flatMap(
+      encodeLaunch({ ...LAUNCH, binds: LAUNCH.binds.filter((bind) => !bind.includes("docker")) }),
+      (launch) =>
+        updating(
+          ({ admin }) =>
+            Effect.gen(function* () {
+              const updates = yield* SelfUpdate;
+              const status = yield* updates.check(admin);
+              assert.isFalse(status.supported);
+              assert.include(status.unsupportedReason ?? "", "/host/docker-sock");
+              yield* refusedAs(updates.start(admin), "update_unsupported");
+              const containers = yield* FakeSelfContainersControl;
+              assert.deepStrictEqual(containers.calls(), []);
+            }),
+          { launch },
+        ),
+    ),
+  );
+
+  it.effect("refuses a release whose image says it is another version", () =>
+    updating(({ admin }) =>
+      Effect.gen(function* () {
+        const updates = yield* SelfUpdate;
+        const containers = yield* FakeSelfContainersControl;
+        containers.addRemote(RELEASE.images.alloco, {
+          id: RELEASE_ID,
+          repoDigests: [RELEASE.images.alloco],
+          labels: { "org.opencontainers.image.version": "998.0.0" },
+        });
+        yield* updates.check(admin);
+        const detail = yield* detailOf(updates.start(admin));
+        assert.include(detail, "labels itself 998.0.0");
+        assert.isUndefined(containers.byName(UPDATER_NAME));
+      }),
+    ),
+  );
+
+  it.effect("refuses a release whose image is not the digest the manifest pins", () =>
+    updating(({ admin }) =>
+      Effect.gen(function* () {
+        const updates = yield* SelfUpdate;
+        const containers = yield* FakeSelfContainersControl;
+        containers.addImage(RELEASE.images.alloco, {
+          id: RELEASE_ID,
+          repoDigests: [`ghcr.io/xpdustry/alloco@sha256:${"e".repeat(64)}`],
+          labels: { "org.opencontainers.image.version": RELEASE.version },
+        });
+        yield* updates.check(admin);
+        yield* refusedAs(updates.start(admin), "update_unavailable");
+        assert.isUndefined(containers.byName(UPDATER_NAME));
+      }),
+    ),
+  );
+
+  it.effect("refuses anyone but a node admin, and never asks for a token", () =>
+    updating(({ admin }) =>
+      Effect.gen(function* () {
+        const updates = yield* SelfUpdate;
+        const users = yield* Users;
+        const authenticator = yield* Authenticator;
+        yield* updates.check(admin);
+        yield* users.create(admin, {
+          username: "eve",
+          password: TestAccess.PASSWORD,
+          nodeAdmin: false,
+        });
+        const { principal: eve } = yield* authenticator.login("eve", TestAccess.PASSWORD);
+        const token = yield* TestAccess.agent(admin, []);
+        for (const caller of [eve, token]) {
+          yield* refusedAs(updates.status(caller), "Forbidden");
+          yield* refusedAs(updates.check(caller), "Forbidden");
+          yield* refusedAs(updates.start(caller), "Forbidden");
+        }
+        const containers = yield* FakeSelfContainersControl;
+        assert.isUndefined(containers.byName(UPDATER_NAME));
+      }),
+    ),
+  );
+});

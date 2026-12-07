@@ -1,0 +1,108 @@
+import { Errors } from "@alloco/contract";
+import { assert, describe, it } from "@effect/vitest";
+import * as Console from "effect/Console";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
+
+import * as Calls from "./Calls.ts";
+import { EXIT } from "./Exit.ts";
+import * as Settings from "./Settings.ts";
+import { capturing, exitCode } from "./TestOutput.ts";
+
+/** What a refused call printed, and the code it ended with. */
+const refused = Effect.fn("refused")(function* (error: object, json = false) {
+  const printed = capturing();
+  const exit = yield* Calls.call(Effect.fail(error)).pipe(
+    Effect.provideService(Console.Console, printed.console),
+    Effect.provideService(Settings.Json, json),
+    Effect.exit,
+  );
+  assert.isTrue(Exit.isFailure(exit));
+  const code = exitCode(exit);
+  return { code, out: printed.out, err: printed.err };
+});
+
+const UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
+const request = HttpClientRequest.get("http://127.0.0.1:4180/v1/me");
+const statusError = (status: number, body: string) =>
+  new HttpClientError.HttpClientError({
+    reason: new HttpClientError.StatusCodeError({
+      request,
+      response: HttpClientResponse.fromWeb(
+        request,
+        new Response(body, { status, headers: { "content-type": "application/problem+json" } }),
+      ),
+    }),
+  });
+
+describe("cli/api/Calls", () => {
+  it.effect("prints a problem's fields on stderr and ends with its status's code", () =>
+    Effect.gen(function* () {
+      const forbidden = yield* refused(
+        Errors.Forbidden.make({
+          missing: [
+            { kind: "level", category: "power", level: "write", scope: `unit:${UNIT}` },
+            { kind: "nodeAdmin" },
+            { kind: "person" },
+          ],
+        }),
+      );
+      assert.strictEqual(forbidden.code, EXIT.denied);
+      assert.deepStrictEqual(forbidden.out, []);
+      assert.deepStrictEqual(forbidden.err, [
+        "error: Permission denied (403)",
+        `  missing: power write on unit:${UNIT}`,
+        "  missing: node admin",
+        "  missing: a signed-in user (not an agent token)",
+      ]);
+      const busy = yield* refused(Errors.Busy.make({ locks: ["unit:unt_x", "vol:vol_y"] }));
+      assert.strictEqual(busy.code, EXIT.conflict);
+      assert.include(busy.err, "  held by: unit:unt_x, vol:vol_y");
+    }),
+  );
+
+  it.effect("prints the problem as JSON on stdout under --json", () =>
+    Effect.gen(function* () {
+      const conflict = yield* refused(
+        Errors.Conflict.make({ code: "name_taken", detail: "a project is called that" }),
+        true,
+      );
+      assert.strictEqual(conflict.code, EXIT.conflict);
+      assert.deepStrictEqual(conflict.err, []);
+      assert.include(conflict.out[0] ?? "", '"code": "name_taken"');
+      assert.include(conflict.out[0] ?? "", '"status": 409');
+    }),
+  );
+
+  it.effect("reads a status the endpoint never declared from its problem body", () =>
+    Effect.gen(function* () {
+      const misdirected = yield* refused(
+        statusError(
+          421,
+          '{"type":"https://alloco.dev/problems/misdirected-request","title":"Unknown Host header","status":421}',
+        ),
+      );
+      assert.strictEqual(misdirected.code, EXIT.invalid);
+      assert.deepStrictEqual(misdirected.err, ["error: Unknown Host header (421)"]);
+      const bare = yield* refused(statusError(502, "bad gateway"));
+      assert.strictEqual(bare.code, EXIT.failed);
+      assert.match(bare.err[0] ?? "", /^error: node returned HTTP 502 for GET /u);
+    }),
+  );
+
+  it.effect("ends 1 when the node cannot be reached or answers nonsense", () =>
+    Effect.gen(function* () {
+      const unreachable = yield* refused(
+        new HttpClientError.HttpClientError({
+          reason: new HttpClientError.TransportError({ request }),
+        }),
+      );
+      assert.strictEqual(unreachable.code, EXIT.failed);
+      assert.match(unreachable.err[0] ?? "", /^error: cannot reach node: /u);
+      const odd = yield* refused({ message: "Expected a string" });
+      assert.strictEqual(odd.code, EXIT.failed);
+      assert.match(odd.err[0] ?? "", /unreadable response from node: Expected a string$/u);
+    }),
+  );
+});

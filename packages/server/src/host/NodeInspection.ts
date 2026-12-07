@@ -1,0 +1,176 @@
+import * as NodeFS from "node:fs";
+
+import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import type * as Path from "effect/Path";
+import * as Str from "effect/String";
+
+import * as CgroupParse from "./CgroupParse.ts";
+import { CgroupNotFound, fsError } from "./Errors.ts";
+import * as Proc from "./Proc.ts";
+import type { HostShape, Lsm, NodeProbe } from "./Results.ts";
+
+const HTTP_PORT = 80;
+const HTTPS_PORT = 443;
+
+export const make = (fs: FileSystem.FileSystem, path: Path.Path, root: string) => {
+  const host = (...segments: ReadonlyArray<string>) => path.join(root, ...segments);
+
+  const readText = (file: string) => fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+
+  const readOptional = (file: string) => fs.readFileString(file).pipe(Effect.option);
+
+  const readCgroupMetrics: HostShape["readCgroupMetrics"] = Effect.fn("Host.readCgroupMetrics")(
+    function* (cgroupPath) {
+      const exists = yield* fs.exists(cgroupPath).pipe(Effect.orElseSucceed(() => false));
+      if (!exists) return yield* CgroupNotFound.make({ path: cgroupPath });
+      const read = <A>(file: string, parse: (text: string) => A) =>
+        readOptional(path.join(cgroupPath, file)).pipe(
+          Effect.map(Option.match({ onNone: () => null, onSome: parse })),
+        );
+      const nullable = <A>(file: string, parse: (text: string) => A | null) =>
+        Effect.map(read(file, parse), (value) => value ?? null);
+      return {
+        cpu: yield* read("cpu.stat", CgroupParse.cpuStat),
+        memory: {
+          current: yield* nullable("memory.current", CgroupParse.counter),
+          max: yield* nullable("memory.max", CgroupParse.limit),
+          swapMax: yield* nullable("memory.swap.max", CgroupParse.limit),
+          events: yield* read("memory.events", CgroupParse.memoryEvents),
+        },
+        io: yield* read("io.stat", CgroupParse.ioStat),
+        pids: {
+          current: yield* nullable("pids.current", CgroupParse.counter),
+          max: yield* nullable("pids.max", CgroupParse.limit),
+        },
+      };
+    },
+  );
+
+  const probeLsm = Effect.gen(function* () {
+    const listed = yield* readText(host("sys/kernel/security/lsm"));
+    const apparmor = yield* readText(host("sys/module/apparmor/parameters/enabled"));
+    const selinux = yield* readOptional(host("sys/fs/selinux/enforce"));
+    const kind: Lsm =
+      Str.trim(apparmor) === "Y" ? "apparmor" : Option.isSome(selinux) ? "selinux" : "none";
+    const detail =
+      kind === "apparmor"
+        ? "AppArmor enabled"
+        : kind === "selinux"
+          ? `SELinux ${Str.trim(Option.getOrElse(selinux, () => "")) === "1" ? "enforcing" : "permissive"}`
+          : `no LSM enforcing (${Str.trim(listed) === "" ? "none listed" : Str.trim(listed)})`;
+    return { kind, detail };
+  });
+
+  const probeQuota = Effect.fn("Host.probeQuota")(function* (volumesDir: string, release: string) {
+    const real = yield* fs.realPath(volumesDir).pipe(Effect.orElseSucceed(() => volumesDir));
+    const mountInfo = yield* readText(host("proc/self/mountinfo"));
+    const mounts = Proc.mountInfo(mountInfo);
+    const mount = Proc.mountOf(mounts, real);
+    const fsType = mount?.fsType ?? "unknown";
+    if (mount === undefined || !Proc.hasProjectQuota(mount)) {
+      return {
+        supported: false,
+        fsType,
+        detail: `${fsType} at ${real} is not mounted with project quotas`,
+      };
+    }
+    if (!Proc.kernelAtLeast(release, 5, 14)) {
+      return {
+        supported: false,
+        fsType,
+        detail: `kernel ${Str.trim(release)} predates quotactl_fd (5.14)`,
+      };
+    }
+    return { supported: true, fsType, detail: `${fsType} with project quotas` };
+  });
+
+  const storageOf: HostShape["storageOf"] = (target) =>
+    Effect.tryPromise({
+      try: () => Promise.all([NodeFS.promises.statfs(target), NodeFS.promises.stat(target)]),
+      catch: fsError("statfs", target),
+    }).pipe(
+      Effect.map(([stats, stat]) => ({
+        device: String(stat.dev),
+        availableBytes: stats.bavail * stats.bsize,
+        totalBytes: stats.blocks * stats.bsize,
+        blockBytes: stats.bsize,
+        availableFiles: stats.ffree,
+        totalFiles: stats.files,
+      })),
+    );
+
+  const probeIpv6: HostShape["probeIpv6"] = Effect.gen(function* () {
+    const addresses = yield* readText(host("proc/net/if_inet6"));
+    const routes = yield* readText(host("proc/net/ipv6_route"));
+    return {
+      addresses: Proc.globalIpv6Addresses(addresses),
+      defaultRoute: Proc.hasIpv6DefaultRoute(routes),
+    };
+  });
+
+  const probeNode: HostShape["probeNode"] = Effect.fn("Host.probeNode")(function* ({ volumesDir }) {
+    const osRelease = yield* readText(host("proc/sys/kernel/osrelease"));
+    const release = Str.trim(osRelease);
+    const controllers = yield* readOptional(host("sys/fs/cgroup/cgroup.controllers"));
+    const v1 = yield* fs
+      .exists(host("sys/fs/cgroup/memory"))
+      .pipe(Effect.orElseSucceed(() => false));
+    const enabled: ReadonlyArray<string> = Option.match(controllers, {
+      onNone: () => [],
+      onSome: CgroupParse.controllers,
+    });
+    const subuid = yield* readText(host("etc/subuid"));
+    const subgid = yield* readText(host("etc/subgid"));
+    const tcp = yield* readText(host("proc/net/tcp"));
+    const tcp6 = yield* readText(host("proc/net/tcp6"));
+    const listening = new Set([...Proc.listeningPorts(tcp), ...Proc.listeningPorts(tcp6)]);
+    const storage = yield* storageOf(volumesDir).pipe(
+      Effect.orElseSucceed(() => ({
+        device: "",
+        availableBytes: 0,
+        totalBytes: 0,
+        blockBytes: 0,
+        availableFiles: 0,
+        totalFiles: 0,
+      })),
+    );
+    return {
+      kernelVersion: release,
+      cgroup: {
+        version: Option.isSome(controllers) ? "2" : v1 ? "1" : "none",
+        cpu: enabled.includes("cpu"),
+        memory: enabled.includes("memory"),
+        pids: enabled.includes("pids"),
+        io: enabled.includes("io"),
+      },
+      lsm: yield* probeLsm,
+      projectQuota: yield* probeQuota(volumesDir, release),
+      portsFree: { http: !listening.has(HTTP_PORT), https: !listening.has(HTTPS_PORT) },
+      ipv6: yield* probeIpv6,
+      storageHeadroom: storage,
+      subordinateIds: {
+        uid: Proc.subordinateRanges(subuid),
+        gid: Proc.subordinateRanges(subgid),
+      },
+    } satisfies NodeProbe;
+  });
+
+  const portsInUse: HostShape["portsInUse"] = Effect.gen(function* () {
+    const [tcp, tcp6, udp, udp6] = yield* Effect.forEach(
+      ["tcp", "tcp6", "udp", "udp6"],
+      (file) => readText(host("proc/net", file)),
+      { concurrency: 1 },
+    );
+    return {
+      tcp: new Set([...Proc.listeningPorts(tcp ?? ""), ...Proc.listeningPorts(tcp6 ?? "")]),
+      udp: new Set([...Proc.boundUdpPorts(udp ?? ""), ...Proc.boundUdpPorts(udp6 ?? "")]),
+    };
+  });
+
+  return { probeNode, probeIpv6, portsInUse, storageOf, readCgroupMetrics } satisfies Pick<
+    HostShape,
+    "probeNode" | "probeIpv6" | "portsInUse" | "storageOf" | "readCgroupMetrics"
+  >;
+};

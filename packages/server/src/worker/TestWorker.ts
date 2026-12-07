@@ -1,0 +1,202 @@
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+
+import { Engine } from "#engine/Engine.ts";
+import * as FakeEngine from "#engine/FakeEngine.ts";
+import type { CreateBody } from "#engine/Hardening.ts";
+import { Label } from "#engine/Labels.ts";
+import type { ContainerId } from "#engine/Objects.ts";
+
+import * as AllocoWorker from "./AllocoWorker.ts";
+import { JOBS } from "./contained/Jobs.ts";
+import { Refused } from "./contained/Refusals.ts";
+import { type Databases, resolveUserWith } from "./contained/Users.ts";
+import * as WorkerRunner from "./WorkerRunner.ts";
+
+const encodeResult = Schema.encodeEffect(Schema.fromJsonString(AllocoWorker.Result));
+const decodeJob = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+
+export const resultLine = (result: AllocoWorker.Result) =>
+  Effect.orDie(
+    Effect.map(encodeResult(result), (line) => `${AllocoWorker.RESULT_PREFIX}${line}\n`),
+  );
+
+const SeedJob = Schema.Struct({ path: Schema.String, optional: Schema.Boolean });
+const decodeSeed = Schema.decodeUnknownEffect(Schema.fromJsonString(SeedJob));
+const decodeResolveUser = Schema.decodeUnknownEffect(Schema.fromJsonString(JOBS["resolve-user"]));
+
+const imageOf = (body: CreateBody) =>
+  Option.map(
+    Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Type === "image"),
+    (mount) => mount.Source,
+  );
+
+const seeded = Effect.fn("TestWorker.seeded")(function* (body: CreateBody, input: string) {
+  const job = yield* Effect.orDie(decodeSeed(input));
+  const image = imageOf(body);
+  const control = yield* FakeEngine.FakeEngineControl;
+  const holds = Option.isSome(image) && (yield* control.holds(image.value, job.path));
+  return yield* resultLine(
+    holds || job.optional
+      ? { status: "ok", seeded: holds }
+      : { status: "refused", detail: "the seed path is not in the image" },
+  );
+});
+
+const resolution = (raw: string, read: Databases): AllocoWorker.Result => {
+  try {
+    return { status: "ok", user: resolveUserWith(raw, read) };
+  } catch (error) {
+    if (error instanceof Refused) return { status: "refused", detail: error.detail };
+    throw error;
+  }
+};
+
+const resolvedUser = Effect.fn("TestWorker.resolvedUser")(function* (
+  body: CreateBody,
+  input: string,
+) {
+  const job = yield* Effect.orDie(decodeResolveUser(input));
+  const image = Option.getOrElse(imageOf(body), () => "");
+  const control = yield* FakeEngine.FakeEngineControl;
+  const passwd = yield* control.imageFile(image, "/etc/passwd");
+  const group = yield* control.imageFile(image, "/etc/group");
+  const files = { "/etc/passwd": passwd, "/etc/group": group };
+  return yield* resultLine(resolution(job.user, (path) => Option.getOrElse(files[path], () => "")));
+});
+
+const succeeded = Effect.fn("TestWorker.succeeded")(function* (body: CreateBody) {
+  if (!AllocoWorker.isWorker(body.Entrypoint)) return "";
+  const [job, input = ""] = body.Cmd ?? [];
+  if (job === "seed") return yield* seeded(body, input);
+  if (job === "resolve-user") return yield* resolvedUser(body, input);
+  return yield* resultLine({ status: "ok" });
+});
+
+export const jobOf = (body: CreateBody) => {
+  const [job = "", input = "null"] = body.Cmd ?? [];
+  const worker = AllocoWorker.isWorker(body.Entrypoint);
+  return worker
+    ? Effect.orDie(Effect.map(decodeJob(input), (decoded) => ({ job, input: decoded })))
+    : Effect.succeed({ job: "", input: null });
+};
+
+/** `WorkerRunner` over `FakeEngine` that pushes started container IDs to `starts`; containers matching `survives` ignore stop and kill. */
+export const layer = (
+  starts: Queue.Queue<ContainerId>,
+  survives: (id: ContainerId) => boolean = () => false,
+) =>
+  WorkerRunner.layer.pipe(
+    Layer.provideMerge(
+      Layer.effect(
+        Engine,
+        Effect.map(Engine, (engine) =>
+          Engine.of({
+            ...engine,
+            startContainer: (id) =>
+              Effect.tap(engine.startContainer(id), () => Queue.offer(starts, id)),
+            stopContainer: (id, stop) =>
+              survives(id) ? Effect.void : engine.stopContainer(id, stop),
+            killContainer: (id, signal) =>
+              survives(id) ? Effect.void : engine.killContainer(id, signal),
+          }),
+        ),
+      ),
+    ),
+    Layer.provideMerge(FakeEngine.layer()),
+  );
+
+export const addImage = (ref: string) =>
+  Effect.flatMap(FakeEngine.FakeEngineControl, (control) => control.addImage(ref));
+
+export const engineVolume = (name: string) =>
+  Effect.flatMap(Engine, (engine) =>
+    engine.createVolume({ name, kind: "volume" }).pipe(Effect.orDie, Effect.asVoid),
+  );
+
+export const finish = Effect.fn("TestWorker.finish")(function* (containerId: ContainerId) {
+  const control = yield* FakeEngine.FakeEngineControl;
+  const created = yield* control.created;
+  const found = Arr.findFirst(created, (candidate) => candidate.id === containerId);
+  const said = Option.isSome(found) ? yield* succeeded(found.value.body) : "";
+  if (said !== "") yield* print(containerId, said);
+  yield* exit(containerId, 0);
+});
+
+export const exit = (containerId: ContainerId, exitCode: number) =>
+  Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
+    control.exit(containerId, { exitCode }),
+  );
+
+export const print = (containerId: ContainerId, text: string) =>
+  Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
+    control.appendLogs(containerId, [{ stream: "stdout", chunk: new TextEncoder().encode(text) }]),
+  );
+
+export const vanish = (containerId: ContainerId) =>
+  Effect.flatMap(Engine, (engine) => engine.removeContainer(containerId, { force: true }));
+
+export const created = Effect.flatMap(FakeEngine.FakeEngineControl, (control) =>
+  Effect.map(
+    control.created,
+    Arr.map((body) => body.id),
+  ),
+);
+
+export const live = Effect.flatMap(Engine, (engine) =>
+  Effect.map(
+    engine.listContainers(),
+    Arr.map((container) => container.id),
+  ),
+);
+
+export const disconnect = Effect.flatMap(
+  FakeEngine.FakeEngineControl,
+  (control) => control.disconnect,
+);
+
+export const reconnect = Effect.flatMap(
+  FakeEngine.FakeEngineControl,
+  (control) => control.reconnect,
+);
+
+export interface Outcome {
+  readonly exitCode: number;
+  readonly logs: string;
+}
+
+/** Auto-drives started worker containers using `decide`, appending an ok result line for exit-0 contained workers without one. */
+export const scripted = <R>(decide: (body: CreateBody) => Effect.Effect<Outcome, never, R>) =>
+  Layer.unwrap(
+    Effect.map(Queue.unbounded<ContainerId>(), (starts) =>
+      Layer.effectDiscard(
+        Queue.take(starts).pipe(
+          Effect.flatMap(
+            Effect.fn("TestWorker.scriptedRun")(function* (id: ContainerId) {
+              const control = yield* FakeEngine.FakeEngineControl;
+              const created = yield* control.created;
+              const found = Arr.findFirst(created, (candidate) => candidate.id === id);
+              if (Option.isNone(found)) return yield* Effect.die(`worker ${id} was never created`);
+              const kind = found.value.body.Labels[Label.kind];
+              if (kind !== "helper" && kind !== "installer" && kind !== "builder") return;
+              const outcome = yield* decide(found.value.body);
+              const said =
+                outcome.exitCode === 0 && Option.isNone(AllocoWorker.resultOf(outcome.logs))
+                  ? yield* succeeded(found.value.body)
+                  : "";
+              yield* control.appendLogs(id, [
+                { stream: "stdout", chunk: new TextEncoder().encode(`${outcome.logs}${said}`) },
+              ]);
+              yield* exit(id, outcome.exitCode);
+            }),
+          ),
+          Effect.forever,
+          Effect.forkScoped,
+        ),
+      ).pipe(Layer.provideMerge(layer(starts))),
+    ),
+  );

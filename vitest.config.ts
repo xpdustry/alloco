@@ -1,0 +1,150 @@
+import * as NodeOS from "node:os";
+
+import { configDefaults, defineConfig } from "vitest/config";
+import type { Reporter } from "vitest/reporters";
+
+const asRoot = process.getuid?.() === 0;
+
+/** `pnpm fuzz:archives`' full run of `Fuzz.test.ts`; `pnpm test:deep` runs a few hundred cases. */
+const FUZZ_ENV = {
+  ALLOCO_FUZZ_CASES: "3500",
+  ALLOCO_RACE_RUNS: "520",
+  ALLOCO_ROUND_TRIPS: "3000",
+};
+
+/** Exhaustive crash sweeps, property tests, model checks, and archive fuzzing (`pnpm test:deep`). */
+const DEEP_PATTERNS = [
+  "**/*.crash.test.ts",
+  "**/*.crash.*.test.ts",
+  "**/*.property.test.ts",
+  "**/*.model.test.ts",
+  "**/Fuzz.test.ts",
+];
+
+const DEEP_INCLUDE = DEEP_PATTERNS.map((pattern) => `packages/*/src/${pattern}`);
+
+/**
+ * The rows tagged `root`, by file. `pnpm test:root` passes only when exactly these ran: a root
+ * row that skips, loses its tag or goes away fails it until this list changes on purpose.
+ */
+const ROOT_ROWS: Readonly<Record<string, number>> = {
+  "packages/server/src/console/Console.test.ts": 1,
+  "packages/server/src/host/Host.test.ts": 2,
+  "packages/server/src/host/HostRules.test.ts": 1,
+  "packages/server/src/lifecycle/BackupRoundTrip.test.ts": 2,
+  "packages/server/src/system/StoreRules.test.ts": 1,
+  "packages/server/src/worker/contained/Privileged.test.ts": 3,
+  "packages/server/src/worker/contained/SharedRestore.test.ts": 2,
+  "packages/server/src/worker/contained/TreeRules.test.ts": 1,
+};
+
+/**
+ * Counts the rows tagged `root` and `unprivileged` and says how many ran; under `pnpm test:root`,
+ * fails unless exactly `ROOT_ROWS` ran.
+ */
+const privilegedRows = (rootRun: boolean): Reporter => ({
+  onTestRunEnd(modules) {
+    const rows = modules.flatMap((module) => [...module.children.allTests()]);
+    const tally = (tag: string) => {
+      const tagged = rows.filter((row) => row.tags.includes(tag));
+      const ran = tagged.filter((row) => row.result().state !== "skipped");
+      return { ran, line: `${ran.length}/${tagged.length} ${tag}` };
+    };
+    const root = tally("root");
+    const unprivileged = tally("unprivileged");
+    process.stdout.write(`\n Privileged rows: ${root.line}, ${unprivileged.line} ran\n`);
+    if (!rootRun) return;
+    const ran = new Map<string, number>();
+    for (const row of root.ran) {
+      const file = row.module.relativeModuleId;
+      ran.set(file, (ran.get(file) ?? 0) + 1);
+    }
+    const files = new Set([...Object.keys(ROOT_ROWS), ...ran.keys()]);
+    const off = [...files]
+      .filter((file) => (ROOT_ROWS[file] ?? 0) !== (ran.get(file) ?? 0))
+      .map((file) => `   ${file}: ${ran.get(file) ?? 0} ran, ${ROOT_ROWS[file] ?? 0} expected\n`);
+    if (off.length > 0) {
+      process.stderr.write(` test:root: root rows differ from ROOT_ROWS\n${off.join("")}`);
+      process.exitCode = 1;
+    }
+  },
+});
+
+export default defineConfig(({ mode }) => {
+  // `pnpm test:root` runs the root-only rows: refuse to start where they would all skip.
+  const rootRun = mode === "root";
+  if (rootRun && !asRoot) {
+    throw new Error(
+      "test:root runs the root-only rows: run it as root on a throwaway VM, or through `pnpm test:integration --root`",
+    );
+  }
+  return {
+    test: {
+      // Files share workers: IDs keep monotonic state per Clock instance, and tests use their own
+      // temp dirs.
+      isolate: false,
+      maxWorkers: Math.min(12, NodeOS.availableParallelism()),
+      testTimeout: 30_000,
+      reporters: ["default", privilegedRows(rootRun)],
+      env: mode === "fuzz" ? FUZZ_ENV : {},
+      // A tag not defined below fails the run, so these two decide which rows need root and which
+      // need a refusal root would override.
+      strictTags: true,
+      tags: [
+        {
+          name: "root",
+          description:
+            "Needs root: real mounts and quotas, other users' files. Run by `pnpm test:root`.",
+          skip: !asRoot,
+        },
+        {
+          name: "unprivileged",
+          description:
+            "Needs a permission refusal that root's capabilities override. Run by `pnpm test`.",
+          skip: asRoot,
+        },
+      ],
+      projects: [
+        {
+          extends: true,
+          test: {
+            name: "node",
+            include: [
+              "oxlint/**/*.test.ts",
+              "packages/contract/src/**/*.test.ts",
+              "packages/panel/src/**/*.test.ts",
+              "packages/server/src/**/*.test.ts",
+            ],
+            // Docker and canary rows need a real engine and root, under `pnpm test:docker` and
+            // `pnpm test:canary`; dom and deep rows have projects of their own.
+            exclude: [
+              ...configDefaults.exclude,
+              "**/*.docker.test.ts",
+              "**/*.canary.test.ts",
+              "**/*.dom.test.{ts,tsx}",
+              ...DEEP_PATTERNS,
+            ],
+          },
+        },
+        {
+          extends: true,
+          test: {
+            name: "dom",
+            // The panel's hooks, mounted in an emulated DOM with the one `fetch` each test stubs.
+            include: ["packages/panel/src/**/*.dom.test.{ts,tsx}"],
+            environment: "happy-dom",
+            isolate: true,
+          },
+        },
+        {
+          extends: true,
+          test: {
+            name: "deep",
+            include: DEEP_INCLUDE,
+            exclude: [...configDefaults.exclude, "**/*.docker.test.ts"],
+          },
+        },
+      ],
+    },
+  };
+});

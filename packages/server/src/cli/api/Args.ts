@@ -1,0 +1,197 @@
+import { Access, Console, Ids, Runtime } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import { Argument, CliError, Flag } from "effect/cli";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Record from "effect/Record";
+import * as Schema from "effect/Schema";
+import * as SchemaGetter from "effect/SchemaGetter";
+import * as Str from "effect/String";
+
+export const parse = <T>(schema: Schema.Codec<T, unknown>) => {
+  const decode = Schema.decodeUnknownEffect(schema);
+  return (value: unknown) =>
+    Effect.mapError(decode(value), (error) =>
+      CliError.ValidationError.make({ message: error.message }),
+    );
+};
+
+export const argument = <T>(name: string, schema: Schema.Codec<T, unknown>, description: string) =>
+  Argument.String(name).pipe(
+    Argument.withDescription(description),
+    Argument.mapEffect(parse(schema)),
+  );
+
+export const flag = <T>(name: string, schema: Schema.Codec<T, unknown>, description: string) =>
+  Flag.String(name).pipe(
+    Flag.withMetavar(name.toUpperCase()),
+    Flag.withDescription(description),
+    Flag.mapEffect(parse(schema)),
+  );
+
+export const org = argument("org", Ids.OrgId, "Organisation ID (org_...)");
+export const project = argument("project", Ids.ProjectId, "Project ID (prj_...)");
+export const unit = argument("unit", Ids.UnitId, "Unit ID (unt_...)");
+export const volume = argument("volume", Ids.VolumeId, "Volume ID (vol_...)");
+export const operation = argument("operation", Ids.OperationId, "Operation ID (op_...)");
+
+export const orgFlag = flag("org", Ids.OrgId, "Organisation ID (org_...)");
+export const projectFlag = flag("project", Ids.ProjectId, "Project ID (prj_...)");
+
+export const scope = argument(
+  "scope",
+  Access.Scope,
+  "Where the role is held: org:<id>, project:<id>, or unit:<id>",
+);
+
+const BUILT_IN = new Map(
+  Arr.map(Access.BUILT_IN_ROLES, (role) => [Str.toLowerCase(role.name), role.id] as const),
+);
+
+const isRoleId = Schema.is(Ids.RoleId);
+
+/** A role named as the CLI takes it: a built-in role's name in any case, or a role ID. */
+export const roleIdOf = (given: string) => {
+  const roleId = BUILT_IN.get(Str.toLowerCase(given)) ?? given;
+  return isRoleId(roleId) ? Option.some(roleId) : Option.none();
+};
+
+const ROLE_NAMES = Arr.join(
+  Arr.map(Access.BUILT_IN_ROLES, (role) => Str.toLowerCase(role.name)),
+  ", ",
+);
+
+const resolveRole = (given: string) =>
+  Effect.fromOption(roleIdOf(given)).pipe(
+    Effect.mapError(() =>
+      CliError.ValidationError.make({
+        message: `invalid role "${given}": expected ${ROLE_NAMES}, or a role ID (rol_...)`,
+      }),
+    ),
+  );
+
+const ROLE = `Role: ${ROLE_NAMES}, or a role ID (rol_...)`;
+
+export const role = Argument.String("role").pipe(
+  Argument.withDescription(ROLE),
+  Argument.mapEffect(resolveRole),
+);
+
+export const roleFlag = Flag.String("role").pipe(
+  Flag.withMetavar("ROLE"),
+  Flag.withDescription(ROLE),
+  Flag.mapEffect(resolveRole),
+);
+
+export const roleName = (roleId: Ids.RoleId) =>
+  Option.match(
+    Arr.findFirst(Access.BUILT_IN_ROLES, (builtIn) => builtIn.id === roleId),
+    { onNone: () => roleId, onSome: (builtIn) => Str.toLowerCase(builtIn.name) },
+  );
+
+/**
+ * Repeatable `--name KEY=VALUE` pairs: each value decoded by `value`, then the whole record by
+ * `schema`, which refuses keys it does not name.
+ */
+export const pairs = <A>(
+  name: string,
+  metavar: string,
+  description: string,
+  value: Schema.Codec<unknown, string>,
+  schema: Schema.Codec<A, unknown>,
+) => {
+  const decodeValue = Schema.decodeUnknownEffect(value);
+  const decodeWhole = Schema.decodeUnknownEffect(schema);
+  return Flag.KeyValuePair(name).pipe(
+    Flag.withMetavar(metavar),
+    Flag.withDescription(`${description} (repeatable)`),
+    Flag.mapEffect((given) =>
+      Effect.forEach(
+        Object.entries(given),
+        ([key, raw]) => Effect.map(decodeValue(raw), (decoded) => [key, decoded] as const),
+        { concurrency: 1 },
+      ).pipe(
+        Effect.flatMap((entries) =>
+          decodeWhole(Object.fromEntries(entries), { onExcessProperty: "error" }),
+        ),
+        Effect.mapError((error) =>
+          CliError.ValidationError.make({ message: `--${name}: ${error.message}` }),
+        ),
+      ),
+    ),
+    Flag.optional,
+  );
+};
+
+export const place = flag(
+  "scope",
+  Runtime.Place,
+  "Scope filter: org:<id>, project:<id>, unit:<id>, or node",
+);
+
+const Positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+
+/** A schema's value, or `null` spelled `none`. */
+export const orNone = <T>(schema: Schema.Codec<T, unknown>) => {
+  const decode = parse(schema);
+  return (given: string) => (given === "none" ? Effect.succeed(null) : decode(given));
+};
+
+export const revision = Flag.Int("revision").pipe(
+  Flag.withDescription("The revision you read; omit to fetch the current revision"),
+  Flag.mapEffect(parse(Positive)),
+  Flag.optional,
+);
+
+export const count = (name: string, description: string) =>
+  Flag.Int(name).pipe(Flag.withDescription(description), Flag.mapEffect(parse(Positive)));
+
+const UnlimitedOrAmount = Schema.Union([
+  Schema.Literal("unlimited").pipe(
+    Schema.decodeTo(Schema.Null, {
+      decode: SchemaGetter.transform(() => null),
+      encode: SchemaGetter.transform(() => "unlimited" as const),
+    }),
+  ),
+  Schema.String.check(Schema.isPattern(/^\d+$/u)).pipe(Schema.decodeTo(Schema.FiniteFromString)),
+]);
+
+export const budgetAxisOf = (axis: Schema.Codec<number | null>) =>
+  UnlimitedOrAmount.pipe(Schema.decodeTo(axis));
+
+export const budgetAxis = (name: string, axis: Schema.Codec<number | null>, description: string) =>
+  flag(name, budgetAxisOf(axis), description);
+
+export const limit = Flag.Int("limit").pipe(
+  Flag.withDescription(`Maximum entries to return (up to ${Runtime.MAX_PAGE_LIMIT})`),
+  Flag.mapEffect(
+    parse(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Runtime.MAX_PAGE_LIMIT }))),
+  ),
+  Flag.optional,
+);
+
+/** How many console lines to return, up to what one read of the console holds. */
+export const outputLimit = (description: string) =>
+  Flag.Int("limit").pipe(
+    Flag.withDescription(`${description} (up to ${Console.MAX_OUTPUT_LIMIT})`),
+    Flag.mapEffect(
+      parse(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Console.MAX_OUTPUT_LIMIT }))),
+    ),
+    Flag.optional,
+  );
+
+const Name = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(64));
+
+export const name = (description: string) =>
+  Flag.String("name").pipe(Flag.withDescription(description), Flag.mapEffect(parse(Name)));
+
+export const newName = Argument.String("name").pipe(
+  Argument.withDescription("New name"),
+  Argument.mapEffect(parse(Name)),
+);
+
+export const some = <const K extends string, A>(key: K, value: Option.Option<A>) =>
+  Option.match(value, {
+    onNone: () => ({}),
+    onSome: (given) => Record.singleton(key, given),
+  });

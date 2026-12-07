@@ -1,0 +1,25 @@
+# Synced with .gitignore (keep in order; verified by Dockerfiles.test.ts).
+**/node_modules
+**/dist
+**/coverage
+**/.fallow
+**/*.tsbuildinfo
+**/*.log
+**/.env
+**/.env.*
+!**/.env.example
+**/.DS_Store
+**/.idea
+**/.alloco-data
+**/test-results
+**/playwright-report
+packages/panel/src/api/schema.d.ts*
+
+# Docker-only
+**/*.test.ts
+**/*.test.tsx
+**/*.spec.ts
+packages/panel/e2e
+.git
+install
+oxlint

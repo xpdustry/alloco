@@ -1,0 +1,1139 @@
+/**
+ * The journaled steps of Backup and Restore.
+ *
+ * Backup:
+ * - `copy` records each writer's state, quiesces it (games stop, apps pause), runs a contained
+ *   read-only copy into a scratch directory outside every quota, then restores each writer to its
+ *   recorded state, even if the copy fails. The recorded states survive restarts, and the
+ *   runner's cleanup restores writers from them. A standalone backup then releases its locks.
+ * - `store` verifies the archive, uploads it and reads it back, records the backup, and prunes the
+ *   policy's scheduled backups.
+ * Neither step changes data in place, so a failure in either ends the operation `failed` on its
+ * own. A failed prune is retried on the next pass.
+ *
+ * Deleting a backup claims it first (`deleting`), then removes the archive, then deletes the
+ * record. A lost reply leaves a claim for the next sweep to finish, never a `done` record without
+ * an archive. A backup that an unfinished restore reads cannot be claimed (`backups_pinned`).
+ *
+ * Every write outside a quota reserves disk room first (`storage/DiskRoom.ts`) and holds the
+ * reservation while it runs: `copy` reserves its archive's maximum size (`Volumes.measureArchive`)
+ * in scratch, `store` reserves the archive size in the node's backup directory, and a restore's
+ * fetch reserves the archive size in scratch. A write that does not fit is refused before any
+ * byte is written, and no write exceeds its reservation.
+ *
+ * Restore:
+ * - `stop` stops every mounter (writable or read-only) without changing its wanted state.
+ * - A safety backup (`copy` + `store`, kind `safety`) follows.
+ * - `replace` fetches and verifies the archive and replaces the volume's contents in place,
+ *   keeping its allocation.
+ * - `start` restores each mounter to how it was (running or paused), unless asked to leave them
+ *   stopped.
+ * A restore that ends before `replace` starts writing changed nothing: it fails, and every step's
+ * cleanup restores the mounters. A restore that ends after that leaves them stopped and its safety
+ * backup pinned, for a person to decide.
+ */
+import { FileMode, type Events, Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import { type SqlError, SqlClient } from "effect/sql";
+import * as Stream from "effect/Stream";
+
+import { BackupStore } from "#backup-store/BackupStore.ts";
+import { type Destination, digester } from "#backup-store/Destination.ts";
+import * as Prune from "#backup-store/Prune.ts";
+import type { VolumeLost } from "#engine/VolumePresence.ts";
+import { Host } from "#host/Host.ts";
+import {
+  containerGid,
+  containerUid,
+  HOST_ROOT_GID,
+  HOST_ROOT_UID,
+  remapGid,
+  remapUid,
+} from "#host/Ownership.ts";
+import { StepFailed, StepRefused } from "#ops/Errors.ts";
+import * as Journal from "#ops/Journal.ts";
+import * as Locks from "#ops/Locks.ts";
+import * as Steps from "#ops/Steps.ts";
+import {
+  BackupState,
+  backupChanged,
+  claimDeletion,
+  forgetBackup,
+  pinBeforeRestore,
+  restoringFrom,
+  takeCaptureSeq,
+  unpinAfterRestore,
+  unpinUnchanged,
+} from "#storage/BackupRecords.ts";
+import * as DiskRoom from "#storage/DiskRoom.ts";
+import { archiveOf } from "#storage/ManagedFiles.ts";
+import * as QuietVolume from "#storage/QuietVolume.ts";
+import { ownershipIn } from "#storage/VolumeOwnership.ts";
+import {
+  DEFAULT_VOLUMES_DIR,
+  affectedMountersOf,
+  fetchVolume,
+  DEFAULT_BLOCK_BYTES,
+  emptyRoomOf,
+  remapOffsetOf,
+  type VolumeOwner,
+  type VolumeRecord,
+  writersOf,
+} from "#storage/VolumeRows.ts";
+import { Volumes } from "#storage/Volumes.ts";
+import { VolumeWrites } from "#storage/VolumeWrites.ts";
+import type { CommitFailure } from "#store/Commit.ts";
+import { ReadDb } from "#store/ReadDb.ts";
+import * as Rows from "#store/Rows.ts";
+import * as AllocoWorker from "#worker/AllocoWorker.ts";
+import { SCRATCH } from "#worker/contained/Leftovers.ts";
+import type { WorkerDiskCapReached, WorkerFailed } from "#worker/Errors.ts";
+
+import { fetchPolicy } from "./BackupPolicies.ts";
+import { DEFAULT_BACKUPS_DIR, resolver, StoredDestination } from "./BackupTargets.ts";
+import { holdsInstallerScratch } from "./RecipeRevisions.ts";
+import { UnitReconciler } from "./UnitReconciler.ts";
+import * as VolumeMounters from "./VolumeMounters.ts";
+
+/**
+ * Mode of the root-owned scratch root: others may traverse to their own directory but not list it.
+ */
+const SCRATCH_ROOT = FileMode.of({
+  owner: { r: true, w: true, x: true },
+  group: { x: true },
+  other: { x: true },
+});
+const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
+const READ_ONLY = FileMode.of({ owner: { r: true } });
+
+export const STEPS = {
+  copy: "lifecycle.backup.copy",
+  store: "lifecycle.backup.store",
+  stop: "lifecycle.restore.stop",
+  replace: "lifecycle.restore.replace",
+  start: "lifecycle.restore.start",
+} as const;
+
+export const BackupKind = Schema.Literals(["scheduled", "manual", "safety"]);
+
+/** Where backups and restores stage archives: next to the volumes, outside every quota. */
+export const scratchRootOf = (volumesDir: string | undefined) =>
+  `${volumesDir ?? DEFAULT_VOLUMES_DIR}/.scratch`;
+
+/**
+ * The disk reservations for one backup of `bytes` outside every quota: the copy in scratch, plus
+ * the same amount in the node's backup directory if the destination is local.
+ */
+export const backupClaims = (
+  scratchRoot: string,
+  backupsDir: string,
+  destination: StoredDestination,
+  bytes: number,
+): ReadonlyArray<DiskRoom.Claim> => [
+  { path: scratchRoot, bytes },
+  ...(destination.kind === "local" ? [{ path: backupsDir, bytes }] : []),
+];
+
+/** A refusal for lack of disk space: nothing was written, and retries fail until space is freed. */
+const noRoom = (refusal: DiskRoom.NoDiskRoom) =>
+  Effect.fail(StepRefused.make({ reason: refusal.message }));
+
+const CopyInput = Schema.Struct({
+  volumeId: Ids.VolumeId,
+  backupId: Ids.BackupId,
+  kind: BackupKind,
+  workerImage: Schema.String,
+});
+const StoreInput = Schema.Struct({
+  volumeId: Ids.VolumeId,
+  backupId: Ids.BackupId,
+  kind: BackupKind,
+  policyId: Schema.NullOr(Ids.BackupPolicyId),
+  destination: StoredDestination,
+});
+const VolumeInput = Schema.Struct({ volumeId: Ids.VolumeId });
+const ReplaceInput = Schema.Struct({
+  volumeId: Ids.VolumeId,
+  backupId: Ids.BackupId,
+  workerImage: Schema.String,
+});
+const StartInput = Schema.Struct({ volumeId: Ids.VolumeId, keepStopped: Schema.Boolean });
+
+/**
+ * The volume as `copy` found it: everything `store` needs. A standalone backup releases the
+ * volume after copying, so the volume may be deleted before the archive is uploaded.
+ */
+const CopySource = Schema.Struct({
+  id: Ids.VolumeId,
+  name: Schema.String,
+  projectId: Ids.ProjectId,
+  organisationId: Ids.OrgId,
+  /** Whether the copy includes the volume's managed files; the backup record keeps this. */
+  managedFiles: Schema.Boolean,
+  /** The backup's place among copies, and when its copy was taken: the record keeps both. */
+  seq: Schema.Int,
+  capturedAt: Schema.Int,
+});
+type CopySource = typeof CopySource.Type;
+const CopyState = Schema.Struct({ phase: Schema.Literal("copied"), source: CopySource });
+/** Each mounter a restore stopped and its prior state, to restore afterwards. */
+const StopState = Schema.Struct({
+  mounters: Schema.Array(
+    Schema.Struct({ unit: Ids.UnitId, state: Schema.Literals(["running", "paused"]) }),
+  ),
+});
+type Mounter = (typeof StopState.Type)["mounters"][number];
+/**
+ * How far a restore's `replace` got: `fetched` (archive staged), `writing` (committed with the
+ * safety-backup pin before the worker starts), `replaced` (volume replaced).
+ */
+const ReplaceState = Schema.Struct({ phase: Schema.Literals(["fetched", "writing", "replaced"]) });
+const decodeScratchInput = Schema.decodeUnknownEffect(Schema.Struct({ backupId: Ids.BackupId }));
+const decodeVolumeInput = Schema.decodeUnknownEffect(VolumeInput);
+const decodeStoreInput = Schema.decodeUnknownEffect(StoreInput);
+
+/**
+ * The copy job for a volume, excluding the paths `archiveOf` leaves out, and the volume-root
+ * scratch of a recipe installer that installs into it.
+ *
+ * The contained worker's `backup` (`worker/contained/Volume.ts`) walks the read-only mounted
+ * volume and writes a tar with numeric owners. It runs as root with only `DAC_READ_SEARCH`, so it
+ * can read a `0700` entry owned by another uid (or left to root by a failed shared restore). The
+ * safety backup before a restore therefore never depends on what the volume's servers or a
+ * half-done restore did to file modes.
+ */
+const copyJob = (exclude: ReadonlyArray<string>, scratch: boolean, maxBytes: number) =>
+  AllocoWorker.commandOf("backup", {
+    volume: "/v",
+    archive: "/out/archive.tar",
+    exclude,
+    leaveOut: scratch ? [SCRATCH] : [],
+    maxBytes,
+  });
+
+/**
+ * Maps a stopped archive job's worker result to a step error. A refused backup changed nothing
+ * and a retry on the same volume cannot succeed, so it fails the operation outright: a person
+ * fixes the volume and backs it up again, with no lock held meanwhile.
+ */
+const archiveFailure = (
+  failure: WorkerOutcome,
+  what: string,
+  job: "backup" | "restore",
+): WorkerOutcome | StepFailed | StepRefused => {
+  const result = AllocoWorker.resultOf(failure.logs);
+  if (Option.isNone(result) || result.value.status === "ok") return failure;
+  const said = result.value.detail ?? result.value.status;
+  const tail =
+    result.value.deleted === true
+      ? ". The volume was partially overwritten. Restore the retained safety backup."
+      : "";
+  if (result.value.status === "disk_full") {
+    const lead =
+      job === "backup" ? `${what} ran out of scratch space` : `${what} does not fit the volume`;
+    return StepFailed.make({ reason: `${lead}: ${said}${tail}` });
+  }
+  if (result.value.status === "refused" && job === "backup") {
+    return StepRefused.make({ reason: `${what} was refused: ${said}` });
+  }
+  const verb = result.value.status === "refused" ? "was refused" : "failed";
+  return StepFailed.make({ reason: `${what} ${verb}: ${said}${tail}` });
+};
+
+type WorkerOutcome = WorkerFailed | WorkerDiskCapReached;
+
+/** Whether the restore worker reported stopping before deleting anything in the volume. */
+const deletedNothing = (failure: WorkerOutcome) =>
+  Option.exists(AllocoWorker.resultOf(failure.logs), (result) => result.deleted === false);
+
+/**
+ * A restore failure that changed nothing: it ends the operation, whose cleanup restores the
+ * servers.
+ */
+const unchanged = (error: { readonly message: string }) =>
+  Effect.fail(
+    StepRefused.make({
+      reason: error.message.endsWith(".")
+        ? `${error.message} Nothing was changed.`
+        : `${error.message}; nothing was changed`,
+    }),
+  );
+
+/**
+ * A lost engine volume cannot be backed up or restored into: nothing changed, and retries cannot
+ * succeed.
+ */
+const refuseLost = (lost: VolumeLost) => Effect.fail(StepRefused.make({ reason: lost.message }));
+
+const objectKeyOf = (volume: Ids.VolumeId, backup: Ids.BackupId) => `${volume}/${backup}.tar`;
+
+export const BackupRow = Schema.Struct({
+  id: Ids.BackupId,
+  project_id: Ids.ProjectId,
+  kind: BackupKind,
+  state: BackupState,
+  object_key: Schema.String,
+  destination_json: Schema.fromJsonString(StoredDestination),
+  size_bytes: Schema.NullOr(Schema.Int),
+  sha256: Schema.NullOr(Schema.String),
+  seq: Schema.Int,
+  created_at: Schema.Int,
+});
+type BackupRow = typeof BackupRow.Type;
+const BACKUP_COLUMNS = `id, project_id, kind, state, object_key, destination_json, size_bytes, sha256,
+  seq, created_at`;
+const encodeDestination = Schema.encodeEffect(Schema.fromJsonString(StoredDestination));
+
+const readBackup = (id: Ids.BackupId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`SELECT ${sql.literal(BACKUP_COLUMNS)} FROM backups WHERE id = ${id}`.pipe(
+      Rows.oneOption(BackupRow),
+    ),
+  );
+
+/**
+ * The backups of one volume under one policy, as candidates for pruning. Backups read by an
+ * unfinished restore are excluded, so they are kept in addition to what the policy keeps.
+ */
+const backupsOfPolicy = (volume: Ids.VolumeId, policy: Ids.BackupPolicyId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+    SELECT ${sql.literal(BACKUP_COLUMNS)} FROM backups
+    WHERE backup_policy_id = ${policy} AND volume_id = ${volume}
+      AND NOT ${restoringFrom(sql, sql`backups.id`)}
+  `.pipe(Rows.all(BackupRow)),
+  );
+
+/** A commit function: the coordinator's or a step's. Either works for a deletion. */
+type Commit = <A>(
+  body: Effect.Effect<
+    { readonly result: A; readonly events?: ReadonlyArray<Events.EventDraft> | undefined },
+    SqlError.SqlError,
+    SqlClient.SqlClient
+  >,
+) => Effect.Effect<A, CommitFailure>;
+
+/**
+ * Deletes one backup: claim, remove the archive, delete the record, each committed with `commit`.
+ * Returns `false` if a restore reads it or it is still being created. A failure after the claim
+ * leaves it `deleting` for the next sweep (removing an already-missing archive succeeds).
+ */
+export const deleter = Effect.gen(function* () {
+  const store = yield* BackupStore;
+  const resolve = yield* resolver;
+  /** Finishes a claimed deletion: removes the archive, then the record. */
+  const finish = Effect.fn("BackupSteps.finishDelete")(function* (
+    commit: Commit,
+    row: DeletedRow,
+    org: Ids.OrgId,
+    backupsDir: string,
+  ) {
+    const destination = yield* resolve(row.destination_json, org, backupsDir);
+    yield* store.remove(destination, row.object_key);
+    yield* commit(Effect.flatMap(Clock.currentTimeMillis, (now) => forgetBackup(row, now)));
+  });
+  const remove = Effect.fn("BackupSteps.delete")(function* (
+    commit: Commit,
+    row: DeletedRow,
+    org: Ids.OrgId,
+    backupsDir: string,
+  ) {
+    const claimed = yield* commit(
+      Effect.flatMap(Clock.currentTimeMillis, (now) => claimDeletion(row, now)),
+    );
+    if (!claimed) return false;
+    yield* finish(commit, row, org, backupsDir);
+    return true;
+  });
+  return { remove, finish };
+});
+
+type DeletedRow = Pick<BackupRow, "id" | "project_id" | "object_key" | "destination_json">;
+
+interface Shape {
+  readonly steps: Readonly<Record<string, Steps.StepHandler>>;
+}
+
+export class BackupSteps extends Context.Service<BackupSteps, Shape>()(
+  "alloco/lifecycle/BackupSteps",
+) {}
+
+export interface Options {
+  readonly volumesDir?: string;
+  readonly backupsDir?: string;
+  readonly usernsRemapOffset?: number;
+}
+
+const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
+  const readDb = yield* ReadDb;
+  const host = yield* Host;
+  const reconciler = yield* UnitReconciler;
+  const store = yield* BackupStore;
+  const writes = yield* VolumeWrites;
+  const resolve = yield* resolver;
+  const { remove: deleteBackup } = yield* deleter;
+  const writers = yield* VolumeMounters.make;
+  const { resumeAll } = writers;
+  const offset = yield* remapOffsetOf(options.usernsRemapOffset);
+  const backupsDir = options.backupsDir ?? DEFAULT_BACKUPS_DIR;
+  const room = yield* DiskRoom.DiskRoom;
+  const volumes = yield* Volumes;
+  const scratchRoot = scratchRootOf(options.volumesDir);
+  const scratch: Destination = { kind: "local", root: scratchRoot };
+
+  /** Removes scratch on abandon (after the runner stopped the worker); a retry still needs it. */
+  const discardAbandonedScratch = Effect.fn("BackupSteps.discardAbandonedScratch")(function* (
+    context: Steps.CleanupContext,
+  ) {
+    if (context.reason !== "abandon") return;
+    if (context.tag === STEPS.replace) {
+      yield* host.removeTree(`${scratchRoot}/${context.operationId}`);
+      return;
+    }
+    const input = yield* decodeScratchInput(context.input).pipe(
+      Effect.mapError((error) =>
+        StepFailed.make({ reason: `invalid scratch cleanup input: ${error.message}` }),
+      ),
+    );
+    yield* host.removeTree(`${scratchRoot}/${input.backupId}`);
+  });
+
+  const prepared = Effect.fn("BackupSteps.prepared")(function* (volumeId: Ids.VolumeId) {
+    const volume = yield* readDb.read(fetchVolume(volumeId));
+    const allocation = volume.allocation;
+    const engineVolume = allocation?.preparation.engineVolume;
+    if (allocation === null || engineVolume === undefined || volume.owner === null) {
+      return yield* StepFailed.make({ reason: `volume ${volumeId} is not prepared` });
+    }
+    const target: QuietVolume.Target = {
+      volumeId: volume.id,
+      engineVolume,
+      directory: allocation.directory,
+    };
+    return { volume, owner: volume.owner, allocation, engineVolume, target };
+  });
+
+  const unitsOf = (rows: ReadonlyArray<{ readonly unitId: Ids.UnitId }>) =>
+    Arr.dedupe(Arr.map(rows, (row) => row.unitId));
+
+  const runCopy = Effect.fn("BackupSteps.runCopy")(function* (
+    context: Steps.StepContext,
+    input: typeof CopyInput.Type,
+    volume: VolumeRecord,
+    engineVolume: string,
+  ) {
+    const directory = `${scratchRoot}/${input.backupId}`;
+    yield* host.ensureVolumeDir(scratchRoot, {
+      uid: HOST_ROOT_UID,
+      gid: HOST_ROOT_GID,
+      mode: SCRATCH_ROOT,
+    });
+    yield* host.ensureVolumeDir(directory, {
+      uid: remapUid(containerUid(0), offset),
+      gid: remapGid(containerGid(0), offset),
+      mode: PRIVATE_DIRECTORY,
+    });
+    const [{ exclude, managedFiles }, scratch] = yield* readDb.read(
+      Effect.all([archiveOf(volume.id, "backup"), holdsInstallerScratch(volume.id)], {
+        concurrency: 1,
+      }),
+    );
+    // Reserve the most the copy can write; it never exceeds its reservation, so other
+    // reservations can rely on the rest.
+    const claim = yield* volumes.measureArchive(volume.id).pipe(
+      Effect.catchTags({
+        VolumeUnmeasurable: (refusal) => Effect.fail(StepRefused.make({ reason: refusal.message })),
+      }),
+      Effect.mapError((error) =>
+        error._tag === "StepRefused"
+          ? error
+          : StepFailed.make({ reason: `Could not measure the volume's size: ${error.message}` }),
+      ),
+    );
+    yield* room
+      .admit(input.kind === "safety" ? "the safety backup before this restore" : "this backup", [
+        { path: scratchRoot, bytes: claim },
+      ])
+      .pipe(Effect.catchTags({ NoDiskRoom: noRoom }));
+    yield* writes.exclusive(
+      volume.id,
+      context
+        .runWorker({
+          kind: "backup-copy",
+          image: input.workerImage,
+          entrypoint: AllocoWorker.WORKER_ENTRYPOINT,
+          command: copyJob(exclude, scratch, claim),
+          mounts: [
+            { type: "volume", name: engineVolume, target: "/v", readOnly: true },
+            { type: "folder", source: directory, target: "/out" },
+          ],
+          limits: AllocoWorker.ARCHIVE_LIMITS,
+          volume: volume.id,
+        })
+        .pipe(
+          Effect.catchTags({
+            WorkerFailed: (failed) =>
+              Effect.fail(archiveFailure(failed, "the volume's backup", "backup")),
+            WorkerDiskCapReached: (full) =>
+              Effect.fail(archiveFailure(full, "the volume's backup", "backup")),
+          }),
+        ),
+    );
+    return managedFiles;
+  }, Effect.scoped);
+
+  /**
+   * After copying, a standalone backup no longer needs its volume or writers, so it releases its
+   * locks in the same commit as the checkpoint; a slow or failing upload never blocks a server's
+   * power actions. A restore's safety backup keeps its locks, with mounters stopped for `replace`.
+   */
+  const runCopyStep = Effect.fn("BackupSteps.copy")(function* (
+    context: Steps.StepContext,
+    input: typeof CopyInput.Type,
+    checkpoint: Steps.Checkpoint<typeof CopyState.Type>,
+  ) {
+    const saved = yield* checkpoint.read;
+    if (Option.isSome(saved)) return;
+    const { volume, engineVolume, target } = yield* prepared(input.volumeId);
+    const safety = input.kind === "safety";
+    // A restore's safety backup leaves the mounters stopped for `replace`. A standalone backup
+    // quiesces only writers (readers keep running) and restores each one however the copy ends.
+    const mounters = yield* readDb.read(
+      safety ? affectedMountersOf(volume.id) : writersOf(volume.id),
+    );
+    const copied = yield* Effect.exit(
+      writers
+        .whileQuiet(
+          context,
+          [target],
+          {
+            allowed: unitsOf(mounters),
+            how: safety ? "restore" : "backup",
+            reason: safety ? "Stopped for a restore." : "Stopped for a backup.",
+            record: !safety,
+          },
+          runCopy(context, input, volume, engineVolume),
+        )
+        .pipe(Effect.catchTags({ VolumeLost: refuseLost })),
+    );
+    const recorded = yield* VolumeMounters.recordedOn(readDb, context);
+    yield* resumeAll(context.operationId, recorded);
+    if (recorded.length > 0) yield* context.recordWriterStates([]);
+    const managedFiles = yield* copied;
+    const release =
+      input.kind === "safety" ? Effect.void : Locks.releaseForOperation(context.operationId);
+    // The copy takes its place in the order here, with the locks it lets go: a slow upload after
+    // it can never land as newer than a copy taken since.
+    yield* checkpoint.commit(
+      Effect.gen(function* () {
+        const seq = yield* takeCaptureSeq;
+        const capturedAt = yield* Clock.currentTimeMillis;
+        yield* release;
+        const source: CopySource = {
+          id: volume.id,
+          name: volume.name,
+          projectId: volume.projectId,
+          organisationId: volume.organisationId,
+          managedFiles,
+          seq,
+          capturedAt,
+        };
+        return { result: undefined, checkpoint: { phase: "copied" as const, source } };
+      }),
+    );
+  });
+
+  const copy = Steps.define(CopyInput, {
+    state: CopyState,
+    run: (context, input, checkpoint) => runCopyStep(context, input, checkpoint),
+    cleanup: (context) =>
+      resumeAll(context.operationId, context.writers).pipe(
+        Effect.andThen(discardAbandonedScratch(context)),
+        Effect.andThen(putBackUnreplaced(context)),
+      ),
+  });
+
+  const insertRunning = Effect.fn("BackupSteps.insertRunning")(function* (
+    context: Steps.StepContext,
+    input: typeof StoreInput.Type,
+    volume: CopySource,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const destination = yield* Effect.orDie(encodeDestination(input.destination));
+    yield* context.commitStepData(
+      SqlClient.SqlClient.use((sql) =>
+        Effect.as(
+          sql`
+          INSERT INTO backups
+            (id, project_id, backup_policy_id, volume_id, volume_name, destination_json,
+              kind, object_key, state, managed_files, seq, created_at)
+          VALUES (${input.backupId}, ${volume.projectId}, ${input.policyId}, ${volume.id},
+            ${volume.name}, ${destination}, ${input.kind},
+            ${objectKeyOf(volume.id, input.backupId)}, 'running', ${volume.managedFiles ? 1 : 0},
+            ${volume.seq}, ${volume.capturedAt})
+          ON CONFLICT (id) DO UPDATE SET state = 'running', finished_at = NULL
+        `,
+          {
+            result: undefined,
+            events: [backupChanged(volume.projectId, input.backupId, "running", null, now)],
+          },
+        ),
+      ),
+    );
+  });
+
+  const finish = (
+    context: Steps.StepContext,
+    project: Ids.ProjectId,
+    backup: Ids.BackupId,
+    written: { readonly bytes: number; readonly sha256: string } | null,
+  ) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      context.commitStepData(
+        SqlClient.SqlClient.use((sql) =>
+          Effect.as(
+            written === null
+              ? sql`UPDATE backups SET state = 'failed', finished_at = ${now} WHERE id = ${backup}`
+              : sql`
+                UPDATE backups SET state = 'done', size_bytes = ${written.bytes},
+                  sha256 = ${written.sha256}, finished_at = ${now}
+                WHERE id = ${backup}
+              `,
+            {
+              result: undefined,
+              events: [
+                backupChanged(
+                  project,
+                  backup,
+                  written === null ? "failed" : "done",
+                  written?.bytes ?? null,
+                  now,
+                ),
+              ],
+            },
+          ),
+        ),
+      ),
+    );
+
+  /**
+   * Deletes this volume's scheduled backups that the policy no longer keeps. Backups a restore
+   * reads are kept; a failed deletion stays claimed for the next sweep.
+   */
+  const prune = Effect.fn("BackupSteps.prune")(function* (
+    context: Steps.StepContext,
+    volume: CopySource,
+    policyId: Ids.BackupPolicyId,
+  ) {
+    const found = yield* readDb.read(
+      Effect.all(
+        [fetchPolicy(policyId).pipe(Effect.option), backupsOfPolicy(volume.id, policyId)],
+        { concurrency: 1 },
+      ),
+    );
+    const [policy, backups] = found;
+    if (Option.isNone(policy)) return;
+    const candidates = Arr.map(backups, (row): Prune.Candidate => ({
+      id: row.id,
+      kind: row.kind,
+      state: row.state,
+      seq: row.seq,
+      createdAt: row.created_at,
+    }));
+    const doomed = new Set(Prune.prunable(candidates, policy.value.tiers));
+    for (const row of Arr.filter(backups, (candidate) => doomed.has(candidate.id))) {
+      yield* deleteBackup(context.commitStepData, row, volume.organisationId, backupsDir);
+    }
+  });
+
+  const upload = Effect.fn("BackupSteps.upload")(function* (
+    input: typeof StoreInput.Type,
+    volume: CopySource,
+  ) {
+    const archiveKey = `${input.backupId}/archive.tar`;
+    const destination = yield* resolve(input.destination, volume.organisationId, backupsDir);
+    const key = objectKeyOf(volume.id, input.backupId);
+    if (input.destination.kind === "local") {
+      // Read the size from the scratch store: what the copy left there, or nothing to store.
+      const archive = yield* store.head(scratch, archiveKey);
+      if (Option.isNone(archive)) {
+        return yield* StepFailed.make({
+          reason: `Backup ${input.backupId} is missing from storage.`,
+        });
+      }
+      yield* room
+        .admit(input.kind === "safety" ? "the safety backup before this restore" : "this backup", [
+          { path: backupsDir, bytes: archive.value.bytes },
+        ])
+        .pipe(Effect.catchTags({ NoDiskRoom: noRoom }));
+    }
+    const written = yield* store.put(destination, key, store.get(scratch, archiveKey));
+    yield* store.verify(destination, key, written.sha256, written.bytes);
+    return written;
+  }, Effect.scoped);
+
+  const copiedSource = Effect.fn("BackupSteps.copiedSource")(function* (
+    context: Steps.StepContext,
+    input: typeof StoreInput.Type,
+  ) {
+    const state = yield* VolumeMounters.earlierState(readDb, CopyState, {
+      operationId: context.operationId,
+      beforeIdx: context.stepIdx,
+      tag: STEPS.copy,
+      key: "backupId",
+      resource: input.backupId,
+    });
+    if (Option.isNone(state) || state.value.phase !== "copied") {
+      return yield* StepFailed.make({ reason: `backup ${input.backupId} was never copied` });
+    }
+    return state.value.source;
+  });
+
+  const runStore = Effect.fn("BackupSteps.store")(function* (
+    context: Steps.StepContext,
+    input: typeof StoreInput.Type,
+  ) {
+    const existing = yield* readDb.read(readBackup(input.backupId));
+    const volume = yield* copiedSource(context, input);
+    if (Option.isNone(existing) || existing.value.state !== "done") {
+      yield* insertRunning(context, input, volume);
+      const written = yield* upload(input, volume).pipe(
+        Effect.tapError(() => finish(context, volume.projectId, input.backupId, null)),
+      );
+      yield* finish(context, volume.projectId, input.backupId, written);
+    }
+    // Also runs on a resume past `finish`: remove the scratch copy once the record is done.
+    yield* host.removeTree(`${scratchRoot}/${input.backupId}`);
+    if (input.kind === "scheduled" && input.policyId !== null) {
+      // The step's outcome is its own backup; a failed prune is retried on a later pass.
+      yield* prune(context, volume, input.policyId).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("pruning after a scheduled backup failed", error).pipe(
+            Effect.annotateLogs({ operation: context.operationId, volume: volume.id }),
+          ),
+        ),
+      );
+    }
+  });
+
+  const storeStep = Steps.define(StoreInput, {
+    run: runStore,
+    cleanup: (context) =>
+      discardAbandonedScratch(context).pipe(Effect.andThen(putBackUnreplaced(context))),
+  });
+
+  /** How a restore quiesces its volume: stop every mounter, readers included, recording none. */
+  const restoreQuiet = Effect.fn("BackupSteps.restoreQuiet")(function* (volumeId: Ids.VolumeId) {
+    const mounters = yield* readDb.read(affectedMountersOf(volumeId));
+    const options: VolumeMounters.QuietOptions = {
+      allowed: unitsOf(mounters),
+      how: "restore",
+      reason: "Stopped for a restore.",
+      record: false,
+    };
+    return options;
+  });
+
+  /**
+   * Records then stops every running or paused mounter, so `start` can restore them. A lost volume
+   * is refused before anything stops; a mounter the restore may not stop blocks it.
+   */
+  const stop = Steps.define(VolumeInput, {
+    state: StopState,
+    run: Effect.fn("BackupSteps.stop")(function* (context, input, checkpoint) {
+      const { target } = yield* prepared(input.volumeId);
+      const options = yield* restoreQuiet(input.volumeId);
+      const found = yield* writers
+        .survey(context, [target], options)
+        .pipe(Effect.catchTags({ VolumeLost: refuseLost }));
+      const saved = yield* checkpoint.read;
+      if (Option.isNone(saved)) {
+        const mounters = Arr.filterMap(found, (writer) =>
+          writer.resumeTo === "stopped"
+            ? Result.failVoid
+            : Result.succeed<Mounter>({ unit: writer.writer, state: writer.resumeTo }),
+        );
+        yield* checkpoint.write({ mounters });
+      }
+      yield* writers.quiesceAll(context.operationId, found, options.reason);
+    }),
+    cleanup: (context) => putBackUnreplaced(context),
+  });
+
+  /** Checks that ownership and quota project match the allocation; otherwise the restore failed. */
+  const verifyVolume = Effect.fn("BackupSteps.verifyVolume")(function* (volumeId: Ids.VolumeId) {
+    const { owner, allocation } = yield* prepared(volumeId);
+    const root = yield* host.statRoot(allocation.directory);
+    const uid = remapUid(owner.uid, offset);
+    if (Option.isNone(root) || root.value.type !== "directory" || root.value.uid !== uid) {
+      return yield* StepFailed.make({
+        reason: "the restored volume is no longer owned by its owner",
+      });
+    }
+    if (allocation.preparation.quota === "hard" && allocation.quotaProjectId !== null) {
+      // Q_GETQUOTA reports per project regardless of directory, so also check the inode's project
+      // id.
+      const attr = yield* host.getVolumeProject(allocation.directory);
+      if (attr.projectId !== allocation.quotaProjectId || !attr.inherit) {
+        return yield* StepFailed.make({
+          reason: `the restored volume's directory is charged to project ${attr.projectId}${attr.inherit ? "" : " without inheritance"}, not its quota project ${allocation.quotaProjectId}`,
+        });
+      }
+      yield* host.getVolumeQuotaUsage(allocation.directory, allocation.quotaProjectId);
+    }
+    yield* host.invalidateDiskUsageCache(allocation.directory);
+  });
+
+  const finished = Effect.fn("BackupSteps.finished")(function* (id: Ids.BackupId) {
+    const found = yield* readDb.read(readBackup(id));
+    if (Option.isNone(found) || found.value.state !== "done" || found.value.sha256 === null) {
+      return yield* StepFailed.make({ reason: `backup ${id} is not a finished backup` });
+    }
+    return { ...found.value, sha256: found.value.sha256 };
+  });
+
+  /**
+   * Downloads the archive next to the volumes, verifying it against the recorded digest in the
+   * same pass. It is saved as `restore.tar` (`0400`, owned by the volume's owner) in a root-owned
+   * `0711` directory, so the restore worker can open it but nothing else running as the volume's
+   * owner can list or replace it. The restore worker decides whether its contents may land in the
+   * volume.
+   */
+  const fetch = Effect.fn("BackupSteps.fetch")(function* (
+    context: Steps.StepContext,
+    checkpoint: Steps.Checkpoint<typeof ReplaceState.Type>,
+    input: typeof ReplaceInput.Type,
+    volume: VolumeRecord,
+    owner: VolumeOwner,
+  ) {
+    const row = yield* finished(input.backupId);
+    const destination = yield* resolve(row.destination_json, volume.organisationId, backupsDir);
+    yield* room
+      .admit("this restore", [{ path: scratchRoot, bytes: row.size_bytes ?? 0 }])
+      .pipe(Effect.catchTags({ NoDiskRoom: noRoom }));
+    yield* host.ensureVolumeDir(scratchRoot, {
+      uid: HOST_ROOT_UID,
+      gid: HOST_ROOT_GID,
+      mode: SCRATCH_ROOT,
+    });
+    const directory = `${scratchRoot}/${context.operationId}`;
+    yield* host.ensureVolumeDir(directory, {
+      uid: HOST_ROOT_UID,
+      gid: HOST_ROOT_GID,
+      mode: SCRATCH_ROOT,
+    });
+    const digest = digester();
+    const read = store
+      .get(destination, row.object_key)
+      .pipe(Stream.tap((chunk) => Effect.sync(() => digest.update(chunk))));
+    yield* host.writeStreamToFile(directory, "restore.tar", read, {
+      mode: READ_ONLY,
+      uid: remapUid(owner.uid, offset),
+      gid: remapGid(owner.gid, offset),
+      maxBytes: row.size_bytes ?? Number.MAX_SAFE_INTEGER,
+    });
+    const fetched = digest.finish();
+    if (
+      fetched.sha256 !== row.sha256 ||
+      (row.size_bytes !== null && fetched.bytes !== row.size_bytes)
+    ) {
+      yield* host.removeTree(directory);
+      return yield* StepFailed.make({
+        reason: `backup ${input.backupId} no longer matches what was recorded`,
+      });
+    }
+    yield* checkpoint.write({ phase: "fetched" });
+  }, Effect.scoped);
+
+  /**
+   * The restore worker job: the recorded digest, the volume's full quota as the size limit, and
+   * the paths `archiveOf` leaves alone.
+   */
+  const restoreJob = Effect.fn("BackupSteps.restoreJob")(function* (
+    volume: VolumeRecord,
+    owner: VolumeOwner,
+    directory: string,
+    sha256: string,
+  ) {
+    const storage = yield* host
+      .storageOf(directory)
+      .pipe(Effect.option, Effect.map(Option.getOrUndefined));
+    const { exclude } = yield* readDb.read(archiveOf(volume.id, "restore"));
+    return {
+      volume: "/v",
+      archive: "/in/restore.tar",
+      sha256,
+      room: emptyRoomOf(volume, storage?.blockBytes ?? DEFAULT_BLOCK_BYTES),
+      shared:
+        volume.shareGroupGid === null
+          ? null
+          : { ownerUid: owner.uid, shareGid: ownershipIn(volume, owner, offset).container.gid },
+      exclude,
+    };
+  });
+
+  /**
+   * Replaces the volume's contents with the backup's. Nothing changes until the worker may write:
+   * every earlier failure (volume lost, no room, fetch failed, archive digest mismatch), or a
+   * worker that reports stopping before deleting anything, ends the operation `failed` and
+   * restores its servers. Once the worker may have written, the volume no longer holds what the
+   * servers ran on, so a failure waits on a person with the safety backup pinned.
+   */
+  const replace = Steps.define(ReplaceInput, {
+    destructive: true,
+    state: ReplaceState,
+    run: Effect.fn("BackupSteps.replace")(function* (context, input, checkpoint) {
+      const saved = yield* Effect.map(checkpoint.read, Option.getOrUndefined);
+      if (saved?.phase === "replaced") return;
+      const wroteBefore = saved?.phase === "writing";
+      let writing = wroteBefore;
+      let untouched = false;
+      let safety = Option.none<Ids.BackupId>();
+      const replacing = Effect.gen(function* () {
+        const { volume, owner, allocation, engineVolume, target } = yield* prepared(input.volumeId);
+        const quiet = yield* restoreQuiet(input.volumeId);
+        safety = yield* safetyOf(context, input.volumeId);
+        // Refuse before anything is replaced: never restore a lost volume into a fresh one.
+        yield* writers
+          .survey(context, [target], quiet)
+          .pipe(Effect.catchTags({ VolumeLost: refuseLost }));
+        if (saved === undefined) yield* fetch(context, checkpoint, input, volume, owner);
+        const directory = `${scratchRoot}/${context.operationId}`;
+        const row = yield* finished(input.backupId);
+        const job = yield* restoreJob(volume, owner, allocation.directory, row.sha256);
+        const { shared } = ownershipIn(volume, owner, offset);
+        const restore = context
+          .runWorker({
+            kind: shared ? "restore-shared" : "restore",
+            image: input.workerImage,
+            entrypoint: AllocoWorker.WORKER_ENTRYPOINT,
+            command: AllocoWorker.commandOf("restore", job),
+            ...(shared ? {} : { user: owner }),
+            mounts: [
+              { type: "volume", name: engineVolume, target: "/v" },
+              { type: "folder", source: directory, target: "/in", readOnly: true },
+            ],
+            limits: AllocoWorker.ARCHIVE_LIMITS,
+            volume: volume.id,
+          })
+          .pipe(
+            Effect.catchTags({
+              WorkerFailed: (failed) => {
+                untouched = deletedNothing(failed);
+                return Effect.fail(archiveFailure(failed, `backup ${input.backupId}`, "restore"));
+              },
+              WorkerDiskCapReached: (full) => {
+                untouched = deletedNothing(full);
+                return Effect.fail(archiveFailure(full, `backup ${input.backupId}`, "restore"));
+              },
+            }),
+          );
+        // Commit the pin with the phase before the worker starts, so the prior copy is kept
+        // whatever the worker does to the volume.
+        const startWriting = checkpoint
+          .commit(
+            Effect.as(
+              Option.match(safety, {
+                onNone: () => Effect.void,
+                onSome: (id) => pinBeforeRestore(volume.id, id),
+              }),
+              {
+                result: undefined,
+                checkpoint: { phase: "writing" as const },
+              },
+            ),
+          )
+          .pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                writing = true;
+              }),
+            ),
+          );
+        yield* writes.exclusive(
+          volume.id,
+          writers.whileQuiet(
+            context,
+            [target],
+            quiet,
+            startWriting.pipe(
+              Effect.andThen(restore),
+              Effect.andThen(verifyVolume(input.volumeId)),
+            ),
+          ),
+        );
+        yield* host.removeTree(directory);
+        yield* checkpoint.commit(
+          Effect.as(unpinAfterRestore(input.volumeId), {
+            result: undefined,
+            checkpoint: { phase: "replaced" as const },
+          }),
+        );
+      });
+      yield* replacing.pipe(
+        Effect.catch((error) => {
+          if (!writing) return unchanged(error);
+          if (!untouched) return Effect.fail(error);
+          if (wroteBefore) {
+            return Effect.fail(
+              StepFailed.make({
+                reason: `${error.message}. An earlier attempt partially overwrote the volume. Restore the retained safety backup.`,
+              }),
+            );
+          }
+          // The worker deleted nothing: the volume is unchanged and needs no pin.
+          return checkpoint
+            .commit(
+              Effect.as(
+                Option.match(safety, {
+                  onNone: () => Effect.void,
+                  onSome: (id) => unpinUnchanged(input.volumeId, id),
+                }),
+                { result: undefined, checkpoint: { phase: "fetched" as const } },
+              ),
+            )
+            .pipe(Effect.andThen(unchanged(error)));
+        }),
+      );
+    }),
+    cleanup: (context) =>
+      discardAbandonedScratch(context).pipe(Effect.andThen(putBackUnreplaced(context))),
+  });
+
+  /**
+   * The safety backup this restore took before touching the volume. If the restore fails
+   * part-way, a person recovers from it, regardless of retries and retention meanwhile. A restore
+   * into a fresh volume has none.
+   */
+  const safetyOf = Effect.fn("BackupSteps.safetyOf")(function* (
+    context: Steps.StepContext,
+    volumeId: Ids.VolumeId,
+  ) {
+    const operation = yield* readDb.read(Journal.readOperation(context.operationId));
+    const steps = Option.match(operation, { onNone: () => [], onSome: (found) => found.steps });
+    const safety = Arr.findLast(
+      steps,
+      (step) =>
+        step.tag === STEPS.store &&
+        step.idx < context.stepIdx &&
+        Predicate.hasProperty(step.checkpoint.input, "kind") &&
+        step.checkpoint.input.kind === "safety" &&
+        Predicate.hasProperty(step.checkpoint.input, "volumeId") &&
+        step.checkpoint.input.volumeId === volumeId,
+    );
+    if (Option.isNone(safety)) return Option.none<Ids.BackupId>();
+    const input = yield* decodeStoreInput(safety.value.checkpoint.input).pipe(
+      Effect.mapError((error) =>
+        StepFailed.make({ reason: `invalid safety backup input: ${error.message}` }),
+      ),
+    );
+    return Option.some(input.backupId);
+  });
+
+  const stoppedBy = Effect.fn("BackupSteps.stoppedBy")(function* (
+    context: { readonly operationId: Ids.OperationId; readonly stepIdx: number },
+    volumeId: Ids.VolumeId,
+  ) {
+    const state = yield* VolumeMounters.earlierState(readDb, StopState, {
+      operationId: context.operationId,
+      beforeIdx: context.stepIdx,
+      tag: STEPS.stop,
+      key: "volumeId",
+      resource: volumeId,
+    });
+    return Option.isSome(state) ? state.value.mounters : [];
+  });
+
+  /** Starts a mounter, then pauses it again if it was paused before the restore. */
+  const putBack = Effect.fn("BackupSteps.putBack")(function* (
+    operationId: Ids.OperationId,
+    mounter: Mounter,
+  ) {
+    yield* reconciler.startFor(mounter.unit, { operationId });
+    if (mounter.state === "paused") yield* reconciler.pauseFor(mounter.unit, { operationId });
+  });
+
+  /** Keeps a mounter stopped after the restore: sets it wanted stopped, so no pass starts it. */
+  const keepStopped = (operationId: Ids.OperationId, mounter: Mounter) =>
+    reconciler.stopFor(mounter.unit, {
+      operationId,
+      reason: "Kept stopped after a restore.",
+      wanted: "stopped",
+    });
+
+  /**
+   * If the restore ends before `replace` started writing, nothing changed: whichever step ended it
+   * and why (failure or abandon), the mounters `stop` stopped are restored to how they were. Once
+   * `replace` may have written, the volume no longer holds what they ran on, so they stay stopped
+   * for a person. Restoring a mounter twice is harmless, so every step's cleanup does it.
+   */
+  const putBackUnreplaced = Effect.fn("BackupSteps.putBackUnreplaced")(function* (
+    context: Steps.CleanupContext,
+  ) {
+    if (context.reason !== "abandon") return;
+    const input = yield* decodeVolumeInput(context.input).pipe(
+      Effect.mapError((error) =>
+        StepFailed.make({ reason: `invalid restore cleanup input: ${error.message}` }),
+      ),
+    );
+    // Includes this restore's own `stop`: even a partly failed `stop` recorded every mounter first.
+    const mounters = yield* stoppedBy(
+      { operationId: context.operationId, stepIdx: context.stepIdx + 1 },
+      input.volumeId,
+    );
+    const put = (yield* replaceWrote(context.operationId, input.volumeId)) ? keepStopped : putBack;
+    yield* Effect.forEach(mounters, (mounter) => put(context.operationId, mounter), {
+      concurrency: 1,
+      discard: true,
+    });
+  });
+
+  /** Whether this restore's `replace` may have written into `volumeId`, per its checkpoint. */
+  const replaceWrote = Effect.fn("BackupSteps.replaceWrote")(function* (
+    operationId: Ids.OperationId,
+    volumeId: Ids.VolumeId,
+  ) {
+    const state = yield* VolumeMounters.earlierState(readDb, ReplaceState, {
+      operationId,
+      beforeIdx: Number.POSITIVE_INFINITY,
+      tag: STEPS.replace,
+      key: "volumeId",
+      resource: volumeId,
+    }).pipe(
+      // An unreadable checkpoint says nothing about what was written, so assume it was.
+      Effect.catchTags({ StepFailed: () => Effect.succeedSome({ phase: "writing" as const }) }),
+    );
+    return Option.exists(state, (found) => found.phase !== "fetched");
+  });
+
+  const start = Steps.define(StartInput, {
+    run: Effect.fn("BackupSteps.start")(function* (context, input) {
+      const mounters = yield* stoppedBy(context, input.volumeId);
+      const put = input.keepStopped ? keepStopped : putBack;
+      yield* Effect.forEach(mounters, (mounter) => put(context.operationId, mounter), {
+        concurrency: 1,
+        discard: true,
+      });
+    }),
+  });
+
+  return BackupSteps.of({
+    steps: {
+      [STEPS.copy]: copy,
+      [STEPS.store]: storeStep,
+      [STEPS.stop]: stop,
+      [STEPS.replace]: replace,
+      [STEPS.start]: start,
+    },
+  });
+});
+
+export const layer = (options?: Options) => Layer.effect(BackupSteps, make(options));

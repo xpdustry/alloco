@@ -1,0 +1,785 @@
+import { FileMode } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Stream from "effect/Stream";
+import * as Str from "effect/String";
+
+import * as DiskUsageCache from "./DiskUsageCache.ts";
+import {
+  FileExists,
+  FileUnreadable,
+  CgroupNotFound,
+  HostFsError,
+  LockHeld,
+  QuotaError,
+  QuotaUnavailable,
+  SymlinkRefused,
+} from "./Errors.ts";
+import { Host, fence } from "./Host.ts";
+import { HOST_ROOT_GID, HOST_ROOT_UID, type HostGid, type HostUid } from "./Ownership.ts";
+import * as PathGuard from "./PathGuard.ts";
+import type {
+  CgroupMetrics,
+  DirEntry,
+  DirListing,
+  DirMode,
+  FileRead,
+  FileWrite,
+  HostShape,
+  NodeProbe,
+  PathInfo,
+  QuotaUsage,
+  Removal,
+  Storage,
+} from "./Results.ts";
+import type { Measured, Visit, Visited } from "./Walks.ts";
+
+const DIRECTORY = FileMode.of({
+  owner: { r: true, w: true, x: true },
+  group: { r: true, x: true },
+  other: { r: true, x: true },
+});
+const FILE = FileMode.of({ owner: { r: true, w: true }, group: { r: true }, other: { r: true } });
+const SYMLINK = FileMode.of({
+  owner: { r: true, w: true, x: true },
+  group: { r: true, w: true, x: true },
+  other: { r: true, w: true, x: true },
+});
+
+type Entry =
+  | {
+      readonly type: "directory";
+      readonly uid: HostUid;
+      readonly gid: HostGid;
+      readonly mode: DirMode;
+      readonly modifiedAt: number;
+    }
+  | {
+      readonly type: "file";
+      readonly content: Uint8Array;
+      readonly mode: FileMode.FileMode;
+      readonly uid?: HostUid;
+      readonly gid?: HostGid;
+      readonly modifiedAt: number;
+    }
+  | { readonly type: "symlink"; readonly target: string; readonly modifiedAt: number };
+
+const visitedOf = (entry: Entry): Visited =>
+  entry.type === "directory"
+    ? { type: "directory", size: 4096, uid: entry.uid, gid: entry.gid, nlink: 2, inode: "" }
+    : entry.type === "file"
+      ? {
+          type: "file",
+          size: entry.content.byteLength,
+          uid: entry.uid ?? HOST_ROOT_UID,
+          gid: entry.gid ?? HOST_ROOT_GID,
+          nlink: 1,
+          inode: "",
+        }
+      : {
+          type: "symlink",
+          size: Buffer.byteLength(entry.target),
+          uid: HOST_ROOT_UID,
+          gid: HOST_ROOT_GID,
+          nlink: 1,
+          inode: "",
+        };
+
+interface Quota {
+  readonly projectId: number;
+  readonly bytesCap: number;
+  readonly inodesCap: number;
+}
+
+type Usage = Measured;
+
+interface Shape {
+  /** Simulates another process holding the store lock at `path`. */
+  readonly holdForeignLock: (path: string) => Effect.Effect<void>;
+  readonly heldLocks: Effect.Effect<ReadonlyArray<string>>;
+  readonly setProbe: (probe: Partial<NodeProbe>) => Effect.Effect<void>;
+  readonly holdPort: (protocol: "tcp" | "udp", port: number, held: boolean) => Effect.Effect<void>;
+  /** Mounts a virtual filesystem at `path` (`None` makes `statfs` fail with `ENOENT`). */
+  readonly setStorage: (
+    path: string,
+    storage: Option.Option<Omit<Storage, "device">>,
+  ) => Effect.Effect<void>;
+  readonly setQuotaUnavailable: (reason: string | undefined) => Effect.Effect<void>;
+  readonly quotaOf: (dir: string) => Effect.Effect<Quota | undefined>;
+  /** Overrides `dir`'s inode project attributes without changing quota records. */
+  readonly setProjectOf: (
+    dir: string,
+    attr: { readonly projectId: number; readonly inherit: boolean } | undefined,
+  ) => Effect.Effect<void>;
+  readonly setUsage: (dir: string, usage: Usage) => Effect.Effect<void>;
+  readonly walks: Effect.Effect<number>;
+  readonly entry: (path: string) => Effect.Effect<Entry | undefined>;
+  readonly addDirectory: (path: string) => Effect.Effect<void>;
+  readonly addFile: (
+    path: string,
+    content?: Uint8Array,
+    owner?: { readonly uid: HostUid; readonly gid: HostGid; readonly mode?: FileMode.FileMode },
+  ) => Effect.Effect<void>;
+  readonly addSymlink: (path: string, target: string) => Effect.Effect<void>;
+  readonly setModifiedAt: (path: string, modifiedAt: number) => Effect.Effect<void>;
+  readonly removeEntry: (path: string) => Effect.Effect<void>;
+  readonly setCgroup: (path: string, metrics: CgroupMetrics) => Effect.Effect<void>;
+  readonly updateCgroup: (
+    path: string,
+    update: (metrics: CgroupMetrics) => CgroupMetrics,
+  ) => Effect.Effect<void>;
+  readonly removeCgroup: (path: string) => Effect.Effect<void>;
+  /** Runs `effect` once before the next matching `operation` on `path` to inject concurrent interleavings. */
+  readonly interceptOnce: (
+    operation: "setVolumeQuota" | "readFile" | "removePath" | "removeTree" | "writeFileAt",
+    path: string,
+    effect: Effect.Effect<void>,
+  ) => Effect.Effect<void>;
+  /** Injects `errno` on quota updates at `dir` until cleared with `undefined`. */
+  readonly failQuota: (dir: string, errno: string | undefined) => Effect.Effect<void>;
+  /** Injects `errno` on writes and directory creations under `root` until cleared with `undefined`. */
+  readonly failWrites: (root: string, errno: string | undefined) => Effect.Effect<void>;
+  /** Injects `errno` on `removePath` under `root` until cleared with `undefined`. */
+  readonly failRemovals: (root: string, errno: string | undefined) => Effect.Effect<void>;
+}
+
+export class FakeHostControl extends Context.Service<FakeHostControl, Shape>()(
+  "alloco/host/FakeHostControl",
+) {}
+
+const GiB = 1024 ** 3;
+
+const healthyProbe: NodeProbe = {
+  kernelVersion: "6.12.116+deb13-amd64",
+  cgroup: { version: "2", cpu: true, memory: true, pids: true, io: true },
+  lsm: { kind: "apparmor", detail: "AppArmor enabled" },
+  projectQuota: { supported: true, fsType: "ext4", detail: "ext4 with project quotas" },
+  portsFree: { http: true, https: true },
+  ipv6: { addresses: [], defaultRoute: false },
+  storageHeadroom: {
+    device: "/",
+    availableBytes: 100 * GiB,
+    totalBytes: 200 * GiB,
+    blockBytes: 4096,
+    availableFiles: 10_000_000,
+    totalFiles: 13_000_000,
+  },
+  subordinateIds: { uid: [], gid: [] },
+};
+
+export const freshCgroup: CgroupMetrics = {
+  cpu: {
+    usageUsec: 0,
+    userUsec: 0,
+    systemUsec: 0,
+    nrPeriods: 0,
+    nrThrottled: 0,
+    throttledUsec: 0,
+  },
+  memory: {
+    current: 0,
+    max: 512 * 1024 * 1024,
+    swapMax: 0,
+    events: { low: 0, high: 0, max: 0, oom: 0, oomKill: 0 },
+  },
+  io: { readBytes: 0, writeBytes: 0 },
+  pids: { current: 1, max: 512 },
+};
+
+const parentOf = (path: string) => {
+  const parent = Str.replace(/\/[^/]*$/u, "")(path);
+  return parent === "" ? "/" : parent;
+};
+
+const make = Effect.gen(function* () {
+  // Read synchronously via `currentTimeMillisUnsafe()` to avoid adding an effect step per write that perturbs fiber interleaving in tests.
+  const clock = yield* Clock.Clock;
+  const nowSeconds = () => Math.floor(clock.currentTimeMillisUnsafe() / 1000);
+  const foreignLocks = new Set<string>();
+  const ownLocks = new Set<string>();
+  const entries = new Map<string, Entry>();
+  const projects = new Map<string, { readonly projectId: number; readonly inherit: boolean }>();
+  const records = new Map<number, Quota>();
+  const quotaOf = (dir: string) => {
+    const attr = projects.get(dir);
+    return attr === undefined ? undefined : records.get(attr.projectId);
+  };
+  const usages = new Map<string, Usage>();
+  const cgroups = new Map<string, CgroupMetrics>();
+  const intercepts = new Map<string, Effect.Effect<void>>();
+  const failingQuotas = new Map<string, string>();
+  const failingWrites = new Map<string, string>();
+  const failingRemovals = new Map<string, string>();
+  const writable = (operation: string, root: string, relPath: string) =>
+    Effect.suspend(() => {
+      const errno = failingWrites.get(root);
+      return errno === undefined
+        ? Effect.void
+        : Effect.fail(
+            HostFsError.make({ operation, path: joinVirtual(root, relPath), detail: errno }),
+          );
+    });
+  let probe = healthyProbe;
+  const heldPorts = { tcp: new Set<number>(), udp: new Set<number>() };
+  const storages = new Map<string, Option.Option<Omit<Storage, "device">>>();
+  let quotaUnavailable: string | undefined;
+  let walks = 0;
+
+  const walk = (dir: string, visit?: Visit) =>
+    Effect.suspend((): Effect.Effect<Measured, HostFsError> => {
+      const entry = entries.get(dir);
+      if (entry?.type !== "directory") {
+        return Effect.fail(
+          HostFsError.make({
+            operation: "walk",
+            path: dir,
+            detail: entry === undefined ? "ENOENT" : "ENOTDIR",
+          }),
+        );
+      }
+      if (visit !== undefined) {
+        const below = Arr.filter([...entries.keys()], (path) => path.startsWith(`${dir}/`));
+        for (const path of [dir, ...Arr.sort(below, Str.Order)]) {
+          const found = entries.get(path);
+          if (found === undefined) continue;
+          visit(Buffer.from(path === dir ? "" : path.slice(dir.length + 1)), visitedOf(found));
+        }
+      }
+      return Effect.succeed(usages.get(dir) ?? { bytesUsed: 0, inodesUsed: 1 });
+    });
+
+  const diskUsage = yield* DiskUsageCache.make((dir) =>
+    Effect.tap(walk(dir), () =>
+      Effect.sync(() => {
+        walks += 1;
+      }),
+    ),
+  );
+
+  const typeOf = (path: string): PathGuard.EntryType | undefined => entries.get(path)?.type;
+  const openVirtual = (path: string): PathGuard.OpenResult<string> => {
+    const type = typeOf(path);
+    if (type === undefined) return { _tag: "missing" };
+    if (type === "directory") return { _tag: "directory", dir: path };
+    return type === "symlink" ? { _tag: "symlink" } : { _tag: "other" };
+  };
+  const joinVirtual = (base: string, segment: string) =>
+    Str.endsWith("/")(base) ? `${base}${segment}` : `${base}/${segment}`;
+
+  const intercepted = (operation: string, path: string) =>
+    Effect.suspend(() => {
+      const key = `${operation} ${path}`;
+      const effect = intercepts.get(key);
+      intercepts.delete(key);
+      return effect ?? Effect.void;
+    });
+
+  const requireQuotas = (dir: string) =>
+    quotaUnavailable === undefined
+      ? Effect.void
+      : Effect.fail(QuotaUnavailable.make({ path: dir, reason: quotaUnavailable }));
+
+  const infoOf = (entry: Exclude<Entry, { readonly type: "symlink" }>): PathInfo =>
+    entry.type === "directory"
+      ? {
+          type: "directory",
+          size: 0,
+          uid: entry.uid,
+          gid: entry.gid,
+          mode: FileMode.fromStat(entry.mode),
+        }
+      : {
+          type: "file",
+          size: entry.content.byteLength,
+          uid: entry.uid ?? HOST_ROOT_UID,
+          gid: entry.gid ?? HOST_ROOT_GID,
+          mode: entry.mode,
+        };
+
+  type Present = Exclude<Entry, { readonly type: "symlink" }>;
+
+  const lookup = Effect.fnUntraced(function* (
+    root: string,
+    relPath: string,
+  ): Effect.fn.Return<
+    { readonly path: string; readonly found: Option.Option<Present> },
+    SymlinkRefused | HostFsError
+  > {
+    const segments = yield* PathGuard.segmentsOf(root, relPath);
+    const target = Arr.reduce(segments, root, joinVirtual);
+    const missing = { path: target, found: Option.none<Present>() };
+    let found = entries.get(root);
+    let current = root;
+    for (const [index, segment] of ["", ...segments].entries()) {
+      if (index > 0) {
+        current = joinVirtual(current, segment);
+        found = entries.get(current);
+      }
+      if (found === undefined) return missing;
+      if (found.type === "symlink") return yield* SymlinkRefused.make({ root, path: current });
+      if (found.type === "file" && index < segments.length) {
+        return yield* HostFsError.make({
+          operation: "stat",
+          path: current,
+          detail: "not a directory",
+        });
+      }
+    }
+    return found === undefined || found.type === "symlink"
+      ? missing
+      : { path: target, found: Option.some(found) };
+  });
+
+  const childrenOf = (path: string) =>
+    Arr.filter(Array.from(entries.keys()), Str.startsWith(`${path}/`));
+
+  const entryOf = (name: string, entry: Entry): DirEntry => {
+    if (entry.type === "symlink") {
+      const { modifiedAt } = entry;
+      return { name, type: "symlink", size: entry.target.length, modifiedAt, mode: SYMLINK };
+    }
+    const info = infoOf(entry);
+    return {
+      name,
+      type: info.type,
+      size: info.size,
+      modifiedAt: entry.modifiedAt,
+      mode: info.mode,
+    };
+  };
+
+  const listed = (path: string, limit: number): DirListing => {
+    const prefix = Str.endsWith("/")(path) ? path : `${path}/`;
+    const names = Arr.sort(
+      Arr.filterMap(Array.from(entries.keys()), (key) => {
+        if (!Str.startsWith(prefix)(key)) return Result.failVoid;
+        const name = key.slice(prefix.length);
+        return name === "" || Str.includes("/")(name) ? Result.failVoid : Result.succeed(name);
+      }),
+      Str.Order,
+    );
+    return {
+      _tag: "listed",
+      entries: Arr.flatMap(Arr.take(names, limit), (name) => {
+        const entry = entries.get(`${prefix}${name}`);
+        return entry === undefined ? [] : [entryOf(name, entry)];
+      }),
+      truncated: names.length > limit,
+    };
+  };
+
+  const keeps = (path: string, info: PathInfo) =>
+    info.type === "directory" && childrenOf(path).length > 0;
+
+  const virtualOps: PathGuard.DirOps<string, HostFsError> = {
+    openRoot: (target) => Effect.sync(() => openVirtual(target)),
+    openChild: (parent, segment) => Effect.sync(() => openVirtual(joinVirtual(parent, segment))),
+    makeChildDir: (parent, segment, mode) =>
+      Effect.sync(() => {
+        const target = joinVirtual(parent, segment);
+        if (entries.has(target)) return "exists";
+        entries.set(target, {
+          type: "directory",
+          uid: HOST_ROOT_UID,
+          gid: HOST_ROOT_GID,
+          mode,
+          modifiedAt: nowSeconds(),
+        });
+        return "created";
+      }),
+    closeDir: () => Effect.void,
+  };
+
+  const place = Effect.fn("FakeHost.place")(function* (
+    root: string,
+    relPath: string,
+    content: Uint8Array,
+    write: FileWrite,
+  ): Effect.fn.Return<void, HostFsError | SymlinkRefused> {
+    const segments = yield* PathGuard.segmentsOf(root, relPath);
+    const parent = yield* lookup(root, Arr.join(Arr.dropRight(segments, 1), "/"));
+    const target = joinVirtual(parent.path, segments.at(-1) ?? "");
+    if (Option.isNone(parent.found) || parent.found.value.type !== "directory") {
+      return yield* HostFsError.make({
+        operation: "write",
+        path: target,
+        detail: "no parent directory",
+      });
+    }
+    if (entries.get(target)?.type === "directory") {
+      return yield* HostFsError.make({ operation: "rename", path: target, detail: "EISDIR" });
+    }
+    entries.set(target, {
+      type: "file",
+      content: content.slice(),
+      ...write,
+      modifiedAt: nowSeconds(),
+    });
+  });
+
+  const host: HostShape = {
+    acquireStoreLock: (path) =>
+      Effect.acquireRelease(
+        Effect.suspend(() => {
+          if (foreignLocks.has(path) || ownLocks.has(path)) {
+            return Effect.fail(LockHeld.make({ path }));
+          }
+          ownLocks.add(path);
+          return Effect.void;
+        }),
+        () =>
+          Effect.sync(() => {
+            ownLocks.delete(path);
+          }),
+      ),
+    probeNode: () => Effect.sync(() => probe),
+    probeIpv6: Effect.sync(() => probe.ipv6),
+    portsInUse: Effect.sync(() => ({ tcp: new Set(heldPorts.tcp), udp: new Set(heldPorts.udp) })),
+    storageOf: (path) => {
+      const mount = Arr.findFirst(
+        [...storages.keys()].toSorted((a, b) => b.length - a.length),
+        (at) => path === at || path.startsWith(`${at}/`),
+      );
+      const found = Option.match(mount, {
+        onNone: () => Option.some(probe.storageHeadroom),
+        onSome: (at) =>
+          Option.map(storages.get(at) ?? Option.none(), (storage) => ({ ...storage, device: at })),
+      });
+      return Effect.fromOption(found).pipe(
+        Effect.mapError(() => HostFsError.make({ operation: "statfs", path, detail: "ENOENT" })),
+      );
+    },
+    ensureVolumeDir: (path, owner) =>
+      Effect.suspend((): Effect.Effect<void, HostFsError | SymlinkRefused> => {
+        const found = entries.get(path);
+        if (found?.type === "symlink") {
+          return Effect.fail(SymlinkRefused.make({ root: parentOf(path), path }));
+        }
+        if (found?.type === "file") {
+          return Effect.fail(
+            HostFsError.make({ operation: "ensure volume dir", path, detail: "not a directory" }),
+          );
+        }
+        entries.set(path, {
+          type: "directory",
+          ...owner,
+          modifiedAt: found?.modifiedAt ?? nowSeconds(),
+        });
+        return Effect.void;
+      }),
+    setVolumeQuota: (dir, quota) =>
+      requireQuotas(dir).pipe(
+        Effect.andThen(intercepted("setVolumeQuota", dir)),
+        Effect.andThen(
+          Effect.suspend(() => {
+            const errno = failingQuotas.get(dir);
+            if (errno !== undefined) {
+              return Effect.fail(QuotaError.make({ path: dir, operation: "quotactl_fd", errno }));
+            }
+            projects.set(dir, { projectId: quota.projectId, inherit: true });
+            records.set(quota.projectId, quota);
+            return Effect.void;
+          }),
+        ),
+      ),
+    getVolumeQuotaUsage: (dir, projectId) =>
+      Effect.andThen(
+        requireQuotas(dir),
+        Effect.suspend(() => {
+          // `Q_GETQUOTA` reads the project's quota record, not `dir`'s inode.
+          const quota = records.get(projectId);
+          if (quota === undefined) {
+            return Effect.fail(
+              QuotaError.make({ path: dir, operation: "quotactl_fd", errno: "ESRCH" }),
+            );
+          }
+          const usage = usages.get(dir) ?? { bytesUsed: 0, inodesUsed: 1 };
+          return Effect.succeed<QuotaUsage>({
+            bytesUsed: usage.bytesUsed,
+            inodesUsed: usage.inodesUsed,
+            bytesCap: quota.bytesCap,
+            inodesCap: quota.inodesCap,
+          });
+        }),
+      ),
+    getVolumeProject: (dir) =>
+      Effect.andThen(
+        requireQuotas(dir),
+        Effect.suspend(() => {
+          const found = entries.get(dir);
+          if (found?.type !== "directory") {
+            return Effect.fail(QuotaError.make({ path: dir, operation: "open", errno: "ENOENT" }));
+          }
+          return Effect.succeed(projects.get(dir) ?? { projectId: 0, inherit: false });
+        }),
+      ),
+    walkDiskUsage: diskUsage.walk,
+    walkTree: walk,
+    invalidateDiskUsageCache: diskUsage.invalidate,
+    ensureNestedDir: (root, relPath, owner) =>
+      Effect.andThen(
+        writable("mkdir", root, relPath),
+        Effect.map(
+          PathGuard.verify(virtualOps)(root, relPath, {
+            createMissingDirs: true,
+            dirMode: owner.mode,
+            onCreated: (dir) =>
+              Effect.sync(() => {
+                entries.set(dir, { type: "directory", ...owner, modifiedAt: nowSeconds() });
+              }),
+          }),
+          (check) => check.created,
+        ),
+      ),
+    writeFileAt: (root, relPath, content, write) =>
+      intercepted("writeFileAt", joinVirtual(root, relPath)).pipe(
+        Effect.andThen(writable("write", root, relPath)),
+        Effect.andThen(place(root, relPath, content, write)),
+      ),
+    createFileAt: Effect.fn("FakeHost.createFileAt")(function* (root, relPath, content, write) {
+      yield* intercepted("writeFileAt", joinVirtual(root, relPath));
+      yield* writable("write", root, relPath);
+      const segments = yield* PathGuard.segmentsOf(root, relPath);
+      const target = Arr.reduce(segments, root, joinVirtual);
+      if (entries.has(target)) return yield* FileExists.make({ path: target });
+      yield* place(root, relPath, content, write);
+    }),
+    writeStreamToFile: Effect.fn("FakeHost.writeStreamToFile")(function* <E>(
+      root: string,
+      relPath: string,
+      content: Stream.Stream<Uint8Array, E>,
+      write: FileWrite & { readonly maxBytes: number },
+    ) {
+      yield* writable("write", root, relPath);
+      const chunks: Array<Uint8Array> = [];
+      let total = 0;
+      yield* Stream.runForEach(content, (chunk) => {
+        total += chunk.length;
+        if (total > write.maxBytes) {
+          return Effect.fail(
+            HostFsError.make({
+              operation: "write",
+              path: joinVirtual(root, relPath),
+              detail: `larger than ${write.maxBytes} bytes`,
+            }),
+          );
+        }
+        chunks.push(chunk.slice());
+        return Effect.void;
+      });
+      const joined = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        joined.set(chunk, offset);
+        offset += chunk.length;
+      }
+      yield* place(root, relPath, joined, write);
+      return total;
+    }),
+    verifyNoSymlinkPath: PathGuard.verify(virtualOps),
+    statPath: (root, relPath) =>
+      Effect.flatMap(PathGuard.segmentsOf(root, relPath), (segments) =>
+        segments.length === 0
+          ? Effect.fail(
+              HostFsError.make({ operation: "stat", path: root, detail: "names no entry" }),
+            )
+          : Effect.map(lookup(root, relPath), ({ found }) => Option.map(found, infoOf)),
+      ),
+    statRoot: (root) =>
+      Effect.suspend((): Effect.Effect<Option.Option<PathInfo>, SymlinkRefused | HostFsError> => {
+        const found = entries.get(root);
+        if (found === undefined) return Effect.succeedNone;
+        if (found.type === "symlink") return Effect.fail(SymlinkRefused.make({ root, path: root }));
+        return found.type === "directory"
+          ? Effect.succeedSome(infoOf(found))
+          : Effect.fail(
+              HostFsError.make({ operation: "stat", path: root, detail: "not a directory" }),
+            );
+      }),
+    listDir: (root, relPath, { limit }) =>
+      Effect.map(lookup(root, relPath), ({ path, found }): DirListing => {
+        if (Option.isNone(found)) return { _tag: "missing" };
+        return found.value.type === "directory" ? listed(path, limit) : { _tag: "notDirectory" };
+      }),
+    readFile: (root, relPath, { maxBytes }) =>
+      Effect.flatMap(
+        Effect.andThen(intercepted("readFile", joinVirtual(root, relPath)), lookup(root, relPath)),
+        ({ path, found }) => {
+          if (Option.isNone(found)) return Effect.succeed(Option.none<FileRead>());
+          const entry = found.value;
+          if (entry.type !== "file") {
+            return Effect.fail(FileUnreadable.make({ path, reason: "not a regular file" }));
+          }
+          if (entry.content.byteLength > maxBytes) {
+            return Effect.fail(
+              FileUnreadable.make({ path, reason: `larger than ${maxBytes} bytes` }),
+            );
+          }
+          return Effect.succeedSome({ content: entry.content.slice(), info: infoOf(entry) });
+        },
+      ),
+    removePath: (root, relPath) =>
+      Effect.andThen(
+        intercepted("removePath", joinVirtual(root, relPath)),
+        Effect.flatMap(lookup(root, relPath), ({ path, found }) => {
+          const errno = failingRemovals.get(root);
+          if (errno !== undefined) {
+            return Effect.fail(HostFsError.make({ operation: "removePath", path, detail: errno }));
+          }
+          if (Option.isNone(found)) return Effect.succeed<Removal>("missing");
+          if (keeps(path, infoOf(found.value))) return Effect.succeed<Removal>("kept");
+          entries.delete(path);
+          return Effect.succeed<Removal>("removed");
+        }),
+      ),
+    removeTree: (path) =>
+      Effect.andThen(
+        intercepted("removeTree", path),
+        Effect.suspend(() => {
+          if (entries.get(path)?.type === "symlink") {
+            return Effect.fail(SymlinkRefused.make({ root: parentOf(path), path }));
+          }
+          for (const child of childrenOf(path)) entries.delete(child);
+          entries.delete(path);
+          return Effect.void;
+        }),
+      ),
+    removeTreeAt: (root, relPath) =>
+      Effect.flatMap(PathGuard.segmentsOf(root, relPath), (segments) =>
+        segments.length === 0
+          ? Effect.fail(
+              HostFsError.make({ operation: "remove", path: root, detail: "names no entry" }),
+            )
+          : lookup(root, relPath),
+      ).pipe(
+        Effect.flatMap(({ path, found }) => {
+          if (Option.isNone(found)) return Effect.succeed("missing" as const);
+          for (const child of childrenOf(path)) entries.delete(child);
+          entries.delete(path);
+          return Effect.succeed("removed" as const);
+        }),
+      ),
+    readCgroupMetrics: (path) =>
+      Effect.suspend(() => {
+        const metrics = cgroups.get(path);
+        return metrics === undefined
+          ? Effect.fail(CgroupNotFound.make({ path }))
+          : Effect.succeed(metrics);
+      }),
+  };
+
+  const control: Shape = {
+    holdForeignLock: (path) =>
+      Effect.sync(() => {
+        foreignLocks.add(path);
+      }),
+    heldLocks: Effect.sync(() => [...ownLocks]),
+    setProbe: (partial) =>
+      Effect.sync(() => {
+        probe = { ...probe, ...partial };
+      }),
+    holdPort: (protocol, port, held) =>
+      Effect.sync(() => {
+        if (held) heldPorts[protocol].add(port);
+        else heldPorts[protocol].delete(port);
+      }),
+    setStorage: (path, storage) =>
+      Effect.sync(() => {
+        storages.set(path, storage);
+      }),
+    setQuotaUnavailable: (reason) =>
+      Effect.sync(() => {
+        quotaUnavailable = reason;
+      }),
+    quotaOf: (dir) => Effect.sync(() => quotaOf(dir)),
+    setProjectOf: (dir, attr) =>
+      Effect.sync(() => {
+        if (attr === undefined) projects.delete(dir);
+        else projects.set(dir, attr);
+      }),
+    setUsage: (dir, usage) =>
+      Effect.sync(() => {
+        usages.set(dir, usage);
+      }),
+    walks: Effect.sync(() => walks),
+    entry: (path) => Effect.sync(() => entries.get(path)),
+    addDirectory: (path) =>
+      Effect.sync(() => {
+        entries.set(path, {
+          type: "directory",
+          uid: HOST_ROOT_UID,
+          gid: HOST_ROOT_GID,
+          mode: DIRECTORY,
+          modifiedAt: nowSeconds(),
+        });
+      }),
+    addFile: (path, content = new Uint8Array(0), owner) =>
+      Effect.sync(() => {
+        entries.set(path, {
+          type: "file",
+          content,
+          mode: FILE,
+          ...owner,
+          modifiedAt: nowSeconds(),
+        });
+      }),
+    addSymlink: (path, target) =>
+      Effect.sync(() => {
+        entries.set(path, { type: "symlink", target, modifiedAt: nowSeconds() });
+      }),
+    setModifiedAt: (path, modifiedAt) =>
+      Effect.sync(() => {
+        const found = entries.get(path);
+        if (found !== undefined) entries.set(path, { ...found, modifiedAt });
+      }),
+    removeEntry: (path) =>
+      Effect.sync(() => {
+        entries.delete(path);
+      }),
+    setCgroup: (path, metrics) =>
+      Effect.sync(() => {
+        cgroups.set(path, metrics);
+      }),
+    updateCgroup: (path, update) =>
+      Effect.sync(() => {
+        const metrics = cgroups.get(path);
+        if (metrics !== undefined) cgroups.set(path, update(metrics));
+      }),
+    removeCgroup: (path) =>
+      Effect.sync(() => {
+        cgroups.delete(path);
+      }),
+    interceptOnce: (operation, path, effect) =>
+      Effect.sync(() => {
+        intercepts.set(`${operation} ${path}`, effect);
+      }),
+    failQuota: (dir, errno) =>
+      Effect.sync(() => {
+        if (errno === undefined) failingQuotas.delete(dir);
+        else failingQuotas.set(dir, errno);
+      }),
+    failWrites: (root, errno) =>
+      Effect.sync(() => {
+        if (errno === undefined) failingWrites.delete(root);
+        else failingWrites.set(root, errno);
+      }),
+    failRemovals: (root, errno) =>
+      Effect.sync(() => {
+        if (errno === undefined) failingRemovals.delete(root);
+        else failingRemovals.set(root, errno);
+      }),
+  };
+
+  return { host: fence(host), control };
+});
+
+export const layer = Layer.effectContext(
+  Effect.map(make, ({ host, control }) =>
+    Context.make(Host, host).pipe(Context.add(FakeHostControl, control)),
+  ),
+);

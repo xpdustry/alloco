@@ -1,0 +1,230 @@
+import { Access, type Builds as Wire, Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql";
+
+import { resourceChanged } from "#events/Drafts.ts";
+import { NotFound } from "#store/Errors.ts";
+import * as Rows from "#store/Rows.ts";
+
+import { BuildNotDeployable } from "./Errors.ts";
+
+const Row = Schema.Struct({
+  id: Ids.BuildId,
+  project_id: Ids.ProjectId,
+  repository: Schema.String,
+  ref: Schema.String,
+  context: Schema.String,
+  dockerfile: Schema.String,
+  integration_id: Schema.NullOr(Ids.IntegrationId),
+  operation_id: Ids.OperationId,
+  actor: Access.Actor,
+  commit_sha: Schema.NullOr(Schema.String),
+  image_id: Schema.NullOr(Schema.String),
+  image_bytes: Schema.NullOr(Schema.Int),
+  outcome: Schema.NullOr(Schema.Literals(["succeeded", "failed", "cancelled"])),
+  error: Schema.NullOr(Schema.String),
+  cancel_requested_at: Schema.NullOr(Schema.Int),
+  image_removed_at: Schema.NullOr(Schema.Int),
+  created_at: Schema.DateTimeUtcFromMillis,
+  finished_at: Schema.NullOr(Schema.DateTimeUtcFromMillis),
+  operation_state: Schema.NullOr(Schema.String),
+});
+export type Row = typeof Row.Type;
+
+const stateOf = (row: Row): Wire.BuildState => {
+  if (row.outcome !== null) return row.outcome;
+  if (row.operation_state === "needs_attention" || row.operation_state === "cancelled") {
+    return row.operation_state;
+  }
+  return "running";
+};
+
+export const buildOf = (row: Row): Wire.Build => ({
+  id: row.id,
+  projectId: row.project_id,
+  repository: row.repository,
+  ref: row.ref,
+  context: row.context,
+  dockerfile: row.dockerfile,
+  integrationId: row.integration_id,
+  commit: row.commit_sha,
+  imageId: row.image_id,
+  imageBytes: row.image_bytes,
+  imageAvailable: row.outcome === "succeeded" && row.image_removed_at === null,
+  state: stateOf(row),
+  error: row.error,
+  operationId: row.operation_id,
+  actor: row.actor,
+  createdAt: row.created_at,
+  finishedAt: row.finished_at,
+});
+
+export const isOver = (build: Wire.Build) =>
+  build.state !== "running" && build.state !== "needs_attention";
+
+type Of =
+  | { readonly project: Ids.ProjectId }
+  | { readonly build: Ids.BuildId }
+  | { readonly operation: Ids.OperationId };
+
+const whereOf = (sql: SqlClient.SqlClient, of: Of) =>
+  "project" in of
+    ? sql`b.project_id = ${of.project}`
+    : "build" in of
+      ? sql`b.id = ${of.build}`
+      : sql`b.operation_id = ${of.operation}`;
+
+export const selectRows = (of: Of) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT b.id, b.project_id, b.repository, b.ref, b.context, b.dockerfile, b.integration_id,
+        b.operation_id, b.actor, b.commit_sha, b.image_id, b.image_bytes, b.outcome, b.error,
+        b.cancel_requested_at, b.image_removed_at, b.created_at, b.finished_at,
+        o.state AS operation_state
+      FROM builds b LEFT JOIN operations o ON o.id = b.operation_id
+      WHERE ${whereOf(sql, of)}
+      ORDER BY b.created_at DESC, b.id DESC
+    `.pipe(Rows.all(Row)),
+  );
+
+export const rowOf = (build: Ids.BuildId) =>
+  Effect.flatMap(
+    selectRows({ build }),
+    Rows.firstOr(() => NotFound.make({ resource: build })),
+  );
+
+export const changed = (row: Pick<Row, "id" | "project_id">, now: number) =>
+  resourceChanged({
+    scope: Access.projectScope(row.project_id),
+    resourceId: row.id,
+    revision: null,
+    kind: "build",
+    now,
+  });
+
+export type Outcome =
+  | { readonly outcome: "succeeded"; readonly imageId: string; readonly imageBytes: number }
+  | { readonly outcome: "failed" | "cancelled"; readonly error: string };
+
+/** Records a build outcome once (`WHERE outcome IS NULL`) and returns the `build.changed` event if updated. */
+export const finish = Effect.fn("BuildRows.finish")(function* (
+  row: Pick<Row, "id" | "project_id">,
+  ended: Outcome,
+  now: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows =
+    ended.outcome === "succeeded"
+      ? yield* sql`
+          UPDATE builds SET outcome = 'succeeded', image_id = ${ended.imageId},
+            image_bytes = ${ended.imageBytes}, error = NULL, finished_at = ${now}
+          WHERE id = ${row.id} AND outcome IS NULL
+          RETURNING id
+        `
+      : yield* sql`
+          UPDATE builds SET outcome = ${ended.outcome}, error = ${ended.error}, finished_at = ${now}
+          WHERE id = ${row.id} AND outcome IS NULL
+          RETURNING id
+        `;
+  return rows.length === 0 ? [] : [changed(row, now)];
+});
+
+const BUILD_TAG = /^alloco\.local\/build:(bld_[0-9a-z]+)$/u;
+const isBuildId = Schema.is(Ids.BuildId);
+
+export const builtFrom = (image: string): Option.Option<Ids.BuildId> => {
+  const found = BUILD_TAG.exec(image)?.[1];
+  return found !== undefined && isBuildId(found) ? Option.some(found) : Option.none();
+};
+
+/** Verifies `build` belongs to `project`, succeeded, and still has its image on this node. */
+export const deployable = Effect.fn("BuildRows.deployable")(function* (
+  project: Ids.ProjectId,
+  build: Ids.BuildId,
+) {
+  const [row] = yield* selectRows({ build });
+  if (row === undefined || row.project_id !== project) {
+    return yield* BuildNotDeployable.make({ detail: `${build} is not a build of this project.` });
+  }
+  if (row.outcome !== "succeeded" || row.image_id === null) {
+    return yield* BuildNotDeployable.make({ detail: `${build} has not succeeded.` });
+  }
+  if (row.image_removed_at !== null) {
+    return yield* BuildNotDeployable.make({
+      detail: `The image for ${build} was removed from this node. Build it again.`,
+    });
+  }
+  return { ...row, image_id: row.image_id };
+});
+
+const PrunedRow = Schema.Struct({ id: Ids.BuildId, image_id: Schema.String });
+
+/** Returns all builds marked `image_removed_at IS NOT NULL` so crashes before Docker untag are retried. */
+export const pruned = (project: Ids.ProjectId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`SELECT id, image_id FROM builds WHERE project_id = ${project} AND image_removed_at IS NOT NULL`.pipe(
+      Rows.all(PrunedRow),
+      Effect.map(Arr.map((row) => row.id)),
+    ),
+  );
+
+const pinnedByUnit = (sql: SqlClient.SqlClient) => sql`EXISTS (
+  SELECT 1 FROM units u JOIN effective_specs s
+    ON s.id = u.desired_spec_id OR s.id = u.applied_spec_id
+  WHERE u.deleted_at IS NULL AND s.image_digest = b.image_id
+)`;
+
+const IdRow = Schema.Struct({ id: Ids.BuildId });
+
+/** Eligible for image removal: non-succeeded or pruned builds not pinned by any live unit's spec. */
+const letGo = (sql: SqlClient.SqlClient) => sql`(
+  (b.image_removed_at IS NOT NULL OR b.outcome IS NOT 'succeeded') AND NOT ${pinnedByUnit(sql)}
+)`;
+
+export const unwanted = SqlClient.SqlClient.use((sql) =>
+  sql`
+    SELECT b.id FROM builds b LEFT JOIN operations o ON o.id = b.operation_id
+    WHERE (o.state IS NULL OR o.state NOT IN ('running', 'needs_attention')) AND ${letGo(sql)}
+  `.pipe(Rows.all(IdRow), Effect.map(Arr.map((row) => row.id))),
+);
+
+export const discardable = (build: Ids.BuildId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`SELECT b.id FROM builds b WHERE b.id = ${build} AND ${letGo(sql)}`.pipe(
+      Rows.all(IdRow),
+      Effect.map((rows) => rows.length > 0),
+    ),
+  );
+
+/** Number of recent succeeded build images retained per project (in addition to unit-pinned images). */
+export const KEEP_PER_PROJECT = 5;
+
+/**
+ * Marks succeeded builds beyond `KEEP_PER_PROJECT` (excluding unit-pinned images) as pruned in
+ * SQLite before untagging in Docker so concurrent deploys cannot pin an image being removed.
+ */
+export const markPruned = Effect.fn("BuildRows.markPruned")(function* (
+  project: Ids.ProjectId,
+  now: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const kept = yield* sql`
+    SELECT b.id, b.image_id FROM builds b
+    WHERE b.project_id = ${project} AND b.outcome = 'succeeded' AND b.image_removed_at IS NULL
+      AND b.image_id IS NOT NULL
+    ORDER BY b.created_at DESC, b.id DESC
+  `.pipe(Rows.all(PrunedRow));
+  const pinned = yield* sql`
+    SELECT b.id, b.image_id FROM builds b
+    WHERE b.project_id = ${project} AND ${pinnedByUnit(sql)}
+  `.pipe(Rows.all(PrunedRow));
+  const keep = new Set(Arr.map(pinned, (row) => row.id));
+  const pruned = Arr.filter(Arr.drop(kept, KEEP_PER_PROJECT), (row) => !keep.has(row.id));
+  for (const row of pruned) {
+    yield* sql`UPDATE builds SET image_removed_at = ${now} WHERE id = ${row.id}`;
+  }
+  return Arr.map(pruned, (row) => row.id);
+});

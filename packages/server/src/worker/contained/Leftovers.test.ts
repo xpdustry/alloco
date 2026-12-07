@@ -1,0 +1,246 @@
+/**
+ * A merge journal is alloco's instruction to itself: what to move back after a kill. Whoever can
+ * write at a volume's root (the server running in it) can leave a file shaped like one. Recovery
+ * acts only on a journal whose MAC proves alloco wrote it for that very staging, never moves a
+ * path alloco manages for a server, and never removes a staging that may hold an original.
+ */
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import { assert, describe, it, vi } from "@effect/vitest";
+
+import { compress } from "./Compress.ts";
+import { extract } from "./Extract.ts";
+import { sweep } from "./Leftovers.ts";
+import { RENAME_EXCHANGE, RENAME_NOREPLACE } from "./Libc.ts";
+import * as MergeJournal from "./MergeJournal.ts";
+import { put, scratch, tarOf, TEST_KEY, TEST_SWEEP, tree } from "./TestTrees.ts";
+import { Root } from "./Tree.ts";
+
+const STAGING = ".alloco-extract-op";
+const SECRET = "db-password=top-secret";
+
+const inodeOf = (path: string) => {
+  const stat = NodeFS.lstatSync(path, { bigint: true });
+  return `${stat.dev}:${stat.ino}`;
+};
+
+const inRoot = <A>(root: string, use: (pinned: Root) => A): A => {
+  const pinned = Root.open(root);
+  try {
+    return use(pinned);
+  } finally {
+    pinned.close();
+  }
+};
+
+/** A journal as alloco lays one out, MAC'd under `key` for `staging`. */
+const signed = (key: Buffer, staging: string, journal: unknown) => {
+  const json = JSON.stringify(journal);
+  const mac = NodeCrypto.createHmac("sha256", key).update(`${staging}\n${json}`).digest("hex");
+  return `${mac}\n${json}`;
+};
+
+/**
+ * A volume holding a server's configuration, an empty staging, and beside it a journal that
+ * says the configuration is the staging's own entry, moved in: `text` makes the journal's file.
+ */
+const naming = (text: (journal: unknown) => string) => {
+  const root = NodePath.join(scratch(), "v");
+  put(root, "conf/server.properties", SECRET);
+  NodeFS.mkdirSync(NodePath.join(root, STAGING));
+  const journal = {
+    into: "conf",
+    moves: [
+      {
+        child: "server.properties",
+        swap: false,
+        inode: inodeOf(NodePath.join(root, "conf/server.properties")),
+      },
+    ],
+  };
+  put(root, `${STAGING}.journal`, text(journal));
+  return root;
+};
+
+const ALONE = { conf: "/", "conf/server.properties": SECRET };
+
+describe("Recovery of a merge journal", () => {
+  it.each([
+    ["no MAC at all", (journal: unknown) => JSON.stringify(journal)],
+    [
+      "a MAC under another key",
+      (journal: unknown) => signed(Buffer.alloc(32, 9), STAGING, journal),
+    ],
+    ["a MAC for another staging", (journal: unknown) => signed(TEST_KEY, `${STAGING}-2`, journal)],
+  ])("moves nothing for a journal with %s: the sweep takes it as a leftover", (_, text) => {
+    const root = naming(text);
+    inRoot(root, (pinned) => sweep(pinned, TEST_SWEEP));
+    assert.deepStrictEqual(tree(root), ALONE);
+  });
+
+  it("acts on alloco's own, yet never moves a path alloco manages", () => {
+    // Alloco's own journal is followed: the barrier above is its MAC.
+    const followed = naming((journal) => signed(TEST_KEY, STAGING, journal));
+    inRoot(followed, (pinned) => sweep(pinned, TEST_SWEEP));
+    assert.deepStrictEqual(tree(followed), { conf: "/" });
+    const root = naming((journal) => signed(TEST_KEY, STAGING, journal));
+    inRoot(root, (pinned) => sweep(pinned, { key: TEST_KEY, keep: ["conf/server.properties"] }));
+    // What it did not move back may have swapped something out: the staging is kept.
+    assert.deepStrictEqual(tree(root), { ...ALONE, "alloco-unrestored-op": "/" });
+  });
+
+  it("leaves a folder alloco created in place when a managed file landed in it since", () => {
+    const root = NodePath.join(scratch(), "v");
+    put(root, `${STAGING}/cfg/added`, "from the archive");
+    inRoot(root, (pinned) => {
+      MergeJournal.begin(pinned, STAGING, "", [{ child: "cfg", swap: false }], TEST_KEY);
+      pinned.rename(`${STAGING}/cfg`, "cfg", RENAME_NOREPLACE);
+    });
+    // Killed here; a start then renders the server's configuration into the new folder.
+    put(root, "cfg/server.properties", SECRET);
+    inRoot(root, (pinned) => sweep(pinned, { key: TEST_KEY, keep: ["cfg/server.properties"] }));
+    assert.deepInclude(tree(root), {
+      "cfg/server.properties": SECRET,
+      "cfg/added": "from the archive",
+    });
+    assert.deepStrictEqual(
+      NodeFS.readdirSync(root).filter((name) => name.startsWith(".alloco-")),
+      [],
+    );
+  });
+
+  it("sweeps no leftover-shaped path alloco manages", () => {
+    const root = NodePath.join(scratch(), "v");
+    put(root, ".alloco-1.tmp", SECRET);
+    put(root, ".alloco-2.tmp", "half a save");
+    inRoot(root, (pinned) => sweep(pinned, { key: TEST_KEY, keep: [".alloco-1.tmp"] }));
+    assert.deepStrictEqual(tree(root), { ".alloco-1.tmp": SECRET });
+  });
+
+  /** A merge killed right after it swapped `out/f` with the staged one. */
+  const swapped = () => {
+    const root = NodePath.join(scratch(), "v");
+    put(root, "out/f", "old f");
+    put(root, `${STAGING}/f`, "new f");
+    inRoot(root, (pinned) => {
+      MergeJournal.begin(pinned, STAGING, "out", [{ child: "f", swap: true }], TEST_KEY);
+      pinned.rename(`${STAGING}/f`, "out/f", RENAME_EXCHANGE);
+    });
+    return root;
+  };
+
+  /** Recovers with every rename refused, then sweeps as the next job does. */
+  const stuck = (root: string) =>
+    inRoot(root, (pinned) => {
+      const busy = Object.assign(new Error("rename: EBUSY"), { code: "EBUSY" });
+      MergeJournal.recover(
+        pinned,
+        STAGING,
+        "alloco-unrestored-op",
+        TEST_SWEEP,
+        (from, to, flags) => {
+          if (from.startsWith("out/")) throw busy;
+          pinned.rename(from, to, flags);
+        },
+      );
+      sweep(pinned, TEST_SWEEP);
+    });
+
+  it("keeps the staging, which holds the original, when the undo is stuck", () => {
+    const root = swapped();
+    stuck(root);
+    assert.deepStrictEqual(tree(root), {
+      "alloco-unrestored-op": "/",
+      "alloco-unrestored-op/f": "old f",
+      out: "/",
+      "out/f": "new f",
+    });
+  });
+
+  it("keeps it under a fresh name when something already took its name", () => {
+    const root = swapped();
+    put(root, "alloco-unrestored-op", "a server's own file");
+    stuck(root);
+    const kept = NodeFS.readdirSync(root).filter((name) =>
+      /^alloco-unrestored-op-[0-9a-f]{8}$/u.test(name),
+    );
+    assert.lengthOf(kept, 1);
+    assert.deepInclude(tree(root), {
+      "alloco-unrestored-op": "a server's own file",
+      [`${kept[0]}/f`]: "old f",
+    });
+  });
+
+  it("makes the journal durable, then its name, before anything moves", () => {
+    const root = NodePath.join(scratch(), "v");
+    put(root, `${STAGING}/f`, "new f");
+    const seen: Array<ReadonlyArray<string>> = [];
+    const sync = vi.spyOn(MergeJournal.durable, "sync").mockImplementation((fd) => {
+      seen.push(
+        NodeFS.readdirSync(root).filter(
+          (name) => name.endsWith(".journal") || name.endsWith(".tmp"),
+        ),
+      );
+      NodeFS.fsyncSync(fd);
+    });
+    try {
+      inRoot(root, (pinned) =>
+        MergeJournal.begin(pinned, STAGING, "", [{ child: "f", swap: false }], TEST_KEY),
+      );
+    } finally {
+      sync.mockRestore();
+    }
+    // The file's bytes while it is still the temporary, then the root once it is renamed in.
+    assert.deepStrictEqual(seen, [[`${STAGING}.journal.tmp`], [`${STAGING}.journal`]]);
+  });
+});
+
+describe("alloco's names at a volume's root", () => {
+  it.each([false, true])(
+    "refuse an archive entry or a compression target, replace %s",
+    async (replace) => {
+      const root = NodePath.join(scratch(), "v");
+      put(root, "a.tar", await tarOf({ name: ".alloco-extract-x.journal", content: "x" }));
+      put(root, "src/f", "f");
+      const refusal = (job: Promise<unknown>) =>
+        job.then(
+          () => "landed",
+          (error: unknown) => String(error),
+        );
+      const extracted = await refusal(
+        extract(
+          {
+            volume: root,
+            archive: "a.tar",
+            into: "",
+            staging: STAGING,
+            room: null,
+            shared: false,
+            exclude: [],
+            replace,
+          },
+          TEST_KEY,
+        ),
+      );
+      const packed = await refusal(
+        compress(
+          {
+            volume: root,
+            source: "src",
+            archive: ".alloco-x.tar",
+            format: "tar",
+            maxBytes: null,
+            exclude: [],
+            replace,
+          },
+          TEST_KEY,
+        ),
+      );
+      assert.include(extracted, "reserved for alloco");
+      assert.include(packed, "reserved for alloco");
+      assert.deepStrictEqual(NodeFS.readdirSync(root).toSorted(), ["a.tar", "src"]);
+    },
+  );
+});

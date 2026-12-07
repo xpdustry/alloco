@@ -1,0 +1,136 @@
+/**
+ * Health checks for the node's own container and last update (used by Node Health and
+ * `alloco recover doctor`). Reads container/update state via `NodeSelf` because the node container
+ * is outside the installation's managed `Engine` view.
+ */
+import type { Catalog } from "@alloco/contract";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+
+type Check = Omit<Catalog.NodeHealthCheck, "ranAt">;
+
+export interface Problem {
+  readonly what: string;
+  readonly fix: string;
+}
+
+export interface Container {
+  readonly name: string;
+  readonly restartPolicy: string;
+}
+
+export interface LastUpdate {
+  readonly stage: "running" | "rolling_back" | "awaiting_previous" | "done" | "rolled_back";
+  readonly version: string;
+  readonly failure: string | null;
+  readonly at: number;
+}
+
+interface Shape {
+  /** The node's own container, or `None` when running outside an installed container. */
+  readonly container: Effect.Effect<Option.Option<Container>, string>;
+  /** Contents of `update.json`, or `None` before the first update. */
+  readonly lastUpdate: Effect.Effect<Option.Option<LastUpdate>, string>;
+}
+
+/** Default `NodeSelf` for runs outside an installed container (such as tests). */
+export const NodeSelf = Context.Reference<Shape>("alloco/lifecycle/NodeSelf", {
+  defaultValue: () => ({
+    container: Effect.succeedNone,
+    lastUpdate: Effect.succeedNone,
+  }),
+});
+
+/** Requires `restartPolicy === "always"` so Docker restarts the node after crashes, daemon restarts, or reboots. */
+export const restartPolicyProblem = (container: Container): Option.Option<Problem> =>
+  container.restartPolicy === "always"
+    ? Option.none()
+    : Option.some({
+        what: `Container ${container.name} uses restart policy \`${container.restartPolicy}\`. Set it to \`always\` for automatic recovery.`,
+        fix: `docker update --restart always ${container.name}`,
+      });
+
+const RESTART = { id: "node-restart-policy", title: "Node restart policy" } as const;
+
+export const restartPolicyCheck = (
+  read: Result.Result<Option.Option<Container>, string>,
+): Option.Option<Check> => {
+  if (Result.isFailure(read)) {
+    return Option.some({
+      ...RESTART,
+      status: "report",
+      found: `Could not read the node's restart policy: ${read.failure}`,
+      effect: "Automatic recovery after a crash or reboot could not be checked.",
+      fix: "Try again when Docker is available.",
+    });
+  }
+  return Option.map(read.success, (container) =>
+    Option.match(restartPolicyProblem(container), {
+      onNone: (): Check => ({
+        ...RESTART,
+        status: "pass",
+        found: `Container ${container.name} uses restart policy always`,
+        effect: "alloco restarts automatically after a crash, Docker restart or reboot.",
+        fix: null,
+      }),
+      onSome: (problem): Check => ({
+        ...RESTART,
+        status: "degraded",
+        found: problem.what,
+        effect: "alloco may not restart after a crash, Docker restart or reboot.",
+        fix: problem.fix,
+      }),
+    }),
+  );
+};
+
+const iso = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
+
+const UPDATE = { id: "last-update", title: "Last update" } as const;
+
+export const lastUpdateCheck = (
+  read: Result.Result<Option.Option<LastUpdate>, string>,
+): Option.Option<Check> => {
+  if (Result.isFailure(read)) {
+    return Option.some({
+      ...UPDATE,
+      status: "report",
+      found: `update.json is unreadable: ${read.failure}`,
+      effect: "Updates and recovery are blocked until the update record can be read.",
+      fix: "Run `alloco update status` for recovery steps.",
+    });
+  }
+  return Option.map(read.success, (update): Check => {
+    switch (update.stage) {
+      case "done":
+        return {
+          ...UPDATE,
+          status: "pass",
+          found: `Updated to ${update.version} at ${iso(update.at)}`,
+          effect: "The update completed.",
+          fix: null,
+        };
+      case "rolled_back":
+        return {
+          ...UPDATE,
+          status: "report",
+          found: `The update to ${update.version} rolled back at ${iso(update.at)}: ${update.failure ?? "no reason recorded"}`,
+          effect: "The previous release is running.",
+          fix: "Fix the reported problem, then retry the update. Run `alloco update status` for details.",
+        };
+      case "running":
+      case "rolling_back":
+      case "awaiting_previous":
+        return {
+          ...UPDATE,
+          status: "report",
+          found: `Update to ${update.version}: ${update.stage.replace("_", " ")} since ${iso(update.at)}`,
+          effect: "Scheduled backups are paused until the update finishes or rolls back.",
+          fix: "Run `alloco update status` for next steps.",
+        };
+    }
+  });
+};

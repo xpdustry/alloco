@@ -1,0 +1,185 @@
+import { FileMode } from "@alloco/contract";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Console from "effect/Console";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+
+import * as Credentials from "./Credentials.ts";
+import { EXIT } from "./Exit.ts";
+import * as Settings from "./Settings.ts";
+import { capturing, exitCode } from "./TestOutput.ts";
+
+const STORED = "http://127.0.0.1:4180";
+
+/** `Credentials.resolve` with these flags and this whole environment. */
+const resolved = (
+  env: Readonly<Record<string, string>>,
+  flags: { readonly server?: string; readonly token?: string } = {},
+) =>
+  Credentials.resolve.pipe(
+    Effect.provideService(Settings.Server, Option.fromUndefinedOr(flags.server)),
+    Effect.provideService(
+      Settings.Token,
+      Option.map(Option.fromUndefinedOr(flags.token), Redacted.make),
+    ),
+    Effect.provideService(Console.Console, capturing().console),
+    Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
+  );
+
+const shown = (connection: Credentials.Connection) => ({
+  server: connection.server.origin,
+  credential: Option.match(connection.credential, {
+    onNone: () => "none",
+    onSome: (held) => `${held.kind}:${Redacted.value(held.secret)}`,
+  }),
+});
+
+const withStore = Effect.fn("withStore")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const home = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-credentials-" });
+  const env = { HOME: home };
+  return { fs, home, env };
+});
+
+describe("cli/api/Credentials", () => {
+  it.effect("stores the login under ~/.config/alloco, owner-only, and forgets it", () =>
+    Effect.gen(function* () {
+      const { fs, home, env } = yield* withStore();
+      const write = Credentials.write({
+        server: STORED,
+        username: "admin",
+        credential: { kind: "session", secret: "s3cret" },
+      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))));
+      const at = yield* write;
+      assert.strictEqual(at, `${home}/.config/alloco/config.json`);
+      const file = yield* fs.stat(at);
+      assert.strictEqual(
+        FileMode.fromStat(file.mode),
+        FileMode.of({ owner: { r: true, w: true } }),
+      );
+      const dir = yield* fs.stat(`${home}/.config/alloco`);
+      assert.strictEqual(
+        FileMode.fromStat(dir.mode),
+        FileMode.of({ owner: { r: true, w: true, x: true } }),
+      );
+      const seen1 = yield* resolved(env);
+      assert.deepStrictEqual(shown(seen1), {
+        server: STORED,
+        credential: "session:s3cret",
+      });
+      yield* Credentials.remove.pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
+      );
+      const kept = yield* fs.exists(at);
+      assert.isFalse(kept);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("takes flags over the environment over the stored login", () =>
+    Effect.gen(function* () {
+      const { env } = yield* withStore();
+      const dir = { ...env, XDG_CONFIG_HOME: `${env.HOME}/xdg` };
+      yield* Credentials.write({
+        server: STORED,
+        credential: { kind: "token", secret: "stored" },
+      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(dir))));
+      const fromEnv = { ...dir, ALLOCO_TOKEN: "from-env" };
+      const seen2 = yield* resolved(fromEnv);
+      assert.deepStrictEqual(shown(seen2), {
+        server: STORED,
+        credential: "token:from-env",
+      });
+      const seen3 = yield* resolved(fromEnv, { token: "from-flag" });
+      assert.deepStrictEqual(shown(seen3), {
+        server: STORED,
+        credential: "token:from-flag",
+      });
+      const seen4 = yield* resolved({ HOME: env.HOME });
+      assert.deepStrictEqual(shown(seen4), {
+        server: "http://127.0.0.1:4180",
+        credential: "none",
+      });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("sends a stored login only to the node it was made on", () =>
+    Effect.gen(function* () {
+      const { env } = yield* withStore();
+      yield* Credentials.write({
+        server: STORED,
+        credential: { kind: "session", secret: "s3cret" },
+      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))));
+      const other = { ...env, ALLOCO_URL: "https://alloco.example" };
+      const seen5 = yield* resolved(other);
+      assert.deepStrictEqual(shown(seen5), {
+        server: "https://alloco.example",
+        credential: "none",
+      });
+      const seen6 = yield* resolved(other, { server: `${STORED}/` });
+      assert.deepStrictEqual(shown(seen6), {
+        server: STORED,
+        credential: "session:s3cret",
+      });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses a server that is not an http(s) URL as bad usage", () =>
+    Effect.gen(function* () {
+      const { env } = yield* withStore();
+      const exits = yield* Effect.forEach(
+        ["not a url", "ftp://127.0.0.1"],
+        (server) => Effect.exit(resolved(env, { server })),
+        { concurrency: 1 },
+      );
+      for (const exit of exits) {
+        assert.isTrue(Exit.isFailure(exit));
+        if (Exit.isFailure(exit)) {
+          assert.strictEqual(exitCode(exit), EXIT.invalid);
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses a group/world-writable or symlinked config directory", () =>
+    Effect.gen(function* () {
+      const { fs, home } = yield* withStore();
+      const sharedDir = `${home}/shared`;
+      yield* fs.makeDirectory(sharedDir, { recursive: true });
+      yield* fs.chmod(sharedDir, 0o777);
+      const sharedExit = yield* Credentials.write({
+        server: STORED,
+        credential: { kind: "token", secret: "s3cret" },
+      }).pipe(
+        Effect.provideService(Console.Console, capturing().console),
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ALLOCO_CONFIG_DIR: sharedDir })),
+        ),
+        Effect.exit,
+      );
+      assert.isTrue(Exit.isFailure(sharedExit));
+      if (Exit.isFailure(sharedExit)) assert.strictEqual(exitCode(sharedExit), EXIT.failed);
+
+      const realDir = `${home}/real`;
+      const linkDir = `${home}/link`;
+      yield* fs.makeDirectory(realDir, { recursive: true, mode: 0o700 });
+      yield* fs.symlink(realDir, linkDir);
+      const linkExit = yield* Credentials.write({
+        server: STORED,
+        credential: { kind: "token", secret: "s3cret" },
+      }).pipe(
+        Effect.provideService(Console.Console, capturing().console),
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ALLOCO_CONFIG_DIR: linkDir })),
+        ),
+        Effect.exit,
+      );
+      assert.isTrue(Exit.isFailure(linkExit));
+      if (Exit.isFailure(linkExit)) assert.strictEqual(exitCode(linkExit), EXIT.failed);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});

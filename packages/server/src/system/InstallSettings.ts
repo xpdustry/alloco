@@ -1,0 +1,270 @@
+import * as NodeNet from "node:net";
+
+import { Ownership } from "@alloco/contract";
+
+import type * as UpdateRecord from "./UpdateRecord.ts";
+
+export const DEFAULT_ROOT = "/srv/alloco";
+export const DEFAULT_NAME = "alloco";
+export const DEFAULT_PORT = 4180;
+
+const CGROUP_ROOT = "/host/sys/fs/cgroup";
+const DOCKER_SOCKET_MOUNT = "/host/docker-sock";
+/** Docker's default seccomp profile allows `quotactl_fd` (used for project quotas) only with `SYS_ADMIN`. */
+const CAPABILITIES = ["SYS_ADMIN"];
+
+/** Raw `alloco install` flags with comma-separated list fields preserved. */
+export interface Values {
+  readonly root: string;
+  readonly name: string;
+  readonly port: number;
+  readonly origins: string;
+  readonly s3LoopbackOrigins: string;
+  readonly nodeAddresses: string;
+  readonly usernsOffset: string | undefined;
+  readonly containerdRoot: string;
+}
+
+const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+const dirname = (path: string) => path.slice(0, path.lastIndexOf("/")) || "/";
+
+const entriesOf = (list: string) => (list === "" ? [] : list.split(","));
+
+const rootProblem = (root: string) => {
+  if (!root.startsWith("/") || root.endsWith("/")) {
+    return `--root must be an absolute path without a trailing slash: ${root}`;
+  }
+  const segments = root.split("/").slice(1);
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    return `--root must not hold ., .. or empty segments: ${root}`;
+  }
+  // Docker's --volume syntax splits on colons.
+  if (root.includes(":")) return `--root must not hold a colon: ${root}`;
+  return undefined;
+};
+
+const isContainerName = (name: string) => /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(name);
+
+/**
+ * Validates a bare `http(s)://host[:port][/]` origin for `ALLOCO_ORIGINS`.
+ * Pre-validates the raw string because `URL` silently normalizes `http:host`, `/sub/..`,
+ * backslashes, and surrounding whitespace.
+ */
+export const isOrigin = (text: string) => {
+  if (!/^https?:\/\/[^/?#@\\\s]+\/?$/iu.test(text) || !URL.canParse(text)) return false;
+  const bare = text.endsWith("/") ? text.slice(0, -1) : text;
+  return new URL(text).port !== "0" && !bare.endsWith(":");
+};
+
+/** Accepts an IPv4 or IPv6 address valid in DNS answers (rejecting IPv6 zone IDs such as `%eth0`). */
+export const isNodeAddress = (text: string) => NodeNet.isIP(text) !== 0 && !text.includes("%");
+
+const listProblems = (
+  flag: string,
+  list: string,
+  check: (entry: string) => boolean,
+  wanted: string,
+) =>
+  entriesOf(list)
+    .filter((entry) => !check(entry))
+    .map((entry) => `${flag}: '${entry}' is not ${wanted}`);
+
+export const problemsOf = (values: Values): ReadonlyArray<string> => [
+  ...[rootProblem(values.root)].filter((problem) => problem !== undefined),
+  ...(isContainerName(values.name) ? [] : [`--name is not a container name: ${values.name}`]),
+  ...(Number.isInteger(values.port) && values.port >= 1 && values.port <= 65535
+    ? []
+    : [`--port is not a port: ${values.port}`]),
+  ...listProblems("--origins", values.origins, isOrigin, "an http:// or https:// origin"),
+  ...listProblems(
+    "--s3-loopback-origins",
+    values.s3LoopbackOrigins,
+    isOrigin,
+    "an http:// or https:// origin",
+  ),
+  ...listProblems(
+    "--node-addresses",
+    values.nodeAddresses,
+    isNodeAddress,
+    "an IPv4 or IPv6 address",
+  ),
+  ...(values.usernsOffset === undefined || isUsernsOffset(values.usernsOffset)
+    ? []
+    : [`--userns-offset is not a subordinate id whose range fits 32 bits: ${values.usernsOffset}`]),
+  ...(isStorePath(values.containerdRoot)
+    ? []
+    : [
+        `--containerd-root is not an absolute path without .., a colon or a comma: ${values.containerdRoot}`,
+      ]),
+];
+
+export const isUsernsOffset = (text: string) =>
+  /^\d+$/u.test(text) && Ownership.isUsernsOffset(Number(text));
+
+export interface Layout {
+  readonly root: string;
+  readonly dataDir: string;
+  readonly launchFile: string;
+  readonly volumesDir: string;
+  readonly managedDir: string;
+  readonly backupsDir: string;
+  /** Gateway socket directory; `/run` clears on reboot and systemd-tmpfiles recreates it. */
+  readonly runDir: string;
+  readonly logDir: string;
+}
+
+export const layoutOf = (root: string): Layout => ({
+  root,
+  dataDir: `${root}/data`,
+  launchFile: `${root}/data/launch.json`,
+  volumesDir: `${root}/volumes`,
+  managedDir: `${root}/managed`,
+  backupsDir: `${root}/backups`,
+  runDir: "/run/alloco",
+  logDir: "/var/log/alloco",
+});
+
+/** Directories alloco owns and marks private (0700); `--root` keeps its existing mode. */
+export const ownDirectories = (layout: Layout) => [
+  layout.dataDir,
+  layout.volumesDir,
+  layout.managedDir,
+  layout.backupsDir,
+  layout.runDir,
+  layout.logDir,
+];
+
+/** Creates `/run/alloco` and `/run/alloco/gateway` because Docker bind-mounts the gateway socket directory without creating it. */
+export const TMPFILES = "d /run/alloco 0700 root root -\nd /run/alloco/gateway 0700 root root -\n";
+
+export interface Node {
+  readonly layout: Layout;
+  readonly name: string;
+  readonly port: number;
+  readonly dockerSocket: string;
+  readonly builderImage: string | undefined;
+  readonly gatewayImage: string | undefined;
+  readonly nodeAddresses: string;
+  readonly origins: string;
+  readonly s3LoopbackOrigins: string;
+  /** Docker and containerd image roots, bind-mounted read-only so builds can check free disk space. */
+  readonly imageStores: ReadonlyArray<string>;
+  readonly usernsOffset: string | undefined;
+}
+
+export const launchSettingsOf = (node: Node): UpdateRecord.LaunchSettings => {
+  const { layout } = node;
+  const env: Record<string, string | undefined> = {
+    ALLOCO_DATA_DIR: "/data",
+    ALLOCO_PORT: String(node.port),
+    ALLOCO_VOLUMES_DIR: layout.volumesDir,
+    ALLOCO_MANAGED_DIR: layout.managedDir,
+    ALLOCO_BACKUPS_DIR: layout.backupsDir,
+    ALLOCO_CGROUP_ROOT: CGROUP_ROOT,
+    ALLOCO_DOCKER_SOCKET: `${DOCKER_SOCKET_MOUNT}/${basename(node.dockerSocket)}`,
+    ALLOCO_BUILDER_IMAGE: node.builderImage,
+    ALLOCO_GATEWAY_IMAGE: node.gatewayImage,
+    ALLOCO_NODE_ADDRESSES: node.nodeAddresses,
+    ALLOCO_ORIGINS: node.origins,
+    ALLOCO_S3_LOOPBACK_ORIGINS: node.s3LoopbackOrigins,
+    ALLOCO_IMAGE_STORES: node.imageStores.join(","),
+    ALLOCO_USERNS_OFFSET: node.usernsOffset,
+  };
+  return {
+    name: node.name,
+    env: Object.fromEntries(
+      Object.entries(env).filter(
+        (entry): entry is [string, string] => entry[1] !== undefined && entry[1] !== "",
+      ),
+    ),
+    binds: [
+      `${layout.dataDir}:/data`,
+      `${layout.volumesDir}:${layout.volumesDir}`,
+      `${layout.managedDir}:${layout.managedDir}`,
+      `${layout.backupsDir}:${layout.backupsDir}`,
+      `${layout.runDir}:${layout.runDir}`,
+      `${layout.logDir}:${layout.logDir}`,
+      `/sys/fs/cgroup:${CGROUP_ROOT}:ro`,
+      // Mount the socket's parent directory so recreating the Docker socket does not pin the container to a stale inode.
+      `${dirname(node.dockerSocket)}:${DOCKER_SOCKET_MOUNT}:ro`,
+      // Bind read-only for statfs; rslave propagates host container unmounts beneath the store.
+      ...node.imageStores.map((store) => `${store}:${store}:ro,rslave`),
+    ],
+    networkMode: "host",
+    usernsMode: "host",
+    capAdd: CAPABILITIES,
+  };
+};
+
+const isControl = (text: string) => {
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+};
+
+export const holdsControl = (settings: UpdateRecord.LaunchSettings) =>
+  [
+    settings.name,
+    ...settings.binds,
+    ...Object.keys(settings.env),
+    ...Object.values(settings.env),
+  ].some(isControl);
+
+export const isStorePath = (path: string) =>
+  path.startsWith("/") &&
+  !path.includes(",") &&
+  !path.includes(":") &&
+  !path.split("/").includes("..");
+
+export const shellQuote = (word: string) =>
+  /^[\w@%+=:,./-]+$/u.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
+
+export const logsCommand = (layout: Layout, image: string) =>
+  `docker run --rm -v ${shellQuote(`${layout.dataDir}:/data:ro`)} ${shellQuote(image)} alloco recover logs --data-dir /data --tail 200`;
+
+/**
+ * Formats copy-pasteable operator commands for accessing, updating, and recovering the node.
+ * The updater replaces the node container, so it runs in its own container from the new release
+ * image rather than via `docker exec`.
+ */
+export const closingWords = (
+  node: { readonly layout: Layout; readonly name: string; readonly port: number },
+  dockerSocket: string,
+  image: string,
+) => {
+  const { layout, name, port } = node;
+  const q = shellQuote;
+  const socketDir = dirname(dockerSocket);
+  const socket = `${DOCKER_SOCKET_MOUNT}/${basename(dockerSocket)}`;
+  const offline = [
+    `docker run --rm --network host --userns host -v ${q(`${layout.dataDir}:/data`)} \\`,
+    `                 -v ${q(`${socketDir}:${DOCKER_SOCKET_MOUNT}:ro`)} \\`,
+    `                 -e ${q(`ALLOCO_DOCKER_SOCKET=${socket}`)} \\`,
+  ];
+  return [
+    "",
+    `alloco runs as container ${name} on 127.0.0.1:${port}.`,
+    "",
+    `  First admin: ssh -L ${port}:127.0.0.1:${port} root@<this host>, then open`,
+    `               http://127.0.0.1:${port}/bootstrap with the code in ${q(`${layout.dataDir}/bootstrap.code`)}`,
+    "               (the node writes a fresh one every 12 hours until it is used)",
+    `  Stopped:     a crash or a reboot restarts it; after \`docker stop\` or \`kill\`: docker start ${q(name)}`,
+    `  Logs:        docker logs ${q(name)}; if entries are missing, read the node's own log:`,
+    `               ${logsCommand(layout, image)}`,
+    "  An update:   `alloco update status`, run as below, says where it stands and what is next",
+    "  Updates:     manifest=/path/to/manifest.json image='REPLACE_WITH_ITS_IMAGES_ALLOCO'",
+    `               ${offline.join("\n")}`,
+    `                 -v "$manifest:/manifest.json:ro" "$image" \\`,
+    `                 alloco update run --container ${q(name)} --manifest /manifest.json`,
+    // Bind each directory at its host path so doctor's suggested fixes print real host paths and volume checks see the mounted roots.
+    `  Recovery:    docker run --rm --network host --userns host \\`,
+    `                 -v ${q(`${layout.dataDir}:${layout.dataDir}`)} -e ${q(`ALLOCO_DATA_DIR=${layout.dataDir}`)} \\`,
+    `                 -v ${q(`${layout.backupsDir}:${layout.backupsDir}`)} -e ${q(`ALLOCO_BACKUPS_DIR=${layout.backupsDir}`)} \\`,
+    `                 -v ${q(`${layout.volumesDir}:${layout.volumesDir}:ro`)} \\`,
+    // Mount the engine socket so doctor can inspect the node container's restart policy and Docker logs.
+    `                 -v ${q(`${socketDir}:${DOCKER_SOCKET_MOUNT}:ro`)} -e ${q(`ALLOCO_DOCKER_SOCKET=${socket}`)} \\`,
+    `                 ${q(image)} alloco recover doctor`,
+  ];
+};

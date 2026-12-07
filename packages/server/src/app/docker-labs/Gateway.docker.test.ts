@@ -1,0 +1,429 @@
+/**
+ * The managed Caddy container started by `CaddyContainer`, a domain projected into it by
+ * `CaddySync`, served over HTTPS to a real unit, the panel proxied with alloco's own proxy
+ * headers in place of forged ones. Then the level-triggered Caddy sync against real Caddy: killed,
+ * restarted with no config, paused as a VM snapshot leaves it, and each time the routes alloco
+ * holds come back with nobody asking. Last, the node's own server behind the panel hostname: its
+ * SSE stream and a console WebSocket keep flowing through a Caddy reload.
+ */
+import { Catalog, Console, type Ids, SESSION_COOKIE } from "@alloco/contract";
+import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
+import * as Ws from "ws";
+
+import { as } from "#api/TestHttp.ts";
+import { Domains } from "#catalog/Domains.ts";
+import { asHttp } from "#catalog/TestCatalog.ts";
+import { Engine } from "#engine/Engine.ts";
+import { Label } from "#engine/Labels.ts";
+import { CaddyContainer } from "#gateway/CaddyContainer.ts";
+import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
+import { GatewayCertificates } from "#gateway/Certificates.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import * as TestNode from "../TestNode.ts";
+import * as Lab from "./Lab.ts";
+
+/** `.localhost` names: Caddy issues them from its own CA, so no public ACME is involved. */
+const TENANT = "tenant.lab.localhost";
+const MOVED = "moved.lab.localhost";
+const PAUSED = "paused.lab.localhost";
+const PANEL = "panel.lab.localhost";
+const FORGED = {
+  "cf-connecting-ip": "198.51.100.7",
+  "x-alloco-client-ip": "192.0.2.66",
+  "x-alloco-proxy": "forged",
+};
+
+const Echoed = Schema.Struct({
+  ok: Schema.Literal("unit-http"),
+  headers: Schema.Record(Schema.String, Schema.String),
+});
+const decodeEchoed = Schema.decodeUnknownEffect(Schema.fromJsonString(Echoed));
+
+class NotYet extends Schema.TaggedError<NotYet>()("NotYet", { detail: Schema.String }) {}
+class Refused extends Schema.TaggedError<Refused>()("Refused", { detail: Schema.String }) {}
+
+/** Answers every request with the headers it came with, on 8080. */
+const SERVER = `require("node:http").createServer((request, response) => {
+  response.setHeader("content-type", "application/json");
+  response.end(JSON.stringify({ ok: "unit-http", headers: request.headers }));
+}).listen(8080);`;
+
+/** A unit answering HTTP on 8080, its one port, as a plan makes it. */
+const httpUnit = Effect.fn("GatewayLab.httpUnit")(function* (scene: Lab.Scene, name: string) {
+  const { nodeImage } = yield* Lab.settings;
+  yield* Lab.imageId(nodeImage);
+  const unit = yield* Lab.created(scene, {
+    name,
+    kind: "app",
+    process: {
+      image: nodeImage,
+      user: { uid: 1000, gid: 1000 },
+      entrypoint: ["node"],
+      cmd: ["-e", SERVER],
+      stopGraceSeconds: 1,
+    },
+    ports: [{ containerPort: 8080, protocol: "tcp", http: true }],
+    start: true,
+  });
+  const ports = yield* scene
+    .send(`/v1/units/${unit.id}/ports`, { cookie: scene.cookie })
+    .pipe(Effect.flatMap((sent) => as(Catalog.PortList)(sent.json)));
+  const [port] = ports.ports;
+  if (port === undefined) return yield* Effect.die("the unit has no port");
+  return { unit, port };
+});
+
+/** Claims `hostname` on the unit's port and proves it, so the gateway serves it. */
+const served = Effect.fn("GatewayLab.served")(function* (
+  scene: Lab.Scene,
+  target: Effect.Success<ReturnType<typeof httpUnit>>,
+  hostname: string,
+) {
+  const domains = yield* Domains;
+  const claimed = yield* domains.claim(scene.admin, target.unit.id, {
+    hostname,
+    portId: target.port.id,
+  });
+  const { verification } = asHttp(claimed.domain);
+  Lab.txtRecords.set(verification.name, [[verification.value]]);
+  const acme = yield* domains.checkDns(claimed.domain.id);
+  assert.strictEqual(acme, "active");
+  return claimed.domain;
+});
+
+/** `hostname` answers over HTTPS through Caddy, from the unit. */
+const answers = (hostname: string) =>
+  Lab.eventually(
+    Lab.httpsGet(hostname).pipe(
+      Effect.filterOrElse(
+        (answer) => answer.status === 200,
+        (answer) => NotYet.make({ detail: `${hostname}: ${answer.status} ${answer.body}` }),
+      ),
+    ),
+    { within: "3 minutes", every: "1 second" },
+  );
+
+/** The Caddy sync reads Caddy back running what alloco holds, on its own schedule. */
+const converged = Effect.flatMap(CaddySync, (caddySync) =>
+  Lab.eventually(
+    caddySync.status.pipe(
+      Effect.filterOrElse(
+        (status) => stateOf(status) === "synced",
+        (status) =>
+          NotYet.make({
+            detail: `${stateOf(status)}: ${status.lastError?.detail ?? "no error"}`,
+          }),
+      ),
+    ),
+    { within: "3 minutes", every: "1 second" },
+  ),
+);
+
+/** `path` answers 200 over HTTPS through Caddy on `hostname`. */
+const answersAt = (hostname: string, path: string) =>
+  Lab.eventually(
+    Lab.httpsGet(hostname, {}, path).pipe(
+      Effect.filterOrElse(
+        (answer) => answer.status === 200,
+        (answer) => NotYet.make({ detail: `${hostname}${path}: ${answer.status} ${answer.body}` }),
+      ),
+    ),
+    { within: "3 minutes", every: "1 second" },
+  );
+
+/** Waits for a frame matching `matches` in `stream`, past its first `from` characters. */
+const heard = (
+  stream: Lab.Streaming,
+  from: number,
+  matches: (frame: string) => boolean,
+  what: string,
+) =>
+  Lab.eventually(
+    Effect.suspend(() =>
+      Arr.some(Str.split(stream.text().slice(from), "\n\n"), matches)
+        ? Effect.void
+        : NotYet.make({ detail: `${what}: the stream ${stream.ended() ?? "is open"}` }),
+    ),
+    { within: "30 seconds" },
+  );
+
+/** Renames the unit over `/v1`, then hears its `resource.changed` on `events`. */
+const renamedOver = Effect.fn("GatewayLab.renamedOver")(function* (
+  scene: Lab.Scene,
+  events: Lab.Streaming,
+  unitId: Ids.UnitId,
+  name: string,
+) {
+  const from = events.text().length;
+  const unit = yield* TestNode.edited(scene, unitId, { name });
+  yield* heard(
+    events,
+    from,
+    (frame) =>
+      Str.includes("event: resource.changed")(frame) &&
+      Str.includes(`"resourceId":"${unitId}"`)(frame) &&
+      Str.includes(`"revision":${unit.revision}`)(frame),
+    `${name} announced`,
+  );
+});
+
+interface ConsoleSocket {
+  readonly socket: Ws.WebSocket;
+  readonly frames: () => ReadonlyArray<Console.ConsoleServerFrame>;
+  /** How the socket closed, once it did. */
+  readonly closed: () => string | undefined;
+}
+
+const decodeFrame = Schema.decodeUnknownOption(Schema.fromJsonString(Console.ConsoleServerFrame));
+
+/** The unit's console WebSocket, `wss://` through Caddy on the panel hostname as the panel opens it. */
+const consoleThroughCaddy = (unitId: Ids.UnitId, cookie: string) =>
+  Effect.acquireRelease(
+    Effect.callback<ConsoleSocket, Refused>((resume) => {
+      const frames: Array<Console.ConsoleServerFrame> = [];
+      let closed: string | undefined;
+      const decoder = new TextDecoder();
+      // `ws` hands its options to `tls.connect`, which takes the SNI name as `servername`.
+      const options: Ws.ClientOptions & { readonly servername: string } = {
+        servername: PANEL,
+        rejectUnauthorized: false,
+        headers: {
+          host: PANEL,
+          origin: `https://${PANEL}`,
+          cookie: `${SESSION_COOKIE}=${cookie}`,
+        },
+      };
+      const socket = new Ws.WebSocket(`wss://127.0.0.1/v1/units/${unitId}/console`, options);
+      socket.on("message", (data: Uint8Array) => {
+        const frame = decodeFrame(decoder.decode(data));
+        if (Option.isSome(frame)) frames.push(frame.value);
+      });
+      socket.on("close", (code, reason: Uint8Array) => {
+        closed = `closed ${code} ${decoder.decode(reason)}`;
+      });
+      socket.once("unexpected-response", (_request, response) => {
+        socket.terminate();
+        resume(Refused.make({ detail: `the upgrade was answered ${String(response.statusCode)}` }));
+      });
+      socket.once("error", (error) => resume(Refused.make({ detail: error.message })));
+      socket.once("open", () =>
+        resume(Effect.succeed({ socket, frames: () => frames, closed: () => closed })),
+      );
+    }),
+    ({ socket }) => Effect.sync(() => socket.terminate()),
+  );
+
+/** `line` sent as a command frame over the socket, and the echo server's answer read back on it. */
+const echoesOver = Effect.fn("GatewayLab.echoesOver")(function* (
+  opened: ConsoleSocket,
+  line: string,
+) {
+  const from = opened.frames().length;
+  const frame = yield* Lab.encodeJson({ type: "command", line });
+  yield* Effect.sync(() => opened.socket.send(frame));
+  yield* Lab.eventually(
+    Effect.suspend(() =>
+      Arr.some(
+        opened.frames().slice(from),
+        (said) => said.type === "line" && said.text === `echo:${line}`,
+      )
+        ? Effect.void
+        : NotYet.make({ detail: `echo:${line}: the console ${opened.closed() ?? "is open"}` }),
+    ),
+    { within: "30 seconds" },
+  );
+});
+
+const gatewayId = Effect.gen(function* () {
+  const engine = yield* Engine;
+  const [gateway] = yield* engine.listContainers({ [Label.kind]: "gateway" });
+  if (gateway === undefined) return yield* Effect.die("no gateway container");
+  return gateway.id;
+});
+
+layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway", (it) => {
+  it.effect("routes a domain to a unit, proxies the panel, and reports its certificate", () =>
+    Lab.live((dirs) =>
+      Effect.gen(function* () {
+        const scene = yield* Lab.setUp("/etc/eula.txt");
+        const target = yield* httpUnit(scene, "http");
+        yield* served(scene, target, TENANT);
+
+        const caddyContainer = yield* CaddyContainer;
+        const running = yield* caddyContainer.ensureRunning;
+        assert.strictEqual(running.state, "running");
+        yield* converged;
+
+        const engine = yield* Engine;
+        const [gateway] = yield* engine.listContainers({ [Label.kind]: "gateway" });
+        assert.isDefined(gateway);
+        if (gateway === undefined) return;
+        const inspected = yield* Lab.inspect(gateway.id);
+        assert.deepStrictEqual(inspected.HostConfig.CapAdd, ["NET_BIND_SERVICE"]);
+        assert.strictEqual(inspected.HostConfig.NetworkMode, "host");
+        assert.strictEqual(inspected.HostConfig.RestartPolicy.Name, "always");
+        assert.deepStrictEqual(inspected.Config.Cmd, ["caddy", "run", "--resume"]);
+        assert.include(inspected.Config.Env, `CADDY_ADMIN=unix/${dirs.adminSocket}`);
+
+        const tenant = yield* answers(TENANT).pipe(Effect.andThen(Lab.httpsGet(TENANT, FORGED)));
+        assert.strictEqual(tenant.status, 200, tenant.body);
+        const echoed = yield* decodeEchoed(tenant.body);
+        assert.isUndefined(echoed.headers["cf-connecting-ip"], "a forged client IP never passes");
+
+        const certificates = yield* GatewayCertificates;
+        const issued = yield* Lab.eventually(
+          certificates.checkNow.pipe(
+            Effect.andThen(certificates.of(TENANT)),
+            Effect.filterOrElse(
+              (observed) => observed?.seen.state === "active",
+              (observed) => NotYet.make({ detail: observed?.seen.state ?? "not looked at" }),
+            ),
+          ),
+        );
+        assert.include(
+          issued?.seen.state === "active" ? issued.seen.issuer : "",
+          "Caddy Local Authority",
+        );
+
+        yield* Lab.panelStandIn;
+        const domains = yield* Domains;
+        yield* domains.setPanelHostname(scene.admin, PANEL);
+        yield* converged;
+        yield* answers(PANEL);
+        const panel = yield* Lab.httpsGet(PANEL, FORGED);
+        const proxied = panel.body.split("\n");
+        assert.include(proxied, `x-alloco-proxy: ${Lab.PROXY_TOKEN}`);
+        assert.include(proxied, "x-alloco-client-ip: 127.0.0.1");
+        assert.isFalse(proxied.some((line) => line.startsWith("cf-connecting-ip:")));
+
+        yield* domains.setPanelHostname(scene.admin, null);
+        yield* converged;
+        yield* caddyContainer.stop;
+        yield* Lab.noLockOrderViolations;
+      }),
+    ),
+  );
+
+  /** A node serving TENANT from a real unit, the gateway running and read back. */
+  const servingNode = Effect.gen(function* () {
+    const scene = yield* Lab.setUp("/etc/eula.txt");
+    const target = yield* httpUnit(scene, "http");
+    const claimed = yield* served(scene, target, TENANT);
+    yield* (yield* CaddyContainer).ensureRunning;
+    yield* converged;
+    yield* answers(TENANT);
+    yield* Effect.logInfo("lab: serving");
+    return { scene, target, claimed };
+  });
+
+  it.effect("converges with nobody asking after Caddy is killed, restarted empty, or paused", () =>
+    Lab.live(() =>
+      Effect.gen(function* () {
+        const { scene, target } = yield* servingNode;
+        const caddyContainer = yield* CaddyContainer;
+        // Killed: alloco starts it again, and a change made meanwhile lands.
+        yield* Lab.docker(["kill", yield* gatewayId]);
+        yield* served(scene, target, MOVED);
+        yield* converged;
+        yield* answers(MOVED);
+        yield* Effect.logInfo("lab: back after a kill");
+        // Restarted with no config at all: its autosave gone, nobody resyncs by hand.
+        const emptied = yield* gatewayId;
+        yield* Lab.docker(["exec", emptied, "rm", "-f", "/config/caddy/autosave.json"]);
+        yield* Lab.docker(["restart", emptied]);
+        yield* converged;
+        yield* answers(TENANT);
+        yield* answers(MOVED);
+        yield* Effect.logInfo("lab: back after an empty restart");
+        // Paused as a VM snapshot leaves it: unpaused, and what changed meanwhile lands.
+        yield* Lab.docker(["pause", yield* gatewayId]);
+        yield* Lab.eventually(
+          caddyContainer.status.pipe(
+            Effect.filterOrElse(
+              (status) => status.state === "paused",
+              (status) => NotYet.make({ detail: status.state }),
+            ),
+          ),
+        );
+        yield* served(scene, target, PAUSED);
+        yield* Lab.eventually(
+          caddyContainer.status.pipe(
+            Effect.filterOrElse(
+              (status) => status.state === "running",
+              (status) => NotYet.make({ detail: status.state }),
+            ),
+          ),
+          { within: "2 minutes", every: "1 second" },
+        );
+        yield* Effect.logInfo("lab: unpaused");
+        yield* converged;
+        yield* answers(PAUSED);
+        yield* answers(TENANT);
+        yield* caddyContainer.stop;
+        yield* Lab.noLockOrderViolations;
+      }),
+    ),
+  );
+
+  it.effect(
+    "keeps the node's SSE stream and console WebSocket flowing through a Caddy reload",
+    () =>
+      Lab.live(() =>
+        Effect.gen(function* () {
+          const scene = yield* Lab.setUp("/etc/eula.txt");
+          const echo = yield* Lab.created(scene, Lab.echoGame(scene));
+          yield* Lab.ask(echo.id, "attached", "echo:attached");
+          const target = yield* httpUnit(scene, "http");
+          yield* Lab.panelServer;
+          const domains = yield* Domains;
+          yield* domains.setPanelHostname(scene.admin, PANEL);
+          const caddyContainer = yield* CaddyContainer;
+          yield* caddyContainer.ensureRunning;
+          yield* converged;
+          yield* answersAt(PANEL, "/v1/healthz");
+
+          const events = yield* Lab.httpsStream(
+            PANEL,
+            `/v1/events?scope=project:${scene.project.id}`,
+            { cookie: `${SESSION_COOKIE}=${scene.cookie}` },
+          );
+          assert.strictEqual(events.status, 200);
+          yield* heard(events, 0, Str.startsWith(": open"), "the stream opened");
+          const opened = yield* consoleThroughCaddy(echo.id, scene.cookie);
+          yield* Lab.eventually(
+            Effect.suspend(() =>
+              Arr.some(opened.frames(), (frame) => frame.type === "ready")
+                ? Effect.void
+                : NotYet.make({ detail: opened.closed() ?? "no ready frame yet" }),
+            ),
+          );
+          yield* echoesOver(opened, "before-reload");
+          yield* renamedOver(scene, events, echo.id, "echo-before");
+
+          // A tenant domain claimed and proven: Caddy loads a new config while both stay open.
+          yield* served(scene, target, TENANT);
+          yield* converged;
+          yield* answers(TENANT);
+          yield* Effect.logInfo("lab: reloaded");
+
+          assert.isUndefined(events.ended(), "the SSE stream outlived the reload");
+          assert.isUndefined(opened.closed(), "the console WebSocket outlived the reload");
+          yield* echoesOver(opened, "after-reload");
+          yield* renamedOver(scene, events, echo.id, "echo-after");
+          assert.isUndefined(events.ended());
+          assert.isUndefined(opened.closed());
+
+          yield* domains.setPanelHostname(scene.admin, null);
+          yield* converged;
+          yield* caddyContainer.stop;
+          yield* Lab.noLockOrderViolations;
+        }),
+      ),
+  );
+});

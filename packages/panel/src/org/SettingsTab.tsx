@@ -1,0 +1,131 @@
+import { useState } from "react";
+
+import { useCapability } from "../api/capabilities.ts";
+import type { Schemas } from "../api/client.ts";
+import { useDeleteOrg, useRenameOrg } from "../api/orgAdmin.ts";
+import { useEdit } from "../api/seen.ts";
+import { BackupPolicies } from "../backups/Policies.tsx";
+import { navigate } from "../navigation/router.ts";
+import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
+import { ChangedSince } from "../ui/ChangedSince.tsx";
+import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { Field, Input } from "../ui/Field.tsx";
+import { GatedButton } from "../ui/GatedButton.tsx";
+import { Icon } from "../ui/Icons.tsx";
+import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { Time } from "../ui/Time.tsx";
+import { RecipePolicyCard } from "./RecipePolicy.tsx";
+
+type Organisation = Schemas["Organisation"];
+
+const MAX_NAME = 64;
+
+const nameOf = (organisation: Organisation) => organisation.name;
+
+function NameCard({ organisation }: { readonly organisation: Organisation }) {
+  const gate = useCapability({ action: "org.update", targets: { org: organisation.id } });
+  const rename = useRenameOrg(organisation.id);
+  const edit = useEdit(organisation, nameOf);
+  const name = edit.value;
+  const trimmed = name.trim();
+  const changed =
+    trimmed !== "" && trimmed !== edit.base.name && trimmed.length <= MAX_NAME && !edit.moved;
+  return (
+    <Card>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (changed) {
+            rename.mutate({ name: trimmed, revision: edit.revision }, { onSuccess: edit.restart });
+          }
+        }}
+      >
+        <CardHeader title="Organisation" />
+        <CardBody className="flex flex-col gap-4">
+          <Field label="Name" className="max-w-md">
+            {(id) => (
+              <Input
+                id={id}
+                maxLength={MAX_NAME}
+                disabled={!gate.allowed}
+                value={name}
+                onChange={(event) => edit.set(event.target.value)}
+              />
+            )}
+          </Field>
+          <ChangedSince moved={edit.moved} onRestart={edit.restart} />
+          <ProblemBanner error={rename.error} />
+          <dl className="grid max-w-md gap-4 sm:grid-cols-2">
+            <Detail label="ID" mono>
+              {organisation.id}
+            </Detail>
+            <Detail label="Created">
+              <Time at={organisation.createdAt} />
+            </Detail>
+          </dl>
+        </CardBody>
+        {gate.state !== "denied" ? (
+          <div className="flex justify-end border-t bg-muted/30 px-4 py-3">
+            <GatedButton
+              gate={gate}
+              type="submit"
+              variant="default"
+              loading={rename.isPending}
+              disabled={!changed}
+            >
+              Save
+            </GatedButton>
+          </div>
+        ) : null}
+      </form>
+    </Card>
+  );
+}
+
+function DeleteCard({ organisation }: { readonly organisation: Organisation }) {
+  const gate = useCapability({ action: "org.delete", targets: { org: organisation.id } });
+  const remove = useDeleteOrg(organisation.id, () => navigate("/"));
+  const [asking, setAsking] = useState(false);
+  if (gate.state === "denied") return null;
+  return (
+    <Card className="ring-destructive/40">
+      <CardBody className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-medium">Delete {organisation.name}</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Only available once all projects have been removed. Deletes all members, roles, invites,
+            shares, and port ranges.
+          </p>
+        </div>
+        <GatedButton gate={gate} variant="destructive" onClick={() => setAsking(true)}>
+          <Icon name="trash" />
+          Delete organisation
+        </GatedButton>
+      </CardBody>
+      {asking ? (
+        <ConfirmDialog
+          title={`Delete ${organisation.name}?`}
+          confirmLabel="Delete organisation"
+          pending={remove.isPending}
+          error={remove.error}
+          onClose={() => setAsking(false)}
+          onConfirm={() => remove.mutate(undefined, { onSuccess: () => setAsking(false) })}
+        >
+          All members will immediately lose access, and all organisation settings will be
+          permanently deleted. This action cannot be undone.
+        </ConfirmDialog>
+      ) : null}
+    </Card>
+  );
+}
+
+export function SettingsTab({ organisation }: { readonly organisation: Organisation }) {
+  return (
+    <div className="flex flex-col gap-5">
+      <NameCard organisation={organisation} />
+      <RecipePolicyCard organisation={organisation} />
+      <BackupPolicies org={organisation.id} />
+      <DeleteCard organisation={organisation} />
+    </div>
+  );
+}

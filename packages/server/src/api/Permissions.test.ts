@@ -1,0 +1,961 @@
+import {
+  Access,
+  Api,
+  Backups,
+  Catalog,
+  Files,
+  Gateway,
+  type Ids as ContractIds,
+  type Principal,
+  Runtime,
+  System,
+} from "@alloco/contract";
+import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as Formatter from "effect/Formatter";
+import { HttpApi, OpenApi } from "effect/http-api";
+import * as Option from "effect/Option";
+import * as Rec from "effect/Record";
+import * as Str from "effect/String";
+import * as Tuple from "effect/Tuple";
+
+import { ADMIN, NOWHERE } from "#access/TestAccess.ts";
+import * as TestBuilds from "#builds/TestBuilds.ts";
+import { recipeYaml } from "#catalog/TestRecipes.ts";
+import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import {
+  answers,
+  as,
+  Created,
+  answerText,
+  encodeJson,
+  harness,
+  inviteBob,
+  makeVolume,
+  MiB,
+  PASSWORD,
+  Pending,
+  type Request,
+  seed,
+  type Send,
+  signIn,
+} from "./TestHttp.ts";
+
+type IdName =
+  | "orgId"
+  | "rangeId"
+  | "roleId"
+  | "membershipId"
+  | "inviteId"
+  | "tokenId"
+  | "requestId"
+  | "shareId"
+  | "sessionId"
+  | "projectId"
+  | "unitId"
+  | "portId"
+  | "volumeId"
+  | "fileId"
+  | "operationId"
+  | "integrationId"
+  | "domainId"
+  | "uploadId"
+  | "policyId"
+  | "backupId"
+  | "buildId"
+  | "personId"
+  | "systemBackupId"
+  | "recipeId"
+  | "revisionId"
+  | "inviteCode";
+
+/** One of Org A's ids for every name a route or body gives one. */
+type Ids = Readonly<Record<IdName, string>>;
+
+/** The same ids, each one that never existed: its prefix, then all zeros. */
+const unseen = (ids: Ids): Ids => Rec.map(ids, (id) => `${Str.split(id, "_")[0] ?? ""}_${NOWHERE}`);
+
+/**
+ * Who a refusal is proven against, each holding everything but the operation's grant:
+ * - `anonymous`: no credential at all, or a wrong secret for the public routes that take one;
+ * - `stranger`: Owner of another organisation, holding nothing in Org A;
+ * - `receiver`: Owner of the organisation Org A's server is shared with, which names it and
+ *   nothing more;
+ * - `member`: holds all of Org A with a role giving no level above the floors;
+ * - `owner`: Org A's Owner, without the node admin switch;
+ * - `token`: a token of that Owner, granted Owner on Org A.
+ */
+type Who =
+  | "anonymous"
+  | "stranger"
+  | "receiver"
+  | "member"
+  | "viewer"
+  | "operator"
+  | "owner"
+  | "token";
+
+/** The caller without the operation's grant, and the refusal they get. */
+interface Refusal {
+  readonly who: Who;
+  readonly status: number;
+}
+
+/** How an endpoint is called, naming Org A's resources by `Ids`. */
+interface Call {
+  /** Appended to the path, for routes whose query or path names more. */
+  readonly query?: (ids: Ids) => string;
+  readonly request?: (ids: Ids) => Request;
+  /** Path params the route names differently from `Ids`. */
+  readonly params?: (ids: Ids) => Readonly<Record<string, string>>;
+}
+
+/** An endpoint that names Org A's resources: a stranger learns nothing from it. */
+interface Probe extends Call {
+  /** What the stranger gets, the same for Org A's ids and unseen ones; 404 unless said. */
+  readonly status?: number;
+  /** The refusals that guard it, one per rule; a member is forbidden unless said. */
+  readonly refused?: Refusal | ReadonlyArray<Refusal>;
+}
+
+/** An endpoint that names nothing of an organisation, why that holds, and what guards it. */
+interface Untenanted extends Call {
+  readonly untenanted: string;
+  /** `null` only for what answers anyone by design. */
+  readonly refused: Refusal | ReadonlyArray<Refusal> | null;
+}
+
+const by = (who: Who, status: number): Refusal => ({ who, status });
+/** Whoever holds anything in Org A may read it: concealment from strangers is its guard. */
+const SEEN = { refused: by("stranger", 404) } as const;
+/** A server's own reads: a share names it to its receivers, and shows them nothing of it. */
+const SERVER_READ = { refused: [by("stranger", 404), by("receiver", 404)] } as const;
+/** Someone else's own: whoever is not its person finds nothing, a member of Org A included. */
+const PERSONAL = { refused: by("member", 404) } as const;
+/** Holds nothing above the floors: what needs any read beyond them. */
+const MEMBER = by("member", 403);
+/** Holds Viewer, every category at Read: what needs Console, Power or Data write. */
+const WRITER = { refused: by("viewer", 403) } as const;
+/** Holds Operator: what needs Configuration write, Network write, Access write or any Full. */
+const ADMINISTERS = { refused: by("operator", 403) } as const;
+const HUMAN = by("token", 403);
+/** Plaintext goes to a person holding Configuration write, never to a token. */
+const REVEAL = { refused: [by("operator", 403), HUMAN] } as const;
+const SIGNED_IN = by("anonymous", 401);
+const ADMIN_ONLY = by("owner", 403);
+
+const OWN = { untenanted: "answers about the caller alone", refused: SIGNED_IN } as const;
+const MINE = { untenanted: "a person's own, never a token's", refused: HUMAN } as const;
+const PUBLIC = { untenanted: "answers before sign-in, naming nothing" } as const;
+const NODE = { untenanted: "node-wide, for node admins only", refused: ADMIN_ONLY } as const;
+const ANY_NODE = {
+  untenanted: "node-wide, for every signed-in person",
+  refused: SIGNED_IN,
+} as const;
+const RECIPES = { untenanted: "recipes are the node's catalog, not an organisation's" } as const;
+const RECIPE_READ = { ...RECIPES, refused: SIGNED_IN } as const;
+const RECIPE_WRITE = { ...RECIPES, refused: ADMIN_ONLY } as const;
+
+const LEVELS = {
+  console: "none",
+  power: "read",
+  data: "none",
+  config: "none",
+  network: "none",
+  access: "none",
+};
+
+const body = (json: unknown) => (): Request => ({ json });
+const bytes = { bytes: new TextEncoder().encode("hi") } satisfies Request;
+const path = (at: string) => () => `?path=${encodeURIComponent(at)}`;
+/** Node admin rights are checked before any lookup: a stranger is refused alike. */
+const NODE_ADMIN = { status: 403, refused: ADMIN_ONLY } as const;
+/** Node admin rights, on an organisation: a stranger finds nothing, its Owner is refused. */
+const ORG_ADMIN = { refused: ADMIN_ONLY } as const;
+const RECIPE = { yaml: recipeYaml() };
+/** A filter, not a lookup: another organisation's scope lists nothing, as an unseen one does. */
+const FILTER = { status: 200, refused: SIGNED_IN } as const;
+
+/**
+ * Every endpoint of `Api`, by `group.endpoint`, and the rule that guards it: a new one fails the
+ * walk until it is probed for concealment or classified as naming nothing of an organisation, and
+ * until the caller its grant keeps out is named with the refusal they get.
+ */
+const CASES: Readonly<Record<string, Probe | Untenanted>> = {
+  "health.healthz": { ...PUBLIC, refused: null },
+  "health.readyz": { ...PUBLIC, refused: null },
+  "auth.logout": MINE,
+  "auth.me": OWN,
+  "auth.listSessions": OWN,
+  "auth.revokeSession": PERSONAL,
+  "auth.acceptInvite": {
+    untenanted: "an invite code is a secret, not an id",
+    request: (ids) => ({ json: { code: ids.inviteCode } }),
+    refused: HUMAN,
+  },
+  "auth.bootstrap": {
+    ...PUBLIC,
+    request: body({
+      token: "wrong",
+      username: "eve",
+      password: PASSWORD,
+      organisationName: "x",
+      budget: ADMIN.budget,
+    }),
+    refused: by("anonymous", 409),
+  },
+  "auth.login": {
+    ...PUBLIC,
+    request: body({ username: "carol", password: "wrong password" }),
+    refused: by("anonymous", 401),
+  },
+  "auth.previewInvite": { ...PUBLIC, query: () => "?code=wrong", refused: by("anonymous", 404) },
+  "auth.signUp": {
+    ...PUBLIC,
+    request: body({ code: "wrong", username: "eve", password: PASSWORD }),
+    refused: by("anonymous", 404),
+  },
+  "access.listOrganisations": OWN,
+  "access.createOrganisation": {
+    ...NODE,
+    request: body({ name: "x", budget: ADMIN.budget }),
+  },
+  "access.getOrganisation": SEEN,
+  "access.updateOrganisation": { ...ADMINISTERS, request: body({ name: "x", revision: 1 }) },
+  "access.deleteOrganisation": ORG_ADMIN,
+  "access.setBudget": { ...ORG_ADMIN, request: body({ ...ADMIN.budget, revision: 1 }) },
+  "access.setRecipePolicy": {
+    ...ORG_ADMIN,
+    request: body({ recipesOnly: false, allowedRecipeIds: null, revision: 1 }),
+  },
+  "access.addPortRange": { ...ORG_ADMIN, request: body({ fromPort: 31_000, toPort: 31_010 }) },
+  "access.releasePortRange": ORG_ADMIN,
+  "access.setPortRanges": {
+    ...ORG_ADMIN,
+    request: body({ ranges: [{ fromPort: 31_000, toPort: 31_010 }], revision: 1 }),
+  },
+  "access.listRoles": {},
+  "access.createRole": { ...ADMINISTERS, request: body({ name: "x", levels: LEVELS }) },
+  "access.duplicateRole": { ...ADMINISTERS, request: body({ name: "x" }) },
+  "access.updateRole": {
+    ...ADMINISTERS,
+    request: body({ name: "x", levels: LEVELS, revision: 1 }),
+  },
+  "access.deleteRole": ADMINISTERS,
+  "access.listMemberships": { query: (ids) => `?scope=org:${ids.orgId}` },
+  "access.grantMembership": {
+    ...ADMINISTERS,
+    request: (ids) => ({
+      json: { personId: ids.personId, scope: `org:${ids.orgId}`, roleId: Access.VIEWER_ROLE_ID },
+    }),
+  },
+  "access.updateMembership": { ...ADMINISTERS, request: body({ roleId: Access.OPERATOR_ROLE_ID }) },
+  "access.removeMembership": ADMINISTERS,
+  "access.listInvites": {},
+  "access.createInvite": {
+    ...ADMINISTERS,
+    request: (ids) => ({ json: { scope: `org:${ids.orgId}`, roleId: Access.VIEWER_ROLE_ID } }),
+  },
+  "access.withdrawInvite": ADMINISTERS,
+  "access.listTokens": MINE,
+  "access.mintToken": {
+    request: (ids) => ({
+      json: {
+        name: "x",
+        grants: [{ scope: `org:${ids.orgId}`, roleId: Access.VIEWER_ROLE_ID }],
+      },
+    }),
+  },
+  "access.updateToken": {
+    ...PERSONAL,
+    request: (ids) => ({
+      json: { grants: [{ scope: `org:${ids.orgId}`, roleId: Access.VIEWER_ROLE_ID }] },
+    }),
+  },
+  "access.revokeToken": PERSONAL,
+  "access.listRequests": MINE,
+  "access.listAllowances": MINE,
+  "access.decideRequest": { ...PERSONAL, request: body({ decision: "allow_once" }) },
+  "access.listShares": SEEN,
+  "access.createShare": {
+    ...ADMINISTERS,
+    request: (ids) => ({ json: { scope: `unit:${ids.unitId}`, receivingOrgId: ids.orgId } }),
+  },
+  "access.revokeShare": ADMINISTERS,
+  "access.check": {
+    request: (ids) => ({
+      json: { checks: [{ action: "project.create", targets: { org: ids.orgId } }] },
+    }),
+    // Decides without acting: another organisation's ids are denied as unseen ones are.
+    ...FILTER,
+  },
+  "catalog.listProjects": SEEN,
+  "catalog.createProject": { ...ADMINISTERS, request: body({ name: "x" }) },
+  "catalog.getProject": SEEN,
+  "catalog.updateProject": { ...ADMINISTERS, request: body({ name: "x", revision: 1 }) },
+  "catalog.deleteProject": ADMINISTERS,
+  "catalog.listUnits": SEEN,
+  "catalog.createUnit": { ...ADMINISTERS, request: body({ name: "x", kind: "game" }) },
+  "catalog.getUnit": SERVER_READ,
+  "catalog.updateUnit": { ...ADMINISTERS, request: body({ name: "x", revision: 1 }) },
+  "catalog.deleteUnit": ADMINISTERS,
+  "catalog.listPorts": SERVER_READ,
+  "catalog.addPort": { ...ADMINISTERS, request: body({ containerPort: 81, protocol: "tcp" }) },
+  "catalog.updatePort": { ...ADMINISTERS, request: body({ hostPort: null }) },
+  "catalog.removePort": ADMINISTERS,
+  "catalog.listProjectVariables": {},
+  "catalog.editProjectVariables": {
+    ...ADMINISTERS,
+    request: body({
+      edits: [{ op: "set", key: "MOTD", kind: "value", value: "x", revision: null }],
+    }),
+  },
+  "catalog.revealProjectSecret": { ...REVEAL, params: () => ({ key: "SECRET" }) },
+  "catalog.listUnitVariables": {},
+  "catalog.editUnitVariables": {
+    ...ADMINISTERS,
+    request: body({
+      edits: [{ op: "set", key: "MOTD", kind: "value", value: "x", revision: null }],
+    }),
+  },
+  "catalog.revealUnitSecret": { ...REVEAL, params: () => ({ key: "SECRET" }) },
+  "catalog.listRecipes": RECIPE_READ,
+  "catalog.createRecipe": {
+    ...RECIPE_WRITE,
+    request: body({ ...RECIPE, slug: "x", name: "x" }),
+  },
+  "catalog.getRecipe": RECIPE_READ,
+  "catalog.listRecipeRevisions": RECIPE_READ,
+  "catalog.getRecipeRevision": RECIPE_READ,
+  "catalog.updateRecipe": { ...RECIPE_WRITE, request: body({ ...RECIPE, revision: 1 }) },
+  "catalog.deleteRecipe": RECIPE_WRITE,
+  "catalog.getNode": ANY_NODE,
+  "catalog.getNodeHealth": NODE,
+  "storage.listVolumes": {},
+  "storage.createVolume": {
+    ...ADMINISTERS,
+    request: body({ name: "x", capBytes: MiB, ownerUid: 1000, ownerGid: 1000 }),
+  },
+  "storage.getVolume": {},
+  "storage.updateVolumeCap": { ...ADMINISTERS, request: body({ capBytes: MiB, revision: 1 }) },
+  "storage.deleteVolume": ADMINISTERS,
+  "storage.setVolumeBackupPolicy": {
+    ...ADMINISTERS,
+    request: (ids) => ({ json: { backupPolicyId: ids.policyId, revision: 1 } }),
+  },
+  "storage.getVolumeUsage": {},
+  "storage.listManagedFiles": {},
+  "storage.createManagedFile": { ...ADMINISTERS, request: body({ target: "/x", content: "" }) },
+  "storage.updateManagedFile": { ...ADMINISTERS, request: body({ content: "x", revision: 1 }) },
+  "storage.deleteManagedFile": { ...ADMINISTERS, query: () => "?revision=1" },
+  "storage.listKeyPatches": {},
+  "storage.setKeyPatch": {
+    ...ADMINISTERS,
+    request: body({
+      target: "/data/server.properties",
+      format: "properties",
+      entries: [],
+      revision: 1,
+    }),
+  },
+  "storage.deleteKeyPatch": {
+    ...ADMINISTERS,
+    query: () => `?target=${encodeURIComponent("/data/server.properties")}&revision=1`,
+  },
+  "runtime.startUnit": WRITER,
+  "runtime.stopUnit": WRITER,
+  "runtime.restartUnit": WRITER,
+  "runtime.cancelUnitWait": WRITER,
+  "runtime.runInstall": WRITER,
+  "runtime.runUpdate": WRITER,
+  "runtime.runReinstall": WRITER,
+  "runtime.getUnitMetrics": SERVER_READ,
+  "runtime.listUnitRuns": SERVER_READ,
+  // The unit is looked up first: a stranger never learns whether the run exists.
+  "runtime.readRunLogs": { params: () => ({ runId: `run_${NOWHERE}` }) },
+  "runtime.getOrganisationUsage": {},
+  "runtime.recheckNodeHealth": NODE,
+  "operations.listOperations": { ...FILTER, query: (ids) => `?scope=unit:${ids.unitId}` },
+  "operations.getOperation": SEEN,
+  "operations.readOperationLog": {},
+  "operations.recoverOperation": { ...WRITER, request: body({ decision: "abandon" }) },
+  "history.listHistory": { ...FILTER, query: (ids) => `?scope=unit:${ids.unitId}` },
+  "console.sendConsoleCommand": { ...WRITER, request: body({ command: "list" }) },
+  "console.readConsoleOutput": {},
+  "gateway.listIntegrations": SEEN,
+  "gateway.createIntegration": {
+    ...ADMINISTERS,
+    request: body({ name: "x", kind: "cloudflare", address: "example.org", credential: "x" }),
+  },
+  "gateway.updateIntegration": { ...ADMINISTERS, request: body({ name: "x", revision: 1 }) },
+  "gateway.deleteIntegration": ADMINISTERS,
+  "gateway.listDomains": SERVER_READ,
+  "gateway.claimDomain": {
+    ...ADMINISTERS,
+    request: (ids) => ({ json: { portId: ids.portId, hostname: "x.example.com" } }),
+  },
+  "gateway.updateDomain": { ...ADMINISTERS, request: body({ originLock: true }) },
+  "gateway.releaseDomain": ADMINISTERS,
+  "gateway.retryDomain": ADMINISTERS,
+  "gateway.getGateway": NODE,
+  "gateway.setPanelHostname": { ...NODE, request: body({ hostname: null }) },
+  "gateway.reconcileGateway": NODE,
+  "files.listFileRoots": {},
+  "files.listFiles": { query: path("/data") },
+  "files.readFile": { query: path("/data/x.txt") },
+  "files.writeFile": {
+    ...WRITER,
+    query: path("/data/x.txt"),
+    request: () => ({ ...bytes, headers: { "if-match": "*" } }),
+  },
+  "files.makeDirectory": { ...WRITER, request: body({ path: "/data/x" }) },
+  "files.renameFile": { ...WRITER, request: body({ from: "/data/x", to: "/data/y" }) },
+  "files.deleteFile": { ...WRITER, request: body({ path: "/data/x" }) },
+  "files.extractArchive": {
+    ...WRITER,
+    request: body({ archive: "/data/x.zip", into: "/data/x", replace: false }),
+  },
+  "files.compressArchive": {
+    ...WRITER,
+    request: body({ source: "/data", archive: "/data/x.zip", replace: false }),
+  },
+  "files.createUpload": {
+    ...WRITER,
+    request: body({ path: "/data/x.bin", totalBytes: 2, ifMatch: null }),
+  },
+  "files.appendUploadChunk": { ...WRITER, query: () => "?offset=0", request: () => bytes },
+  "files.completeUpload": WRITER,
+  "files.abortUpload": WRITER,
+  "backups.listBackupPolicies": SEEN,
+  "backups.createBackupPolicy": {
+    ...ADMINISTERS,
+    request: body({ name: "x", tiers: { daily: 1 }, destination: { kind: "local" } }),
+  },
+  "backups.updateBackupPolicy": {
+    ...ADMINISTERS,
+    request: body({ tiers: { daily: 2 }, revision: 1 }),
+  },
+  "backups.deleteBackupPolicy": ADMINISTERS,
+  "backups.listBackups": {},
+  "backups.getBackup": {},
+  "backups.downloadBackup": WRITER,
+  "backups.deleteBackup": ADMINISTERS,
+  "backups.backUpVolume": WRITER,
+  "backups.restoreBackup": { ...ADMINISTERS, request: body({}) },
+  "builds.listBuilds": {},
+  "builds.createBuild": {
+    ...ADMINISTERS,
+    request: body({ repository: TestBuilds.REPOSITORY, ref: "main" }),
+  },
+  "builds.getBuild": {},
+  "builds.readBuildLog": {},
+  "builds.cancelBuild": ADMINISTERS,
+  "system.listPeople": NODE,
+  "system.createPerson": {
+    ...NODE,
+    request: body({ username: "eve", password: PASSWORD }),
+  },
+  "system.updatePerson": { ...NODE_ADMIN, request: body({ nodeAdmin: true }) },
+  "system.resetPassword": { ...NODE_ADMIN, request: body({ password: PASSWORD }) },
+  "system.revokePersonSessions": NODE_ADMIN,
+  "system.getSystem": NODE,
+  "system.readSystemLogs": NODE,
+  "system.getSystemUpdate": NODE,
+  "system.checkSystemUpdate": NODE,
+  "system.startSystemUpdate": { ...NODE, request: body({}) },
+  "system.getBuildSettings": NODE,
+  "system.updateBuildSettings": {
+    ...NODE,
+    request: body({
+      cpuMillis: 1000,
+      memoryBytes: 1024 * MiB,
+      diskBytes: 2048 * MiB,
+      timeoutMinutes: 1,
+      revision: 1,
+    }),
+  },
+  "system.listSystemBackups": NODE,
+  "system.createSystemBackup": NODE,
+  "system.deleteSystemBackup": {
+    ...NODE_ADMIN,
+    params: (ids) => ({ backupId: ids.systemBackupId }),
+  },
+};
+
+const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
+
+interface Endpoint {
+  readonly key: string;
+  readonly method: NonNullable<Request["method"]>;
+  readonly path: string;
+}
+
+const endpointsOf = () => {
+  const found: Array<Endpoint> = [];
+  HttpApi.reflect(Api, {
+    onGroup: () => undefined,
+    onEndpoint: ({ group, endpoint }) => {
+      const method = Option.getOrThrow(Arr.findFirst(METHODS, (one) => one === endpoint.method));
+      found.push({
+        key: `${group.identifier}.${endpoint.identifier}`,
+        method,
+        path: endpoint.path,
+      });
+    },
+  });
+  return found;
+};
+
+const isUntenanted = (entry: Probe | Untenanted): entry is Untenanted => "untenanted" in entry;
+
+/** The contract's path with each `:param` replaced by that id. */
+const routeOf = (endpoint: Endpoint, call: Call, ids: Ids) => {
+  const named: Readonly<Record<string, string>> = { ...ids, ...call.params?.(ids) };
+  const filled = endpoint.path.replace(/:(\w+)/gu, (whole, name: string) => named[name] ?? whole);
+  return `${filled}${call.query?.(ids) ?? ""}`;
+};
+
+/** The route and body a probe sends, which differ between Org A's ids and unseen ones. */
+const namedBy = (endpoint: Endpoint, call: Call, ids: Ids) =>
+  `${routeOf(endpoint, call, ids)} ${Formatter.format(call.request?.(ids).json)}`;
+
+const mask = (ids: Ids, text: string) =>
+  Arr.reduce(Rec.toEntries(ids), text, (masked, [name, id]) =>
+    Str.replaceAll(id, `<${name}>`)(masked),
+  );
+
+/** How each caller authenticates: a session cookie, a bearer token, or nothing. */
+type Credentials = Readonly<Record<Who, Pick<Request, "cookie" | "bearer">>>;
+
+/** What a caller learns from each call: status and whole body, the ids it named masked. */
+const oracle = Effect.fn("Permissions.oracle")(function* <C extends Call>(
+  send: Send,
+  credentialOf: (call: C) => Pick<Request, "cookie" | "bearer">,
+  calls: ReadonlyArray<readonly [Endpoint, C]>,
+  ids: Ids,
+) {
+  return yield* Effect.forEach(
+    calls,
+    ([endpoint, call]) =>
+      Effect.gen(function* () {
+        const route = routeOf(endpoint, call, ids);
+        const request = call.request?.(ids) ?? {};
+        const sent = yield* send(route, {
+          ...request,
+          ...credentialOf(call),
+          method: endpoint.method,
+        });
+        const answer = yield* answerText(sent.json);
+        const named = yield* encodeJson(request.json ?? null).pipe(Effect.orDie);
+        return {
+          key: endpoint.key,
+          asked: mask(ids, `${endpoint.method} ${route} ${named}`),
+          answer: mask(ids, `${sent.status} ${answer}`),
+          status: sent.status,
+        };
+      }),
+    { concurrency: 1 },
+  );
+});
+
+/** Each answer that is not the one expected, as `key: got, not expected`. */
+const unexpected = (
+  seen: ReadonlyArray<{ readonly key: string; readonly status: number }>,
+  expected: (index: number) => number,
+) =>
+  Arr.flatMap(seen, (one, index) => {
+    const wanted = expected(index);
+    return one.status === wanted ? [] : [`${one.key}: ${one.status}, not ${wanted}`];
+  });
+
+/** The event cursor a read answers at, which an engine outage moves without changing Org A. */
+const CURSOR = /"cursor":"[^"]*"/gu;
+
+/** Everything Org A's admin can read of it, to show a stranger's calls changed none of it. */
+const snapshot = Effect.fn("Permissions.snapshot")(function* (
+  send: Send,
+  cookie: string,
+  ids: Ids,
+) {
+  const reads = [
+    `/v1/orgs/${ids.orgId}`,
+    `/v1/orgs/${ids.orgId}/projects`,
+    `/v1/orgs/${ids.orgId}/roles`,
+    `/v1/orgs/${ids.orgId}/invites`,
+    `/v1/orgs/${ids.orgId}/shares`,
+    `/v1/orgs/${ids.orgId}/integrations`,
+    `/v1/orgs/${ids.orgId}/backup-policies`,
+    `/v1/memberships?scope=org:${ids.orgId}`,
+    `/v1/projects/${ids.projectId}`,
+    `/v1/projects/${ids.projectId}/units`,
+    `/v1/projects/${ids.projectId}/variables`,
+    `/v1/projects/${ids.projectId}/volumes`,
+    `/v1/projects/${ids.projectId}/backups`,
+    `/v1/projects/${ids.projectId}/builds`,
+    `/v1/units/${ids.unitId}`,
+    `/v1/units/${ids.unitId}/ports`,
+    `/v1/units/${ids.unitId}/variables`,
+    `/v1/units/${ids.unitId}/managed-files`,
+    `/v1/units/${ids.unitId}/key-patches`,
+    `/v1/units/${ids.unitId}/domains`,
+    `/v1/units/${ids.unitId}/files?path=%2Fdata`,
+    `/v1/volumes/${ids.volumeId}`,
+    `/v1/backups/${ids.backupId}`,
+    `/v1/builds/${ids.buildId}`,
+    `/v1/operations/${ids.operationId}`,
+    "/v1/me/tokens",
+    "/v1/me/requests",
+    "/v1/people",
+    "/v1/system/backups",
+  ];
+  return yield* Effect.forEach(
+    reads,
+    (read) =>
+      Effect.flatMap(send(read, { cookie }), (sent) =>
+        Effect.map(
+          answerText(sent.json),
+          (text) => `${read} ${sent.status} ${Str.replace(CURSOR, "")(text)}`,
+        ),
+      ),
+    { concurrency: 1 },
+  );
+});
+
+const decoded =
+  <A>(decode: (input: unknown) => Effect.Effect<A>) =>
+  (sent: { readonly json: unknown }) =>
+    decode(sent.json);
+
+/** Org A with one of everything an id can name, made through the API by its Owner. */
+const orgA = Effect.fn("Permissions.orgA")(function* (
+  send: Send,
+  cookie: string,
+  admin: Principal,
+  orgId: ContractIds.OrgId,
+) {
+  const post = (route: string, json: unknown, method: Request["method"] = "POST") =>
+    send(route, { method, cookie, json });
+  const { project, first: unit } = yield* seed(send, cookie, orgId);
+  const range = yield* post(`/v1/orgs/${orgId}/port-ranges`, {
+    fromPort: 30_000,
+    toPort: 30_010,
+  }).pipe(Effect.flatMap(decoded(as(Access.PortRange))));
+  const port = yield* post(`/v1/units/${unit.id}/ports`, {
+    containerPort: 8080,
+    protocol: "tcp",
+    http: true,
+  }).pipe(Effect.flatMap(decoded(as(Catalog.UnitPort))));
+  const role = yield* post(`/v1/orgs/${orgId}/roles`, {
+    name: "Watcher",
+    levels: LEVELS,
+  }).pipe(Effect.flatMap(decoded(as(Access.Role))));
+  const carol = yield* post("/v1/people", {
+    username: "carol",
+    password: PASSWORD,
+    nodeAdmin: false,
+  }).pipe(Effect.flatMap(decoded(as(System.Person))));
+  const membership = yield* post("/v1/memberships", {
+    personId: carol.id,
+    scope: Access.orgScope(orgId),
+    roleId: Access.VIEWER_ROLE_ID,
+  }).pipe(Effect.flatMap(decoded(as(Access.Membership))));
+  const invite = yield* post("/v1/invites", {
+    scope: Access.orgScope(orgId),
+    roleId: Access.VIEWER_ROLE_ID,
+  }).pipe(Effect.flatMap(decoded(as(Access.InviteCreated))));
+  const token = yield* post("/v1/me/tokens", {
+    name: "agent",
+    grants: [{ scope: `org:${orgId}`, roleId: Access.VIEWER_ROLE_ID }],
+  }).pipe(Effect.flatMap(decoded(as(Created))));
+  const asked = yield* send(`/v1/orgs/${orgId}/projects`, {
+    method: "POST",
+    bearer: token.secret,
+    json: { name: "asked" },
+  }).pipe(Effect.flatMap(decoded(as(Pending))));
+  const third = yield* post("/v1/orgs", { name: "third", budget: ADMIN.budget }).pipe(
+    Effect.flatMap(decoded(as(Access.Organisation))),
+  );
+  const share = yield* post("/v1/shares", {
+    scope: `unit:${unit.id}`,
+    receivingOrgId: third.id,
+  }).pipe(Effect.flatMap(decoded(as(Access.Share))));
+  const sessions = yield* send("/v1/me/sessions", { cookie }).pipe(
+    Effect.flatMap(decoded(as(Access.SessionList))),
+  );
+  const volume = yield* makeVolume(send, cookie, project.id, "world");
+  yield* TestLifecycle.mount(unit.id, volume.id, "/data");
+  const file = yield* post(`/v1/units/${unit.id}/managed-files`, {
+    target: "/data/motd.txt",
+    content: "hi",
+  }).pipe(Effect.flatMap(decoded(as(Runtime.ManagedFile))));
+  yield* post(
+    `/v1/units/${unit.id}/key-patches`,
+    {
+      target: "/data/server.properties",
+      format: "properties",
+      entries: [{ key: "motd", value: "hi" }],
+      revision: null,
+    },
+    "PUT",
+  );
+  const integration = yield* post(`/v1/orgs/${orgId}/integrations`, {
+    name: "dns",
+    kind: "cloudflare",
+    address: "example.com",
+    credential: "cf-token-0123456789abcdef",
+  }).pipe(Effect.flatMap(decoded(as(Gateway.Integration))));
+  const domain = yield* post(`/v1/units/${unit.id}/domains`, {
+    portId: port.id,
+    hostname: "play.example.com",
+  }).pipe(Effect.flatMap(decoded(as(Gateway.Domain))));
+  const upload = yield* post(`/v1/units/${unit.id}/uploads`, {
+    path: "/data/up.bin",
+    totalBytes: 2,
+    ifMatch: null,
+  }).pipe(Effect.flatMap(decoded(as(Files.Upload))));
+  const policy = yield* post(`/v1/orgs/${orgId}/backup-policies`, {
+    name: "nightly",
+    tiers: { daily: 7 },
+    destination: { kind: "local" },
+  }).pipe(Effect.flatMap(decoded(as(Backups.BackupPolicy))));
+  const backupId = yield* TestLifecycle.backedUp(volume.id);
+  const buildId = yield* TestBuilds.built(project.id);
+  const systemBackup = yield* post("/v1/system/backups", undefined).pipe(
+    Effect.flatMap(decoded(as(System.SystemBackup))),
+  );
+  const operationId = yield* TestLifecycle.stuckOperation(admin, unit.id);
+  const recipe = yield* post("/v1/recipes", { ...RECIPE, slug: "paper", name: "Paper" }).pipe(
+    Effect.flatMap(decoded(as(Catalog.Recipe))),
+  );
+  const revisions = yield* send(`/v1/recipes/${recipe.id}/revisions`, { cookie }).pipe(
+    Effect.flatMap(decoded(as(Catalog.RecipeRevisionList))),
+  );
+  const ids: Ids = {
+    orgId,
+    rangeId: range.id,
+    roleId: role.id,
+    membershipId: membership.id,
+    inviteId: invite.invite.id,
+    tokenId: token.token.id,
+    requestId: asked.requestId,
+    shareId: share.id,
+    sessionId: Arr.getUnsafe(sessions.sessions, 0).id,
+    projectId: project.id,
+    unitId: unit.id,
+    portId: port.id,
+    volumeId: volume.id,
+    fileId: file.id,
+    operationId,
+    integrationId: integration.id,
+    domainId: domain.id,
+    uploadId: upload.id,
+    policyId: policy.id,
+    backupId,
+    buildId,
+    personId: carol.id,
+    systemBackupId: systemBackup.id,
+    recipeId: recipe.id,
+    revisionId: Arr.getUnsafe(revisions.revisions, 0).id,
+    inviteCode: invite.code,
+  };
+  return ids;
+});
+
+/** A person the node admin makes, holding `roleId` on Org A, signed in. */
+const holding = Effect.fn("Permissions.holding")(function* (
+  send: Send,
+  cookie: string,
+  username: string,
+  org: ContractIds.OrgId,
+  roleId: string,
+) {
+  const person = yield* send("/v1/people", {
+    method: "POST",
+    cookie,
+    json: { username, password: PASSWORD },
+  }).pipe(Effect.flatMap(decoded(as(System.Person))));
+  yield* answers(
+    send("/v1/memberships", {
+      method: "POST",
+      cookie,
+      json: { personId: person.id, scope: Access.orgScope(org), roleId },
+    }),
+    201,
+  );
+  return yield* signIn(send, username);
+});
+
+layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
+  it("classifies every OpenAPI operation, including the separately served streams", () => {
+    const operations = Object.values(OpenApi.fromApi(Api).paths).flatMap((route) =>
+      Object.values(route).flatMap((entry) =>
+        typeof entry === "object" &&
+        entry !== null &&
+        "operationId" in entry &&
+        typeof entry.operationId === "string"
+          ? [entry.operationId]
+          : [],
+      ),
+    );
+    // SSE permission is checked in Api.test.ts; upgrades require ConsoleStream.test.ts's socket.
+    assert.deepStrictEqual(
+      operations.toSorted(),
+      [...Object.keys(CASES), "events.stream", "console.connect"].toSorted(),
+    );
+  });
+
+  it.effect(
+    "refuse every endpoint to whoever lacks its grant, conceal Org A from strangers, and decide both before the engine",
+    () =>
+      TestLifecycle.world(({ admin, org }) =>
+        Effect.gen(function* () {
+          const endpoints = endpointsOf();
+          assert.deepStrictEqual(
+            Arr.map(endpoints, (endpoint) => endpoint.key).toSorted(),
+            Object.keys(CASES).toSorted(),
+            "every endpoint is probed or classified, and nothing else is",
+          );
+          const entries = Arr.flatMap(endpoints, (endpoint) => {
+            const entry = CASES[endpoint.key];
+            return entry === undefined ? [] : [[endpoint, entry] as const];
+          });
+          const probed = Arr.flatMap(entries, ([endpoint, entry]) =>
+            isUntenanted(entry) ? [] : [[endpoint, entry] as const],
+          );
+          const guarded = Arr.flatMap(entries, ([endpoint, entry]) => {
+            const refused = isUntenanted(entry) ? entry.refused : (entry.refused ?? MEMBER);
+            return Arr.map(refused === null ? [] : Arr.ensure(refused), (refusal) =>
+              Tuple.make(endpoint, { ...entry, refused: refusal }),
+            );
+          });
+          const signedIn = Arr.filter(
+            entries,
+            ([, entry]) => !isUntenanted(entry) || entry.untenanted !== PUBLIC.untenanted,
+          );
+
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const orgB = yield* send("/v1/orgs", {
+            method: "POST",
+            cookie,
+            json: { name: "beta", budget: ADMIN.budget },
+          }).pipe(Effect.flatMap(decoded(as(Access.Organisation))));
+          yield* inviteBob(send, cookie, Access.orgScope(orgB.id), Access.OWNER_ROLE_ID);
+          const stranger = yield* signIn(send, "bob");
+          const real = yield* orgA(send, cookie, admin, org);
+          const fake = unseen(real);
+          const member = yield* holding(send, cookie, "dave", org, real.roleId);
+          const viewer = yield* signIn(send, "carol");
+          const third = Arr.findFirst(
+            (yield* send("/v1/orgs", { cookie }).pipe(
+              Effect.flatMap(decoded(as(Access.OrganisationList))),
+            )).organisations,
+            (each) => each.name === "third",
+          );
+          const receiver = yield* holding(
+            send,
+            cookie,
+            "rita",
+            Option.getOrThrow(third).id,
+            Access.OWNER_ROLE_ID,
+          );
+          const operator = yield* holding(send, cookie, "oscar", org, Access.OPERATOR_ROLE_ID);
+          const owner = yield* holding(send, cookie, "erin", org, Access.OWNER_ROLE_ID);
+          const { secret: bearer } = yield* send("/v1/me/tokens", {
+            method: "POST",
+            cookie: owner,
+            json: {
+              name: "agent",
+              grants: [{ scope: `org:${org}`, roleId: Access.OWNER_ROLE_ID }],
+            },
+          }).pipe(Effect.flatMap(decoded(as(Created))));
+          const credentials: Credentials = {
+            anonymous: {},
+            stranger: { cookie: stranger },
+            receiver: { cookie: receiver },
+            member: { cookie: member },
+            viewer: { cookie: viewer },
+            operator: { cookie: operator },
+            owner: { cookie: owner },
+            token: { bearer },
+          };
+
+          /** Every walk, with the engine as it is now. */
+          const walks = Effect.gen(function* () {
+            const concealed = yield* oracle(send, () => credentials.stranger, probed, real);
+            const never = yield* oracle(send, () => credentials.stranger, probed, fake);
+            const refusals = yield* oracle(
+              send,
+              (call) => credentials[call.refused.who],
+              guarded,
+              real,
+            );
+            const anonymous = yield* oracle(send, () => credentials.anonymous, signedIn, real);
+            return { concealed, never, refusals, anonymous };
+          });
+
+          const before = yield* snapshot(send, cookie, real);
+          const ready = yield* walks;
+          yield* TestLifecycle.engineDown;
+          const down = yield* walks;
+          yield* TestLifecycle.engineUp(false);
+          const after = yield* snapshot(send, cookie, real);
+
+          const blind = Arr.filter(
+            probed,
+            ([endpoint, probe]) =>
+              namedBy(endpoint, probe, real) === namedBy(endpoint, probe, fake),
+          );
+          assert.deepStrictEqual(
+            Arr.map(blind, ([endpoint]) => endpoint.key),
+            [],
+            "every probe names one of Org A's ids",
+          );
+          const told = (seen: typeof ready.concealed) =>
+            Arr.map(seen, (one) => `${one.key}: ${one.asked} → ${one.answer}`);
+          assert.deepStrictEqual(
+            told(ready.concealed),
+            told(ready.never),
+            "a stranger learns nothing",
+          );
+          assert.deepStrictEqual(
+            unexpected(ready.concealed, (index) => Arr.getUnsafe(probed, index)[1].status ?? 404),
+            [],
+            "a stranger gets each endpoint's concealing answer",
+          );
+          assert.deepStrictEqual(
+            unexpected(ready.refusals, (index) => Arr.getUnsafe(guarded, index)[1].refused.status),
+            [],
+            "whoever lacks an endpoint's grant gets its refusal",
+          );
+          assert.deepStrictEqual(
+            unexpected(ready.anonymous, () => 401),
+            [],
+            "no credential, no answer",
+          );
+          assert.deepStrictEqual(
+            Arr.filter(guarded, ([, entry]) => entry.refused.status < 400).map(([e]) => e.key),
+            [],
+            "a refusal refuses",
+          );
+          assert.deepStrictEqual(
+            {
+              concealed: told(down.concealed),
+              refusals: told(down.refusals),
+              anonymous: told(down.anonymous),
+            },
+            {
+              concealed: told(ready.concealed),
+              refusals: told(ready.refusals),
+              anonymous: told(ready.anonymous),
+            },
+            "a refused caller learns nothing of the engine",
+          );
+          assert.deepStrictEqual(after, before, "no refused call changed anything of Org A");
+        }),
+      ),
+  );
+});

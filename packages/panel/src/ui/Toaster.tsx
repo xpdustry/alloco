@@ -1,0 +1,95 @@
+import { Toast } from "@base-ui/react/toast";
+
+import { cn } from "./cn.ts";
+import { Icon, type IconName } from "./Icons.tsx";
+
+type ToastTone = "info" | "success" | "danger";
+
+interface Notice {
+  readonly tone: ToastTone;
+  readonly count: number;
+}
+
+const LIFETIME_MS = 6000;
+const manager = Toast.createToastManager<Notice>();
+const repeats = new Map<string, number>();
+
+export const toast = (tone: ToastTone, title: string, detail?: string) => {
+  const id = JSON.stringify([tone, title, detail ?? null]);
+  const count = (repeats.get(id) ?? 0) + 1;
+  repeats.set(id, count);
+  manager.add({
+    id,
+    title,
+    description: detail,
+    type: tone,
+    priority: tone === "danger" ? "high" : "low",
+    data: { tone, count },
+    onRemove: () => repeats.delete(id),
+  });
+};
+
+const ICONS: Readonly<Record<ToastTone, IconName>> = {
+  info: "info",
+  success: "check",
+  danger: "alert",
+};
+
+const TONES: Readonly<Record<ToastTone, string>> = {
+  info: "bg-info/10 text-info-foreground",
+  success: "bg-success/10 text-success-foreground",
+  danger: "bg-destructive/10 text-destructive-foreground",
+};
+
+function Notices() {
+  const { toasts } = Toast.useToastManager<Notice>();
+  return (
+    <Toast.Viewport className="toast-viewport">
+      {toasts.map((item) => {
+        const tone = item.data?.tone ?? "info";
+        const count = item.data?.count ?? 1;
+        return (
+          <Toast.Root key={item.id} toast={item} swipeDirection="right" className="toast-root">
+            <Toast.Content className="toast-content flex items-start gap-3 p-3 pr-2">
+              <span
+                className={cn(
+                  "mt-px grid size-6 shrink-0 place-items-center rounded-full [&_svg]:size-3.5",
+                  TONES[tone],
+                )}
+              >
+                <Icon name={ICONS[tone]} />
+              </span>
+              <div className="min-w-0 flex-1 py-0.5">
+                <Toast.Title className="text-sm leading-5 font-medium">
+                  {item.title}
+                  {count > 1 ? (
+                    <span className="ml-1.5 rounded-sm bg-muted px-1 py-px align-middle font-mono text-2xs text-muted-foreground tabular-nums">
+                      ×{count}
+                    </span>
+                  ) : null}
+                </Toast.Title>
+                <Toast.Description className="mt-0.5 text-xs break-words text-muted-foreground" />
+              </div>
+              <Toast.Close
+                aria-label="Dismiss"
+                className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5"
+              >
+                <Icon name="close" />
+              </Toast.Close>
+            </Toast.Content>
+          </Toast.Root>
+        );
+      })}
+    </Toast.Viewport>
+  );
+}
+
+export function Toaster() {
+  return (
+    <Toast.Provider toastManager={manager} timeout={LIFETIME_MS} limit={3}>
+      <Toast.Portal>
+        <Notices />
+      </Toast.Portal>
+    </Toast.Provider>
+  );
+}

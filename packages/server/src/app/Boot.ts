@@ -1,0 +1,386 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- NodeHttpServer.layer takes Node's own createServer.
+import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+
+import { VERSION } from "@alloco/contract";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodePath from "@effect/platform-node/NodePath";
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
+import * as Config from "effect/Config";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import { HttpRouter } from "effect/http";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as References from "effect/References";
+import * as Result from "effect/Result";
+import * as Str from "effect/String";
+
+import * as WebSocketTransport from "#api/WebSocketTransport.ts";
+import * as S3Reach from "#backup-store/S3Reach.ts";
+import * as BuildKit from "#builds/BuildKit.ts";
+import * as DnsCheck from "#catalog/DnsCheck.ts";
+import * as GatewayLayer from "#catalog/GatewayLayer.ts";
+import * as NodeIdentity from "#catalog/NodeIdentity.ts";
+import * as Engine from "#engine/Engine.ts";
+import * as SelfContainers from "#engine/SelfContainers.ts";
+import * as EventBus from "#events/EventBus.ts";
+import * as Caddy from "#gateway/Caddy.ts";
+import * as Cloudflare from "#gateway/Cloudflare.ts";
+import * as CloudflareDns from "#gateway/CloudflareDns.ts";
+import * as GatewayConfigRender from "#gateway/Config.ts";
+import * as Identity from "#gateway/Identity.ts";
+import * as HostLayer from "#host/Host.ts";
+import * as LogFile from "#host/LogFile.ts";
+import * as Logger from "#observability/Logger.ts";
+import * as Telemetry from "#observability/Telemetry.ts";
+import * as Commit from "#store/Commit.ts";
+import * as CommitHooks from "#store/CommitHooks.ts";
+import * as Failpoints from "#store/Failpoints.ts";
+import * as KeyRing from "#store/KeyRing.ts";
+import * as ReadDb from "#store/ReadDb.ts";
+import * as Secrets from "#store/Secrets.ts";
+import * as WriteDb from "#store/WriteDb.ts";
+import * as BootGuard from "#system/BootGuard.ts";
+import * as UpdateRecord from "#system/UpdateRecord.ts";
+import * as WorkerRunner from "#worker/WorkerRunner.ts";
+
+import * as Assembly from "./Assembly.ts";
+import * as BootstrapCode from "./BootstrapCode.ts";
+import * as BuiltinRecipes from "./BuiltinRecipes.ts";
+import * as NodeSelfLive from "./NodeSelfLive.ts";
+import * as Refusals from "./Refusals.ts";
+
+const Port = Config.Port("ALLOCO_PORT").pipe(Config.withDefault(4180));
+
+const listed = (name: string) =>
+  Config.String(name).pipe(
+    Config.withDefault(""),
+    Config.map((value) => Arr.filter(Arr.map(Str.split(value, ","), Str.trim), Str.isNonEmpty)),
+  );
+
+const Origins = listed("ALLOCO_ORIGINS").pipe(
+  Config.map((origins) => Arr.map(origins, (origin) => new URL(origin))),
+);
+
+const PanelDir = Config.String("ALLOCO_PANEL_DIR").pipe(
+  Config.withDefault(new URL("../../../panel/dist", import.meta.url).pathname),
+);
+
+const RecipesDir = Config.String("ALLOCO_RECIPES_DIR").pipe(
+  Config.withDefault(BuiltinRecipes.DEFAULT_DIR),
+);
+
+const Routes = Layer.unwrap(
+  Effect.map(Config.all({ port: Port, origins: Origins, panelDir: PanelDir }), (options) =>
+    // Disable the built-in router logger because it logs full URLs including query invite codes; api/Security.ts emits http.request instead.
+    HttpRouter.serve(
+      Assembly.buildRouter(
+        { port: options.port, origins: options.origins },
+        { dir: options.panelDir },
+      ),
+      { disableLogger: true },
+    ),
+  ),
+);
+
+/**
+ * Gives in-flight requests 3 seconds before interrupting long-lived streams; database commits run
+ * uninterruptibly so shutdown never cuts mid-write.
+ */
+const Server = NodeHttpServer.layerConfig(NodeHttp.createServer, {
+  host: Config.succeed("127.0.0.1"),
+  port: Port,
+  gracefulShutdownTimeout: Config.succeed(Duration.seconds(3)),
+  websocket: Config.succeed(WebSocketTransport.serverOptions),
+});
+
+const DataDir = Config.String("ALLOCO_DATA_DIR").pipe(Config.withDefault(".alloco-data"));
+
+const Node = Config.all({
+  volumesDir: Config.String("ALLOCO_VOLUMES_DIR").pipe(Config.withDefault("/srv/alloco/volumes")),
+  managedDir: Config.String("ALLOCO_MANAGED_DIR").pipe(Config.withDefault("/srv/alloco/managed")),
+  cgroupRoot: Config.String("ALLOCO_CGROUP_ROOT").pipe(Config.withDefault("/sys/fs/cgroup")),
+  socketPath: Config.String("ALLOCO_DOCKER_SOCKET").pipe(
+    Config.withDefault("/var/run/docker.sock"),
+  ),
+  usernsRemapOffset: Config.Int("ALLOCO_USERNS_OFFSET").pipe(Config.withDefault(0)),
+  backupsDir: Config.String("ALLOCO_BACKUPS_DIR").pipe(Config.withDefault("/srv/alloco/backups")),
+  builderImage: Config.option(Config.NonEmptyString("ALLOCO_BUILDER_IMAGE")),
+  workerImage: Config.NonEmptyString("ALLOCO_IMAGE"),
+  imageStores: Config.option(Config.NonEmptyString("ALLOCO_IMAGE_STORES")),
+  systemBackupsDir: Config.option(Config.NonEmptyString("ALLOCO_SYSTEM_BACKUPS_DIR")),
+  keepSystemBackups: Config.Int("ALLOCO_SYSTEM_BACKUPS_KEEP").pipe(Config.withDefault(7)),
+  updateId: Config.option(Config.NonEmptyString("ALLOCO_UPDATE_ID")),
+  nodeContainer: Config.option(Config.NonEmptyString("ALLOCO_NODE_CONTAINER")),
+  imageDigest: Config.option(Config.NonEmptyString("ALLOCO_IMAGE_DIGEST")),
+  s3LoopbackOrigins: listed("ALLOCO_S3_LOOPBACK_ORIGINS").pipe(
+    Config.map((origins) => [...S3Reach.originsOf(origins)]),
+  ),
+  manifestUrl: Config.option(Config.NonEmptyString("ALLOCO_UPDATE_MANIFEST_URL")),
+});
+
+const GatewayConfig = Config.all({
+  nodeName: Config.NonEmptyString("ALLOCO_NODE_NAME").pipe(Config.withDefault(NodeOS.hostname())),
+  nodeAddresses: listed("ALLOCO_NODE_ADDRESSES"),
+  panelPort: Port,
+  image: Config.option(Config.NonEmptyString("ALLOCO_GATEWAY_IMAGE")),
+});
+
+/** Built fresh so internet-facing HTTP requests never share a memoized Docker or Caddy socket dispatcher. */
+const PublicHttp = Layer.fresh(NodeHttpClient.layerUndici);
+
+const GatewayLive = Layer.unwrap(
+  Effect.gen(function* () {
+    const gateway = yield* GatewayConfig;
+    const origins = yield* Origins;
+    const installation = yield* ReadDb.installationId;
+    const adminSocket = Identity.adminSocketOf(installation);
+    return GatewayLayer.layer({
+      adminSocket,
+      panelPort: gateway.panelPort,
+      panelHostnames: Arr.map(origins, (origin) => origin.hostname),
+    }).pipe(
+      Layer.provideMerge(Caddy.layer({ socketPath: adminSocket })),
+      Layer.provideMerge(Cloudflare.layer().pipe(Layer.provide(PublicHttp))),
+      Layer.provideMerge(DnsCheck.layer({ nodeAddresses: gateway.nodeAddresses })),
+      Layer.provideMerge(
+        NodeIdentity.layer({ name: gateway.nodeName, addresses: gateway.nodeAddresses }),
+      ),
+    );
+  }),
+);
+
+const HostLive = HostLayer.layer();
+
+/** Acquires `store.lock` before opening SQLite and validates `/data/update.json` before serving. */
+const Guard = Layer.unwrap(
+  Effect.gen(function* () {
+    const dataDir = yield* DataDir;
+    const { updateId, systemBackupsDir, backupsDir } = yield* Node;
+    return BootGuard.layer({
+      dataDir,
+      updateId: Option.getOrUndefined(updateId),
+      systemBackupsDir: Option.getOrElse(systemBackupsDir, () => `${backupsDir}/system`),
+    });
+  }),
+).pipe(Layer.provide(HostLive));
+
+/** Bridges `store/` commits to `EventBus` at the composition root because `store/` cannot import `events/`. */
+const EventHooks = Layer.effect(
+  CommitHooks.CommitHooks,
+  Effect.gen(function* () {
+    const events = yield* EventBus.EventBus;
+    return CommitHooks.CommitHooks.of({ onEvents: events.publish });
+  }),
+);
+
+/** Opens and migrates SQLite, then verifies `master.key` against the database before anything listens. */
+const Store = Layer.unwrap(
+  Effect.gen(function* () {
+    const dataDir = yield* DataDir;
+    const path = yield* Path.Path;
+    return Secrets.layer.pipe(
+      Layer.provideMerge(KeyRing.layer({ path: path.join(dataDir, "master.key") })),
+      Layer.provideMerge(Commit.layer),
+      Layer.provideMerge(ReadDb.layer),
+      Layer.provideMerge(WriteDb.layer({ filename: path.join(dataDir, "alloco.db") })),
+      Layer.provide(Failpoints.layer),
+      Layer.provide(EventHooks),
+    );
+  }),
+).pipe(
+  Layer.provideMerge(EventBus.layer()),
+  Layer.provide(Guard),
+  Layer.provide(NodeFileSystem.layer),
+  Layer.provide(NodePath.layer),
+);
+
+const Announce = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const logger = yield* Logger.Logger;
+    const events = yield* EventBus.EventBus;
+    const dataDir = yield* DataDir;
+    yield* logger.emit("node.boot", { version: VERSION, dataDir, bootEpoch: events.bootEpoch });
+    const update = yield* UpdateRecord.read(dataDir).pipe(
+      Effect.option,
+      Effect.map(Option.flatten),
+    );
+    // Log rollback details even while awaiting_previous because the previous node boots before the updater records rolled_back.
+    if (
+      Option.isSome(update) &&
+      (update.value.stage === "rolled_back" || update.value.stage === "awaiting_previous")
+    ) {
+      yield* Effect.logWarning("update.rolled_back").pipe(
+        Effect.annotateLogs({
+          updateId: update.value.updateId,
+          version: update.value.to.version,
+          failure: update.value.failure ?? "",
+          at: DateTime.formatIso(DateTime.makeUnsafe(update.value.updatedAt)),
+        }),
+      );
+    }
+  }),
+);
+
+const EngineLive = Layer.unwrap(
+  Effect.gen(function* () {
+    const installation = yield* ReadDb.installationId;
+    const { socketPath } = yield* Node;
+    return Engine.layer({ installation, socketPath });
+  }),
+).pipe(Layer.provide(Store));
+
+const Domain = Layer.unwrap(
+  Effect.gen(function* () {
+    const { node, dataDir, gateway } = yield* Config.all({
+      node: Node,
+      dataDir: DataDir,
+      gateway: GatewayConfig,
+    });
+    const path = yield* Path.Path;
+    const installation = yield* ReadDb.installationId;
+    return Assembly.buildDomain(
+      {
+        volumesDir: node.volumesDir,
+        managedDir: node.managedDir,
+        cgroupRoot: node.cgroupRoot,
+        usernsRemapOffset: node.usernsRemapOffset,
+        backupsDir: node.backupsDir,
+        consoleDir: `${dataDir}/console`,
+        workerImage: node.workerImage,
+        imageStores: Option.getOrUndefined(
+          Option.map(node.imageStores, (list) => Arr.filter(Str.split(list, ","), Str.isNonEmpty)),
+        ),
+        s3LoopbackOrigins: node.s3LoopbackOrigins,
+        systemBackupsDir: Option.getOrUndefined(node.systemBackupsDir),
+        keepSystemBackups: node.keepSystemBackups,
+        gateway: Option.match(gateway.image, {
+          onNone: () => undefined,
+          onSome: (image) => ({
+            image,
+            adminSocket: Identity.adminSocketOf(installation),
+            logDir: path.dirname(GatewayConfigRender.ACCESS_LOG),
+          }),
+        }),
+        dataDir,
+        logDir: `${dataDir}/${LogFile.DIRECTORY}`,
+        imageDigest: Option.getOrUndefined(node.imageDigest),
+        allocoPort: gateway.panelPort,
+        nodeAddresses: gateway.nodeAddresses,
+        update: {
+          dataDir,
+          manifestUrl: Option.getOrUndefined(node.manifestUrl),
+          imageDigest: Option.getOrUndefined(node.imageDigest),
+        },
+      },
+      {
+        engine: WorkerRunner.layer.pipe(Layer.provideMerge(EngineLive)),
+        host: HostLive,
+        gateway: GatewayLive,
+        httpClient: S3Reach.httpClient(node.s3LoopbackOrigins),
+        cloudflareDns: CloudflareDns.layer().pipe(Layer.provide(PublicHttp)),
+        buildKit: BuildKit.layer({
+          builderImage: Option.getOrUndefined(node.builderImage),
+          workerImage: node.workerImage,
+        }),
+        selfContainers: SelfContainers.layer({ socketPath: node.socketPath }),
+        releases: PublicHttp,
+      },
+    );
+  }),
+).pipe(Layer.provide(Store));
+
+const Setup = Layer.unwrap(Effect.map(DataDir, (dataDir) => BootstrapCode.layer({ dataDir })));
+
+const Builtins = Layer.effectDiscard(Effect.flatMap(RecipesDir, BuiltinRecipes.seed));
+
+const NodeSelf = Layer.unwrap(
+  Effect.map(Config.all({ node: Node, dataDir: DataDir }), ({ node, dataDir }) =>
+    NodeSelfLive.layer({
+      dataDir,
+      socketPath: node.socketPath,
+      nodeContainer: node.nodeContainer,
+    }),
+  ),
+).pipe(Layer.provide(HostLive));
+
+const NodeLog = Layer.unwrap(
+  Effect.map(
+    Config.all({
+      dataDir: DataDir,
+      minimumLevel: Logger.minimumLevelConfig("ALLOCO_LOG_LEVEL"),
+    }),
+    ({ dataDir, minimumLevel }) =>
+      Layer.merge(
+        Logger.keepingLayer(LogFile.writer(`${dataDir}/${LogFile.DIRECTORY}`).write),
+        Layer.succeed(References.MinimumLogLevel, minimumLevel),
+      ),
+  ),
+);
+
+const Exporter = Layer.unwrap(
+  Effect.gen(function* () {
+    const endpoint = yield* Config.option(Config.URL("ALLOCO_OTLP_ENDPOINT"));
+    if (Option.isNone(endpoint)) return Layer.empty;
+    const headers = yield* Telemetry.headersConfig("ALLOCO_OTLP_HEADERS");
+    return Telemetry.layer({
+      baseUrl: endpoint.value.href,
+      headers: Option.getOrUndefined(headers),
+      serviceVersion: VERSION,
+    }).pipe(Layer.provide(PublicHttp));
+  }),
+);
+
+const Main = Layer.mergeAll(Routes, Announce, Setup, Builtins).pipe(
+  Layer.provide(Assembly.background),
+  Layer.provide(Server),
+  Layer.provide(Domain),
+  Layer.provide(NodeSelf),
+  Layer.provide(Store),
+  Layer.provide(NodeFileSystem.layer),
+  Layer.provide(NodePath.layer),
+  Layer.provide(Exporter),
+);
+
+/**
+ * Formats expected boot refusals as a single structured JSON log line with a fix for
+ * `docker logs --tail`; defects keep their stack trace.
+ */
+const reportFailure = <A, E, R>(boot: Effect.Effect<A, E, R>) =>
+  Effect.tapCause(boot, (cause) => {
+    if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+    const refusal = Cause.findError(cause);
+    return Result.isSuccess(refusal) && !Cause.hasDies(cause)
+      ? Effect.logError("boot.refused").pipe(
+          Effect.annotateLogs({
+            reason: messageOf(refusal.success),
+            ...Option.match(Option.fromNullishOr(Refusals.fixOf(refusal.success)), {
+              onNone: () => ({}),
+              onSome: (fix) => ({ fix }),
+            }),
+          }),
+        )
+      : Effect.logError("boot.failed", cause);
+  });
+
+const messageOf = (error: unknown) =>
+  typeof error === "object" &&
+  error !== null &&
+  "message" in error &&
+  typeof error.message === "string"
+    ? error.message
+    : String(error);
+
+// Provide NodeLog outside reportFailure so boot refusals also reach the node log file when Docker logs truncate.
+Layer.launch(Main).pipe(
+  reportFailure,
+  Effect.provide(NodeLog),
+  NodeRuntime.runMain({ disableErrorReporting: true }),
+);

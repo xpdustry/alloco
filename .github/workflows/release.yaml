@@ -1,0 +1,179 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+      # The tag names the version @alloco/contract reports, which the alloco image labels itself with.
+      - name: Match tag and version
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$TAG is not a vX.Y.Z tag"; exit 1; }
+          version=$(sed -n 's/^export const VERSION = "\(.*\)";$/\1/p' packages/contract/src/Version.ts)
+          [[ $version == "${TAG#v}" ]] || { echo "::error::$TAG does not match VERSION ${version:-(none)}"; exit 1; }
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+
+      - name: Find pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check
+        run: pnpm check
+
+  release:
+    name: Publish
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+
+      # GHCR repository names are lowercase.
+      - name: Name images
+        id: names
+        run: |
+          owner=${GITHUB_REPOSITORY_OWNER,,}
+          {
+            echo "version=${TAG#v}"
+            echo "alloco=ghcr.io/$owner/alloco"
+            echo "gateway=ghcr.io/$owner/alloco-gateway"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push alloco
+        id: alloco
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/alloco.Dockerfile
+          platforms: linux/amd64
+          build-args: ALLOCO_VERSION=${{ steps.names.outputs.version }}
+          tags: ${{ steps.names.outputs.alloco }}:${{ steps.names.outputs.version }}
+          push: true
+          cache-from: type=gha,scope=alloco
+
+      - name: Build and push gateway
+        id: gateway
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/gateway.Dockerfile
+          platforms: linux/amd64
+          tags: ${{ steps.names.outputs.gateway }}:${{ steps.names.outputs.version }}
+          push: true
+          cache-from: type=gha,scope=gateway
+
+      # The manifest install.sh and `alloco update run --manifest` read, every image by digest.
+      - name: Write manifest.json
+        env:
+          VERSION: ${{ steps.names.outputs.version }}
+          ALLOCO: ${{ steps.names.outputs.alloco }}@${{ steps.alloco.outputs.digest }}
+          GATEWAY: ${{ steps.names.outputs.gateway }}@${{ steps.gateway.outputs.digest }}
+        run: |
+          builder_image=$(sed -n 's/^export const BUILDER_IMAGE = "\(.*\)";$/\1/p' packages/contract/src/Version.ts)
+          [[ -n $builder_image ]] || { echo "::error::missing BUILDER_IMAGE in packages/contract/src/Version.ts"; exit 1; }
+          builder_digest=$(docker buildx imagetools inspect "$builder_image" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ $builder_digest == sha256:* ]]
+          jq -n --arg version "$VERSION" --arg alloco "$ALLOCO" --arg gateway "$GATEWAY" \
+            --arg builder "${builder_image%:*}@$builder_digest" \
+            '{version: $version, images: {alloco: $alloco, gateway: $gateway, builder: $builder}}' \
+            > manifest.json
+          cat manifest.json
+
+      # The released install.sh dry-runs the released image's own installer on it, as users will.
+      - name: Validate manifest.json with the installer
+        env:
+          ALLOCO: ${{ steps.names.outputs.alloco }}@${{ steps.alloco.outputs.digest }}
+        run: |
+          bash -n install/install.sh
+          for image in $(jq -r '.images[]' manifest.json); do
+            [[ $image == *@sha256:* ]] || { echo "::error::$image is not pinned by digest"; exit 1; }
+            docker buildx imagetools inspect "$image" >/dev/null
+          done
+          [[ $(jq -r .images.alloco manifest.json) == "$ALLOCO" ]]
+          launch=$(install/install.sh --manifest=manifest.json --root=/srv/custom-alloco --dry-run \
+            2>install.log) || { cat install.log; exit 1; }
+          cat install.log
+          jq -e --slurpfile manifest manifest.json '
+            .env.ALLOCO_GATEWAY_IMAGE == $manifest[0].images.gateway
+            and .env.ALLOCO_BUILDER_IMAGE == $manifest[0].images.builder
+            and .env.ALLOCO_VOLUMES_DIR == "/srv/custom-alloco/volumes"
+            and (.binds | index("/srv/custom-alloco/data:/data") != null)' <<<"$launch"
+          grep -qF "$ALLOCO" install.log
+
+      # A package GHCR has never seen is private: installs pull anonymously, so check as they do.
+      - name: Check anonymous pulls
+        run: |
+          docker logout ghcr.io
+          for image in $(jq -r '.images[]' manifest.json); do
+            docker buildx imagetools inspect "$image" >/dev/null || {
+              echo "::error::$image cannot be pulled anonymously. Make its GHCR package public (package settings › Change visibility), then re-run this workflow."
+              exit 1
+            }
+          done
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+          gh release upload "$TAG" manifest.json install/install.sh --clobber

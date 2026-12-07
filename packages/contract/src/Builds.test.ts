@@ -1,0 +1,84 @@
+import { assert, describe, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Schema from "effect/Schema";
+
+import * as Builds from "./Builds.ts";
+
+const isSource = Schema.is(Builds.BuildCreate);
+
+describe("Builds", () => {
+  it("builds from an https repository and paths that stay inside it", () => {
+    const repository = "https://github.com/acme/app.git";
+    assert.deepStrictEqual(
+      Arr.map(
+        [
+          { repository, ref: "main" },
+          { repository, ref: "v1", context: "services/web", dockerfile: "docker/Dockerfile" },
+          { repository: "http://github.com/acme/app", ref: "main" },
+          { repository: "https://bot:secret@github.com/acme/app", ref: "main" },
+          { repository: "https://github.com/acme/app?x=1", ref: "main" },
+          { repository, ref: "" },
+          { repository, ref: "main", context: "/etc" },
+          { repository, ref: "main", dockerfile: "../Dockerfile" },
+          { repository, ref: "main", dockerfile: "x\n/../../../../etc/passwd" },
+          { repository, ref: "main", dockerfile: "x\u2028/../etc/passwd" },
+          { repository, ref: "main", context: "web\r" },
+          { repository, ref: "main", dockerfile: "Dockerfile\0" },
+          { repository, ref: "main", context: "a/b..c" },
+        ],
+        isSource,
+      ),
+      [true, true, false, false, false, false, false, false, false, false, false, false, false],
+    );
+  });
+
+  it("takes one branch, tag or full commit id, never a refspec", () => {
+    const repository = "https://github.com/acme/app";
+    const taken = (ref: string) => isSource({ repository, ref });
+    assert.deepStrictEqual(
+      Arr.map(
+        [
+          "main",
+          "v1.2.0",
+          "feature/login",
+          "refs/tags/v1",
+          "a".repeat(40),
+          "b".repeat(64),
+          "v1.2.3+build.1",
+          "debian-12+deb12u1",
+          "feature/café",
+          "发布/v1",
+        ],
+        taken,
+      ),
+      Arr.makeBy(10, () => true),
+    );
+    assert.deepStrictEqual(
+      Arr.map(
+        [
+          "main:refs/heads/evil",
+          "+refs/heads/main",
+          "refs/heads/*",
+          "main^",
+          "main~1",
+          "-x",
+          "--upload-pack=touch",
+          "a..b",
+          ".hidden",
+          "topic.lock",
+          "main@{1}",
+          "a//b",
+          "a b",
+          "a?",
+          "ab[c]",
+          "main/",
+          "a\\b",
+          "tab\there",
+          "del\u007f",
+        ],
+        taken,
+      ),
+      Arr.makeBy(19, () => false),
+    );
+  });
+});

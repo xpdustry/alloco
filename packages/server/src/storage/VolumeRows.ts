@@ -1,0 +1,350 @@
+import { Access, type Events, FileMode, Ids, Ownership } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { SqlClient, type Statement } from "effect/sql";
+
+import { resourceChanged } from "#events/Drafts.ts";
+import {
+  type ContainerGid,
+  type ContainerUid,
+  containerGid,
+  containerUid,
+} from "#host/Ownership.ts";
+import { freeUnder, joinBytes, SplitSum } from "#store/ByteTotals.ts";
+import { NotFound, Conflict } from "#store/Errors.ts";
+import * as Rows from "#store/Rows.ts";
+
+import { VolumeBudgetExceeded } from "./Errors.ts";
+
+export const DEFAULT_VOLUMES_DIR = "/srv/alloco/volumes";
+
+/** Default ext4 bytes-per-inode ratio used to derive a volume's inode cap from its byte cap. */
+const BYTES_PER_INODE = 16 * 1024;
+const MIN_INODES = 1024;
+
+const DIRECTORY_MODE = FileMode.of({
+  owner: { r: true, w: true, x: true },
+  group: { r: true, x: true },
+  other: { r: true, x: true },
+});
+/** Group-writable and setgid so new entries inside a shared volume inherit the share group. */
+const SHARED_DIRECTORY = FileMode.dirOf({
+  owner: { r: true, w: true, x: true },
+  group: { r: true, w: true, x: true },
+  other: { r: true, x: true },
+  setgid: true,
+});
+
+export const directoryModeOf = (shared: boolean) => (shared ? SHARED_DIRECTORY : DIRECTORY_MODE);
+
+export const inodeCapOf = (capBytes: number) =>
+  Math.max(MIN_INODES, Math.floor(capBytes / BYTES_PER_INODE));
+
+/** Fallback block size (ext4/XFS default) when the filesystem cannot be queried. */
+export const DEFAULT_BLOCK_BYTES = 4096;
+
+/**
+ * Computes byte and inode headroom for an empty volume (caps minus the root directory's block and
+ * inode). Soft quotas enforce inode caps too so zero-byte files cannot exhaust filesystem inodes.
+ */
+export const emptyRoomOf = (volume: VolumeRecord, blockBytes: number) => ({
+  bytes: Math.max(0, volume.capBytes - blockBytes),
+  inodes: inodeCapOf(volume.capBytes) - 1,
+  blockBytes,
+});
+
+/** Completed preparation phases for an allocation; each phase runs once and is never undone. */
+export const PreparationSchema = Schema.Struct({
+  directory: Schema.optionalKey(Schema.Boolean),
+  /** `soft` when project quotas are unavailable; usage is walked and enforced at start/write time. */
+  quota: Schema.optionalKey(Schema.Literals(["hard", "soft"])),
+  /** Last byte cap applied to the kernel quota; differs from `volumes.cap_bytes` until `reconcileQuota` runs. */
+  appliedCapBytes: Schema.optionalKey(Schema.Int),
+  /** Volume revision last confirmed applied to the kernel quota (catches A -> B -> A bounce-backs). */
+  appliedCapRevision: Schema.optionalKey(Schema.Int),
+  engineVolume: Schema.optionalKey(Schema.String),
+  /** `"started"` until seeding completes; an interrupted seed re-runs rather than handing over partial files. */
+  seed: Schema.optionalKey(Schema.Literals(["started", "done", "skipped"])),
+  handOver: Schema.optionalKey(Schema.Boolean),
+  permissions: Schema.optionalKey(Schema.Literals(["done", "skipped"])),
+});
+export type Preparation = typeof PreparationSchema.Type;
+
+export interface Allocation {
+  readonly id: Ids.AllocationId;
+  readonly directory: string;
+  readonly quotaProjectId: number | null;
+  readonly preparation: Preparation;
+  readonly createdAt: DateTime.Utc;
+}
+
+export interface Mounter {
+  readonly unitId: Ids.UnitId;
+  readonly unitName: string;
+  readonly projectId: Ids.ProjectId;
+  readonly target: string;
+  readonly readOnly: boolean;
+}
+
+export interface VolumeOwner {
+  readonly uid: ContainerUid;
+  readonly gid: ContainerGid;
+}
+
+export interface VolumeRecord {
+  readonly id: Ids.VolumeId;
+  readonly projectId: Ids.ProjectId;
+  readonly organisationId: Ids.OrgId;
+  readonly name: string;
+  readonly capBytes: number;
+  /** `null` until adopted by the first mounting unit. */
+  readonly owner: VolumeOwner | null;
+  readonly shareGroupGid: ContainerGid | null;
+  readonly backupPolicyId: Ids.BackupPolicyId | null;
+  /** Whether volume backups include managed files (including rendered secrets). */
+  readonly includeManagedFiles: boolean;
+  readonly revision: number;
+  readonly createdAt: DateTime.Utc;
+  readonly allocation: Allocation | null;
+  readonly mounters: ReadonlyArray<Mounter>;
+}
+
+const VolumeRow = Schema.Struct({
+  id: Ids.VolumeId,
+  project_id: Ids.ProjectId,
+  organisation_id: Ids.OrgId,
+  name: Schema.String,
+  cap_bytes: Schema.Int,
+  owner_uid: Schema.NullOr(Schema.Int),
+  owner_gid: Schema.NullOr(Schema.Int),
+  share_group_gid: Schema.NullOr(Schema.Int),
+  backup_policy_id: Schema.NullOr(Ids.BackupPolicyId),
+  backup_managed_files: Schema.Literals([0, 1]),
+  revision: Schema.Int,
+  created_at: Schema.Int,
+});
+
+const AllocationRow = Schema.Struct({
+  id: Ids.AllocationId,
+  directory: Schema.String,
+  quota_project_id: Schema.NullOr(Schema.Int),
+  preparation_json: Schema.fromJsonString(PreparationSchema),
+  created_at: Schema.Int,
+});
+
+const MountRow = Schema.Struct({
+  unit_id: Ids.UnitId,
+  unit_name: Schema.String,
+  project_id: Ids.ProjectId,
+  target: Schema.String,
+  read_only: Schema.Literals([0, 1]),
+});
+
+const PreparationRow = Schema.Struct({
+  preparation_json: Schema.fromJsonString(PreparationSchema),
+});
+const BudgetRow = Schema.Struct({ budget: Schema.NullOr(Schema.Int) });
+const HeldRow = Schema.Struct({ mib: SplitSum, rest: SplitSum });
+const encodePreparation = Schema.encodeEffect(Schema.fromJsonString(PreparationSchema));
+
+export const remapOffsetOf = (offset: number | undefined) =>
+  Ownership.isContainerUid(offset ?? 0)
+    ? Effect.succeed(offset ?? 0)
+    : Effect.die(`usernsRemapOffset is a valid unsigned id offset, not ${offset}`);
+
+export const volumeChanged = (
+  project: Ids.ProjectId,
+  volume: Ids.VolumeId,
+  revision: number | null,
+  now: number,
+): Events.EventDraft =>
+  resourceChanged({
+    scope: Access.projectScope(project),
+    resourceId: volume,
+    revision,
+    kind: "volume",
+    now,
+  });
+
+const mountersOf = (volume: Ids.VolumeId, writableOnly: boolean) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT m.unit_id, u.name AS unit_name, u.project_id, m.target, m.read_only
+      FROM mounts m JOIN units u ON u.id = m.unit_id AND u.deleted_at IS NULL
+      WHERE m.volume_id = ${volume} ${writableOnly ? sql`AND m.read_only = 0` : sql``}
+      ORDER BY u.name, m.target
+    `.pipe(
+      Rows.all(MountRow),
+      Effect.map(
+        Arr.map((row): Mounter => ({
+          unitId: row.unit_id,
+          unitName: row.unit_name,
+          projectId: row.project_id,
+          target: row.target,
+          readOnly: row.read_only === 1,
+        })),
+      ),
+    ),
+  );
+
+export const writersOf = (volume: Ids.VolumeId) => mountersOf(volume, true);
+
+export const affectedMountersOf = (volume: Ids.VolumeId) => mountersOf(volume, false);
+
+export const activeAllocation = (volume: Ids.VolumeId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT id, directory, quota_project_id, preparation_json, created_at FROM volume_allocations
+      WHERE volume_id = ${volume} AND released_at IS NULL
+    `.pipe(
+      Rows.oneOption(AllocationRow),
+      Effect.map(
+        Option.match({
+          onNone: () => null,
+          onSome: (row): Allocation => ({
+            id: row.id,
+            directory: row.directory,
+            quotaProjectId: row.quota_project_id,
+            preparation: row.preparation_json,
+            createdAt: DateTime.makeUnsafe(row.created_at),
+          }),
+        }),
+      ),
+    ),
+  );
+
+/** Merges completed preparation phases monotonically; only `appliedCapBytes`/`appliedCapRevision` update later. */
+export const recordPreparation = Effect.fn("Volumes.recordPreparation")(function* (
+  allocation: Ids.AllocationId,
+  done: Preparation,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const row = yield* sql`
+    SELECT preparation_json FROM volume_allocations WHERE id = ${allocation}
+  `.pipe(Rows.oneOption(PreparationRow));
+  const recorded = Option.match(row, { onNone: () => ({}), onSome: (r) => r.preparation_json });
+  const merged = yield* Effect.orDie(encodePreparation({ ...recorded, ...done }));
+  yield* sql`UPDATE volume_allocations SET preparation_json = ${merged} WHERE id = ${allocation}`;
+});
+
+export const selectVolumes = Effect.fn("Volumes.selectVolumes")(function* (
+  where: ReturnType<SqlClient.SqlClient["and"]>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql`
+    SELECT v.id, v.project_id, p.organisation_id, v.name, v.cap_bytes, v.owner_uid, v.owner_gid,
+      v.share_group_gid, v.backup_policy_id, v.backup_managed_files, v.revision, v.created_at
+    FROM volumes v JOIN projects p ON p.id = v.project_id AND p.deleted_at IS NULL
+    WHERE v.deleted_at IS NULL AND ${where} ORDER BY v.name
+  `.pipe(Rows.all(VolumeRow));
+  return yield* Effect.forEach(
+    rows,
+    (row) =>
+      Effect.map(
+        Effect.all([activeAllocation(row.id), affectedMountersOf(row.id)], { concurrency: 1 }),
+        ([allocation, mounters]): VolumeRecord => ({
+          id: row.id,
+          projectId: row.project_id,
+          organisationId: row.organisation_id,
+          name: row.name,
+          capBytes: row.cap_bytes,
+          owner:
+            row.owner_uid === null || row.owner_gid === null
+              ? null
+              : { uid: containerUid(row.owner_uid), gid: containerGid(row.owner_gid) },
+          shareGroupGid: row.share_group_gid === null ? null : containerGid(row.share_group_gid),
+          backupPolicyId: row.backup_policy_id,
+          includeManagedFiles: row.backup_managed_files === 1,
+          revision: row.revision,
+          createdAt: DateTime.makeUnsafe(row.created_at),
+          allocation,
+          mounters,
+        }),
+      ),
+    { concurrency: 1 },
+  );
+});
+
+export const fetchVolume = (id: Ids.VolumeId) =>
+  SqlClient.SqlClient.use((sql) => selectVolumes(sql.and([sql`v.id = ${id}`]))).pipe(
+    Effect.flatMap(Rows.firstOr(() => NotFound.make({ resource: id }))),
+  );
+
+export const fetchCurrent = Effect.fn("Volumes.fetchCurrent")(function* (
+  volume: Ids.VolumeId,
+  revision: number,
+) {
+  const current = yield* fetchVolume(volume);
+  if (revision !== current.revision) {
+    return yield* Conflict.make({
+      code: "stale_revision",
+      detail: `The volume changed (revision ${current.revision}, requested ${revision}). Reload and retry.`,
+    });
+  }
+  return current;
+});
+
+export const bumpVolume = Effect.fn("Volumes.bumpVolume")(function* (
+  current: VolumeRecord,
+  change: Statement.Fragment,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const now = yield* Clock.currentTimeMillis;
+  yield* sql`
+    UPDATE volumes SET ${change}, revision = revision + 1, updated_at = ${now}
+    WHERE id = ${current.id}
+  `;
+  const updated = yield* fetchVolume(current.id);
+  return {
+    result: updated,
+    events: [volumeChanged(current.projectId, current.id, updated.revision, now)],
+  };
+});
+
+export const checkBudget = Effect.fn("Volumes.checkBudget")(function* (
+  org: Ids.OrgId,
+  capBytes: number,
+  except: Ids.VolumeId | null,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const found = yield* sql`
+    SELECT budget_disk_bytes AS budget FROM organisations WHERE id = ${org}
+  `.pipe(Rows.oneOption(BudgetRow));
+  const budget = Option.match(found, { onNone: () => 0, onSome: (row) => row.budget });
+  if (budget === null) return;
+  const held = yield* sql`
+    SELECT coalesce(sum(v.cap_bytes >> 20), 0) AS mib, coalesce(sum(v.cap_bytes & 1048575), 0) AS rest
+    FROM volumes v JOIN projects p ON p.id = v.project_id
+    WHERE p.organisation_id = ${org} AND p.deleted_at IS NULL AND v.deleted_at IS NULL
+      AND v.id IS NOT ${except}
+  `.pipe(Rows.one(HeldRow));
+  const available = freeUnder(budget, joinBytes(held.mib, held.rest));
+  if (capBytes > available) {
+    return yield* VolumeBudgetExceeded.make({
+      requestedBytes: capBytes,
+      availableBytes: available,
+      budgetBytes: budget,
+    });
+  }
+});
+
+export const refuseTakenName = Effect.fn("Volumes.refuseTakenName")(function* (
+  project: Ids.ProjectId,
+  name: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const taken = yield* sql`
+    SELECT count(*) AS count FROM volumes
+    WHERE project_id = ${project} AND name = ${name} AND deleted_at IS NULL
+  `.pipe(Rows.count);
+  if (taken > 0) {
+    return yield* Conflict.make({
+      code: "name_taken",
+      detail: `The project already has a volume named ${name}.`,
+    });
+  }
+});

@@ -1,0 +1,110 @@
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Arr from "effect/Array";
+import { Command, Flag } from "effect/cli";
+import * as Console from "effect/Console";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
+
+import * as Client from "#cli/api/Client.ts";
+import * as Commands from "#cli/api/Commands.ts";
+import * as Credentials from "#cli/api/Credentials.ts";
+import * as Exit from "#cli/api/Exit.ts";
+import * as Settings from "#cli/api/Settings.ts";
+import * as Offline from "#cli/recipe/Offline.ts";
+import * as RecipeCommand from "#cli/recipe/RecipeCommand.ts";
+import { installCommand } from "#cli/system/InstallCommand.ts";
+import { recoverCommand } from "#cli/system/RecoverCommand.ts";
+import { updateCommand } from "#cli/system/UpdateCommand.ts";
+import * as McpServer from "#mcp/Server.ts";
+
+const SESSION_FLAG = "unsafe-person-session";
+
+const MINT_A_TOKEN = [
+  "Mint a token scoped to what the agent should manage, and give it to the MCP server:",
+  "  alloco auth tokens mint --name agent --grant project:<prj_...>=operator",
+  "  ALLOCO_TOKEN=<secret> alloco mcp",
+  "Changes beyond its grants then wait for your approval (alloco approval list).",
+];
+
+/**
+ * An agent on a person's session holds every right of that person and never asks for approval,
+ * so `alloco mcp` serves only on an agent token unless told otherwise.
+ */
+const admit = (credential: Option.Option<Credentials.Credential>, personSession: boolean) => {
+  if (Option.isNone(credential)) {
+    return Exit.stop(
+      Exit.EXIT.denied,
+      Arr.join(
+        ["error: alloco mcp needs an agent token, and none is configured.", ...MINT_A_TOKEN],
+        "\n",
+      ),
+    );
+  }
+  if (credential.value.kind === "token") return Effect.void;
+  return personSession
+    ? Console.error(
+        `warning: alloco mcp is serving on your person session (--${SESSION_FLAG}): the agent holds all of your rights, and none of its changes asks for approval.`,
+      )
+    : Exit.stop(
+        Exit.EXIT.denied,
+        Arr.join(
+          [
+            "error: alloco mcp refuses to serve on your person session: the agent would hold all of your rights and never ask for approval.",
+            ...MINT_A_TOKEN,
+            `To serve on your session anyway, pass --${SESSION_FLAG}.`,
+          ],
+          "\n",
+        ),
+      );
+};
+
+/**
+ * Forks the stdio MCP server as a child fiber because closing stdin ends the transport by
+ * interrupting its fiber; routes logs to stderr so stdout carries only protocol frames.
+ */
+const mcp = Command.make(
+  "mcp",
+  {
+    personSession: Flag.Boolean(SESSION_FLAG).pipe(
+      Flag.withDescription(
+        "Serve on a stored person session instead of an agent token: the agent gets all of your rights and skips approvals",
+      ),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ personSession }) =>
+    Credentials.resolve.pipe(
+      Effect.tap((connection) => admit(connection.credential, personSession)),
+      Effect.flatMap(Client.make),
+      Effect.flatMap((api) => McpServer.stdio(api).pipe(Layer.launch, Effect.forkChild)),
+      Effect.flatMap(Fiber.await),
+      Effect.asVoid,
+      Effect.provideService(Logger.LogToStderr, true),
+    ),
+).pipe(Command.withDescription("Serve alloco MCP tools over stdio using the CLI's agent token"));
+
+const recipeTest = RecipeCommand.testCommand((args) =>
+  Effect.flatMap(Offline.test(args), (code) =>
+    code === Exit.EXIT.ok ? Effect.void : Exit.CliExit.make({ code }),
+  ),
+);
+
+export const command = Commands.root(
+  [mcp, installCommand(), updateCommand(Settings.Json), recoverCommand(Settings.Json)],
+  [recipeTest],
+);
+
+export const run = (argv: ReadonlyArray<string>) => Exit.run(command, argv);
+
+if (import.meta.main) {
+  const main = run(process.argv.slice(2)).pipe(
+    Effect.provideService(Logger.LogToStderr, true),
+    Effect.provide([NodeServices.layer, NodeHttpClient.layerNodeHttp]),
+  );
+  NodeRuntime.runMain(main);
+}

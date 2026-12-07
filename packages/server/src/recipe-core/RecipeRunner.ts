@@ -1,0 +1,190 @@
+import type { Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
+
+import type { ConsoleBroker } from "#console/ConsoleBroker.ts";
+import type { ConsoleLine } from "#console/Ring.ts";
+import type { Host } from "#host/Host.ts";
+import {
+  RecipeNotReady,
+  RecipeSaveFailed,
+  RecipeStepFailed,
+  RecipeWipeRefused,
+} from "#recipe-format/Errors.ts";
+import {
+  type Lifecycle,
+  type Readiness,
+  RelativePath,
+  type WipeEntry,
+} from "#recipe-format/Schema.ts";
+import type { WorkerLimits } from "#worker/Specs.ts";
+import type { WorkerError, WorkerResult, WorkerRunner } from "#worker/WorkerRunner.ts";
+
+import type { CompiledStep } from "./Steps.ts";
+
+export interface StepPort<E, R = never> {
+  readonly run: (step: CompiledStep) => Effect.Effect<WorkerResult, E, R>;
+}
+
+export interface StepReport {
+  readonly label: string;
+  readonly exitCode: number;
+  readonly durationMs: number;
+  readonly logs: string;
+}
+
+export const workerPort = (
+  runner: WorkerRunner["Service"],
+  operationId: Ids.OperationId,
+  options: { readonly lender?: WorkerLimits; readonly firstStepIdx?: number } = {},
+): StepPort<WorkerError> => ({
+  run: (step) =>
+    runner.run({
+      ...step.request,
+      operationId,
+      stepIdx: (options.firstStepIdx ?? 0) + step.index,
+      lender: options.lender,
+    }),
+});
+
+interface Failure {
+  readonly _tag: string;
+  readonly message: string;
+}
+
+const logsOf = (error: Failure) =>
+  Predicate.hasProperty(error, "logs") && Predicate.isString(error.logs) ? error.logs : "";
+
+export const runSteps = Effect.fn("RecipeRunner.runSteps")(function* <E extends Failure, R>(
+  port: StepPort<E, R>,
+  steps: ReadonlyArray<CompiledStep>,
+  onStep: (report: StepReport) => Effect.Effect<void> = () => Effect.void,
+) {
+  const reports: Array<StepReport> = [];
+  for (const step of steps) {
+    yield* Effect.logInfo("recipe step started").pipe(Effect.annotateLogs({ step: step.label }));
+    const startedAt = yield* Clock.currentTimeMillis;
+    const result = yield* port
+      .run(step)
+      .pipe(
+        Effect.mapError((error) =>
+          RecipeStepFailed.make({ step: step.label, reason: error.message, logs: logsOf(error) }),
+        ),
+      );
+    const finishedAt = yield* Clock.currentTimeMillis;
+    const report: StepReport = {
+      label: step.label,
+      exitCode: result.exitCode,
+      durationMs: finishedAt - startedAt,
+      logs: result.logs,
+    };
+    yield* Effect.logInfo("recipe step finished").pipe(
+      Effect.annotateLogs({ step: step.label, durationMs: report.durationMs }),
+    );
+    yield* onStep(report);
+    reports.push(report);
+  }
+  return reports;
+});
+
+type Broker = ConsoleBroker["Service"];
+
+/** Sends the save command and waits for its done line before sending stop commands; fails before stopping if the save is unconfirmed. */
+export const saveAndStop = Effect.fn("RecipeRunner.saveAndStop")(function* (
+  broker: Broker,
+  unitId: string,
+  lifecycle: Lifecycle,
+) {
+  const save = lifecycle.save;
+  if (save !== undefined) {
+    const failed = (error: Failure) => RecipeSaveFailed.make({ unitId, reason: error.message });
+    const sent = yield* broker.write(unitId, save.command).pipe(Effect.mapError(failed));
+    yield* broker
+      .waitForLine(unitId, save.doneLine, {
+        timeoutMs: save.timeoutMs,
+        afterSeq: sent,
+      })
+      .pipe(Effect.mapError(failed));
+  }
+  for (const command of lifecycle.stop) yield* broker.write(unitId, command);
+  return { saved: save !== undefined };
+});
+
+export interface ReadinessOptions {
+  /** Ignore console lines at or before this `seq`. */
+  readonly afterSeq?: number | undefined;
+  /** Resolves with the exit code if the container exits before becoming ready. */
+  readonly exited?: Effect.Effect<number, Failure> | undefined;
+}
+
+export const awaitReadiness = Effect.fn("RecipeRunner.awaitReadiness")(function* (
+  broker: Broker,
+  unitId: string,
+  readiness: Readiness,
+  options: ReadinessOptions = {},
+) {
+  const doneLine = readiness.doneLine;
+  if (doneLine === undefined) return Option.none<ConsoleLine>();
+  const wait = broker
+    .waitForLine(unitId, doneLine, {
+      timeoutMs: readiness.timeoutMs,
+      afterSeq: options.afterSeq,
+    })
+    .pipe(Effect.mapError((error) => RecipeNotReady.make({ unitId, reason: error.message })));
+  const exited = options.exited;
+  const line =
+    exited === undefined
+      ? yield* wait
+      : yield* Effect.raceFirst(
+          wait,
+          exited.pipe(
+            Effect.mapError((error) => RecipeNotReady.make({ unitId, reason: error.message })),
+            Effect.flatMap((code) =>
+              RecipeNotReady.make({ unitId, reason: `exited with code ${code} before ready` }),
+            ),
+          ),
+        );
+  return Option.some(line);
+});
+
+export interface HostVolume {
+  readonly name: string;
+  readonly root: string;
+  readonly readOnly?: boolean | undefined;
+}
+
+interface WipeReport {
+  readonly volume: string;
+  readonly path: string;
+  readonly outcome: "removed" | "missing";
+}
+
+const isRelativePath = Schema.is(RelativePath);
+
+/** Removes the recipe's declared wipe paths inside writable volumes via pinned host roots, refusing symlinks. */
+export const cleanWipeSet = Effect.fn("RecipeRunner.cleanWipeSet")(function* (
+  host: Host["Service"],
+  volumes: ReadonlyArray<HostVolume>,
+  wipe: ReadonlyArray<WipeEntry>,
+) {
+  const refuse = (entry: WipeEntry, reason: string) =>
+    RecipeWipeRefused.make({ volume: entry.volume, path: entry.path, reason });
+  const reports: Array<WipeReport> = [];
+  for (const entry of wipe) {
+    const volume = Arr.findFirst(volumes, (candidate) => candidate.name === entry.volume);
+    if (Option.isNone(volume)) return yield* refuse(entry, "not a declared volume");
+    if (volume.value.readOnly === true) return yield* refuse(entry, "mounted read-only");
+    if (!isRelativePath(entry.path)) return yield* refuse(entry, "not a path inside the volume");
+    const root = volume.value.root;
+    const failed = (error: Failure) =>
+      refuse(entry, error._tag === "SymlinkRefused" ? "a symlink is on the way" : error.message);
+    const outcome = yield* host.removeTreeAt(root, entry.path).pipe(Effect.mapError(failed));
+    if (outcome === "removed") yield* host.invalidateDiskUsageCache(root);
+    reports.push({ volume: entry.volume, path: entry.path, outcome });
+  }
+  return reports;
+});

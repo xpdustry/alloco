@@ -1,0 +1,18 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 100,
+  "sortImports": true,
+  "sortPackageJson": true,
+  "sortTailwindcss": {
+    "stylesheet": "./packages/panel/src/index.css",
+    "functions": ["cn", "cva"]
+  },
+  "ignorePatterns": [
+    "LICENSE.md",
+    "pnpm-lock.yaml",
+    "**/node_modules/",
+    "dist/",
+    "packages/contract/openapi.json",
+    "packages/panel/src/api/schema.d.ts"
+  ]
+}

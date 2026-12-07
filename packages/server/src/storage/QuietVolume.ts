@@ -1,0 +1,153 @@
+/**
+ * Live-mount inspection for volume-touching steps.
+ *
+ * Queries the engine for every running or paused container mounting a target volume (by volume
+ * name or overlapping host bind). Allowed units are quiesced; any other writable mounter (external
+ * container, duplicate, or unit outside the operation) blocks the step. Read-only mounters and the
+ * node's own container never block. Re-checked on every step start so state is never stale.
+ */
+import { Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Config from "effect/Config";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
+
+import { isStepWorker, Label, objectName } from "#engine/Labels.ts";
+import type { ContainerId, EngineShape, LiveMounter } from "#engine/Objects.ts";
+
+type MounterSource = Pick<EngineShape, "installation" | "listLiveMounters">;
+
+export interface Target {
+  readonly volumeId: Ids.VolumeId;
+  readonly engineVolume: string;
+  readonly directory: string;
+}
+
+export interface Mounter {
+  readonly volumeId: Ids.VolumeId;
+  readonly containerId: ContainerId;
+  readonly name: string;
+  readonly state: LiveMounter["state"];
+  readonly unit: Ids.UnitId | null;
+  /** True when this container is the calling step's own worker left over from a restart. */
+  readonly ownWorker: boolean;
+  readonly readOnly: boolean;
+}
+
+export interface Policy {
+  readonly operationId: Ids.OperationId;
+  readonly stepIdx: number;
+  /** Units the operation may stop or pause for this step. */
+  readonly allowed: ReadonlySet<Ids.UnitId>;
+}
+
+class VolumeNotQuiet extends Schema.TaggedError<VolumeNotQuiet>()("VolumeNotQuiet", {
+  volumeId: Schema.String,
+  containers: Schema.Array(Schema.String),
+}) {
+  override get message() {
+    return `volume ${this.volumeId} is in use by ${Arr.join(this.containers, ", ")}, which this operation may not stop: stop or remove ${this.containers.length === 1 ? "it" : "them"} with docker, then retry`;
+  }
+}
+
+const isUnitId = Schema.is(Ids.UnitId);
+
+const overlaps = (source: string, directory: string) => {
+  const a = Str.endsWith("/")(source) ? source : `${source}/`;
+  const b = `${directory}/`;
+  return Str.startsWith(a)(b) || Str.startsWith(b)(a);
+};
+
+/** The node's own container name (`UpdateParts.nodeSpec`); exempted because it binds the volumes root. */
+const NODE_CONTAINER = Config.option(Config.NonEmptyString("ALLOCO_NODE_CONTAINER"));
+
+const describe = (mounter: Mounter) =>
+  `container ${mounter.name} (${mounter.containerId.slice(0, 12)})`;
+
+/** Lists live containers mounting any target by engine volume name or overlapping host bind. */
+export const liveMounters = Effect.fn("QuietVolume.liveMounters")(function* (
+  engine: MounterSource,
+  targets: ReadonlyArray<Target>,
+  own?: { readonly operationId: Ids.OperationId; readonly stepIdx: number },
+) {
+  if (targets.length === 0) return [];
+  const node = yield* NODE_CONTAINER;
+  const mounters = yield* engine.listLiveMounters;
+  const live = Arr.filter(mounters, (container) => Option.getOrUndefined(node) !== container.name);
+  const installation = engine.installation;
+  const unitOf = (container: LiveMounter): Ids.UnitId | null => {
+    const unit = container.labels[Label.unit];
+    return isUnitId(unit) &&
+      container.labels[Label.installation] === installation &&
+      container.labels[Label.kind] === "server" &&
+      container.name === objectName(installation, unit)
+      ? unit
+      : null;
+  };
+  const isOwnWorker = (container: LiveMounter) =>
+    own !== undefined &&
+    container.labels[Label.installation] === installation &&
+    isStepWorker(container) &&
+    container.name === objectName(installation, own.operationId, String(own.stepIdx));
+  return Arr.flatMap(targets, (target) =>
+    Arr.filterMap(live, (container) => {
+      const mounts = Arr.filter(container.mounts, (mount) =>
+        mount.type === "volume"
+          ? mount.name === target.engineVolume
+          : mount.type === "bind" && overlaps(mount.source, target.directory),
+      );
+      if (mounts.length === 0) return Result.failVoid;
+      return Result.succeed<Mounter>({
+        volumeId: target.volumeId,
+        containerId: container.id,
+        name: container.name,
+        state: container.state,
+        unit: unitOf(container),
+        ownWorker: isOwnWorker(container),
+        readOnly: Arr.every(mounts, (mount) => mount.readOnly),
+      });
+    }),
+  );
+});
+
+/** Partitions `mounters` into allowed units to quiesce and writable blockers. */
+export const judge = (mounters: ReadonlyArray<Mounter>, policy: Policy) => {
+  const others = Arr.filter(mounters, (mounter) => !mounter.ownWorker);
+  const mayQuiesce = (mounter: Mounter) =>
+    mounter.unit !== null && policy.allowed.has(mounter.unit);
+  return {
+    quiesce: Arr.filter(others, mayQuiesce),
+    blockers: Arr.filter(others, (mounter) => !mayQuiesce(mounter) && !mounter.readOnly),
+  };
+};
+
+export const refuseBlockers = (
+  blockers: ReadonlyArray<Mounter>,
+): Effect.Effect<void, VolumeNotQuiet> => {
+  const first = blockers[0];
+  return first === undefined
+    ? Effect.void
+    : Effect.fail(
+        VolumeNotQuiet.make({
+          volumeId: first.volumeId,
+          containers: Arr.dedupe(Arr.map(blockers, describe)),
+        }),
+      );
+};
+
+/** Fails unless only the step's own worker, read-only mounters, and paused allowed units mount `targets`. */
+export const requireQuiet = Effect.fn("QuietVolume.requireQuiet")(function* (
+  engine: MounterSource,
+  targets: ReadonlyArray<Target>,
+  policy: Policy,
+) {
+  const mounters = yield* liveMounters(engine, targets, policy);
+  const { quiesce, blockers } = judge(mounters, policy);
+  yield* refuseBlockers([
+    ...blockers,
+    ...Arr.filter(quiesce, (mounter) => mounter.state !== "paused"),
+  ]);
+});

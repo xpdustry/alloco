@@ -1,0 +1,291 @@
+/**
+ * Wire schemas for node-admin routes: accounts, `alloco.db` backups, node and gateway status,
+ * and server logs. Every route here requires a node admin session (never an agent token).
+ */
+import * as Schema from "effect/Schema";
+
+import { Password, PersonSummary, Username } from "./Access.ts";
+import { Cursor } from "./Events.ts";
+import { GatewayStatus } from "./Gateway.ts";
+import * as Ids from "./Ids.ts";
+import { GiB } from "./pure/Bytes.ts";
+import { Revision } from "./Scalars.ts";
+
+const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+export const Person = Schema.Struct({
+  ...PersonSummary.fields,
+  disabled: Schema.Boolean,
+  createdAt: Schema.DateTimeUtcFromString,
+  activeSessionCount: Count,
+}).annotate({
+  identifier: "Person",
+  description:
+    "A local account. A disabled person keeps their name and memberships but cannot sign in, and every session and token they had is gone.",
+});
+export type Person = typeof Person.Type;
+
+export const PersonList = Schema.Struct({
+  cursor: Cursor,
+  people: Schema.Array(Person),
+}).annotate({ identifier: "PersonList", description: "Everyone with an account, oldest first." });
+
+export const PersonCreate = Schema.Struct({
+  username: Username,
+  password: Password,
+  nodeAdmin: Schema.optionalKey(Schema.Boolean),
+}).annotate({
+  identifier: "PersonCreate",
+  description: "A new account with an initial password the node admin hands over themselves.",
+});
+export type PersonCreate = typeof PersonCreate.Type;
+
+export const PersonUpdate = Schema.Struct({
+  nodeAdmin: Schema.optionalKey(Schema.Boolean),
+  disabled: Schema.optionalKey(Schema.Boolean),
+}).annotate({
+  identifier: "PersonUpdate",
+  description:
+    "Grants or takes the node admin switch, or disables and re-enables the account. The last active node admin can lose neither: that refuses as a conflict coded `last_node_admin`.",
+});
+export type PersonUpdate = typeof PersonUpdate.Type;
+
+export const PasswordReset = Schema.Struct({ password: Password }).annotate({
+  identifier: "PasswordReset",
+  description: "The person's new password: every session they had ends.",
+});
+export type PasswordReset = typeof PasswordReset.Type;
+
+export const SystemBackupKind = Schema.Literals(["manual", "scheduled"]).annotate({
+  identifier: "SystemBackupKind",
+  description: "Only scheduled backups are pruned; manual ones stay until deleted.",
+});
+export type SystemBackupKind = typeof SystemBackupKind.Type;
+
+export const SystemBackup = Schema.Struct({
+  id: Ids.SystemBackupId,
+  kind: SystemBackupKind,
+  createdAt: Schema.DateTimeUtcFromString,
+  sizeBytes: Count,
+  sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
+}).annotate({
+  identifier: "SystemBackup",
+  description:
+    "One consistent copy of `alloco.db`. Secrets in it stay sealed: restoring it needs the node's key ring, which is never part of a backup.",
+});
+export type SystemBackup = typeof SystemBackup.Type;
+
+export const SystemBackupList = Schema.Struct({
+  backups: Schema.Array(SystemBackup),
+}).annotate({ identifier: "SystemBackupList", description: "Newest first." });
+
+export const GatewayContainerState = Schema.Literals([
+  "unmanaged",
+  "missing",
+  "stopped",
+  "paused",
+  "restarting",
+  "running",
+  "engine_offline",
+]).annotate({
+  identifier: "GatewayContainerState",
+  description:
+    "`unmanaged`: this node runs no gateway container of its own. `missing`: it should, and none exists yet. `paused`: frozen (as a VM snapshot leaves it), serving nothing; alloco unpauses it. `restarting`: it exited and the engine is waiting to start it again.",
+});
+export type GatewayContainerState = typeof GatewayContainerState.Type;
+
+export const GatewayRestart = Schema.Struct({
+  at: Schema.DateTimeUtcFromString,
+  reason: Schema.String,
+}).annotate({
+  identifier: "GatewayRestart",
+  description: "A restart alloco made on its own, and why.",
+});
+export type GatewayRestart = typeof GatewayRestart.Type;
+
+export const GatewayContainer = Schema.Struct({
+  state: GatewayContainerState,
+  image: Schema.NullOr(Schema.String),
+  startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  /** Last time alloco restarted the gateway because its admin socket stopped responding. */
+  lastRestart: Schema.NullOr(GatewayRestart),
+}).annotate({ identifier: "GatewayContainer" });
+export type GatewayContainer = typeof GatewayContainer.Type;
+
+export const SystemStatus = Schema.Struct({
+  version: Schema.String,
+  startedAt: Schema.DateTimeUtcFromString,
+  uptimeSeconds: Count,
+  gateway: Schema.Struct({ container: GatewayContainer, config: GatewayStatus }),
+  lastBackup: Schema.NullOr(SystemBackup),
+}).annotate({ identifier: "SystemStatus", description: "Node › System: alloco and its gateway." });
+export type SystemStatus = typeof SystemStatus.Type;
+
+const bounded = (minimum: number, maximum: number) =>
+  Schema.Int.check(Schema.isBetween({ minimum, maximum }));
+
+export const MAX_BUILD_TIMEOUT_MINUTES = 120;
+
+export const BuildSettings = Schema.Struct({
+  cpuMillis: bounded(1000, 64_000),
+  memoryBytes: bounded(GiB, 128 * GiB),
+  diskBytes: bounded(2 * GiB, 1024 * GiB),
+  timeoutMinutes: Schema.Int.check(
+    Schema.isBetween({ minimum: 1, maximum: MAX_BUILD_TIMEOUT_MINUTES }),
+  ),
+}).annotate({
+  identifier: "BuildSettings",
+  description:
+    "What each build's VM gets, one build at a time: CPU in millicores, memory and disk in bytes. Its CPU and memory count against the organisation's budget while it runs.",
+});
+export type BuildSettings = typeof BuildSettings.Type;
+
+export const RevisedBuildSettings = Schema.Struct({
+  ...BuildSettings.fields,
+  revision: Revision,
+}).annotate({
+  identifier: "RevisedBuildSettings",
+  description:
+    "Build settings with their current revision. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
+});
+export type RevisedBuildSettings = typeof RevisedBuildSettings.Type;
+
+export const DEFAULT_BUILD_SETTINGS: BuildSettings = {
+  cpuMillis: 2000,
+  memoryBytes: 4 * GiB,
+  diskBytes: 20 * GiB,
+  timeoutMinutes: 30,
+};
+
+export const DEFAULT_SYSTEM_LOG_LIMIT = 100;
+export const MAX_SYSTEM_LOG_LIMIT = 500;
+
+export const SystemLogLevel = Schema.Literals(["DEBUG", "INFO", "WARN", "ERROR"]).annotate({
+  identifier: "SystemLogLevel",
+  description:
+    "A severity bucket: `DEBUG` holds `TRACE` and `DEBUG`, `INFO` holds `INFO` and lines without a known level, and `ERROR` holds `ERROR` and `FATAL`.",
+});
+export type SystemLogLevel = typeof SystemLogLevel.Type;
+
+export const SystemLogCursor = Schema.String.check(
+  Schema.isMaxLength(128),
+  Schema.isPattern(/^\d{1,16}\|[0-9a-f]{8}\|\d{1,9}$/u),
+).annotate({
+  identifier: "SystemLogCursor",
+  description: "Opaque: where the page that answered it stopped.",
+});
+
+export const SystemLogEntry = Schema.Struct({
+  timestamp: Schema.NullOr(Schema.String),
+  level: Schema.NullOr(Schema.String),
+  message: Schema.String,
+  annotations: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
+  cause: Schema.NullOr(Schema.String),
+  raw: Schema.String,
+}).annotate({
+  identifier: "SystemLogEntry",
+  description:
+    "One line of alloco's own log, as written: `raw` is the line itself, the rest what could be read from it (`null` where the line says nothing).",
+});
+export type SystemLogEntry = typeof SystemLogEntry.Type;
+
+export const SystemLogCounts = Schema.Struct({
+  debug: Count,
+  info: Count,
+  warn: Count,
+  error: Count,
+}).annotate({
+  identifier: "SystemLogCounts",
+  description:
+    "Every kept line that matches the search, by severity bucket, whatever the levels and cursor asked.",
+});
+export type SystemLogCounts = typeof SystemLogCounts.Type;
+
+export const SystemLogsResponse = Schema.Struct({
+  entries: Schema.Array(SystemLogEntry),
+  counts: SystemLogCounts,
+  nextCursor: Schema.NullOr(SystemLogCursor),
+}).annotate({
+  identifier: "SystemLogsResponse",
+  description:
+    "One page of matching lines, newest first. `nextCursor` reads the next older page as `before`, `null` once none is left; lines logged meanwhile never shift it. Empty before alloco has written any.",
+});
+export type SystemLogsResponse = typeof SystemLogsResponse.Type;
+
+export const SystemUpdateStage = Schema.Literals([
+  "running",
+  "rolling_back",
+  "awaiting_previous",
+  "done",
+  "rolled_back",
+]).annotate({
+  identifier: "SystemUpdateStage",
+  description:
+    "`running`: the new release is being put in place and checked. `rolling_back` and `awaiting_previous`: it failed, and the previous release is coming back. `done` and `rolled_back` are final: the new release, or the previous one, answered ready.",
+});
+export type SystemUpdateStage = typeof SystemUpdateStage.Type;
+
+export const SystemUpdateRecord = Schema.Struct({
+  updateId: Schema.String,
+  stage: SystemUpdateStage,
+  targetVersion: Schema.String,
+  failure: Schema.NullOr(Schema.String),
+  updatedAt: Schema.DateTimeUtcFromString,
+}).annotate({
+  identifier: "SystemUpdateRecord",
+  description: "The current or last update, as the updater recorded it.",
+});
+export type SystemUpdateRecord = typeof SystemUpdateRecord.Type;
+
+export const SystemRelease = Schema.Struct({
+  version: Schema.String,
+  allocoImage: Schema.String,
+  gatewayImage: Schema.NullOr(Schema.String),
+  builderImage: Schema.NullOr(Schema.String),
+  checkedAt: Schema.DateTimeUtcFromString,
+  upToDate: Schema.Boolean,
+}).annotate({
+  identifier: "SystemRelease",
+  description:
+    "The latest release the node found, every image pinned by digest. `upToDate`: it is not newer than the running node, so there is nothing to update to.",
+});
+export type SystemRelease = typeof SystemRelease.Type;
+
+export const SystemUpdateStatus = Schema.Struct({
+  version: Schema.String,
+  supported: Schema.Boolean,
+  unsupportedReason: Schema.NullOr(Schema.String),
+  inProgress: Schema.Boolean,
+  needsRecovery: Schema.Boolean,
+  record: Schema.NullOr(SystemUpdateRecord),
+  available: Schema.NullOr(SystemRelease),
+}).annotate({
+  identifier: "SystemUpdateStatus",
+  description:
+    "Self-update status for this node: whether it can update itself (`unsupportedReason` explains why not), whether an updater container is currently running (`inProgress`), whether an interrupted update needs host recovery (`needsRecovery`), the last recorded update, and the latest checked release (`null` until checked since boot).",
+});
+export type SystemUpdateStatus = typeof SystemUpdateStatus.Type;
+
+export const SystemUpdateStart = Schema.Struct({
+  allocoImage: Schema.optionalKey(
+    Schema.NonEmptyString.annotate({
+      description:
+        "Digest-pinned image reference confirmed by the caller; when set, starting refuses with `update_unavailable` if the checked release changed.",
+    }),
+  ),
+}).annotate({
+  identifier: "SystemUpdateStart",
+  description: "Optional confirmation pinning which checked release image to install.",
+});
+export type SystemUpdateStart = typeof SystemUpdateStart.Type;
+
+export const SystemUpdateStarted = Schema.Struct({
+  updateId: Schema.String,
+  targetVersion: Schema.String,
+  containerId: Schema.String,
+}).annotate({
+  identifier: "SystemUpdateStarted",
+  description:
+    "The updater runs beside the node in a detached sibling container: the node stops, the new release starts, and it rolls back automatically if the new release does not stay ready.",
+});
+export type SystemUpdateStarted = typeof SystemUpdateStarted.Type;

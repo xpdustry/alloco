@@ -1,0 +1,65 @@
+import { Api } from "@alloco/contract";
+import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
+import * as Layer from "effect/Layer";
+
+import * as RunHistory from "#lifecycle/RunHistory.ts";
+import * as BudgetUsage from "#ops/BudgetUsage.ts";
+import * as HistoryQueries from "#ops/HistoryQueries.ts";
+import * as OperationQueries from "#ops/OperationQueries.ts";
+
+import * as Access from "./Access.ts";
+import * as Auth from "./Auth.ts";
+import * as Authentication from "./Authentication.ts";
+import * as Backups from "./Backups.ts";
+import * as BodyLimits from "./BodyLimits.ts";
+import * as Builds from "./Builds.ts";
+import * as Catalog from "./Catalog.ts";
+import * as Console from "./Console.ts";
+import * as ConsoleStream from "./ConsoleStream.ts";
+import * as EventsStream from "./EventsStream.ts";
+import * as Files from "./Files.ts";
+import * as Gateway from "./Gateway.ts";
+import * as Health from "./Health.ts";
+import * as History from "./History.ts";
+import * as Operations from "./Operations.ts";
+import * as PanelAssets from "./PanelAssets.ts";
+import * as Runtime from "./Runtime.ts";
+import * as Security from "./Security.ts";
+import * as Storage from "./Storage.ts";
+import * as System from "./System.ts";
+import * as Undeclared from "./Undeclared.ts";
+
+export const layer = (options: Security.Options, panel?: PanelAssets.Options) =>
+  Layer.mergeAll(
+    HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }),
+    EventsStream.layer,
+    ConsoleStream.layer,
+    panel === undefined ? Layer.empty : PanelAssets.layer(panel),
+    Security.layer(options),
+    BodyLimits.layer,
+  ).pipe(
+    Layer.provide([
+      Health.layer,
+      Auth.layer({ secureCookies: Security.secureCookies(options) }),
+      Access.layer,
+      Catalog.layer,
+      Storage.layer,
+      Runtime.layer,
+      Operations.layer,
+      History.layer,
+      Console.layer,
+      Gateway.layer,
+      Files.layer,
+      Backups.layer,
+      Builds.layer,
+      System.layer,
+    ]),
+    Layer.provide([
+      OperationQueries.layer,
+      HistoryQueries.layer,
+      RunHistory.layer,
+      BudgetUsage.layer,
+    ]),
+    Layer.provide([Authentication.layer, Undeclared.layer]),
+    Layer.provide(HttpApiMiddleware.layerProblemDetails({ includeDetails: true })),
+  );

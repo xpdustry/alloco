@@ -1,0 +1,183 @@
+import {
+  Box,
+  CircleDashed,
+  CircleX,
+  Database,
+  Gamepad2,
+  Globe,
+  LoaderCircle,
+  OctagonX,
+  Play,
+  Square,
+  TriangleAlert,
+  type LucideIcon,
+} from "lucide-react";
+import { useEffect, useRef } from "react";
+
+import type { Schemas } from "../api/client.ts";
+import { announce } from "../ui/Announcer.tsx";
+import { cn } from "../ui/cn.ts";
+import { Badge as ReuiBadge } from "../ui/reui/badge.tsx";
+import type { DotTone } from "../ui/StatusDot.tsx";
+
+type Unit = Schemas["Unit"];
+type UnitState = Schemas["UnitState"];
+
+const STATES: Readonly<Record<UnitState, { readonly label: string; readonly tone: DotTone }>> = {
+  new: { label: "New", tone: "idle" },
+  waiting: { label: "Waiting", tone: "busy" },
+  installing: { label: "Installing", tone: "busy" },
+  building: { label: "Building", tone: "busy" },
+  updating: { label: "Updating", tone: "busy" },
+  starting: { label: "Starting", tone: "busy" },
+  running: { label: "Running", tone: "ok" },
+  stopping: { label: "Stopping", tone: "busy" },
+  stopped: { label: "Stopped", tone: "idle" },
+  halted: { label: "Halted", tone: "danger" },
+};
+
+const UNKNOWN = { label: "Unknown", tone: "idle" } as const;
+
+export const stateView = (state: UnitState | null) => (state === null ? UNKNOWN : STATES[state]);
+
+type Look = "game" | "web" | "database" | "service";
+
+type Kind = { readonly tone: Look; readonly label: string };
+
+const GAME: Kind = { tone: "game", label: "Game" };
+const SERVICE: Kind = { tone: "service", label: "Service" };
+const APP_KINDS: ReadonlyArray<readonly [RegExp, Kind]> = [
+  [
+    /(?:postgres|mysql|mariadb|redis|valkey|mongo|clickhouse|sqlite)/u,
+    { tone: "database", label: "Database" },
+  ],
+  [/(?:nginx|caddy|httpd|apache|node|next|nuxt|php|web|static)/u, { tone: "web", label: "Web" }],
+];
+
+const imageOf = (unit: Unit) => unit.config?.process?.image.toLowerCase() ?? "";
+
+const kindOf = (unit: Unit): Kind =>
+  unit.kind === "game"
+    ? GAME
+    : (APP_KINDS.find(([pattern]) => pattern.test(imageOf(unit)))?.[1] ?? SERVICE);
+
+export const isActive = (state: UnitState | null) =>
+  state !== null && state !== "stopped" && state !== "halted" && state !== "new";
+
+const LOOK_ICON: Readonly<Record<Look, LucideIcon>> = {
+  game: Gamepad2,
+  web: Globe,
+  database: Database,
+  service: Box,
+};
+const LOOK_CLASS: Readonly<Record<Look, string>> = {
+  game: "bg-tone-game/12 text-tone-game ring-tone-game/25",
+  web: "bg-tone-web/12 text-tone-web ring-tone-web/25",
+  database: "bg-tone-database/12 text-tone-database ring-tone-database/25",
+  service: "bg-tone-service/12 text-tone-service ring-tone-service/25",
+};
+
+const lookOf = (unit: Unit): Look => kindOf(unit).tone;
+
+export function KindTile({
+  unit,
+  size = "default",
+  className,
+}: {
+  readonly unit: Unit;
+  readonly size?: "sm" | "default" | "lg";
+  readonly className?: string;
+}) {
+  const look = lookOf(unit);
+  const Glyph = LOOK_ICON[look];
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center rounded-md ring-1 ring-inset",
+        size === "sm" && "size-6 [&_svg]:size-3.5",
+        size === "default" && "size-8 [&_svg]:size-4",
+        size === "lg" && "size-10 rounded-lg [&_svg]:size-5",
+        LOOK_CLASS[look],
+        className,
+      )}
+    >
+      <Glyph />
+    </span>
+  );
+}
+
+const STATE_VARIANT = {
+  ok: "success-light",
+  busy: "info-light",
+  idle: "outline",
+  danger: "destructive-light",
+  warn: "warning-light",
+} as const;
+
+const STATE_ICON: Readonly<Record<UnitState, LucideIcon>> = {
+  new: CircleDashed,
+  waiting: LoaderCircle,
+  installing: LoaderCircle,
+  building: LoaderCircle,
+  updating: LoaderCircle,
+  starting: LoaderCircle,
+  running: Play,
+  stopping: LoaderCircle,
+  stopped: Square,
+  halted: OctagonX,
+};
+
+type Setup = NonNullable<Unit["setup"]>;
+
+const SETUP: Readonly<
+  Record<
+    Setup["state"],
+    { readonly label: string; readonly tone: DotTone; readonly icon: LucideIcon }
+  >
+> = {
+  running: { label: "Setting up", tone: "busy", icon: LoaderCircle },
+  needs_attention: { label: "Needs attention", tone: "warn", icon: TriangleAlert },
+  failed: { label: "Setup failed", tone: "danger", icon: CircleX },
+  cancelled: { label: "Setup cancelled", tone: "danger", icon: CircleX },
+  done: { label: "Set up", tone: "ok", icon: Play },
+};
+
+export const unitView = (unit: Pick<Unit, "observedState" | "setup">) =>
+  unit.setup === null
+    ? {
+        ...stateView(unit.observedState),
+        icon: unit.observedState === null ? CircleDashed : STATE_ICON[unit.observedState],
+      }
+    : SETUP[unit.setup.state];
+
+export function StateBadge({
+  unit,
+  className,
+}: {
+  readonly unit: Unit;
+  readonly className?: string;
+}) {
+  const view = unitView(unit);
+  const Glyph = view.icon;
+  const announced = useRef(view.label);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- tells assistive tech about a state change while the badge is on screen, not the state it mounted with.
+  useEffect(() => {
+    if (announced.current === view.label) return;
+    announced.current = view.label;
+    announce(`${unit.name}: ${view.label}`);
+  }, [unit.name, view.label]);
+  return (
+    <ReuiBadge variant={STATE_VARIANT[view.tone]} className={cn("gap-1", className)}>
+      <Glyph
+        aria-hidden
+        className={cn(
+          "size-3",
+          view.tone === "busy" && "animate-spin motion-reduce:animate-none",
+          unit.observedState === "running" && "fill-current",
+        )}
+      />
+      {view.label}
+    </ReuiBadge>
+  );
+}

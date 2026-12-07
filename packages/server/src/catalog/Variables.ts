@@ -1,0 +1,364 @@
+import { Access, Catalog, type Events, Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import { SqlClient, type SqlError } from "effect/sql";
+
+import {
+  Authorizer,
+  type ReadFailure,
+  type RunFailure,
+  type RunOptions,
+  type Seen,
+} from "#access/Authorizer.ts";
+import type { ApprovalRequired, Forbidden } from "#access/Errors.ts";
+import * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import type { Principal } from "#access/PrincipalLoader.ts";
+import { resourceChanged } from "#events/Drafts.ts";
+import {
+  Conflict,
+  NotFound,
+  Invalid,
+  type SecretDecryptError,
+  type SecretNotFound,
+  type StoreFailure,
+} from "#store/Errors.ts";
+import * as Rows from "#store/Rows.ts";
+import { Secrets } from "#store/Secrets.ts";
+
+export type Owner =
+  | { readonly kind: "project"; readonly id: Ids.ProjectId }
+  | { readonly kind: "unit"; readonly id: Ids.UnitId };
+
+type Set = Extract<Catalog.VariableEdit, { readonly op: "set" }>;
+type Remove = Extract<Catalog.VariableEdit, { readonly op: "remove" }>;
+
+/** API callers pass `revision` for optimistic locking; internal callers may omit it to overwrite. */
+type Edit =
+  | Extract<Catalog.VariableEdit, { readonly op: "keep" }>
+  | (Omit<Set, "revision"> & { readonly revision?: Set["revision"] })
+  | (Omit<Remove, "revision"> & { readonly revision?: Remove["revision"] });
+
+type EditGuard<E extends Edit> = (
+  owner: Owner,
+  edits: ReadonlyArray<E>,
+) => Effect.Effect<void, Invalid | NotFound | SqlError.SqlError, SqlClient.SqlClient>;
+
+interface Shape {
+  /** Lists variables for `owner`; secret values are always returned as `null`. */
+  readonly list: (
+    principal: Principal,
+    owner: Owner,
+  ) => Effect.Effect<Seen<ReadonlyArray<Catalog.Variable>>, ReadFailure<Forbidden | NotFound>>;
+  /** Atomically applies all variable edits (sealing secrets into new `scv_` versions) after running `guard`. */
+  readonly edit: <E extends Edit>(
+    principal: Principal,
+    owner: Owner,
+    edits: ReadonlyArray<E>,
+    options?: RunOptions,
+    guard?: EditGuard<E>,
+  ) => Effect.Effect<ReadonlyArray<Catalog.Variable>, RunFailure<NotFound | Invalid | Conflict>>;
+  /**
+   * Decrypts a secret for a person with `config.write` on `owner`. Commits the `secret.revealed`
+   * history entry before decrypting so no reveal goes unrecorded.
+   */
+  readonly reveal: (
+    principal: Principal,
+    owner: Owner,
+    key: string,
+  ) => Effect.Effect<
+    Catalog.RevealedSecret,
+    | Exclude<RunFailure<NotFound>, ApprovalRequired>
+    | SecretNotFound
+    | SecretDecryptError
+    | StoreFailure
+  >;
+}
+
+export class Variables extends Context.Service<Variables, Shape>()("alloco/catalog/Variables") {}
+
+const VariableRow = Schema.Struct({
+  id: Ids.VariableId,
+  key: Schema.String,
+  kind: Catalog.VariableKind,
+  value: Schema.NullOr(Schema.String),
+  revision: Schema.Int,
+  created_at: Schema.Int,
+});
+const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
+const SealedRow = Schema.Struct({ secret_version_id: Ids.SecretVersionId });
+
+const scopeOf = (owner: Owner): Access.Scope =>
+  owner.kind === "project" ? Access.projectScope(owner.id) : Access.unitScope(owner.id);
+
+const ownerColumn = (sql: SqlClient.SqlClient, owner: Owner) =>
+  owner.kind === "project" ? sql`project_id = ${owner.id}` : sql`unit_id = ${owner.id}`;
+
+const selectVariables = (owner: Owner) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT id, key, kind, CASE WHEN kind = 'secret' THEN NULL ELSE value END AS value, revision,
+        created_at
+      FROM variables WHERE ${ownerColumn(sql, owner)} ORDER BY key
+    `.pipe(
+      Rows.all(VariableRow),
+      Effect.map(
+        Arr.map((row): Catalog.Variable => ({
+          id: row.id,
+          key: row.key,
+          kind: row.kind,
+          value: row.kind === "secret" ? null : row.value,
+          revision: row.revision,
+          createdAt: DateTime.makeUnsafe(row.created_at),
+        })),
+      ),
+    ),
+  );
+
+const organisationOf = (owner: Owner) =>
+  SqlClient.SqlClient.use((sql) =>
+    (owner.kind === "project"
+      ? sql`SELECT organisation_id FROM projects WHERE id = ${owner.id} AND deleted_at IS NULL`
+      : sql`
+          SELECT p.organisation_id FROM units u
+          JOIN projects p ON p.id = u.project_id AND p.deleted_at IS NULL
+          WHERE u.id = ${owner.id} AND u.deleted_at IS NULL
+        `
+    ).pipe(
+      Rows.oneOr(OrgRow, () => NotFound.make({ resource: owner.id })),
+      Effect.map((row) => row.organisation_id),
+    ),
+  );
+
+const sealedVersion = (owner: Owner, key: string) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT secret_version_id FROM variables
+      WHERE ${ownerColumn(sql, owner)} AND key = ${key} AND kind = 'secret'
+        AND secret_version_id IS NOT NULL
+    `.pipe(
+      Rows.oneOr(SealedRow, () => NotFound.make({ resource: key })),
+      Effect.map((row) => row.secret_version_id),
+    ),
+  );
+
+const encodeRevealed = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Struct({ key: Schema.String })),
+);
+
+const recordReveal = Effect.fn("Variables.recordReveal")(function* (
+  actor: PrincipalLoader.Actor,
+  owner: Owner,
+  key: string,
+  now: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const id = yield* Ids.make("aud");
+  const detail = yield* Effect.orDie(encodeRevealed({ key }));
+  const actorKey = PrincipalLoader.actorKey(actor);
+  yield* owner.kind === "project"
+    ? sql`
+        INSERT INTO history_entries
+          (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json)
+        SELECT ${id}, ${now}, p.organisation_id, p.id, NULL, ${actorKey}, 'secret.revealed',
+          ${detail}
+        FROM projects p WHERE p.id = ${owner.id}
+      `
+    : sql`
+        INSERT INTO history_entries
+          (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json)
+        SELECT ${id}, ${now}, p.organisation_id, u.project_id, u.id, ${actorKey},
+          'secret.revealed', ${detail}
+        FROM units u JOIN projects p ON p.id = u.project_id WHERE u.id = ${owner.id}
+      `;
+  const appended: Events.EventDraft = {
+    type: "history.appended",
+    at: DateTime.makeUnsafe(now),
+    scope: scopeOf(owner),
+    resourceId: id,
+    revision: null,
+    data: { entryId: id },
+  };
+  return appended;
+});
+
+const ownerOf = (scope: Access.Scope): Owner | undefined => {
+  const place = Access.parseScope(scope);
+  return place.kind === "org" ? undefined : place;
+};
+
+const basedOn = (edit: Edit) => (edit.op === "keep" ? undefined : edit.revision);
+
+const checkKeys = Effect.fn("Variables.checkKeys")(function* (
+  existing: ReadonlyMap<string, number>,
+  edits: ReadonlyArray<Edit>,
+) {
+  const seen = new Set<string>();
+  for (const edit of edits) {
+    if (seen.has(edit.key)) {
+      return yield* Invalid.make({
+        code: "invalid_variable_edit",
+        detail: `${edit.key}: ${"The key is edited twice."}`,
+      });
+    }
+    seen.add(edit.key);
+    const revision = existing.get(edit.key);
+    const based = basedOn(edit);
+    if (based !== undefined && based !== (revision ?? null)) {
+      return yield* Conflict.make({
+        code: "stale_revision",
+        detail:
+          revision === undefined
+            ? `${edit.key} was removed since it was read.`
+            : based === null
+              ? `${edit.key} was added since the list was read.`
+              : `${edit.key} changed since it was read.`,
+      });
+    }
+    if (edit.op !== "set" && revision === undefined) {
+      return yield* Invalid.make({
+        code: "invalid_variable_edit",
+        detail: `${edit.key}: ${"No such variable."}`,
+      });
+    }
+  }
+});
+
+const make = Effect.gen(function* () {
+  const authorizer = yield* Authorizer;
+  const secrets = yield* Secrets;
+
+  const setOne = Effect.fn("Variables.setOne")(function* (
+    owner: Owner,
+    org: Ids.OrgId,
+    edit: Extract<Edit, { readonly op: "set" }>,
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* Clock.currentTimeMillis;
+    const sealed =
+      edit.kind === "secret"
+        ? yield* secrets.createVersion({
+            scope: `org:${org}`,
+            keyName: edit.key,
+            plaintext: Redacted.make(edit.value),
+          })
+        : null;
+    const plain = edit.kind === "value" ? edit.value : null;
+    yield* sql`
+      UPDATE variables SET kind = ${edit.kind}, value = ${plain}, secret_version_id = ${sealed},
+        updated_at = ${now}
+      WHERE ${ownerColumn(sql, owner)} AND key = ${edit.key}
+    `;
+    yield* sql`
+      INSERT INTO variables
+        (id, project_id, unit_id, key, kind, value, secret_version_id, created_at, updated_at)
+      SELECT ${yield* Ids.make("var")}, ${owner.kind === "project" ? owner.id : null},
+        ${owner.kind === "unit" ? owner.id : null}, ${edit.key}, ${edit.kind}, ${plain},
+        ${sealed}, ${now}, ${now}
+      WHERE NOT EXISTS (SELECT 1 FROM variables WHERE ${ownerColumn(sql, owner)} AND key = ${edit.key})
+    `;
+  });
+
+  const applyEdits = Effect.fn("Variables.applyEdits")(function* (
+    owner: Owner,
+    edits: ReadonlyArray<Edit>,
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    const org = yield* organisationOf(owner);
+    const current = yield* selectVariables(owner);
+    const existing = new Map(Arr.map(current, (row) => [row.key, row.revision] as const));
+    yield* checkKeys(existing, edits);
+    for (const edit of edits) {
+      if (edit.op === "set") {
+        yield* setOne(owner, org, edit);
+      } else if (edit.op === "remove") {
+        yield* sql`DELETE FROM variables WHERE ${ownerColumn(sql, owner)} AND key = ${edit.key}`;
+      }
+    }
+  });
+
+  const list: Shape["list"] = (principal, owner) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.gen(function* () {
+        yield* viewer.require("config.read", { scope: scopeOf(owner) });
+        yield* organisationOf(owner);
+        return yield* selectVariables(owner);
+      }),
+    );
+
+  /** Wraps secret values in `Redacted` so the authorizer digests them without storing plaintext. */
+  const payloadOf = (edits: ReadonlyArray<Edit>) =>
+    Arr.map(edits, (one) =>
+      one.op === "set" && one.kind === "secret" ? { ...one, value: Redacted.make(one.value) } : one,
+    );
+
+  const edit: Shape["edit"] = Effect.fn("Variables.edit")(
+    function* (principal, owner, edits, options, guard) {
+      return yield* authorizer.run(
+        principal,
+        "config.write",
+        { scope: scopeOf(owner) },
+        { edits: payloadOf(edits) },
+        Effect.fn("Variables.editBody")(function* (proof) {
+          const target = ownerOf(proof.targets.scope);
+          if (target === undefined) {
+            return yield* NotFound.make({ resource: proof.targets.scope });
+          }
+          if (guard !== undefined) yield* guard(target, edits);
+          yield* applyEdits(target, edits);
+          const now = yield* Clock.currentTimeMillis;
+          return {
+            result: yield* selectVariables(target),
+            events: [
+              resourceChanged({
+                scope: scopeOf(target),
+                resourceId: target.id,
+                revision: null,
+                kind: "variables",
+                now,
+              }),
+            ],
+          };
+        }),
+        options,
+      );
+    },
+  );
+
+  const reveal: Shape["reveal"] = Effect.fn("Variables.reveal")(function* (principal, owner, key) {
+    const version = yield* authorizer
+      .run(
+        principal,
+        "secret.reveal",
+        { scope: scopeOf(owner) },
+        { key },
+        Effect.fn("Variables.revealBody")(function* (proof) {
+          const target = ownerOf(proof.targets.scope);
+          if (target === undefined) {
+            return yield* NotFound.make({ resource: proof.targets.scope });
+          }
+          yield* organisationOf(target);
+          const sealed = yield* sealedVersion(target, key);
+          const now = yield* Clock.currentTimeMillis;
+          const appended = yield* recordReveal(proof.actor, target, key, now);
+          return { result: sealed, events: [appended] };
+        }),
+      )
+      .pipe(
+        // `secret.reveal` is person-only and never returns `ApprovalRequired`.
+        Effect.catchTags({ ApprovalRequired: (asked) => Effect.die(asked) }),
+      );
+    const opened = yield* secrets.decryptVersion(version);
+    const revealed: Catalog.RevealedSecret = { value: Redacted.value(opened) };
+    return revealed;
+  });
+
+  return Variables.of({ list, edit, reveal });
+});
+
+export const layer = Layer.effect(Variables, make);

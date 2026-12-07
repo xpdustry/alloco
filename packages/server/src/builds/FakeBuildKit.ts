@@ -1,0 +1,132 @@
+/** Fake `BuildKit` backed by `FakeEngine` for tests and `serve:fake`. */
+import { Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as Str from "effect/String";
+
+import * as Crypto from "#crypto/Crypto.ts";
+import { canonicalJson } from "#engine/CanonicalJson.ts";
+import { Engine } from "#engine/Engine.ts";
+import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import type { CreateBody } from "#engine/Hardening.ts";
+import { archive, entry } from "#engine/TestTar.ts";
+
+import { BuildKit, imageTag, type Probe, RESULT_PREFIX, runOn } from "./BuildKit.ts";
+import { BuildImageInvalid } from "./Errors.ts";
+import { COMMIT_PREFIX } from "./FetchScript.ts";
+
+export const FAKE_BUILDER_IMAGE = "moby/buildkit:fake-rootless";
+
+const sha = (text: string | Uint8Array) => `sha256:${Crypto.sha256Hex(text)}`;
+const blob = (digest: string) => `blobs/sha256/${digest.slice("sha256:".length)}`;
+
+export const fakeImage = (build: Ids.BuildId) => {
+  const layer = archive(entry({ name: "srv/hello.txt", content: `built by ${build}\n` }));
+  const config = canonicalJson({
+    architecture: "amd64",
+    os: "linux",
+    config: { User: "1000", Cmd: ["serve"] },
+    rootfs: { type: "layers", diff_ids: [sha(layer)] },
+  });
+  const manifest = canonicalJson([
+    { Config: blob(sha(config)), RepoTags: [imageTag(build)], Layers: [blob(sha(layer))] },
+  ]);
+  const bytes = archive(
+    entry({ name: blob(sha(config)), content: config }),
+    entry({ name: blob(sha(layer)), content: new TextDecoder("latin1").decode(layer) }),
+    entry({ name: "manifest.json", content: manifest }),
+  );
+  return { bytes, digest: sha(manifest) };
+};
+
+const isBuildId = Schema.is(Ids.BuildId);
+
+const envOf = (body: CreateBody, name: string) =>
+  Option.map(Arr.findFirst(body.Env, Str.startsWith(`${name}=`)), (pair) =>
+    pair.slice(name.length + 1),
+  );
+
+export const buildOf = (body: CreateBody) => Option.filter(envOf(body, "ALLOCO_BUILD"), isBuildId);
+
+const runsBuildKit = (body: CreateBody) => body.Cmd?.[1] === "buildkit";
+
+export const fakeCommit = (build: Ids.BuildId) => Crypto.sha256Hex(build).slice(0, 40);
+
+export const succeeded = (
+  body: CreateBody,
+): Option.Option<{ readonly exitCode: number; readonly logs: string }> =>
+  Option.map(buildOf(body), (build) => {
+    if (!runsBuildKit(body)) {
+      return { exitCode: 0, logs: `fetching the source\n${COMMIT_PREFIX}${fakeCommit(build)}\n` };
+    }
+    const image = fakeImage(build);
+    const result = canonicalJson({
+      imageBytes: image.bytes.length,
+      metadata: { "containerimage.digest": image.digest },
+    });
+    return {
+      exitCode: 0,
+      logs: `#1 [internal] load build definition from Dockerfile\n#2 exporting to docker image format\n${RESULT_PREFIX}${result}\n`,
+    };
+  });
+
+export const isBuildKit = (body: CreateBody) => Option.isSome(buildOf(body)) && runsBuildKit(body);
+
+interface Shape {
+  readonly setProbe: (probe: Probe) => Effect.Effect<void>;
+  readonly probes: Effect.Effect<number>;
+}
+
+export class FakeBuildKitControl extends Context.Service<FakeBuildKitControl, Shape>()(
+  "alloco/builds/FakeBuildKitControl",
+) {}
+
+const USABLE: Probe = { usable: true, detail: "BuildKit starts (fake)" };
+
+const make = Effect.gen(function* () {
+  const engine = yield* Engine;
+  const engineControl = yield* FakeEngineControl;
+  yield* engineControl.addImage(FAKE_BUILDER_IMAGE);
+  const answer = yield* Ref.make(USABLE);
+  const latest = yield* Ref.make(Option.none<Probe>());
+  const probes = yield* Ref.make(0);
+  const probe = Effect.tap(Ref.get(answer), (found) =>
+    Effect.andThen(
+      Ref.update(probes, (n) => n + 1),
+      Ref.set(latest, Option.some(found)),
+    ),
+  );
+  const buildKit = BuildKit.of({
+    probe,
+    usable: Effect.flatMap(Ref.get(latest), (known) =>
+      Option.isSome(known) ? Effect.succeed(known.value) : probe,
+    ),
+    latest: Ref.get(latest),
+    run: runOn(engine, FAKE_BUILDER_IMAGE),
+    image: (job, imageBytes) => {
+      const left = fakeImage(job.buildId);
+      return Effect.succeed(
+        imageBytes === left.bytes.length
+          ? Stream.make(left.bytes)
+          : Stream.fail(
+              BuildImageInvalid.make({
+                detail: `it holds ${left.bytes.length} bytes, not the ${imageBytes} the build reported`,
+              }),
+            ),
+      );
+    },
+  });
+  const control = FakeBuildKitControl.of({
+    setProbe: (next) => Ref.set(answer, next),
+    probes: Ref.get(probes),
+  });
+  return Context.make(BuildKit, buildKit).pipe(Context.add(FakeBuildKitControl, control));
+});
+
+export const layer = Layer.effectContext(make);

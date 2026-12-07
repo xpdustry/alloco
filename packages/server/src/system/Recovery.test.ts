@@ -1,0 +1,599 @@
+import { FileMode } from "@alloco/contract";
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql";
+
+import * as Credentials from "#access/Credentials.ts";
+import { ContainerId } from "#engine/Objects.ts";
+import { ImageId } from "#engine/SelfContainers.ts";
+import { HostFsError } from "#host/Errors.ts";
+import { Host } from "#host/Host.ts";
+import * as HostLayer from "#host/Host.ts";
+import * as Offline from "#store/Offline.ts";
+import * as Preflight from "#store/Preflight.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import * as BootGuard from "./BootGuard.ts";
+import * as Doctor from "./Doctor.ts";
+import * as Recovery from "./Recovery.ts";
+import { PERSON_ID, seeded, sessionsOpen, USERNAME, withDatabase, yields } from "./TestRecovery.ts";
+import { sha256Of } from "./UpdateParts.ts";
+import * as UpdateRecord from "./UpdateRecord.ts";
+
+const platform = Layer.mergeAll(HostLayer.layer(), TestStore.platform);
+
+const holdingLock = (dataDir: string) =>
+  Effect.flatMap(Host, (host) => host.acquireStoreLock(`${dataDir}/store.lock`));
+
+const refusal = Effect.fn("refusal")(function* <
+  A,
+  E extends { readonly _tag: string; readonly message: string },
+  R,
+>(effect: Effect.Effect<A, E, R>, includes: string) {
+  const error = yield* Effect.flip(effect);
+  assert.strictEqual(error._tag, "RecoveryRefused");
+  assert.include(error.message, includes);
+});
+
+const decodePerson = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({ password_hash: Schema.String, disabled_at: Schema.NullOr(Schema.Int) }),
+  ),
+);
+
+/** One update's record, at `stage`. */
+const record = (stage: UpdateRecord.Stage): UpdateRecord.UpdateRecord => ({
+  updateId: "upd-1",
+  stage,
+  from: {
+    containerId: ContainerId.make("old"),
+    name: "alloco",
+    image: "img@sha256:old",
+    imageId: ImageId.make(`sha256:${"0".repeat(64)}`),
+    digest: null,
+  },
+  to: { image: "img@sha256:new", version: "0.1.0", digest: "sha256:new" },
+  imageId: ImageId.make(`sha256:${"a".repeat(64)}`),
+  settingsFile: "/data/launch.json",
+  backup: null,
+  failure: null,
+  startedAt: 1,
+  updatedAt: 1,
+});
+
+describe("recover reset-password", () => {
+  it.effect("sets the hash, signs the account out everywhere and enables it again", () =>
+    Effect.gen(function* () {
+      const { dataDir } = yield* seeded;
+      yield* yields(sessionsOpen(dataDir), 2);
+      const reset = yield* Recovery.resetPassword({
+        dataDir,
+        username: USERNAME,
+        password: Redacted.make("correct horse battery staple"),
+      });
+      assert.deepStrictEqual(reset, { personId: PERSON_ID, reenabled: true, sessionsRevoked: 2 });
+      yield* yields(sessionsOpen(dataDir), 0);
+      const verified = yield* withDatabase(
+        dataDir,
+        SqlClient.SqlClient.use((sql) =>
+          Effect.gen(function* () {
+            const [person] = yield* sql`
+            SELECT password_hash, disabled_at FROM persons WHERE id = ${PERSON_ID}
+          `.pipe(Effect.flatMap(decodePerson));
+            const history = yield* sql<{ readonly verb: string; readonly actor: string }>`
+            SELECT verb, actor FROM history_entries
+          `;
+            return { person, history };
+          }),
+        ),
+      );
+      assert.isNull(verified.person?.disabled_at);
+      assert.deepStrictEqual(verified.history, [{ verb: "person.passwordReset", actor: "system" }]);
+      const matches = yield* TestStore.boot(
+        Credentials.layer().pipe(Layer.provideMerge(TestStore.layer(dataDir))),
+      )(
+        Effect.flatMap(Credentials.Credentials, (credentials) =>
+          credentials.verifyPassword(
+            Redacted.make("correct horse battery staple"),
+            verified.person?.password_hash ?? "",
+          ),
+        ),
+      );
+      assert.isTrue(matches);
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("refuses while an alloco holds the store lock, and for an unknown account", () =>
+    Effect.gen(function* () {
+      const { dataDir } = yield* seeded;
+      const password = Redacted.make("whatever");
+      yield* Effect.scoped(
+        Effect.andThen(
+          holdingLock(dataDir),
+          refusal(Recovery.resetPassword({ dataDir, username: USERNAME, password }), "Stop it"),
+        ),
+      );
+      yield* yields(sessionsOpen(dataDir), 2);
+      yield* refusal(
+        Recovery.resetPassword({ dataDir, username: "nobody", password }),
+        "no account is named nobody",
+      );
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+});
+
+describe("recover restore-db", () => {
+  /** A change made after the backup, so a restore shows. */
+  const changeSinceBackup = (dataDir: string) =>
+    withDatabase(
+      dataDir,
+      SqlClient.SqlClient.use((sql) => sql`UPDATE persons SET username = 'changed'`),
+    );
+
+  it.effect("replaces alloco.db with a vetted backup, keeping the database it replaced", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir, backupId, backupSha256 } = yield* seeded;
+      yield* changeSinceBackup(dataDir);
+      yield* fs.writeFileString(`${dataDir}/alloco.db-wal`, "");
+      yield* fs.writeFileString(`${dataDir}/alloco.db-shm`, "stale");
+      const restored = yield* Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId });
+      assert.strictEqual(restored.sha256, backupSha256);
+      yield* yields(sha256Of(`${dataDir}/alloco.db`), backupSha256);
+      yield* yields(
+        Effect.forEach(
+          ["alloco.db-wal", "alloco.db-shm", "restore.alloco.db"],
+          (file) => fs.exists(`${dataDir}/${file}`),
+          { concurrency: 1 },
+        ),
+        [false, false, false],
+      );
+      assert.isNotNull(restored.previous);
+      yield* yields(fs.exists(restored.previous ?? ""), true);
+      const names = yield* withDatabase(
+        dataDir,
+        SqlClient.SqlClient.use(
+          (sql) => sql<{ readonly username: string }>`SELECT username FROM persons`,
+        ),
+      );
+      assert.deepStrictEqual(names, [{ username: USERNAME }]);
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("names the installation a restore replaced, and only when it is another one", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const original = yield* seeded;
+      const same = yield* Recovery.restoreDatabase({
+        dataDir: original.dataDir,
+        backupsDir: original.backupsDir,
+        backup: original.backupId,
+      });
+      assert.isNull(same.replaced);
+      // A fresh install on another host, its store replaced by the first one's, key and all.
+      const fresh = yield* seeded;
+      // Seeded stores share one template's installation: this one is its own.
+      yield* withDatabase(
+        fresh.dataDir,
+        SqlClient.SqlClient.use(
+          (sql) => sql`UPDATE installation SET id = 'ins_00000000000000000000000002'`,
+        ),
+      );
+      yield* Offline.checkpoint(`${fresh.dataDir}/alloco.db`);
+      const freshInstallation = yield* Preflight.check({
+        dataDir: fresh.dataDir,
+        depth: "quick",
+        snapshotDir: yield* fs.makeTempDirectoryScoped({ prefix: "alloco-test-" }),
+      });
+      yield* fs.remove(`${fresh.dataDir}/master.key`);
+      yield* fs.copyFile(`${original.dataDir}/master.key`, `${fresh.dataDir}/master.key`);
+      const moved = yield* Recovery.restoreDatabase({
+        dataDir: fresh.dataDir,
+        backupsDir: original.backupsDir,
+        backup: original.backupId,
+      });
+      assert.strictEqual(moved.replaced, freshInstallation.inspection?.installationId);
+      assert.notStrictEqual(moved.replaced, moved.installationId);
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("restores over a database SQLite cannot open, keeping it and its log as found", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir, backupId, backupSha256 } = yield* seeded;
+      yield* fs.writeFileString(`${dataDir}/alloco.db`, "not a database, torn mid-write");
+      yield* fs.writeFileString(`${dataDir}/alloco.db-wal`, "a log nobody can replay");
+      const restored = yield* Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId });
+      yield* yields(sha256Of(`${dataDir}/alloco.db`), backupSha256);
+      const previous = restored.previous ?? "";
+      yield* yields(fs.readFileString(previous), "not a database, torn mid-write");
+      yield* yields(fs.readFileString(`${previous}-wal`), "a log nobody can replay");
+      yield* yields(fs.exists(`${dataDir}/alloco.db-wal`), false);
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("leaves the live database, log and index intact when a restore cannot finish", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const host = yield* Host;
+      const { dataDir, backupsDir, backupId, backupSha256 } = yield* seeded;
+      yield* changeSinceBackup(dataDir);
+      yield* fs.writeFileString(`${dataDir}/alloco.db-wal`, "the live log");
+      yield* fs.writeFileString(`${dataDir}/alloco.db-shm`, "the live index");
+      const live = yield* Effect.forEach(
+        ["alloco.db", "alloco.db-wal", "alloco.db-shm"],
+        (file) => sha256Of(`${dataDir}/${file}`),
+        { concurrency: 1 },
+      );
+      // The disk fills up writing the staged copy, then while keeping the database it replaces.
+      for (const failing of ["restore.alloco.db", "alloco.db.before-restore-"]) {
+        const full = Layer.succeed(
+          Host,
+          Host.of({
+            ...host,
+            writeStreamToFile: (root, relPath, content, options) =>
+              relPath.startsWith(failing)
+                ? HostFsError.make({ operation: "write", path: relPath, detail: "ENOSPC" })
+                : host.writeStreamToFile(root, relPath, content, options),
+          }),
+        );
+        const failed = yield* Effect.flip(
+          Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }).pipe(
+            Effect.provide(full),
+          ),
+        );
+        assert.strictEqual(failed._tag, "HostFsError");
+        yield* yields(
+          Effect.forEach(
+            ["alloco.db", "alloco.db-wal", "alloco.db-shm"],
+            (file) => sha256Of(`${dataDir}/${file}`),
+            { concurrency: 1 },
+          ),
+          live,
+        );
+      }
+      // Then the last step, the rename over alloco.db, fails: the log goes back beside it.
+      const failingRename = FileSystem.FileSystem.of({
+        ...fs,
+        rename: (from, to) =>
+          to.endsWith("/alloco.db")
+            ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Unknown",
+                  module: "FileSystem",
+                  method: "rename",
+                  description: "EIO",
+                }),
+              )
+            : fs.rename(from, to),
+      });
+      const failed = yield* Effect.flip(
+        Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }).pipe(
+          Effect.provideService(FileSystem.FileSystem, failingRename),
+        ),
+      );
+      assert.strictEqual(failed._tag, "PlatformError");
+      yield* yields(
+        Effect.forEach(
+          ["alloco.db", "alloco.db-wal", "alloco.db-shm"],
+          (file) => sha256Of(`${dataDir}/${file}`),
+          { concurrency: 1 },
+        ),
+        live,
+      );
+      yield* yields(
+        Effect.forEach(
+          [
+            `alloco.db-wal${Preflight.ASIDE}`,
+            `alloco.db-shm${Preflight.ASIDE}`,
+            "restore.alloco.db",
+          ],
+          (file) => fs.exists(`${dataDir}/${file}`),
+          { concurrency: 1 },
+        ),
+        [false, false, false],
+      );
+      // A partial sidecar move (WAL moved, SHM rename fails) rolls the WAL back beside live DB.
+      const failingShmMove = FileSystem.FileSystem.of({
+        ...fs,
+        rename: (from, to) =>
+          to.endsWith(`/alloco.db-shm${Preflight.ASIDE}`)
+            ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Unknown",
+                  module: "FileSystem",
+                  method: "rename",
+                  description: "EIO",
+                }),
+              )
+            : fs.rename(from, to),
+      });
+      const failedShm = yield* Effect.flip(
+        Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }).pipe(
+          Effect.provideService(FileSystem.FileSystem, failingShmMove),
+        ),
+      );
+      assert.strictEqual(failedShm._tag, "PlatformError");
+      yield* yields(
+        Effect.forEach(
+          ["alloco.db", "alloco.db-wal", "alloco.db-shm"],
+          (file) => sha256Of(`${dataDir}/${file}`),
+          { concurrency: 1 },
+        ),
+        live,
+      );
+      yield* yields(
+        Effect.forEach(
+          [
+            `alloco.db-wal${Preflight.ASIDE}`,
+            `alloco.db-shm${Preflight.ASIDE}`,
+            "restore.alloco.db",
+          ],
+          (file) => fs.exists(`${dataDir}/${file}`),
+          { concurrency: 1 },
+        ),
+        [false, false, false],
+      );
+      // A directory-sync failure after alloco.db is replaced NEVER reattaches the old sidecars.
+      let renamedDatabase = false;
+      const failingPostRenameSync = FileSystem.FileSystem.of({
+        ...fs,
+        rename: (from, to) => {
+          if (to.endsWith("/alloco.db")) renamedDatabase = true;
+          return fs.rename(from, to);
+        },
+        open: (file, options) =>
+          renamedDatabase && file === dataDir
+            ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Unknown",
+                  module: "FileSystem",
+                  method: "open",
+                  description: "EIO",
+                }),
+              )
+            : fs.open(file, options),
+      });
+      const failedSync = yield* Effect.flip(
+        Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }).pipe(
+          Effect.provideService(FileSystem.FileSystem, failingPostRenameSync),
+        ),
+      );
+      assert.strictEqual(failedSync._tag, "PlatformError");
+      yield* yields(sha256Of(`${dataDir}/alloco.db`), backupSha256);
+      yield* yields(
+        Effect.forEach(
+          ["alloco.db-wal", "alloco.db-shm"],
+          (file) => fs.exists(`${dataDir}/${file}`),
+          { concurrency: 1 },
+        ),
+        [false, false],
+      );
+      // The next run settles the aside sidecars by deleting them, not reattaching them.
+      yield* Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId });
+      yield* yields(
+        Effect.forEach(
+          [`alloco.db-wal${Preflight.ASIDE}`, `alloco.db-shm${Preflight.ASIDE}`],
+          (file) => fs.exists(`${dataDir}/${file}`),
+          { concurrency: 1 },
+        ),
+        [false, false],
+      );
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("settles a restore a crash stopped between moving the log aside and the rename", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir, backupId, backupSha256 } = yield* seeded;
+      // The staged copy is still there: the rename never ran, and the log is the live one's.
+      yield* fs.writeFileString(`${dataDir}/alloco.db-wal${Preflight.ASIDE}`, "the live log");
+      yield* fs.writeFileString(`${dataDir}/restore.alloco.db`, "a staged copy");
+      const doctor = yield* Doctor.examine({ dataDir, backupsDir });
+      assert.isTrue(doctor.problems.some((problem) => problem.what.includes("stopped part way")));
+      const restored = yield* Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId });
+      yield* yields(sha256Of(`${dataDir}/alloco.db`), backupSha256);
+      // The live log went back to its database before that was kept.
+      yield* yields(fs.readFileString(`${restored.previous ?? ""}-wal`), "the live log");
+      // The staged copy is gone: the rename ran, and a log left aside belongs to nothing.
+      yield* fs.writeFileString(`${dataDir}/alloco.db-wal${Preflight.ASIDE}`, "a stale log");
+      yield* Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId });
+      yield* yields(
+        Effect.forEach(
+          ["alloco.db-wal", `alloco.db-wal${Preflight.ASIDE}`],
+          (file) => fs.exists(`${dataDir}/${file}`),
+          { concurrency: 1 },
+        ),
+        [false, false],
+      );
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("refuses a copy its manifest does not vouch for, changing nothing", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir, backupId } = yield* seeded;
+      yield* changeSinceBackup(dataDir);
+      const before = yield* sha256Of(`${dataDir}/alloco.db`);
+      yield* fs.writeFile(`${backupsDir}/${backupId}.db`, new TextEncoder().encode("x"), {
+        flag: "a",
+      });
+      yield* refusal(
+        Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }),
+        "not the",
+      );
+      yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("refuses a backup sealed under another key ring, and while alloco runs", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir, backupId } = yield* seeded;
+      yield* Effect.scoped(
+        Effect.andThen(
+          holdingLock(dataDir),
+          refusal(Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }), "Stop it"),
+        ),
+      );
+      const elsewhere = yield* TestStore.dataDir;
+      yield* TestStore.boot(TestStore.layer(elsewhere))(Effect.void);
+      yield* fs.copyFile(`${elsewhere}/master.key`, `${dataDir}/master.key`);
+      yield* refusal(
+        Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }),
+        "is not the key this database was sealed with",
+      );
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+});
+
+describe("recover doctor", () => {
+  it.effect("finds a healthy directory healthy, and lists its backups", () =>
+    Effect.gen(function* () {
+      const { dataDir, backupsDir, backupId } = yield* seeded;
+      const report = yield* Doctor.examine({ dataDir, backupsDir });
+      assert.deepStrictEqual(report.problems, []);
+      assert.strictEqual(report.lock, "free");
+      assert.deepStrictEqual(report.database.integrity, ["ok"]);
+      assert.strictEqual(report.keyRing.mode, "0600");
+      assert.deepStrictEqual(
+        report.backups.map((backup) => backup.id),
+        [backupId],
+      );
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("names a full disk first, and how to see it", () =>
+    Effect.gen(function* () {
+      const { dataDir, backupsDir } = yield* seeded;
+      const host = yield* Host;
+      const full = Host.of({
+        ...host,
+        storageOf: () =>
+          Effect.succeed({
+            device: "/",
+            availableBytes: 64 * 1024 * 1024,
+            totalBytes: 100 * 1024 ** 3,
+            blockBytes: 4096,
+            availableFiles: 1000,
+            totalFiles: 1000,
+          }),
+      });
+      const report = yield* Doctor.examine({ dataDir, backupsDir }).pipe(
+        Effect.provideService(Host, full),
+      );
+      assert.deepStrictEqual(
+        report.problems.map((problem) => problem.code),
+        ["disk-full"],
+      );
+      assert.include(report.problems[0]?.what, `${dataDir} has 64 MiB free`);
+      assert.strictEqual(
+        report.problems[0]?.fix,
+        `Free up space on this filesystem (df -h ${dataDir}).`,
+      );
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("names a held lock, an open key ring and an unfinished update", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir } = yield* seeded;
+      yield* fs.chmod(
+        `${dataDir}/master.key`,
+        FileMode.of({ owner: { r: true, w: true }, group: { r: true } }),
+      );
+      yield* UpdateRecord.write(dataDir, { ...record("running"), updateId: "upd-stuck" });
+      const report = yield* Effect.scoped(
+        Effect.andThen(holdingLock(dataDir), Doctor.examine({ dataDir, backupsDir })),
+      );
+      assert.strictEqual(report.lock, "held");
+      assert.strictEqual(report.update?.stage, "running");
+      assert.deepStrictEqual(
+        report.problems.map((problem) => problem.code),
+        ["update-unfinished", "key-mode"],
+      );
+      assert.include(report.problems[0]?.what, "upd-stuck stopped while running");
+      assert.include(report.problems[0]?.fix, "alloco update run");
+      assert.include(report.problems[1]?.what, "has mode 0640");
+      assert.strictEqual(report.problems[1]?.fix, `chmod 0600 ${dataDir}/master.key`);
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("inspects a corrupt database without mutating its live WAL or SHM files", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir } = yield* seeded;
+      yield* fs.writeFileString(`${dataDir}/alloco.db`, "not a sqlite file");
+      yield* fs.writeFileString(`${dataDir}/alloco.db-wal`, "corrupt wal bytes!");
+      yield* fs.writeFileString(`${dataDir}/alloco.db-shm`, "corrupt shm bytes!");
+      const before = yield* Effect.forEach(
+        ["alloco.db", "alloco.db-wal", "alloco.db-shm"],
+        (file) => sha256Of(`${dataDir}/${file}`),
+        { concurrency: 1 },
+      );
+      const report = yield* Doctor.examine({ dataDir, backupsDir });
+      assert.isTrue(report.problems.some((problem) => problem.code === "database-not-sqlite"));
+      const after = yield* Effect.forEach(
+        ["alloco.db", "alloco.db-wal", "alloco.db-shm"],
+        (file) => sha256Of(`${dataDir}/${file}`),
+        { concurrency: 1 },
+      );
+      assert.deepStrictEqual(after, before);
+      const shmStat = yield* fs.stat(`${dataDir}/alloco.db-shm`);
+      assert.strictEqual(Number(shmStat.size), 18);
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("names a key file beside a database that lost what it was sealed with", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir } = yield* seeded;
+      const empty = yield* TestStore.dataDir;
+      yield* TestStore.boot(TestStore.database(empty))(Effect.void);
+      yield* Offline.checkpoint(`${empty}/alloco.db`);
+      yield* fs.copyFile(`${empty}/alloco.db`, `${dataDir}/alloco.db`);
+      const report = yield* Doctor.examine({ dataDir, backupsDir });
+      assert.isFalse(report.database.sealed);
+      assert.isTrue(report.problems.some((problem) => problem.code === "key-orphaned"));
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+});
+
+describe("boot guard", () => {
+  it("admits anyone without an update under way, and only its own container while one runs", () => {
+    assert.isUndefined(BootGuard.refusal(undefined, undefined));
+    for (const stage of ["done", "rolled_back"] as const) {
+      assert.isUndefined(BootGuard.refusal(record(stage), undefined), stage);
+      assert.isUndefined(BootGuard.refusal(record(stage), "upd-0"), stage);
+    }
+    assert.isUndefined(BootGuard.refusal(record("running"), "upd-1"));
+    assert.include(BootGuard.refusal(record("running"), undefined), "upd-1 to 0.1.0 is running");
+    assert.isDefined(BootGuard.refusal(record("running"), "upd-0"));
+    assert.include(BootGuard.refusal(record("rolling_back"), "upd-1"), "rolling back");
+    assert.isDefined(BootGuard.refusal(record("rolling_back"), undefined));
+  });
+
+  it.effect("reads the record with the store lock held, and lets it go with a refusal", () =>
+    Effect.gen(function* () {
+      const host = yield* Host;
+      const dataDir = yield* TestStore.dataDir;
+      const boot = (updateId: string | undefined) =>
+        BootGuard.layer({ dataDir, updateId }).pipe(Layer.build, Effect.scoped);
+      yield* boot(undefined);
+      yield* UpdateRecord.write(dataDir, record("running"));
+      const refused = yield* Effect.flip(boot(undefined));
+      assert.strictEqual(refused._tag, "BootRefused");
+      yield* Effect.scoped(host.acquireStoreLock(`${dataDir}/store.lock`));
+      yield* boot("upd-1");
+      // A second boot stops at the lock before reading anything.
+      yield* Layer.build(BootGuard.layer({ dataDir, updateId: "upd-1" }));
+      const second = yield* Effect.flip(boot("upd-1"));
+      assert.strictEqual(second._tag, "LockHeld");
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+});

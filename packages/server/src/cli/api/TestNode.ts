@@ -1,0 +1,151 @@
+/** A scripted `/v1` node and an `alloco` runner against it, for CLI tests. */
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Console from "effect/Console";
+import * as Effect from "effect/Effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as Sink from "effect/Sink";
+import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
+
+import * as Commands from "./Commands.ts";
+import { run } from "./Exit.ts";
+import { capturing, exitCode } from "./TestOutput.ts";
+
+const ORIGIN = "http://127.0.0.1:4180";
+export const CURSOR = "boot1:7";
+
+export interface Sent {
+  readonly method: string;
+  readonly path: string;
+  readonly approval: string | undefined;
+  /** A JSON body as parsed, raw bytes otherwise, `undefined` without one. */
+  readonly body: unknown;
+}
+
+export interface Answer {
+  readonly status: number;
+  readonly json?: unknown;
+  /** Bytes sent as a stream, one chunk per element. */
+  readonly chunks?: ReadonlyArray<Uint8Array>;
+}
+
+const NOT_FOUND: Answer = {
+  status: 404,
+  json: { type: "https://alloco.dev/problems/not-found", title: "Resource not found", status: 404 },
+};
+
+const decoder = new TextDecoder();
+const Json = Schema.fromJsonString(Schema.Unknown);
+const decodeJson = Schema.decodeUnknownEffect(Json);
+const encodeJson = Schema.encodeEffect(Json);
+
+/** One JSON document a run printed. */
+export const parsed = (text: string | undefined) => Effect.orDie(decodeJson(text ?? "null"));
+
+const bodyOf = (request: Parameters<Parameters<typeof HttpClient.make>[0]>[0]) => {
+  if (request.body._tag !== "Uint8Array") return Effect.undefined;
+  return request.body.contentType.startsWith("application/json")
+    ? Effect.orDie(decodeJson(decoder.decode(request.body.body)))
+    : Effect.succeed<unknown>(request.body.body);
+};
+
+const streamed = (chunks: ReadonlyArray<Uint8Array>) =>
+  new ReadableStream<Uint8Array>({
+    start: (controller) => {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      controller.close();
+    },
+  });
+
+/** A node answering each request from `script`, 404 for anything it leaves out; what was sent. */
+export const node = (script: (sent: Sent) => Answer | undefined) => {
+  const sent: Array<Sent> = [];
+  const client = HttpClient.make(
+    Effect.fnUntraced(function* (request, url) {
+      const one: Sent = {
+        method: request.method,
+        path: `${url.pathname}${url.search}`,
+        approval: request.headers["x-alloco-approval"],
+        body: yield* bodyOf(request),
+      };
+      sent.push(one);
+      const answer = script(one) ?? NOT_FOUND;
+      if (answer.chunks !== undefined) {
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(streamed(answer.chunks), {
+            status: answer.status,
+            headers: { "content-type": "application/x-tar" },
+          }),
+        );
+      }
+      const text = answer.json === undefined ? null : yield* Effect.orDie(encodeJson(answer.json));
+      return HttpClientResponse.fromWeb(
+        request,
+        new Response(text, {
+          status: answer.status,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    }),
+  );
+  return { sent, layer: Layer.succeed(HttpClient.HttpClient, client) };
+};
+
+export type Node = ReturnType<typeof node>;
+
+export interface Options {
+  /** What stdin holds. */
+  readonly stdin?: string;
+  /** Environment variables besides the node's URL and an agent token. */
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+const encoder = new TextEncoder();
+
+/** One `alloco` run against `fake` as an agent token: its exit code and what it printed. */
+export const alloco = (argv: ReadonlyArray<string>, fake: Node, options: Options = {}) => {
+  const printed = capturing();
+  const stdout: Array<Uint8Array> = [];
+  return run(Commands.root([]), argv).pipe(
+    Effect.provideService(Console.Console, printed.console),
+    Effect.provideService(
+      Stdio.Stdio,
+      Stdio.make({
+        args: Effect.succeed([]),
+        stderr: () => Sink.drain,
+        stdin:
+          options.stdin === undefined ? Stream.empty : Stream.make(encoder.encode(options.stdin)),
+        stdout: () =>
+          Sink.forEach((chunk: string | Uint8Array) =>
+            Effect.sync(() => {
+              stdout.push(typeof chunk === "string" ? encoder.encode(chunk) : chunk);
+            }),
+          ),
+      }),
+    ),
+    Effect.provide([
+      ConfigProvider.layer(
+        ConfigProvider.fromEnvRecord({
+          HOME: "/nonexistent",
+          ALLOCO_CONFIG_DIR: "/nonexistent/alloco",
+          ALLOCO_URL: ORIGIN,
+          ALLOCO_TOKEN: "agent-secret",
+          ...options.env,
+        }),
+      ),
+      NodeServices.layer,
+      fake.layer,
+    ]),
+    Effect.exit,
+    Effect.map((exit) => ({
+      code: exitCode(exit),
+      out: printed.out,
+      err: printed.err,
+      stdout,
+    })),
+  );
+};

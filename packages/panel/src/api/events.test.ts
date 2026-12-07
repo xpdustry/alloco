@@ -1,0 +1,716 @@
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { watchBuild } from "./build.ts";
+import {
+  applyEvent,
+  connect,
+  cursorOf,
+  livenessOf,
+  readBefore,
+  startFailedNotice,
+  type StreamHost,
+  type StreamSource,
+} from "./events.ts";
+import { keys } from "./keys.ts";
+import { ProblemError } from "./problem.ts";
+
+const deferred = <T>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+};
+
+describe("panel SSE cache refresh", () => {
+  it("refreshes a server's configuration, managed keys and mounts when its unit changes", () => {
+    const client = new QueryClient();
+    const unit = "unt_01";
+    const watched = [
+      keys.unit(unit),
+      keys.managedFiles(unit),
+      keys.keyPatches(unit),
+      keys.volumes("prj_01"),
+    ];
+    for (const key of watched) client.setQueryData(key, { cursor: "1:1" });
+    client.setQueryData(keys.recipes, { cursor: "1:1" });
+
+    applyEvent(client, "resource.changed", {
+      id: "1:2",
+      type: "resource.changed",
+      resourceId: unit,
+      scope: `unit:${unit}`,
+      at: "2026-11-23T00:00:00.000Z",
+      revision: null,
+      data: { kind: "unit" },
+    });
+
+    const stale = (key: ReadonlyArray<unknown>) => client.getQueryState(key)?.isInvalidated;
+    expect(watched.map(stale)).toEqual([true, true, true, true]);
+    expect(stale(keys.recipes)).toBe(false);
+    client.clear();
+  });
+
+  it("refreshes a server's snapshots, lists and runs, never patching them, on unit.state", () => {
+    const client = new QueryClient();
+    const unit = "unt_01";
+    const snapshot = { cursor: "1:1", unit: { id: unit, observedState: "stopped" } };
+    client.setQueryData(keys.unit(unit), snapshot);
+    client.setQueryData(keys.units("prj_01"), { cursor: "1:1", units: [] });
+    client.setQueryData(keys.unitRuns(unit), { cursor: "1:1", runs: [] });
+    client.setQueryData(keys.recipes, { cursor: "1:1" });
+
+    applyEvent(client, "unit.state", {
+      id: "1:2",
+      type: "unit.state",
+      resourceId: unit,
+      scope: `unit:${unit}`,
+      at: "2026-11-23T00:00:00.000Z",
+      revision: null,
+      data: {
+        state: "running",
+        cause: "manual",
+      },
+    });
+
+    const stale = (key: ReadonlyArray<unknown>) => client.getQueryState(key)?.isInvalidated;
+    expect([keys.unit(unit), keys.units("prj_01"), keys.unitRuns(unit)].map(stale)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    expect(stale(keys.recipes)).toBe(false);
+    expect(client.getQueryData(keys.unit(unit))).toBe(snapshot);
+    client.clear();
+  });
+
+  it("cancels an in-flight initial unit snapshot fetch and refetches on unit.state", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const unitId = "unt_01";
+    const first = deferred<{ readonly cursor: string; readonly state: string }>();
+    const second = deferred<{ readonly cursor: string; readonly state: string }>();
+    const aborted: number[] = [];
+    let calls = 0;
+
+    const observer = new QueryObserver(client, {
+      queryKey: keys.unit(unitId),
+      queryFn: ({ signal }) => {
+        calls += 1;
+        const attempt = calls;
+        signal.addEventListener("abort", () => {
+          aborted.push(attempt);
+        });
+        return attempt === 1 ? first.promise : second.promise;
+      },
+    });
+    const unsubscribe = observer.subscribe(() => {});
+
+    expect(calls).toBe(1);
+    expect(observer.getCurrentResult().data).toBeUndefined();
+
+    applyEvent(client, "unit.state", {
+      id: "1:2",
+      type: "unit.state",
+      resourceId: unitId,
+      scope: `unit:${unitId}`,
+      at: "2026-11-23T00:00:00.000Z",
+      revision: null,
+      data: {
+        state: "running",
+        cause: "manual",
+      },
+    });
+
+    expect(aborted).toEqual([1]);
+    expect(calls).toBe(2);
+
+    // Even if the stale first response still resolves, it must not overwrite the query.
+    first.resolve({ cursor: "1:1", state: "stopped" });
+    await Promise.resolve();
+    expect(observer.getCurrentResult().data).toBeUndefined();
+
+    second.resolve({ cursor: "1:2", state: "running" });
+    await second.promise;
+    await Promise.resolve();
+    expect(observer.getCurrentResult().data).toEqual({ cursor: "1:2", state: "running" });
+
+    unsubscribe();
+    client.clear();
+  });
+
+  it("cancels an in-flight initial capability check and refetches on rights.changed", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const first = deferred<{ readonly status: string }>();
+    const second = deferred<{ readonly status: string }>();
+    let calls = 0;
+
+    const observer = new QueryObserver(client, {
+      queryKey: [...keys.checks, "files.write", { unit: "unt_01" }],
+      queryFn: () => {
+        calls += 1;
+        return calls === 1 ? first.promise : second.promise;
+      },
+    });
+    const unsubscribe = observer.subscribe(() => {});
+
+    expect(calls).toBe(1);
+
+    applyEvent(client, "rights.changed", {
+      id: "1:5",
+      type: "rights.changed",
+      resourceId: null,
+      scope: "node",
+      at: "2026-11-23T00:00:00.000Z",
+      revision: null,
+      data: {},
+    });
+
+    expect(calls).toBe(2);
+
+    first.resolve({ status: "deny" });
+    await Promise.resolve();
+    expect(observer.getCurrentResult().data).toBeUndefined();
+
+    second.resolve({ status: "allow" });
+    await second.promise;
+    await Promise.resolve();
+    expect(observer.getCurrentResult().data).toEqual({ status: "allow" });
+
+    unsubscribe();
+    client.clear();
+  });
+
+  it("refetches after a reset from the same build, and reloads once the node runs another", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let calls = 0;
+    const observer = new QueryObserver(client, {
+      queryKey: keys.people,
+      queryFn: () => {
+        calls += 1;
+        return Promise.resolve({ cursor: `1:${calls}`, people: [] });
+      },
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toBe(1);
+
+    const reloads: Array<string> = [];
+    const build = watchBuild(() => reloads.push("reload"));
+    // The first health answer names the build the page was loaded from.
+    expect(build("sha256:old")).toBe(false);
+
+    applyEvent(
+      client,
+      "reset",
+      { type: "reset", data: { reason: "boot_epoch_mismatch", buildId: "sha256:old" } },
+      build,
+    );
+    expect(calls).toBe(2);
+    expect(reloads).toEqual([]);
+
+    applyEvent(
+      client,
+      "reset",
+      { type: "reset", data: { reason: "boot_epoch_mismatch", buildId: "sha256:new" } },
+      build,
+    );
+    expect(reloads).toEqual(["reload"]);
+    expect(calls).toBe(2);
+
+    unsubscribe();
+    client.clear();
+  });
+
+  it("invalidates people and system queries when a node-scoped history event arrives", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(keys.people, { cursor: "1:1", people: [] });
+    client.setQueryData(keys.systemBackups, { backups: [] });
+
+    applyEvent(client, "history.appended", {
+      id: "1:6",
+      type: "history.appended",
+      resourceId: null,
+      scope: "org:org_1",
+      at: "2026-11-23T00:00:00.000Z",
+      revision: null,
+      data: { entryId: "his_1" },
+    });
+    expect(client.getQueryState(keys.people)?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.systemBackups)?.isInvalidated).toBe(false);
+
+    applyEvent(client, "history.appended", {
+      id: "1:7",
+      type: "history.appended",
+      resourceId: null,
+      scope: "node",
+      at: "2026-11-23T00:00:00.000Z",
+      revision: null,
+      data: { entryId: "his_2" },
+    });
+    expect(client.getQueryState(keys.people)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keys.systemBackups)?.isInvalidated).toBe(true);
+
+    client.clear();
+  });
+
+  it("refreshes the organisation settings families on the events that change them", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const seed = () => {
+      client.setQueryData(keys.org("org_1"), { cursor: "1:1" });
+      client.setQueryData(keys.memberships("org:org_1"), { cursor: "1:1", memberships: [] });
+      client.setQueryData(keys.roles("org_1"), { cursor: "1:1", roles: [] });
+      client.setQueryData(keys.shares("org_1"), { cursor: "1:1", outgoing: [], incoming: [] });
+      client.setQueryData(keys.invites("org_1"), { cursor: "1:1", invites: [] });
+      client.setQueryData(keys.integrations("org_1"), { cursor: "1:1", integrations: [] });
+      client.setQueryData(keys.recipes, { cursor: "1:1", recipes: [] });
+      client.setQueryData(keys.recipe("rcp_1"), { cursor: "1:1" });
+    };
+    const invalidated = (key: ReadonlyArray<unknown>) => client.getQueryState(key)?.isInvalidated;
+    const base = { at: "2026-11-23T00:00:00.000Z", revision: null } as const;
+
+    seed();
+    applyEvent(client, "resource.changed", {
+      ...base,
+      id: "1:2",
+      type: "resource.changed",
+      scope: "org:org_1",
+      resourceId: "org_1",
+      data: { kind: "organisation" },
+    });
+    expect(invalidated(keys.org("org_1"))).toBe(true);
+    expect(invalidated(keys.recipe("rcp_1"))).toBe(false);
+
+    applyEvent(client, "resource.changed", {
+      ...base,
+      id: "1:3",
+      type: "resource.changed",
+      scope: "node",
+      resourceId: "rcp_1",
+      data: { kind: "recipe" },
+    });
+    expect(invalidated(keys.recipes)).toBe(true);
+    expect(invalidated(keys.recipe("rcp_1"))).toBe(true);
+
+    applyEvent(client, "resource.changed", {
+      ...base,
+      id: "1:4",
+      type: "resource.changed",
+      scope: "org:org_1",
+      resourceId: "int_1",
+      data: { kind: "integration" },
+    });
+    expect(invalidated(keys.integrations("org_1"))).toBe(true);
+    expect(invalidated(keys.memberships("org:org_1"))).toBe(false);
+
+    applyEvent(client, "rights.changed", {
+      ...base,
+      id: "1:5",
+      type: "rights.changed",
+      scope: "org:org_1",
+      resourceId: null,
+      data: {},
+    });
+    for (const key of [
+      keys.memberships("org:org_1"),
+      keys.roles("org_1"),
+      keys.shares("org_1"),
+      keys.invites("org_1"),
+    ]) {
+      expect(invalidated(key)).toBe(true);
+    }
+
+    client.clear();
+  });
+
+  it("tells a failed start to the person who asked for it only, and refreshes the server", () => {
+    const client = new QueryClient();
+    const unit = "unt_01";
+    client.setQueryData(keys.me, { person: { id: "per_01", username: "ada", nodeAdmin: false } });
+    client.setQueryData(keys.unit(unit), { cursor: "1:1", unit: { id: unit, name: "paper" } });
+    const failed = (actor: string) =>
+      ({
+        id: "1:2",
+        type: "unit.start.failed",
+        resourceId: unit,
+        scope: `unit:${unit}`,
+        at: "2026-12-03T00:00:00.000Z",
+        revision: null,
+        data: { reason: "Port 25565 is taken.", actor },
+      }) as const;
+
+    expect(startFailedNotice(client, failed("person:per_02"))).toBeUndefined();
+    expect(startFailedNotice(client, failed("system"))).toBeUndefined();
+    expect(startFailedNotice(client, failed("person:per_01"))).toEqual({
+      title: "Failed to start paper",
+      detail: "Port 25565 is taken.",
+    });
+
+    client.removeQueries({ queryKey: keys.unit(unit) });
+    client.setQueryData(keys.units("prj_01"), { cursor: "1:1", units: [{ id: unit, name: "mc" }] });
+    expect(startFailedNotice(client, failed("person:per_01"))?.title).toBe("Failed to start mc");
+    client.removeQueries({ queryKey: keys.units("prj_01") });
+    expect(startFailedNotice(client, failed("person:per_01"))?.title).toBe(
+      "Failed to start the server",
+    );
+
+    client.setQueryData(keys.unit(unit), { cursor: "1:1", unit: { id: unit, name: "paper" } });
+    applyEvent(client, "unit.start.failed", failed("system"));
+    expect(client.getQueryState(keys.unit(unit))?.isInvalidated).toBe(true);
+    client.clear();
+  });
+
+  it("drops a deleted resource's unwatched detail and refreshes only its family", () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(keys.recipes, { cursor: "1:1", recipes: [] });
+    client.setQueryData(keys.recipe("rcp_1"), { cursor: "1:1" });
+    client.setQueryData(keys.units("prj_01"), { cursor: "1:1", units: [] });
+    client.setQueryData(keys.metrics("unt_01"), { metrics: { samples: [] } });
+
+    applyEvent(client, "resource.deleted", {
+      id: "1:2",
+      type: "resource.deleted",
+      scope: "node",
+      resourceId: "rcp_1",
+      at: "2026-11-23T00:00:00.000Z",
+      revision: null,
+      data: {},
+    });
+    expect(client.getQueryState(keys.recipe("rcp_1"))).toBeUndefined();
+    expect(client.getQueryState(keys.recipes)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keys.units("prj_01"))?.isInvalidated).toBe(false);
+    expect(client.getQueryState(keys.metrics("unt_01"))?.isInvalidated).toBe(false);
+
+    client.clear();
+  });
+});
+
+/** A stand-in `EventSource`: records its URL and lets the test fail it. */
+class FakeSource implements StreamSource {
+  readyState = 0;
+  readonly url: URL;
+  readonly listeners = new Map<string, Array<(event: MessageEvent<string>) => void>>();
+  constructor(url: URL) {
+    this.url = url;
+  }
+  addEventListener(type: string, listener: (event: MessageEvent<string>) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+  close() {
+    this.readyState = 2;
+  }
+  emit(type: string, data = "", lastEventId = "") {
+    for (const listener of this.listeners.get(type) ?? []) {
+      listener(new MessageEvent(type, { data, lastEventId }));
+    }
+  }
+}
+
+const fakeHost = () => {
+  const page = new EventTarget();
+  const sources: Array<FakeSource> = [];
+  const clock = { now: 0, visible: true };
+  const host: StreamHost = {
+    origin: "http://127.0.0.1:4180",
+    page,
+    open: (url) => {
+      const source = new FakeSource(url);
+      sources.push(source);
+      return source;
+    },
+    now: () => clock.now,
+    visible: () => clock.visible,
+  };
+  return { page, sources, host, clock };
+};
+
+const pageShow = (persisted: boolean) => Object.assign(new Event("pageshow"), { persisted });
+
+describe("panel SSE page lifecycle", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("closes the stream on pagehide and reopens it after its cursor on a bfcache restore", () => {
+    const client = new QueryClient();
+    const { page, sources, host } = fakeHost();
+    const stop = connect(client, "me", "1:1", host);
+    expect(sources).toHaveLength(1);
+    sources[0]?.emit("history.appended", "{}", "1:4");
+
+    page.dispatchEvent(new Event("pagehide"));
+    expect(sources[0]?.readyState).toBe(2);
+
+    page.dispatchEvent(pageShow(false));
+    expect(sources).toHaveLength(1);
+
+    page.dispatchEvent(pageShow(true));
+    expect(sources).toHaveLength(2);
+    expect(sources[1]?.url.searchParams.get("after")).toBe("1:4");
+
+    page.dispatchEvent(pageShow(true));
+    expect(sources).toHaveLength(2);
+
+    stop();
+    client.clear();
+  });
+
+  it("cancels a pending reconnect on pagehide", () => {
+    vi.useFakeTimers();
+    const client = new QueryClient();
+    const { page, sources, host } = fakeHost();
+    const stop = connect(client, "me", undefined, host);
+    const first = sources[0];
+    first?.close();
+    first?.emit("error");
+
+    page.dispatchEvent(new Event("pagehide"));
+    vi.advanceTimersByTime(60_000);
+    expect(sources).toHaveLength(1);
+
+    stop();
+    client.clear();
+  });
+
+  it("stops listening to the page once unmounted", () => {
+    const client = new QueryClient();
+    const { page, sources, host } = fakeHost();
+    const stop = connect(client, "me", undefined, host);
+    stop();
+    expect(sources[0]?.readyState).toBe(2);
+
+    page.dispatchEvent(pageShow(true));
+    expect(sources).toHaveLength(1);
+
+    client.clear();
+  });
+
+  it("reads failed queries again while the stream stays open, but not refusals", async () => {
+    vi.useFakeTimers();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const answers = [new ProblemError(undefined, 0), "back"];
+    const units = vi.fn(async () => {
+      const next = answers.shift();
+      if (next instanceof Error) throw next;
+      return next;
+    });
+    const missing = vi.fn(async () => {
+      throw new ProblemError(undefined, 404);
+    });
+    const watched = [
+      new QueryObserver(client, { queryKey: ["units"], queryFn: units }),
+      new QueryObserver(client, { queryKey: ["gone"], queryFn: missing }),
+    ].map((observer) => observer.subscribe(() => undefined));
+    await vi.waitFor(() => expect(client.getQueryState(["gone"])?.status).toBe("error"));
+    expect(client.getQueryState(["units"])?.status).toBe("error");
+
+    const { sources, host } = fakeHost();
+    const stop = connect(client, "me", undefined, host);
+    sources[0]?.emit("open");
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    expect(client.getQueryData(["units"])).toBe("back");
+    expect(units).toHaveBeenCalledTimes(2);
+    expect(missing).toHaveBeenCalledTimes(1);
+    stop();
+    for (const unsubscribe of watched) unsubscribe();
+    client.clear();
+  });
+
+  it("reopens after its cursor once the browser is back online", () => {
+    const client = new QueryClient();
+    const { page, sources, host } = fakeHost();
+    const stop = connect(client, "me", "1:1", host);
+    sources[0]?.emit("history.appended", "{}", "1:7");
+    page.dispatchEvent(new Event("online"));
+    expect(sources[0]?.readyState).toBe(2);
+    expect(sources[1]?.url.searchParams.get("after")).toBe("1:7");
+    stop();
+    client.clear();
+  });
+
+  it("reopens a stream that may have died while the machine slept, and only then", () => {
+    vi.useFakeTimers();
+    const client = new QueryClient();
+    const { sources, host, clock } = fakeHost();
+    const stop = connect(client, "me", "1:1", host);
+    clock.now += 15_000;
+    vi.advanceTimersByTime(15_000);
+    expect(sources).toHaveLength(1);
+    // Asleep for hours: timers stood still while the clock ran on.
+    clock.now += 4 * 3_600_000;
+    vi.advanceTimersByTime(15_000);
+    expect(sources).toHaveLength(2);
+    expect(sources[1]?.url.searchParams.get("after")).toBe("1:1");
+    stop();
+    client.clear();
+  });
+
+  it("reopens a tab shown again after a long while away, not after a glance elsewhere", () => {
+    const client = new QueryClient();
+    const { page, sources, host, clock } = fakeHost();
+    const stop = connect(client, "me", "1:1", host);
+    const showAfter = (away: number) => {
+      clock.visible = false;
+      page.dispatchEvent(new Event("visibilitychange"));
+      clock.now += away;
+      clock.visible = true;
+      page.dispatchEvent(new Event("visibilitychange"));
+    };
+    showAfter(5_000);
+    expect(sources).toHaveLength(1);
+    showAfter(30 * 60_000);
+    expect(sources).toHaveLength(2);
+    stop();
+    client.clear();
+  });
+
+  it("leaves a stream closed by pagehide to pageshow", () => {
+    const client = new QueryClient();
+    const { page, sources, host } = fakeHost();
+    const stop = connect(client, "me", undefined, host);
+    page.dispatchEvent(new Event("pagehide"));
+    page.dispatchEvent(new Event("online"));
+    expect(sources).toHaveLength(1);
+    stop();
+    client.clear();
+  });
+});
+
+describe("snapshots and the stream they are kept fresh by", () => {
+  const stale = (client: QueryClient, key: ReadonlyArray<unknown>) =>
+    client.getQueryState(key)?.isInvalidated;
+
+  it("reads again a snapshot read before the cursor its stream opened at, cached or landing later", async () => {
+    const client = new QueryClient();
+    const { host } = fakeHost();
+    // The server's own read was held while it started: its snapshot is older than the org's.
+    client.setQueryData(keys.unit("unt_paper"), { cursor: "b1:114", unit: {} });
+    client.setQueryData(keys.unit("unt_map"), { cursor: "b1:117", unit: {} });
+    client.setQueryData(keys.units("prj_01"), { cursor: "b0:900", units: [] });
+    const stop = connect(client, "org:org_1", "b1:117", host);
+    expect(stale(client, keys.unit("unt_paper"))).toBe(true);
+    expect(stale(client, keys.unit("unt_map"))).toBe(false);
+    // Read in a boot before the stream's: whatever happened since is unknown.
+    expect(stale(client, keys.units("prj_01"))).toBe(true);
+
+    // A read that was still out when the stream opened lands older: it is read again too.
+    const reads = vi
+      .fn<() => Promise<{ cursor: string }>>()
+      .mockResolvedValueOnce({ cursor: "b1:116" })
+      .mockResolvedValue({ cursor: "b1:121" });
+    const observer = new QueryObserver(client, {
+      queryKey: keys.unit("unt_late"),
+      queryFn: reads,
+      retry: false,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toEqual({ cursor: "b1:121" }));
+    expect(reads).toHaveBeenCalledTimes(2);
+    unsubscribe();
+    stop();
+    client.clear();
+  });
+
+  it("tells a cursor read before another, within one boot", () => {
+    expect(cursorOf({ cursor: "b1:3", units: [] })).toBe("b1:3");
+    expect(cursorOf({ pages: [{ cursor: "b1:4" }], pageParams: [] })).toBe("b1:4");
+    expect(cursorOf({ units: [] })).toBeUndefined();
+    expect(readBefore("b1:9", "b1:10", false)).toBe(true);
+    expect(readBefore("b1:10", "b1:10", false)).toBe(false);
+    expect(readBefore("b1:100", "b1:20", false)).toBe(false);
+    expect(readBefore("b0:100", "b1:20", false)).toBe(false);
+    expect(readBefore("b0:100", "b1:20", true)).toBe(true);
+  });
+});
+
+describe("a server's setup follows its operation", () => {
+  it("reads every view of a server again when an operation changes, as Abandon does", () => {
+    const client = new QueryClient();
+    client.setQueryData(keys.unit("unt_1"), { cursor: "b1:1", unit: {} });
+    client.setQueryData(keys.units("prj_01"), { cursor: "b1:1", units: [] });
+    applyEvent(client, "operation.changed", {
+      id: "b1:2",
+      type: "operation.changed",
+      resourceId: "op_1",
+      scope: "unit:unt_1",
+      at: "2026-11-23T00:00:00.000Z",
+      revision: null,
+      data: { state: "cancelled", currentStep: null, steps: [] },
+    });
+    expect(client.getQueryState(keys.unit("unt_1"))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(keys.units("prj_01"))?.isInvalidated).toBe(true);
+    client.clear();
+  });
+});
+
+describe("whether the page is live", () => {
+  const LIVE = { state: "live", since: null } as const;
+
+  it("is not live while a stream the page needs waits on a read that failed", () => {
+    // R3-02: the organisation's read failed after an outage, so its stream never opened.
+    expect(livenessOf(["open", "down"], true, LIVE, 1000)).toEqual({
+      state: "reconnecting",
+      since: 1000,
+    });
+    expect(livenessOf(["open", "connecting"], true, LIVE, 1000)).toEqual({
+      state: "connecting",
+      since: 1000,
+    });
+  });
+
+  it("keeps saying since when it last was live, until it is again", () => {
+    const down = livenessOf(["down"], true, LIVE, 1000);
+    expect(livenessOf(["down", "connecting"], true, down, 9000).since).toBe(1000);
+    expect(livenessOf(["open", "open"], true, down, 9000)).toEqual(LIVE);
+  });
+
+  it("reads offline as not live, whatever the streams think", () => {
+    expect(livenessOf(["open"], false, LIVE, 5000)).toEqual({ state: "offline", since: 5000 });
+  });
+
+  it("is connecting, never live, before any stream it needs exists", () => {
+    expect(livenessOf([], true, { state: "connecting", since: null }, 0)).toEqual({
+      state: "connecting",
+      since: null,
+    });
+  });
+});
+
+describe("a stream that drops", () => {
+  it("drops a frame that is not JSON and keeps listening", () => {
+    const client = new QueryClient();
+    const { sources, host } = fakeHost();
+    const stop = connect(client, "me", "1:1", host);
+    expect(() => sources[0]?.emit("history.appended", "{not json", "1:2")).not.toThrow();
+    expect(sources).toHaveLength(1);
+    stop();
+    client.clear();
+  });
+
+  it("reads again what failed on screen once it opens again", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let answers = 0;
+    const observer = new QueryObserver(client, {
+      queryKey: keys.org("org_1"),
+      queryFn: () => {
+        answers += 1;
+        return answers === 1 ? Promise.reject(new Error("503")) : Promise.resolve({ ok: true });
+      },
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await vi.waitFor(() => expect(client.getQueryState(keys.org("org_1"))?.status).toBe("error"));
+    const { sources, host } = fakeHost();
+    const stop = connect(client, "me", undefined, host);
+    sources[0]?.emit("open");
+    expect(answers).toBe(1);
+    sources[0]?.emit("error");
+    sources[0]?.emit("open");
+    await vi.waitFor(() => expect(client.getQueryData(keys.org("org_1"))).toEqual({ ok: true }));
+    stop();
+    unsubscribe();
+    client.clear();
+  });
+});

@@ -1,0 +1,100 @@
+/**
+ * Upgrades `GET /v1/units/:unitId/console` to a WebSocket console session.
+ * Subscribes to the event bus before authorizing so no rights change slips in before the first
+ * frame, and subscribes to the console broker before replaying so no line falls between replay
+ * and live output. Cookie-authenticated upgrades require an allowed `Origin` (`Security.ts`).
+ */
+import { Errors, Ids } from "@alloco/contract";
+import * as Effect from "effect/Effect";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
+
+import { Authorizer } from "#access/Authorizer.ts";
+import type { Principal } from "#access/PrincipalLoader.ts";
+import { ConsoleBroker } from "#console/ConsoleBroker.ts";
+import { EventBus } from "#events/EventBus.ts";
+
+import * as ConsoleSession from "./ConsoleSession.ts";
+import { concealed, problems } from "./ProblemMap.ts";
+import { CONSOLE_PATH } from "./RouteNames.ts";
+import { problemResponse } from "./Security.ts";
+import { authenticate, expiryOf, queryOf } from "./StreamAdmission.ts";
+import { strayKeys } from "./Undeclared.ts";
+
+const decodeUnit = Schema.decodeUnknownOption(Ids.UnitId);
+const decodeAfter = Schema.decodeUnknownOption(
+  Schema.FiniteFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+);
+
+const isWebSocket = (request: HttpServerRequest.HttpServerRequest) =>
+  Str.toLowerCase(request.headers["upgrade"] ?? "") === "websocket";
+
+export const layer = HttpRouter.use(
+  Effect.fn("ConsoleStream.route")(function* (router) {
+    const authorizer = yield* Authorizer;
+    const broker = yield* ConsoleBroker;
+    const bus = yield* EventBus;
+
+    const stand = (principal: Principal, unit: Ids.UnitId) =>
+      Effect.map(
+        authorizer.read(principal, (viewer) =>
+          Effect.all(
+            {
+              read: viewer.require("console.read", { unit }),
+              write: viewer.decide({ action: "console.write", targets: { unit } }),
+              expiresAt: expiryOf(principal),
+            },
+            { concurrency: 1 },
+          ),
+        ),
+        ({ value }): ConsoleSession.Standing => ({
+          write: value.write.status === "allow",
+          expiresAt: value.expiresAt,
+        }),
+      );
+
+    const handle = Effect.fn("ConsoleStream.handle")(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const rawUnit = (yield* HttpRouter.params)["unitId"] ?? "";
+      const principal = yield* authenticate(request);
+      const unitId = decodeUnit(rawUnit);
+      if (Option.isNone(unitId)) return yield* Errors.NotFound.make({ id: rawUnit });
+      if (strayKeys(request, ["after"]).length > 0) {
+        return problemResponse(
+          400,
+          "bad-request",
+          "Invalid query",
+          "Only the after query parameter is supported.",
+        );
+      }
+      const rawAfter = queryOf(request).get("after");
+      const after = rawAfter === null ? Option.none() : decodeAfter(rawAfter);
+      if (rawAfter !== null && Option.isNone(after)) {
+        return problemResponse(400, "bad-request", "Invalid cursor.", "after is a line's seq.");
+      }
+      if (!isWebSocket(request)) {
+        return problemResponse(426, "upgrade-required", "Upgrade to a WebSocket.");
+      }
+      const unit = unitId.value;
+      // Both subscriptions live in the request scope, which spans the WebSocket session.
+      const signals = yield* bus.subscribe({});
+      const lines = yield* broker.subscribe(unit);
+      const first = yield* problems(stand(principal, unit)).pipe(concealed(unit));
+      const socket = yield* Effect.orDie(request.upgrade);
+      yield* ConsoleSession.serve(broker, {
+        unitId: unit,
+        after: Option.getOrUndefined(after),
+        first,
+        restand: Effect.option(stand(principal, unit)),
+        signals,
+        lines,
+        socket,
+      });
+      return HttpServerResponse.empty();
+    });
+
+    yield* router.add("GET", CONSOLE_PATH, handle());
+  }),
+);

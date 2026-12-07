@@ -1,0 +1,348 @@
+import { assert, describe, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+
+import * as Cloudflare from "./Cloudflare.ts";
+import * as GatewayConfig from "./Config.ts";
+import * as TestCloudflare from "./TestCloudflare.ts";
+
+const ADMIN_SOCKET = "/run/alloco/gateway/admin.sock";
+const PANEL_PORT = 4100;
+const TOKEN = "cf-token-0123456789abcdef";
+const FORGEABLE = [
+  "X-Real-IP",
+  "Forwarded",
+  GatewayConfig.PROXY_TOKEN_HEADER,
+  GatewayConfig.CLIENT_IP_HEADER,
+];
+
+const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+
+/** The value at `path` inside parsed JSON; array items by index. */
+const at = (value: unknown, ...path: ReadonlyArray<string | number>): unknown =>
+  Arr.reduce(path, value, (current, key) => {
+    if (typeof key === "number") return Arr.isArray(current) ? current[key] : undefined;
+    return Predicate.isReadonlyObject(current) && !Arr.isArray(current)
+      ? Object.entries(current).find(([name]) => name === key)?.[1]
+      : undefined;
+  });
+
+const routesOf = (config: unknown): ReadonlyArray<unknown> => {
+  const routes = at(config, "apps", "http", "servers", "alloco", "routes");
+  return Arr.isArray(routes) ? routes : [];
+};
+
+const hostsOf = (route: unknown) => at(route, "match", 0, "host");
+
+const parse = (rendered: GatewayConfig.Rendered) => rendered.json.pipe(Redacted.value, decodeJson);
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  Predicate.isReadonlyObject(value) && !Arr.isArray(value);
+const listOf = (value: unknown): ReadonlyArray<unknown> => (Arr.isArray(value) ? value : []);
+const stringsOf = (value: unknown): ReadonlyArray<string> =>
+  Arr.filter(listOf(value), Predicate.isString);
+
+/** One matcher set as Caddy evaluates it: every matcher in it holds (`host`, `remote_ip`, `not`). */
+const matchesSet = (set: unknown, host: string, peer: string): boolean =>
+  isRecord(set) &&
+  Object.entries(set).every(([matcher, value]) => {
+    if (matcher === "host") return stringsOf(value).includes(host);
+    if (matcher === "remote_ip") return Cloudflare.contains(stringsOf(at(value, "ranges")), peer);
+    if (matcher === "not") return !listOf(value).some((inner) => matchesSet(inner, host, peer));
+    throw new Error(`no evaluator for the ${matcher} matcher`);
+  });
+
+/**
+ * The handler a request for `host` from `peer` ends at: Caddy runs routes in order, a route
+ * with no `match` or one matching set applies, and a terminal one stops it.
+ */
+const handlerFor = (config: unknown, host: string, peer: string): unknown => {
+  let last: unknown;
+  for (const route of routesOf(config)) {
+    const sets = listOf(at(route, "match"));
+    if (sets.length > 0 && !sets.some((set) => matchesSet(set, host, peer))) continue;
+    last = listOf(at(route, "handle")).at(-1);
+    if (at(route, "terminal") === true) return last;
+  }
+  return last;
+};
+
+const domain = (
+  hostname: string,
+  overrides: Partial<GatewayConfig.DomainRoute> = {},
+): GatewayConfig.DomainRoute => ({
+  hostname,
+  upstream: { ip: "10.42.1.2", port: 8080 },
+  acmeState: "active",
+  dnsToken: null,
+  originLock: false,
+  ...overrides,
+});
+
+const desired = (overrides: Partial<GatewayConfig.Desired> = {}): GatewayConfig.Desired => ({
+  installation: "ins_test",
+  adminSocket: ADMIN_SOCKET,
+  panel: { hostname: "panel.example.com", port: PANEL_PORT },
+  cloudflare: [...TestCloudflare.V4, ...TestCloudflare.V6],
+  domains: [domain("play.example.com")],
+  accessLog: GatewayConfig.ACCESS_LOG,
+  tlsLog: GatewayConfig.TLS_LOG,
+  ...overrides,
+});
+
+describe("gateway/Config", () => {
+  it.effect("routes the reserved panel to loopback first, where no tenant reaches", () =>
+    Effect.gen(function* () {
+      const rendered = GatewayConfig.render(
+        desired({ domains: [domain("panel.example.com"), domain("play.example.com")] }),
+      );
+      const config = yield* parse(rendered);
+      assert.deepStrictEqual(at(config, "admin"), {
+        listen: `unix/${ADMIN_SOCKET}`,
+        "@id": "alloco.ins_test",
+      });
+      const routes = routesOf(config);
+      assert.deepStrictEqual(Arr.map(routes, hostsOf), [
+        undefined,
+        ["panel.example.com"],
+        ["play.example.com"],
+      ]);
+      assert.deepStrictEqual(at(routes[1], "handle"), [
+        {
+          handler: "reverse_proxy",
+          upstreams: [{ dial: `127.0.0.1:${PANEL_PORT}` }],
+          stream_close_delay: "24h",
+          headers: { request: { delete: FORGEABLE } },
+        },
+      ]);
+    }),
+  );
+
+  it.effect("strips forged client-IP and proxy headers on every route it proxies", () =>
+    Effect.gen(function* () {
+      const tenant = yield* parse(GatewayConfig.render(desired()));
+      assert.deepStrictEqual(at(routesOf(tenant)[2], "handle", 0, "headers"), {
+        request: { delete: FORGEABLE },
+      });
+      // The panel's own proxy headers are set by Caddy, which replaces whatever a client sent.
+      const proxied = yield* parse(
+        GatewayConfig.render(
+          desired({
+            panel: {
+              hostname: "panel.example.com",
+              port: PANEL_PORT,
+              proxyToken: Redacted.make("proxy-token"),
+            },
+          }),
+        ),
+      );
+      assert.deepStrictEqual(at(routesOf(proxied)[1], "handle", 0, "headers"), {
+        request: {
+          delete: ["X-Real-IP", "Forwarded"],
+          set: {
+            [GatewayConfig.PROXY_TOKEN_HEADER]: ["proxy-token"],
+            [GatewayConfig.CLIENT_IP_HEADER]: ["{http.vars.client_ip}"],
+          },
+        },
+      });
+    }),
+  );
+
+  it.effect("serves only active domains, so waiting ones never reach ACME", () =>
+    Effect.gen(function* () {
+      const rendered = GatewayConfig.render(
+        desired({
+          domains: [
+            domain("waiting.example.com", {
+              acmeState: "waiting_for_dns",
+              dnsToken: Redacted.make("x"),
+            }),
+            domain("*.dns.example.com", { dnsToken: Redacted.make(TOKEN) }),
+            domain("play.example.com"),
+          ],
+        }),
+      );
+      const config = yield* parse(rendered);
+      assert.deepStrictEqual(Arr.map(routesOf(config), hostsOf), [
+        undefined,
+        ["panel.example.com"],
+        ["play.example.com"],
+        ["*.dns.example.com"],
+      ]);
+      assert.deepStrictEqual(at(config, "apps", "tls", "automation", "policies"), [
+        {
+          subjects: ["*.dns.example.com"],
+          issuers: [
+            {
+              module: "acme",
+              challenges: { dns: { provider: { name: "cloudflare", api_token: TOKEN } } },
+            },
+          ],
+        },
+      ]);
+      assert.notInclude(Redacted.value(rendered.json), "waiting.example.com");
+    }),
+  );
+
+  it.effect(
+    "trusts Cloudflare for the client IP, strips the header from others, locks origins",
+    () =>
+      Effect.gen(function* () {
+        const edge = [...TestCloudflare.V4, ...TestCloudflare.V6];
+        const locked = [domain("locked.example.com", { originLock: true })];
+        const config = yield* parse(GatewayConfig.render(desired({ domains: locked })));
+        const server = at(config, "apps", "http", "servers", "alloco");
+        assert.deepStrictEqual(at(server, "trusted_proxies"), { source: "static", ranges: edge });
+        assert.deepStrictEqual(at(server, "client_ip_headers"), ["CF-Connecting-IP"]);
+        const [strip, , lock, route] = routesOf(config);
+        assert.deepStrictEqual(strip, {
+          match: [{ not: [{ remote_ip: { ranges: edge } }] }],
+          handle: [{ handler: "headers", request: { delete: ["CF-Connecting-IP"] } }],
+        });
+        assert.deepStrictEqual(at(lock, "match"), [
+          { host: ["locked.example.com"], not: [{ remote_ip: { ranges: edge } }] },
+        ]);
+        assert.deepStrictEqual(at(lock, "handle"), [
+          { handler: "static_response", status_code: 403, close: true },
+        ]);
+        assert.deepStrictEqual(hostsOf(route), ["locked.example.com"]);
+
+        const unknown = yield* parse(
+          GatewayConfig.render(desired({ cloudflare: [], domains: locked })),
+        );
+        const bare = at(unknown, "apps", "http", "servers", "alloco");
+        assert.isUndefined(at(bare, "trusted_proxies"));
+        const [stripAll, , lockAll] = routesOf(unknown);
+        assert.isUndefined(at(stripAll, "match"), "without ranges every peer loses the header");
+        assert.deepStrictEqual(at(lockAll, "match"), [{ host: ["locked.example.com"] }]);
+      }),
+  );
+
+  it.effect(
+    "answers 403 to every peer outside the known ranges on a locked origin, none known too",
+    () =>
+      Effect.gen(function* () {
+        const edge = [...TestCloudflare.V4, ...TestCloudflare.V6];
+        const domains = [
+          domain("locked.example.com", { originLock: true }),
+          domain("open.example.com"),
+        ];
+        const forbidden = { handler: "static_response", status_code: 403, close: true };
+        const proxied = (config: unknown, host: string, peer: string) =>
+          at(handlerFor(config, host, peer), "handler");
+        const known = yield* parse(GatewayConfig.render(desired({ domains })));
+        assert.deepStrictEqual(handlerFor(known, "locked.example.com", "198.51.100.7"), forbidden);
+        assert.strictEqual(proxied(known, "locked.example.com", "173.245.48.1"), "reverse_proxy");
+        assert.strictEqual(proxied(known, "open.example.com", "198.51.100.7"), "reverse_proxy");
+        const none = yield* parse(GatewayConfig.render(desired({ cloudflare: [], domains })));
+        for (const peer of ["198.51.100.7", "173.245.48.1", "2400:cb00::1"]) {
+          assert.deepStrictEqual(handlerFor(none, "locked.example.com", peer), forbidden, peer);
+          assert.strictEqual(proxied(none, "open.example.com", peer), "reverse_proxy");
+        }
+        assert.isNotEmpty(edge);
+      }),
+  );
+
+  it.effect("renders and keeps each of 500 routes, in a config that grows linearly", () =>
+    Effect.gen(function* () {
+      const many = (count: number) =>
+        Arr.map(Arr.range(0, count - 1), (index) =>
+          domain(`site-${String(index).padStart(3, "0")}.example.com`, {
+            upstream: { ip: "10.42.1.2", port: 10_000 + index },
+          }),
+        );
+      const domains = many(500);
+      const rendered = GatewayConfig.render(desired({ domains: Arr.reverse(domains) }));
+      const config = yield* parse(rendered);
+      const routes = routesOf(config).slice(2);
+      assert.deepStrictEqual(
+        Arr.map(routes, hostsOf),
+        Arr.map(domains, ({ hostname }) => [hostname]),
+      );
+      assert.deepStrictEqual(
+        Arr.map(routes, (route) => at(route, "handle", 0, "upstreams", 0, "dial")),
+        Arr.map(domains, ({ upstream }) => `${upstream.ip}:${upstream.port}`),
+      );
+      const size = (count: number) =>
+        Redacted.value(GatewayConfig.render(desired({ domains: many(count) })).json).length;
+      const perRoute = (size(500) - size(250)) / 250;
+      assert.isBelow(Math.abs(size(250) - size(1) - perRoute * 249), perRoute, "linear in routes");
+      assert.isBelow(size(500), 256 * 1024, "500 domains fit a quarter mebibyte");
+    }),
+  );
+
+  it("reads Caddy's re-encoding of a rendered config back to the same hash", () => {
+    const rendered = GatewayConfig.render(
+      desired({ domains: [domain("*.example.com", { dnsToken: Redacted.make(TOKEN) })] }),
+    );
+    // Caddy answers its own spelling: keys in another order, spacing, escapes.
+    // oxlint-disable-next-line effecttsgo/global-json -- re-encodes a config this test rendered itself.
+    const reencoded = JSON.stringify(
+      // oxlint-disable-next-line effecttsgo/global-json -- parses a config this test rendered itself.
+      JSON.parse(Redacted.value(rendered.json)),
+      (_key, value: unknown) =>
+        isRecord(value) ? Object.fromEntries(Object.entries(value).reverse()) : value,
+      2,
+    ).replaceAll("&", "\\u0026");
+    assert.strictEqual(GatewayConfig.hashOf(reencoded), rendered.hash);
+    assert.notStrictEqual(GatewayConfig.hashOf('{"apps":{}}'), rendered.hash);
+    assert.isUndefined(GatewayConfig.hashOf("<html>"));
+  });
+
+  it.effect("logs certificate issuance to its own bounded file", () =>
+    Effect.gen(function* () {
+      const config = yield* parse(GatewayConfig.render(desired()));
+      assert.deepStrictEqual(at(config, "logging", "logs", "tls"), {
+        writer: {
+          output: "file",
+          filename: GatewayConfig.TLS_LOG,
+          roll_size_mb: 1,
+          roll_keep: 1,
+        },
+        encoder: { format: "json" },
+        include: ["tls"],
+      });
+      assert.deepStrictEqual(
+        GatewayConfig.servedHostnames(desired({ domains: [domain("play.example.com")] })),
+        ["panel.example.com", "play.example.com"],
+      );
+    }),
+  );
+
+  it.effect("renders the same bytes whatever order domains arrive in, exact names first", () =>
+    Effect.gen(function* () {
+      const domains = [
+        domain("*.example.com", { dnsToken: Redacted.make(TOKEN) }),
+        domain("b.example.com"),
+        domain("a.example.com"),
+      ];
+      const one = GatewayConfig.render(desired({ domains }));
+      const two = GatewayConfig.render(desired({ domains: Arr.reverse(domains) }));
+      assert.strictEqual(one.hash, two.hash);
+      assert.strictEqual(Redacted.value(one.json), Redacted.value(two.json));
+      const config = yield* parse(one);
+      assert.deepStrictEqual(Arr.map(routesOf(config), hostsOf).slice(2), [
+        ["a.example.com"],
+        ["b.example.com"],
+        ["*.example.com"],
+      ]);
+      const moved = GatewayConfig.render(
+        desired({
+          domains: [domain("a.example.com", { upstream: { ip: "10.42.1.3", port: 8080 } })],
+        }),
+      );
+      assert.notStrictEqual(moved.hash, one.hash);
+      assert.deepStrictEqual(at(config, "logging", "logs", "alloco", "writer"), {
+        output: "file",
+        filename: "/var/log/alloco/gateway/access.log",
+      });
+      assert.strictEqual(
+        at(config, "apps", "http", "servers", "alloco", "logs", "default_logger_name"),
+        "alloco",
+      );
+    }),
+  );
+});

@@ -1,0 +1,559 @@
+/** Full fake-node harness up through `lifecycle/` (temp SQLite, `FakeEngine`, `FakeHost`, fake Caddy). */
+import { Ownership, Access, Ids } from "@alloco/contract";
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql";
+import * as Stream from "effect/Stream";
+
+import type { Principal } from "#access/PrincipalLoader.ts";
+import { bootstrapped } from "#access/TestAccess.ts";
+import * as BackupStore from "#backup-store/BackupStore.ts";
+import * as BuildLogs from "#builds/BuildLogs.ts";
+import * as BuildSteps from "#builds/BuildSteps.ts";
+import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
+import * as TestCatalog from "#catalog/TestCatalog.ts";
+import { ConsoleBroker } from "#console/ConsoleBroker.ts";
+import * as ConsoleBrokerLayer from "#console/ConsoleBroker.ts";
+import { Engine } from "#engine/Engine.ts";
+import * as FakeEngine from "#engine/FakeEngine.ts";
+import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import type { CreateBody } from "#engine/Hardening.ts";
+import { Label, objectName } from "#engine/Labels.ts";
+import { ContainerId } from "#engine/Objects.ts";
+import type * as EventBus from "#events/EventBus.ts";
+import * as FakeHost from "#host/FakeHost.ts";
+import { FakeHostControl } from "#host/FakeHost.ts";
+import { Host } from "#host/Host.ts";
+import { silent } from "#observability/Logger.ts";
+import { StepFailed } from "#ops/Errors.ts";
+import * as Locks from "#ops/Locks.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
+import * as TestOps from "#ops/TestOps.ts";
+import * as Files from "#storage/Files.ts";
+import * as FileSteps from "#storage/files/WorkerSteps.ts";
+import * as StorageLayer from "#storage/StorageLayer.ts";
+import * as VolumeMounts from "#storage/VolumeMounts.ts";
+import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
+import * as VolumeRows from "#storage/VolumeRows.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
+import { ReadDb } from "#store/ReadDb.ts";
+import * as Rows from "#store/Rows.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+import * as BackupPolicies from "./BackupPolicies.ts";
+import * as Backups from "./Backups.ts";
+import * as BackupSteps from "./BackupSteps.ts";
+import * as ConsoleAttach from "./ConsoleAttach.ts";
+import * as ContainerSpec from "./ContainerSpec.ts";
+import { EngineWatcher } from "./EngineWatcher.ts";
+import * as LifecycleLayer from "./LifecycleLayer.ts";
+import type * as Supervision from "./reconciler/Supervision.ts";
+import * as RunLines from "./RunLines.ts";
+import { UnitReconciler, type UnitView } from "./UnitReconciler.ts";
+
+const VOLUMES = "/srv/alloco/volumes";
+export const MANAGED = "/srv/alloco/managed";
+const IMAGE = "registry.example/paper@sha256:abc";
+const WORKER = "alloco/alloco:1";
+const ADMIN_SOCKET = "/run/alloco/gateway/admin.sock";
+const PANEL_PORT = 4180;
+
+const STUCK = "test.stuck";
+
+export type Helpers = (
+  body: CreateBody,
+) => Effect.Effect<{ readonly exitCode: number; readonly logs: string }>;
+
+export interface Options {
+  readonly ring?: EventBus.Options;
+  /** Scripts helper container exits; if omitted, helpers stay running until stopped. */
+  readonly helpers?: Helpers;
+  readonly records?: Map<string, ReadonlyArray<string>>;
+  readonly probes?: boolean;
+  readonly policy?: Partial<Supervision.Policy>;
+}
+
+const workersOf = (helpers: Helpers | undefined) =>
+  helpers === undefined
+    ? TestOps.workersOn.pipe(Layer.provideMerge(FakeEngine.layer()))
+    : TestOps.scriptedWorkers(helpers);
+
+const backupsDirOf = (directory: string) => `${directory}/backups`;
+
+const zone = (directory: string, options: Options) => {
+  const lifecycle = {
+    volumesDir: VOLUMES,
+    cgroupRoot: "/sys/fs/cgroup",
+    ...(options.probes === true ? { workerImage: WORKER } : {}),
+    ...(options.policy === undefined ? {} : { policy: options.policy }),
+  };
+  const backupsDir = backupsDirOf(directory);
+  return Layer.mergeAll(
+    LifecycleLayer.top(lifecycle),
+    Files.layer({ volumesDir: VOLUMES, workerImage: WORKER }),
+    Backups.layer({ workerImage: WORKER, backupsDir, volumesDir: VOLUMES }),
+    BackupPolicies.layer,
+    ConsoleAttach.layerWith({ recheckEvery: null }),
+    RunLines.layer,
+  ).pipe(
+    Layer.provideMerge(
+      TestOps.operationRunner(
+        Effect.gen(function* () {
+          const provisioner = yield* VolumeProvisioner.VolumeProvisioner;
+          const files = yield* FileSteps.steps;
+          const backups = yield* BackupSteps.BackupSteps;
+          const builds = yield* BuildSteps.BuildSteps;
+          return {
+            steps: {
+              ...provisioner.steps,
+              ...files,
+              ...backups.steps,
+              ...builds.steps,
+              [STUCK]: {
+                destructive: true,
+                run: () => Effect.fail(StepFailed.make({ reason: "stuck" })),
+              },
+            },
+          };
+        }),
+      ),
+    ),
+    Layer.provideMerge(BackupSteps.layer({ volumesDir: VOLUMES, backupsDir })),
+    Layer.provideMerge(BuildSteps.layer({ workerImage: WORKER })),
+    Layer.provideMerge(LifecycleLayer.core(lifecycle)),
+    Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
+    Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES, managedDir: MANAGED })),
+    Layer.provideMerge(BackupStore.layer.pipe(Layer.provide(NodeHttpClient.layerUndici))),
+    Layer.provideMerge(
+      TestCatalog.gateway({
+        adminSocket: ADMIN_SOCKET,
+        panelPort: PANEL_PORT,
+        records: options.records ?? new Map(),
+      }),
+    ),
+    Layer.provideMerge(TestCatalog.zone(directory, options.ring ?? {})),
+    Layer.provideMerge(Layer.merge(FakeBuildKit.layer, BuildLogs.layer)),
+    Layer.provideMerge(workersOf(options.helpers)),
+    Layer.provideMerge(FakeHost.layer),
+    Layer.provideMerge(silent),
+  );
+};
+
+export interface World {
+  readonly admin: Principal;
+  readonly org: Ids.OrgId;
+}
+
+const enginePass = Effect.flatMap(EngineWatcher, (watcher) => watcher.onEngineBack);
+
+export const bare = Effect.fn("TestLifecycle.bare")(function* <A, E, R>(
+  test: Effect.Effect<A, E, R>,
+  options: Options = {},
+) {
+  const directory = yield* TestStore.dataDir;
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(backupsDirOf(directory));
+  return yield* Effect.gen(function* () {
+    const control = yield* FakeEngineControl;
+    yield* control.addImage(IMAGE);
+    yield* control.addImage(WORKER);
+    yield* (yield* UnitReconciler).boot;
+    yield* enginePass;
+    return yield* test;
+  }).pipe(TestStore.boot(zone(directory, options)));
+});
+
+export const world = <A, E, R>(test: (world: World) => Effect.Effect<A, E, R>, options?: Options) =>
+  bare(Effect.flatMap(bootstrapped, test), options);
+
+export const engineDown = Effect.andThen(
+  Effect.flatMap(FakeEngineControl, (control) => control.disconnect),
+  enginePass,
+);
+
+export const engineUp = (rootless: boolean) =>
+  Effect.andThen(
+    Effect.flatMap(FakeEngineControl, (control) =>
+      Effect.andThen(control.reconnect, control.setRootless(rootless)),
+    ),
+    enginePass,
+  );
+
+const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(ContainerSpec.UnitSpec));
+
+export const desire = Effect.fn("TestLifecycle.desire")(function* (
+  unitId: Ids.UnitId,
+  recipeRevision: Ids.RecipeRevisionId | null = null,
+) {
+  const id = yield* Ids.make("spc");
+  const json = yield* Effect.orDie(
+    encodeSpec({
+      image: "registry.example/paper:1.21",
+      user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+      cmd: ["java", "-jar", "paper.jar"],
+      workingDir: "/data",
+      console: true,
+      stopGraceSeconds: 30,
+    }),
+  );
+  const commits = yield* CommitCoordinator;
+  yield* commits.commit(
+    SqlClient.SqlClient.use((sql) =>
+      Effect.as(
+        Effect.andThen(
+          sql`
+          INSERT INTO effective_specs
+            (id, unit_id, image_ref, image_digest, spec_json, hash, recipe_revision_id,
+              created_at)
+          VALUES (${id}, ${unitId}, 'registry.example/paper:1.21', ${IMAGE}, ${json},
+            ${`hash-${id}`},
+            ${recipeRevision}, 0)
+        `,
+          sql`UPDATE units SET desired_spec_id = ${id} WHERE id = ${unitId}`,
+        ),
+        { result: undefined },
+      ),
+    ),
+  );
+});
+
+export const engineVolume = (
+  volumeId: Ids.VolumeId,
+  name?: string,
+): Effect.Effect<string, never, Engine> =>
+  Effect.flatMap(Engine, (engine) =>
+    engine
+      .createVolume({
+        name: name ?? objectName(engine.installation, volumeId),
+        kind: "volume",
+        labels: { [Label.volume]: volumeId },
+      })
+      .pipe(
+        Effect.orDie,
+        Effect.map((made) => made.name),
+      ),
+  );
+
+const preparedState = (
+  volumeId: Ids.VolumeId,
+): Effect.Effect<VolumeRows.Preparation, never, Engine> =>
+  Effect.map(engineVolume(volumeId), (name) => ({
+    directory: true,
+    quota: "soft",
+    engineVolume: name,
+    seed: "skipped",
+    handOver: true,
+    permissions: "skipped",
+  }));
+
+export const mount = Effect.fn("TestLifecycle.mount")(function* (
+  unitId: Ids.UnitId,
+  volumeId: Ids.VolumeId,
+  target: string,
+) {
+  const commits = yield* CommitCoordinator;
+  const volume = yield* commits.commit(
+    Effect.map(
+      VolumeMounts.attachMount({
+        unitId,
+        volumeId,
+        target,
+        readOnly: false,
+        user: { uid: 1000, gid: 1000 },
+        shareGroupGid: null,
+      }),
+      (attached) => ({ result: attached }),
+    ),
+  );
+  const host = yield* FakeHostControl;
+  yield* host.addDirectory(volume.allocation?.directory ?? "");
+  if (volume.allocation !== null) {
+    const allocationId = volume.allocation.id;
+    const done = yield* preparedState(volumeId);
+    yield* commits.commit(
+      Effect.as(VolumeRows.recordPreparation(allocationId, done), { result: undefined }),
+    );
+  }
+  return volume.allocation?.directory ?? "";
+});
+
+export const holds = Effect.fn("TestLifecycle.holds")(function* (
+  volumeId: Ids.VolumeId,
+  bytesUsed: number,
+) {
+  const readDb = yield* ReadDb;
+  const volume = yield* readDb.read(VolumeRows.fetchVolume(volumeId));
+  const directory = volume.allocation?.directory ?? "";
+  const host = yield* FakeHostControl;
+  yield* host.addDirectory(directory);
+  if (volume.allocation !== null) {
+    const allocationId = volume.allocation.id;
+    const commits = yield* CommitCoordinator;
+    const done = yield* preparedState(volumeId);
+    yield* commits.commit(
+      Effect.as(VolumeRows.recordPreparation(allocationId, done), { result: undefined }),
+    );
+  }
+  yield* host.setUsage(directory, { bytesUsed, inodesUsed: 1 });
+  yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
+  return directory;
+});
+
+export const writeFile = Effect.fn("TestLifecycle.writeFile")(function* (
+  path: string,
+  text: string,
+) {
+  const host = yield* FakeHostControl;
+  yield* host.addFile(path, new TextEncoder().encode(text));
+});
+
+export const removeOnHost = (path: string) =>
+  Effect.flatMap(Host, (host) => {
+    const at = path.lastIndexOf("/");
+    return Effect.asVoid(host.removePath(path.slice(0, at), path.slice(at + 1)));
+  });
+
+export const stuckOperation = Effect.fn("TestLifecycle.stuckOperation")(function* (
+  principal: Principal,
+  unitId: Ids.UnitId,
+) {
+  const operationRunner = yield* OperationRunner;
+  const id = yield* operationRunner.submit(
+    principal,
+    "power.restart",
+    { unit: unitId },
+    {
+      kind: "test",
+      scope: Access.unitScope(unitId),
+      steps: [{ tag: STUCK, input: null }],
+      locks: [Locks.unitLock(unitId)],
+    },
+  );
+  yield* operationRunner.awaitOperation(id);
+  return id;
+});
+
+export type Container = ContainerId;
+
+export const containerOf = Effect.fn("TestLifecycle.containerOf")(function* (unitId: Ids.UnitId) {
+  const readDb = yield* ReadDb;
+  const row = yield* readDb.read(
+    SqlClient.SqlClient.use((sql) =>
+      sql`SELECT applied_container_id AS id FROM units WHERE id = ${unitId}`.pipe(
+        Rows.one(Schema.Struct({ id: Schema.NullOr(Schema.String) })),
+      ),
+    ),
+  );
+  if (row.id === null) return yield* Effect.die(`${unitId} never ran`);
+  return ContainerId.make(row.id);
+});
+
+export const print = (container: ContainerId, text: string) =>
+  Effect.flatMap(FakeEngineControl, (control) =>
+    control.writeOutput(container, { stream: "stdout", chunk: new TextEncoder().encode(text) }),
+  );
+
+export const exits = (
+  container: ContainerId,
+  outcome: { readonly exitCode: number; readonly oomKilled?: boolean },
+) => Effect.flatMap(FakeEngineControl, (control) => control.exit(container, outcome));
+
+export const started = Effect.fn("TestLifecycle.started")(function* (unitId: Ids.UnitId) {
+  yield* unitIs(
+    unitId,
+    (unit) =>
+      !unit.starting &&
+      ((unit.run !== null && unit.state === "running") ||
+        unit.state === "stopped" ||
+        unit.state === "halted"),
+  );
+  yield* recorded;
+  return yield* containerOf(unitId);
+});
+
+export const unitIs = (unitId: Ids.UnitId, check: (unit: UnitView) => boolean) =>
+  Effect.flatMap(UnitReconciler, (reconciler) =>
+    reconciler.changes.pipe(
+      Stream.filterMap((views) => {
+        const unit = views.get(unitId);
+        return unit !== undefined && check(unit) ? Result.succeed(unit) : Result.fail(undefined);
+      }),
+      Stream.runHead,
+      Effect.map(Option.getOrThrow),
+    ),
+  );
+
+export const startNow = (unitId: Ids.UnitId) =>
+  Effect.flatMap(UnitReconciler, (reconciler) =>
+    reconciler.startFor(unitId, { operationId: null }),
+  );
+
+export const stopNow = (unitId: Ids.UnitId, reason = "Stopped.") =>
+  Effect.flatMap(UnitReconciler, (reconciler) =>
+    reconciler.stopFor(unitId, { operationId: null, reason, wanted: "stopped" }),
+  );
+
+export const recorded = Effect.flatMap(UnitReconciler, (reconciler) =>
+  Effect.andThen(
+    reconciler.reconcileAll,
+    Effect.flatMap(reconciler.views, (views) =>
+      Effect.forEach(views.keys(), (unitId) => reconciler.reconcile(unitId), {
+        concurrency: 1,
+        discard: true,
+      }),
+    ),
+  ),
+);
+
+export const straysNow = Effect.flatMap(UnitReconciler, (reconciler) => reconciler.strays);
+
+export const stdinOf = (container: ContainerId) =>
+  Effect.flatMap(FakeEngineControl, (control) =>
+    Effect.map(control.stdinOf(container), (chunks) =>
+      chunks.map((chunk) => new TextDecoder().decode(chunk)).join(""),
+    ),
+  );
+
+const GRACEFUL_RECIPE = `
+slug: graceful
+name: Graceful
+runtime:
+  image: ${IMAGE}
+  user: { uid: 1000, gid: 1000 }
+  cmd: [java, -jar, paper.jar]
+  workingDir: /data
+  console: true
+volumes:
+  - { name: world, target: /data }
+install:
+  - name: Download
+    shell: { script: "echo installing" }
+lifecycle:
+  save: { command: save alloco, doneLine: "Saved to ", timeoutMs: 5000 }
+  stop: [exit]
+`;
+
+export const recipeRevision = Effect.fn("TestLifecycle.recipeRevision")(function* (
+  yaml: string = GRACEFUL_RECIPE,
+) {
+  const recipe = yield* Ids.make("rcp");
+  const revision = yield* Ids.make("rcv");
+  const commits = yield* CommitCoordinator;
+  yield* commits.commit(
+    SqlClient.SqlClient.use((sql) =>
+      Effect.gen(function* () {
+        yield* sql`
+          INSERT INTO recipes (id, slug, name, created_at, updated_at)
+          VALUES (${recipe}, ${recipe.replace("_", "-")}, 'Graceful', 0, 0)
+        `;
+        yield* sql`
+          INSERT INTO recipe_revisions (id, recipe_id, number, yaml, hash, created_at)
+          VALUES (${revision}, ${recipe}, 1, ${yaml}, ${`hash-${revision}`}, 0)
+        `;
+        return { result: undefined };
+      }),
+    ),
+  );
+  return revision;
+});
+
+export const toldOnStdin = (container: ContainerId, text: string, from = 0) =>
+  stdinOf(container).pipe(
+    Effect.tap(() => Effect.yieldNow),
+    Effect.repeat({ until: (written) => written.slice(from).includes(text) }),
+    Effect.asVoid,
+  );
+
+const answer = Effect.fn("TestLifecycle.answer")(function* (
+  container: ContainerId,
+  from: number,
+  options: { readonly saves: boolean; readonly exits: boolean },
+) {
+  yield* toldOnStdin(container, "save alloco\n", from);
+  if (!options.saves) return;
+  yield* print(container, "Saved to world\n");
+  yield* toldOnStdin(container, "exit\n", from);
+  if (options.exits) yield* exits(container, { exitCode: 0 });
+});
+
+export const obeys = (
+  container: ContainerId,
+  options: { readonly saves: boolean; readonly exits: boolean },
+) =>
+  Effect.flatMap(stdinOf(container), (written) =>
+    Effect.forkScoped(answer(container, written.length, options)),
+  );
+
+export const backedUp = Effect.fn("TestLifecycle.backedUp")(function* (volumeId: Ids.VolumeId) {
+  const readDb = yield* ReadDb;
+  const volume = yield* readDb.read(VolumeRows.fetchVolume(volumeId));
+  const id = yield* Ids.make("bak");
+  const commits = yield* CommitCoordinator;
+  yield* commits.commit(
+    SqlClient.SqlClient.use((sql) =>
+      Effect.as(
+        sql`
+        INSERT INTO backups
+          (id, project_id, backup_policy_id, volume_id, volume_name, destination_json, kind,
+            object_key, state, size_bytes, sha256, created_at, finished_at)
+        VALUES (${id}, ${volume.projectId}, NULL, ${volume.id}, ${volume.name}, '{"kind":"local"}',
+          'manual',
+          ${`${volume.id}/${id}.tar`}, 'done', 10, ${"0".repeat(64)}, 0, 0)
+      `,
+        { result: undefined },
+      ),
+    ),
+  );
+  return id;
+});
+
+export const onHost = Effect.fn("TestLifecycle.onHost")(function* (path: string) {
+  const host = yield* FakeHostControl;
+  const found = yield* host.entry(path);
+  if (found?.type === "file") return new TextDecoder().decode(found.content);
+  return found?.type;
+});
+
+export const prepare = Effect.fn("TestLifecycle.prepare")(function* (
+  principal: Principal,
+  volumeId: Ids.VolumeId,
+) {
+  const readDb = yield* ReadDb;
+  const volume = yield* readDb.read(VolumeRows.fetchVolume(volumeId));
+  const operation = yield* VolumeProvisioner.prepare(principal, volume, {
+    workerImage: WORKER,
+  });
+  const operationRunner = yield* OperationRunner;
+  yield* operationRunner.awaitOperation(operation);
+});
+
+const consoleWhen = Effect.fn("TestLifecycle.consoleWhen")(function* (
+  unitId: Ids.UnitId,
+  done: (active: Option.Option<{ readonly containerId: ContainerId }>) => boolean,
+) {
+  const broker = yield* ConsoleBroker;
+  const active = yield* broker.active(unitId).pipe(
+    Effect.tap(() => Effect.yieldNow),
+    Effect.repeat({ until: done, times: 10_000 }),
+  );
+  return done(active) ? active : yield* Effect.die(`the console of ${unitId} never settled`);
+});
+
+export const consoleAttached = (unitId: Ids.UnitId) =>
+  Effect.flatMap(consoleWhen(unitId, Option.isSome), (active) =>
+    Option.match(active, {
+      onNone: () => Effect.die(`${unitId} never attached`),
+      onSome: Effect.succeed,
+    }),
+  );
+
+export const consoleDetached = (unitId: Ids.UnitId) =>
+  Effect.asVoid(consoleWhen(unitId, Option.isNone));
+
+export const symlink = (path: string, target: string) =>
+  Effect.flatMap(FakeHostControl, (host) => host.addSymlink(path, target));

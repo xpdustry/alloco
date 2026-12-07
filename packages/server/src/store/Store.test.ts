@@ -1,0 +1,738 @@
+import * as NodeUtil from "node:util";
+
+import { Access, Ids } from "@alloco/contract";
+import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
+import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Order from "effect/Order";
+import * as Schema from "effect/Schema";
+import { SqlClient, type SqlError } from "effect/sql";
+
+import { CommitCoordinator } from "./Commit.ts";
+import { ReadDb } from "./ReadDb.ts";
+import * as Rows from "./Rows.ts";
+import * as StoreSchema from "./Schema.ts";
+import * as TestStore from "./TestStore.ts";
+import { WriteDb } from "./WriteDb.ts";
+
+const TABLES = [
+  "approval_requests",
+  "backup_policies",
+  "backups",
+  "bootstrap_tokens",
+  "builds",
+  "dns_records",
+  "domain_claims",
+  "effective_specs",
+  "file_redactions",
+  "gateway_fences",
+  "health_findings",
+  "history_entries",
+  "installation",
+  "integrations",
+  "invites",
+  "key_patches",
+  "managed_files",
+  "memberships",
+  "metric_rollups",
+  "mounts",
+  "operation_locks",
+  "operation_steps",
+  "operations",
+  "organisations",
+  "persons",
+  "port_claims",
+  "port_ranges",
+  "projects",
+  "recipe_revisions",
+  "recipes",
+  "roles",
+  "runs",
+  "secret_versions",
+  "session_allowances",
+  "sessions",
+  "shares",
+  "stop_intents",
+  "token_grants",
+  "tokens",
+  "unit_dependencies",
+  "unit_ports",
+  "units",
+  "uploads",
+  "variables",
+  "volume_allocations",
+  "volumes",
+];
+
+/** Every column that can name a secret version, by `table.column`: what keeps one alive. */
+const SECRET_REF_SCANNED = [
+  "effective_specs.spec_json",
+  "integrations.credential_secret_version_id",
+  "operation_steps.checkpoint_json",
+  "operations.input_json",
+  "variables.secret_version_id",
+];
+
+/** The other `*_json` and `*secret_version_id` columns, and why none names a secret version. */
+const SECRET_REF_EXEMPT: Readonly<Record<string, string>> = {
+  "approval_requests.constraints_json": "what an approval allows, never a value",
+  "approval_requests.targets_json": "the ids a call names",
+  "backup_policies.destination_json": "a bucket and the integration id reaching it",
+  "backup_policies.tiers_json": "retention counts",
+  "backups.destination_json": "a bucket and the integration id reaching it",
+  "health_findings.check_json": "a finding's text",
+  "history_entries.detail_json": "history redacts secret values before it records",
+  "history_entries.targets_json": "the ids an entry names",
+  "installation.health_checks_json": "check results",
+  "installation.settings_json": "gateway and build settings, no credentials",
+  "key_patches.entries_json": "key patches fill no secret into a file",
+  "operation_steps.writer_states_json": "units and their states",
+  "organisations.allowed_recipe_ids_json": "recipe ids",
+  "recipes.share_groups_json": "group names and ids",
+  "session_allowances.constraints_json": "what an allowance allows, never a value",
+  "session_allowances.targets_json": "the ids a call names",
+  "units.applied_limits_json": "resource limits",
+  "units.limits_json": "resource limits",
+  "volume_allocations.preparation_json": "how a volume was prepared",
+};
+
+const ColumnRow = Schema.Struct({ place: Schema.String });
+const BY_ID = Order.mapInput(Order.String, (role: { readonly id: string }) => role.id);
+const ViewRow = Schema.Struct({ sql: Schema.String });
+const RoleRow = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  console_level: Schema.String,
+  power_level: Schema.String,
+  data_level: Schema.String,
+  configuration_level: Schema.String,
+  network_level: Schema.String,
+  access_level: Schema.String,
+});
+
+const InstallationRow = Schema.Struct({
+  id: Ids.InstallationId,
+  event_seq: Schema.Literal(0),
+  gateway_revision: Schema.Literal(0),
+  key_fingerprint: Schema.Null,
+  health_checks_json: Schema.Literal("[]"),
+  settings_json: Schema.Literal("{}"),
+});
+const TableRow = Schema.Struct({ name: Schema.String, strict: Schema.Literal(1) });
+
+const countOrganisations = SqlClient.SqlClient.use(
+  (sql) => sql`SELECT count(*) AS count FROM organisations`,
+).pipe(Rows.count);
+
+const pragma = (name: string) =>
+  SqlClient.SqlClient.use((sql) =>
+    Effect.map(sql.unsafe(`PRAGMA ${name}`).values, (rows) => rows[0]?.[0]),
+  );
+
+/** Runs `write` in its own commit and reports whether SQLite accepted it. */
+type Write = Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>;
+
+const accepts = Effect.fn("accepts")(function* (write: Write) {
+  const commits = yield* CommitCoordinator;
+  return yield* commits
+    .commit(Effect.as(write, { result: true }))
+    .pipe(Effect.catchTags({ StoreError: () => Effect.succeed(false) }));
+});
+
+/** Runs each write in turn and reports which SQLite accepted. */
+const outcomes = (writes: ReadonlyArray<Write>) =>
+  Effect.forEach(writes, (write) => accepts(write), { concurrency: 1 });
+
+const store = Effect.fn("store")(function* <A, E, R>(effect: Effect.Effect<A, E, R>) {
+  const directory = yield* TestStore.dataDir;
+  return yield* effect.pipe(TestStore.boot(TestStore.database(directory)));
+});
+
+/** A directory that does not exist yet is never seeded from the template: it migrates from empty. */
+const unseeded = Effect.fn("unseeded")(function* <A, E, R>(effect: Effect.Effect<A, E, R>) {
+  const directory = yield* TestStore.dataDir;
+  return yield* effect.pipe(TestStore.boot(TestStore.database(`${directory}/fresh`)));
+});
+
+layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
+  it.effect("migrates a fresh database to one installation row and STRICT tables", () =>
+    unseeded(
+      Effect.gen(function* () {
+        const readDb = yield* ReadDb;
+        yield* readDb.read(
+          SqlClient.SqlClient.use((sql) => sql`SELECT * FROM installation`).pipe(
+            Rows.one(InstallationRow),
+          ),
+        );
+        const tables = yield* readDb.read(
+          SqlClient.SqlClient.use((sql) =>
+            sql`
+            SELECT name, strict FROM pragma_table_list
+            WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%'
+              AND name <> 'effect_sql_migrations'
+            ORDER BY name
+          `.pipe(Rows.all(TableRow)),
+          ),
+        );
+        assert.deepStrictEqual(
+          Arr.map(tables, (table) => table.name),
+          TABLES,
+        );
+      }),
+    ),
+  );
+
+  it.effect("keeps alive every secret version a column can name, or says why it names none", () =>
+    unseeded(
+      Effect.gen(function* () {
+        const readDb = yield* ReadDb;
+        const [columns, [view]] = yield* readDb.read(
+          SqlClient.SqlClient.use((sql) =>
+            Effect.all(
+              [
+                sql`
+                SELECT t.name || '.' || c.name AS place
+                FROM pragma_table_list t, pragma_table_info(t.name) c
+                WHERE t.schema = 'main' AND t.type = 'table'
+                  AND (c.name GLOB '*_json' OR c.name GLOB '*secret_version_id')
+                ORDER BY place
+              `.pipe(Rows.all(ColumnRow)),
+                sql`SELECT sql FROM sqlite_master WHERE name = 'active_secret_refs'`.pipe(
+                  Rows.all(ViewRow),
+                ),
+              ],
+              { concurrency: 1 },
+            ),
+          ),
+        );
+        assert.deepStrictEqual(
+          Arr.map(columns, (column) => column.place),
+          [...SECRET_REF_SCANNED, ...Object.keys(SECRET_REF_EXEMPT)].toSorted(),
+          "a new column that may name a secret version is scanned, or exempt with a reason",
+        );
+        for (const place of SECRET_REF_SCANNED) {
+          const [table = "", column = ""] = place.split(".");
+          for (const name of [table, column]) {
+            assert.match(view?.sql ?? "", new RegExp(`\\b${name}\\b`, "u"), `reads ${place}`);
+          }
+        }
+      }),
+    ),
+  );
+
+  it.effect("seeds migration 1's built-in roles as the live ones still are", () =>
+    unseeded(
+      Effect.gen(function* () {
+        const readDb = yield* ReadDb;
+        const roles = yield* readDb.read(
+          SqlClient.SqlClient.use((sql) =>
+            sql`
+            SELECT id, name, console_level, power_level, data_level, configuration_level,
+              network_level, access_level
+            FROM roles WHERE organisation_id IS NULL ORDER BY id
+          `.pipe(Rows.all(RoleRow)),
+          ),
+        );
+        // A change to a built-in role ships as a migration of its own, which keeps this true.
+        assert.deepStrictEqual(
+          roles,
+          Arr.map(Arr.sort(Access.BUILT_IN_ROLES, BY_ID), ({ id, name, levels }) => ({
+            id,
+            name,
+            console_level: levels.console,
+            power_level: levels.power,
+            data_level: levels.data,
+            configuration_level: levels.config,
+            network_level: levels.network,
+            access_level: levels.access,
+          })),
+        );
+      }),
+    ),
+  );
+
+  it.effect("refuses to open a database a newer alloco migrated, and leaves it as it was", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const newer = StoreSchema.LATEST_MIGRATION + 1;
+      yield* Effect.gen(function* () {
+        const commits = yield* CommitCoordinator;
+        yield* commits.commit(
+          Effect.as(
+            SqlClient.SqlClient.use(
+              (sql) =>
+                sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${newer}, 'future')`,
+            ),
+            { result: undefined },
+          ),
+        );
+      }).pipe(TestStore.boot(TestStore.database(directory)));
+
+      const refused = yield* Effect.flip(
+        Effect.void.pipe(TestStore.boot(TestStore.database(directory))),
+      );
+      assert.strictEqual(refused._tag, "StoreUnusable");
+      const said = refused.message;
+      assert.include(
+        said,
+        `has schema version ${newer}, newer than this alloco's ${StoreSchema.LATEST_MIGRATION}`,
+      );
+      assert.include(said, "alloco recover restore-db");
+
+      const recorded = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const sql = yield* SqliteClient.make({
+            filename: TestStore.databaseFile(directory),
+            readonly: true,
+          });
+          return yield* sql`SELECT max(migration_id) AS count FROM effect_sql_migrations`.pipe(
+            Rows.count,
+          );
+        }),
+      );
+      assert.strictEqual(recorded, newer);
+    }),
+  );
+
+  it.effect("opens both connections with WAL, foreign keys and a short busy wait", () =>
+    store(
+      Effect.gen(function* () {
+        const writeDb = yield* WriteDb;
+        const readDb = yield* ReadDb;
+        const writer = yield* Effect.all(
+          {
+            journalMode: pragma("journal_mode"),
+            foreignKeys: pragma("foreign_keys"),
+            synchronous: pragma("synchronous"),
+            busyTimeout: pragma("busy_timeout"),
+          },
+          { concurrency: 1 },
+        ).pipe(Effect.provideService(SqlClient.SqlClient, writeDb.sql));
+        const reader = yield* readDb.read(
+          Effect.all(
+            {
+              journalMode: pragma("journal_mode"),
+              foreignKeys: pragma("foreign_keys"),
+              busyTimeout: pragma("busy_timeout"),
+            },
+            { concurrency: 1 },
+          ),
+        );
+        assert.deepStrictEqual(writer, {
+          journalMode: "wal",
+          foreignKeys: 1,
+          synchronous: 2,
+          busyTimeout: 250,
+        });
+        assert.deepStrictEqual(reader, { journalMode: "wal", foreignKeys: 1, busyTimeout: 250 });
+      }),
+    ),
+  );
+
+  it.effect("reads on the read-only connection, commits on the write one", () =>
+    store(
+      Effect.gen(function* () {
+        const readDb = yield* ReadDb;
+        const commits = yield* CommitCoordinator;
+        const writeDb = yield* WriteDb;
+        const read = yield* readDb.read(SqlClient.SqlClient);
+        assert.notStrictEqual(read, writeDb.sql);
+        const committed = yield* commits.commit(
+          Effect.map(SqlClient.SqlClient, (result) => ({ result })),
+        );
+        assert.strictEqual(committed, writeDb.sql);
+
+        // SQLite itself refuses a write on the read connection.
+        const refused = yield* Effect.flip(
+          readDb.read(TestStore.insertOrganisation("org_x", "acme")),
+        );
+        assert.strictEqual(refused._tag, "StoreError");
+        assert.match(NodeUtil.inspect(refused.cause, { depth: null }), /readonly database/);
+        yield* commits.commit(
+          Effect.as(TestStore.insertOrganisation("org_x", "acme"), { result: undefined }),
+        );
+        const count = yield* readDb.read(countOrganisations);
+        assert.strictEqual(count, 1);
+
+        // Rows.one / Rows.count die unless the statement returns exactly one row.
+        const multi = yield* Effect.exit(
+          readDb.read(
+            SqlClient.SqlClient.use(
+              (sql) => sql`SELECT 1 AS count UNION ALL SELECT 2 AS count`,
+            ).pipe(Rows.count),
+          ),
+        );
+        assert.isTrue(Exit.isFailure(multi) && Cause.hasDies(multi.cause));
+        const empty = yield* Effect.exit(
+          readDb.read(
+            SqlClient.SqlClient.use((sql) => sql`SELECT 1 AS count WHERE 0`).pipe(Rows.count),
+          ),
+        );
+        assert.isTrue(Exit.isFailure(empty) && Cause.hasDies(empty.cause));
+      }),
+    ),
+  );
+
+  it.effect("lets no service but SqlClient into a read or a commit", () =>
+    store(
+      Effect.gen(function* () {
+        const readDb = yield* ReadDb;
+        const commits = yield* CommitCoordinator;
+        const nested = CommitCoordinator.use((inner) =>
+          inner.commit(Effect.succeed({ result: undefined })),
+        );
+        // @ts-expect-error -- a read needs SqlClient alone: another service cannot run inside it.
+        // @effect-diagnostics-next-line missingEffectContext:off
+        const inRead = readDb.read(nested);
+        // @ts-expect-error -- a commit needs SqlClient alone: it cannot commit from inside itself.
+        // @effect-diagnostics-next-line missingEffectContext:off
+        const inCommit = commits.commit(Effect.as(nested, { result: undefined }));
+        assert.isTrue(Effect.isEffect(inRead));
+        // At runtime the context still holds the coordinator: it refuses the re-entry itself.
+        const exit = yield* Effect.exit(inCommit);
+        assert.isTrue(Exit.isFailure(exit) && Cause.hasDies(exit.cause));
+      }),
+    ),
+  );
+
+  it.effect("pairs a snapshot with the event_seq it saw, whatever commits meanwhile", () =>
+    store(
+      Effect.gen(function* () {
+        const readDb = yield* ReadDb;
+        const commits = yield* CommitCoordinator;
+        const reading = yield* Deferred.make<void>();
+        const gate = yield* Deferred.make<void>();
+        const first = yield* Ids.make("org");
+        const second = yield* Ids.make("org");
+
+        yield* commits.commit(
+          Effect.as(TestStore.insertOrganisation(first, "before"), {
+            result: undefined,
+            events: [TestStore.draft("resource.deleted", first)],
+          }),
+        );
+
+        const pinned = yield* readDb
+          .snapshotRead(
+            "epoch",
+            Effect.gen(function* () {
+              yield* Deferred.succeed(reading, undefined);
+              yield* Deferred.await(gate);
+              return yield* countOrganisations;
+            }),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(reading);
+
+        yield* commits.commit(
+          Effect.as(TestStore.insertOrganisation(second, "during"), {
+            result: undefined,
+            events: [
+              TestStore.draft("resource.deleted", second),
+              TestStore.draft("rights.changed", second),
+            ],
+          }),
+        );
+        yield* Deferred.succeed(gate, undefined);
+
+        const before = yield* Fiber.join(pinned);
+        const after = yield* readDb.snapshotRead("epoch", countOrganisations);
+        assert.deepStrictEqual(before, { cursor: "epoch:1", eventSeq: 1, value: 1 });
+        assert.deepStrictEqual(after, { cursor: "epoch:3", eventSeq: 3, value: 2 });
+      }),
+    ),
+  );
+
+  it.effect("backs up to a standalone database, without the key ring", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* TestStore.dataDir;
+      const destination = yield* TestStore.dataDir;
+      const backupFile = `${destination}/backup.db`;
+      const id = yield* Ids.make("org");
+      // A stale, world-readable file in the way is taken over private before anything is copied.
+      yield* fs.writeFileString(backupFile, "stale", { mode: 0o644 });
+      yield* fs.chmod(backupFile, 0o644);
+
+      yield* Effect.gen(function* () {
+        const commits = yield* CommitCoordinator;
+        const writeDb = yield* WriteDb;
+        yield* commits.commit(
+          Effect.as(TestStore.insertOrganisation(id, "acme"), {
+            result: undefined,
+            events: [TestStore.draft("resource.deleted", id)],
+          }),
+        );
+        yield* writeDb.backup(backupFile);
+
+        // Refuses aliasing the live DB or following a symlink destination, without damaging targets.
+        const selfAlias = yield* Effect.flip(writeDb.backup(writeDb.filename));
+        assert.strictEqual(selfAlias._tag, "StoreError");
+        const scratch = yield* TestStore.dataDir;
+        const victim = `${scratch}/victim.txt`;
+        const link = `${scratch}/link.db`;
+        yield* fs.writeFileString(victim, "keep-me");
+        yield* fs.symlink(victim, link);
+        const symRefused = yield* Effect.flip(writeDb.backup(link));
+        assert.strictEqual(symRefused._tag, "StoreError");
+        const victimBody = yield* fs.readFileString(victim);
+        assert.strictEqual(victimBody, "keep-me");
+      }).pipe(TestStore.boot(TestStore.layer(directory)));
+
+      const keyRingExists = yield* fs.exists(TestStore.keyFile(directory));
+      const backedUp = yield* fs.readDirectory(destination);
+      const backupInfo = yield* fs.stat(backupFile);
+      const restored = yield* SqliteClient.make({ filename: backupFile, readonly: true });
+      const organisations = yield* countOrganisations.pipe(
+        Effect.provideService(SqlClient.SqlClient, restored),
+      );
+      const eventSeq = yield* restored`SELECT event_seq FROM installation`.values;
+      const integrity = yield* restored.unsafe("PRAGMA integrity_check").values;
+
+      assert.isTrue(keyRingExists, "the source has a key ring to leave out");
+      assert.deepStrictEqual(backedUp, ["backup.db"]);
+      assert.strictEqual(backupInfo.mode & 0o777, 0o600);
+      assert.strictEqual(organisations, 1);
+      assert.deepStrictEqual(eventSeq, [[1]]);
+      assert.deepStrictEqual(integrity, [["ok"]]);
+    }),
+  );
+
+  it.effect("keeps only lowercase hex sha256 digests as a build's image and manifest", () =>
+    store(
+      Effect.gen(function* () {
+        const org = yield* Ids.make("org");
+        const project = yield* Ids.make("prj");
+        const hex = `sha256:${"0a".repeat(32)}`;
+        const build = (imageId: string | null, manifestDigest: string | null) =>
+          SqlClient.SqlClient.use((sql) =>
+            Effect.flatMap(Ids.make("bld"), (id) =>
+              Effect.flatMap(
+                Ids.make("op"),
+                (operation) => sql`
+                  INSERT INTO builds (id, project_id, repository, ref, operation_id, actor,
+                    image_id, manifest_digest, created_at)
+                  VALUES (${id}, ${project}, 'https://git.example.com/app', 'main', ${operation},
+                    'system', ${imageId}, ${manifestDigest}, 0)
+                `,
+              ),
+            ),
+          );
+        const kept = yield* outcomes([
+          TestStore.insertOrganisation(org, "builders"),
+          SqlClient.SqlClient.use(
+            (sql) => sql`
+            INSERT INTO projects (id, organisation_id, name, subnet, created_at, updated_at)
+            VALUES (${project}, ${org}, 'web', '10.0.0.0/24', 0, 0)
+          `,
+          ),
+          build(hex, hex),
+          build(null, null),
+          build(`sha256:${"z".repeat(64)}`, null),
+          build(`sha256:${"0A".repeat(32)}`, null),
+          build(hex.slice(0, -1), null),
+          build(null, `sha256:${"z".repeat(64)}`),
+          build(null, `md5:${"0".repeat(67)}`),
+        ]);
+        assert.deepStrictEqual(kept, [true, true, true, true, false, false, false, false, false]);
+      }),
+    ),
+  );
+
+  it.effect("lets deleted, revoked and inactive rows give their names back", () =>
+    store(
+      Effect.gen(function* () {
+        const org = yield* Ids.make("org");
+        const other = yield* Ids.make("org");
+        const reborn = yield* Ids.make("org");
+        const project = yield* Ids.make("prj");
+        const nextProject = yield* Ids.make("prj");
+        const share = yield* Ids.make("shr");
+        const nextShare = yield* Ids.make("shr");
+        const volume = yield* Ids.make("vol");
+        const nextVolume = yield* Ids.make("vol");
+        const allocation = yield* Ids.make("val");
+        const nextAllocation = yield* Ids.make("val");
+        const insertProject = (id: string, subnet: string) =>
+          SqlClient.SqlClient.use(
+            (sql) => sql`
+          INSERT INTO projects (id, organisation_id, name, subnet, created_at, updated_at)
+          VALUES (${id}, ${other}, 'web', ${subnet}, 0, 0)
+        `,
+          );
+        const insertShare = (id: string) =>
+          SqlClient.SqlClient.use(
+            (sql) => sql`
+          INSERT INTO shares (id, source_organisation_id, scope, receiving_organisation_id, created_at)
+          VALUES (${id}, ${other}, ${`org:${other}`}, ${reborn}, 0)
+        `,
+          );
+        const insertAllocation = (id: string, volumeId: string) =>
+          SqlClient.SqlClient.use(
+            (sql) => sql`
+          INSERT INTO volume_allocations (id, volume_id, directory, quota_project_id, created_at)
+          VALUES (${id}, ${volumeId}, ${`/data/${id}`}, 7, 0)
+        `,
+          );
+
+        const organisations = yield* outcomes([
+          TestStore.insertOrganisation(org, "acme"),
+          TestStore.insertOrganisation(other, "other"),
+          TestStore.insertOrganisation(reborn, "acme"),
+          SqlClient.SqlClient.use(
+            (sql) => sql`UPDATE organisations SET deleted_at = 1 WHERE id = ${org}`,
+          ),
+          TestStore.insertOrganisation(reborn, "acme"),
+        ]);
+        assert.deepStrictEqual(organisations, [true, true, false, true, true]);
+
+        const projects = yield* outcomes([
+          insertProject(project, "10.42.1.0/24"),
+          insertProject(nextProject, "10.42.2.0/24"),
+          SqlClient.SqlClient.use(
+            (sql) => sql`UPDATE projects SET deleted_at = 1 WHERE id = ${project}`,
+          ),
+          insertProject(nextProject, "10.42.1.0/24"),
+        ]);
+        assert.deepStrictEqual(projects, [true, false, true, true], "name and subnet");
+
+        const shares = yield* outcomes([
+          insertShare(share),
+          insertShare(nextShare),
+          SqlClient.SqlClient.use(
+            (sql) => sql`UPDATE shares SET revoked_at = 1 WHERE id = ${share}`,
+          ),
+          insertShare(nextShare),
+        ]);
+        assert.deepStrictEqual(shares, [true, false, true, true]);
+
+        const allocations = yield* outcomes([
+          SqlClient.SqlClient.use(
+            (sql) => sql`
+            INSERT INTO volumes
+              (id, project_id, name, cap_bytes, owner_uid, owner_gid, created_at, updated_at)
+            VALUES (${volume}, ${nextProject}, 'data', 0, 1000, 1000, 0, 0),
+              (${nextVolume}, ${nextProject}, 'more', 0, 1000, 1000, 0, 0)
+          `,
+          ),
+          insertAllocation(allocation, volume),
+          insertAllocation(nextAllocation, nextVolume),
+          SqlClient.SqlClient.use(
+            (sql) => sql`UPDATE volume_allocations SET released_at = 1 WHERE id = ${allocation}`,
+          ),
+          insertAllocation(nextAllocation, nextVolume),
+        ]);
+        assert.deepStrictEqual(allocations, [true, true, false, true, true], "quota project id");
+      }),
+    ),
+  );
+
+  it.effect(
+    "keeps history immutable, allows retention pruning, and enforces range & file invariants on update",
+    () =>
+      store(
+        Effect.gen(function* () {
+          const org = yield* Ids.make("org");
+          const project = yield* Ids.make("prj");
+          const unit = yield* Ids.make("unt");
+          const entry = yield* Ids.make("aud");
+          const range = yield* Ids.make("rng");
+          const secondRange = yield* Ids.make("rng");
+          const managedFile = yield* Ids.make("mfl");
+          const insertRange = (id: string, from: number, to: number) =>
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+            INSERT INTO port_ranges (id, organisation_id, from_port, to_port, created_at)
+            VALUES (${id}, ${org}, ${from}, ${to}, 0)
+          `,
+            );
+
+          const history = yield* outcomes([
+            TestStore.insertOrganisation(org, "acme"),
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+            INSERT INTO history_entries (id, at, actor, verb) VALUES (${entry}, 0, 'system', 'booted')
+          `,
+            ),
+            SqlClient.SqlClient.use(
+              (sql) => sql`UPDATE history_entries SET verb = 'edited' WHERE id = ${entry}`,
+            ),
+            SqlClient.SqlClient.use((sql) => sql`DELETE FROM history_entries WHERE id = ${entry}`),
+          ]);
+          assert.deepStrictEqual(history, [true, true, false, true]);
+
+          const ranges = yield* outcomes([
+            insertRange(range, 25_000, 25_099),
+            insertRange("rng_overlapping", 25_050, 25_150),
+            insertRange(secondRange, 26_000, 26_099),
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+            UPDATE port_ranges SET from_port = 25_050, to_port = 25_150 WHERE id = ${secondRange}
+          `,
+            ),
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+            UPDATE port_ranges SET from_port = 26_000, to_port = 26_199 WHERE id = ${secondRange}
+          `,
+            ),
+            SqlClient.SqlClient.use(
+              (sql) => sql`UPDATE port_ranges SET released_at = 1 WHERE id = ${range}`,
+            ),
+            insertRange("rng_reused", 25_050, 25_150),
+            SqlClient.SqlClient.use(
+              (sql) => sql`UPDATE port_ranges SET released_at = NULL WHERE id = ${range}`,
+            ),
+          ]);
+          assert.deepStrictEqual(ranges, [true, false, true, false, true, true, true, false]);
+
+          const filesAndPatches = yield* outcomes([
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+            INSERT INTO projects (id, organisation_id, name, subnet, created_at, updated_at)
+            VALUES (${project}, ${org}, 'game', '10.42.9.0/24', 0, 0)
+          `,
+            ),
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+            INSERT INTO units
+              (id, project_id, name, kind, bridge_ip, limits_json, wanted_state, created_at, updated_at)
+            VALUES (${unit}, ${project}, 'paper', 'game', '10.42.9.2', '{}', 'stopped', 0, 0)
+          `,
+            ),
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+            INSERT INTO managed_files
+              (id, unit_id, target, kind, content, created_at, updated_at)
+            VALUES (${managedFile}, ${unit}, '/data/ops.json', 'text', '[]', 0, 0)
+          `,
+            ),
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+            INSERT INTO key_patches
+              (unit_id, target, format, entries_json, created_at, updated_at)
+            VALUES (${unit}, '/data/server.properties', 'properties', '{}', 0, 0)
+          `,
+            ),
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+            UPDATE key_patches SET target = '/data/ops.json'
+            WHERE unit_id = ${unit} AND target = '/data/server.properties'
+          `,
+            ),
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+            UPDATE managed_files SET target = '/data/server.properties' WHERE id = ${managedFile}
+          `,
+            ),
+          ]);
+          assert.deepStrictEqual(filesAndPatches, [true, true, true, true, false, false]);
+        }),
+      ),
+  );
+});

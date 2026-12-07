@@ -1,0 +1,338 @@
+import { Access, Events, Ids, type Runtime } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { SqlClient, type SqlError, type Statement } from "effect/sql";
+
+import { Authorizer, type ReadFailure, type Seen, type Viewer } from "#access/Authorizer.ts";
+import type { Forbidden } from "#access/Errors.ts";
+import type * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import { NotFound } from "#store/Errors.ts";
+import * as Rows from "#store/Rows.ts";
+
+import * as Journal from "./Journal.ts";
+
+interface ListFilter {
+  readonly scope?: Runtime.Place | undefined;
+  readonly state?: Events.OperationState | undefined;
+  readonly before?: Ids.OperationId | undefined;
+  readonly limit: number;
+}
+
+export interface Page<A, Id> {
+  readonly items: ReadonlyArray<A>;
+  readonly nextBefore: Id | null;
+}
+
+type OneFailure = ReadFailure<Forbidden | NotFound>;
+
+interface Shape {
+  /** Lists operations visible to the caller under `filter.scope` (or across the node if omitted), newest first. */
+  readonly list: (
+    principal: PrincipalLoader.Principal,
+    filter: ListFilter,
+  ) => Effect.Effect<Seen<Page<Runtime.Operation, Ids.OperationId>>, ReadFailure>;
+  /** Returns one operation if the caller can read its scope; otherwise fails with `NotFound`. */
+  readonly get: (
+    principal: PrincipalLoader.Principal,
+    operation: Ids.OperationId,
+  ) => Effect.Effect<Seen<Runtime.Operation>, OneFailure>;
+  /** Returns worker step output after cursor `after` (`<step>:<attempt>`); requires `config.read` on scope. */
+  readonly log: (
+    principal: PrincipalLoader.Principal,
+    operation: Ids.OperationId,
+    after: Runtime.OperationOutputCursor | undefined,
+  ) => Effect.Effect<Seen<Omit<Runtime.OperationLog, "cursor">>, OneFailure>;
+}
+
+export class OperationQueries extends Context.Service<OperationQueries, Shape>()(
+  "alloco/ops/OperationQueries",
+) {}
+
+const isAccessScope = Schema.is(Access.Scope);
+
+const ProjectRow = Schema.Struct({ project_id: Ids.ProjectId });
+
+const deletedUnitProject = (unit: Ids.UnitId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`SELECT project_id FROM units WHERE id = ${unit} AND deleted_at IS NOT NULL`.pipe(
+      Rows.oneOption(ProjectRow),
+    ),
+  );
+
+/**
+ * Checks whether `viewer` may read operations on `scope`: node admins for `"node"`, `power.read`
+ * for live units (falling back to `config.read` on the parent project for deleted units), and
+ * `config.read` for projects and organisations.
+ */
+const readsOperationsOn = (
+  viewer: Viewer,
+  scope: string,
+): Effect.Effect<boolean, SqlError.SqlError, SqlClient.SqlClient> => {
+  if (!isAccessScope(scope)) {
+    return scope === "node"
+      ? allows(viewer.decide({ action: "node.health.read", targets: {} }))
+      : Effect.succeed(false);
+  }
+  const place = Access.parseScope(scope);
+  if (place.kind !== "unit") {
+    return allows(viewer.decide({ action: "config.read", targets: { scope } }));
+  }
+  return Effect.flatMap(deletedUnitProject(place.id), (deleted) =>
+    allows(
+      Option.isSome(deleted)
+        ? viewer.decide({
+            action: "config.read",
+            targets: { scope: Access.projectScope(deleted.value.project_id) },
+          })
+        : viewer.decide({ action: "power.read", targets: { unit: place.id } }),
+    ),
+  );
+};
+
+const allows = <E>(decision: Effect.Effect<Access.CapabilityDecision, E>) =>
+  Effect.map(decision, (decided) => decided.status === "allow");
+
+const ScopeRow = Schema.Struct({ scope: Schema.String });
+const encodeScopes = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+const IdRow = Schema.Struct({ id: Ids.OperationId });
+const CursorRow = Schema.Struct({ at: Schema.Int, id: Schema.String });
+
+/** Enumerates all scopes (including deleted projects and units) under `place` so queries stay bounded by catalog size. */
+const scopesWithin = Effect.fn("OperationQueries.scopesWithin")(function* (
+  place: Runtime.Place | undefined,
+): Effect.fn.Return<ReadonlyArray<string>, SqlError.SqlError, SqlClient.SqlClient> {
+  if (place === "node") return ["node"];
+  const sql = yield* SqlClient.SqlClient;
+  if (place === undefined) {
+    const rows = yield* sql`
+      SELECT 'org:' || id AS scope FROM organisations
+      UNION ALL SELECT 'project:' || id FROM projects
+      UNION ALL SELECT 'unit:' || id FROM units
+    `.pipe(Rows.all(ScopeRow));
+    return ["node", ...Arr.map(rows, (row) => row.scope)];
+  }
+  const parsed = Access.parseScope(place);
+  switch (parsed.kind) {
+    case "unit":
+      return [place];
+    case "project": {
+      const rows = yield* sql`
+        SELECT 'unit:' || id AS scope FROM units WHERE project_id = ${parsed.id}
+      `.pipe(Rows.all(ScopeRow));
+      return [place, ...Arr.map(rows, (row) => row.scope)];
+    }
+    case "org": {
+      const rows = yield* sql`
+        SELECT 'project:' || id AS scope FROM projects WHERE organisation_id = ${parsed.id}
+        UNION ALL
+        SELECT 'unit:' || u.id AS scope FROM units u JOIN projects p ON p.id = u.project_id
+        WHERE p.organisation_id = ${parsed.id}
+      `.pipe(Rows.all(ScopeRow));
+      return [place, ...Arr.map(rows, (row) => row.scope)];
+    }
+  }
+});
+
+/**
+ * Paginates rows across scopes visible to `viewer` under `place`, passing allowed scopes as JSON
+ * so `load` reads at most `limit` rows per scope via index.
+ */
+export const scopedPage = Effect.fn("OperationQueries.scopedPage")(function* <
+  Row extends { readonly id: unknown },
+  E,
+  R,
+>(
+  viewer: Viewer,
+  place: Runtime.Place | undefined,
+  load: (allowedJson: string, limit: number) => Effect.Effect<ReadonlyArray<Row>, E, R>,
+  limit: number,
+): Effect.fn.Return<Page<Row, Row["id"]>, E | SqlError.SqlError, R | SqlClient.SqlClient> {
+  const allowed: Array<string> = [];
+  for (const scope of yield* scopesWithin(place)) {
+    if (yield* readsOperationsOn(viewer, scope)) allowed.push(scope);
+  }
+  if (allowed.length === 0) return { items: [], nextBefore: null };
+  const allowedJson = yield* Effect.orDie(encodeScopes(allowed));
+  const rows = yield* load(allowedJson, limit + 1);
+  const hasMore = rows.length > limit;
+  const items = hasMore ? Arr.take(rows, limit) : rows;
+  const last = Arr.last(items);
+  return {
+    items,
+    nextBefore: hasMore && Option.isSome(last) ? last.value.id : null,
+  };
+});
+
+export interface Filed {
+  readonly table: "operations" | "history_entries";
+  readonly scope: "scope" | "place";
+  readonly at: "created_at" | "at";
+}
+
+const OPERATIONS: Filed = { table: "operations", scope: "scope", at: "created_at" };
+
+/**
+ * Builds a correlated subquery selecting the newest `limit` row IDs per allowed scope past
+ * `before` via the `(scope, at, id)` index. Returns `None` if `before` is unreadable or purged.
+ */
+export const newestPerScope = Effect.fn("OperationQueries.newestPerScope")(function* (
+  of: Filed,
+  allowedJson: string,
+  before: string | undefined,
+  where: Statement.Fragment,
+  limit: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const table = sql.literal(of.table);
+  const scope = sql.literal(of.scope);
+  const at = sql.literal(of.at);
+  const cursor =
+    before === undefined
+      ? undefined
+      : yield* sql`
+          SELECT ${at} AS at, id FROM ${table}
+          WHERE id = ${before} AND ${scope} IN (SELECT value FROM json_each(${allowedJson}))
+        `.pipe(Rows.oneOption(CursorRow));
+  if (cursor !== undefined && Option.isNone(cursor)) return Option.none<Statement.Fragment>();
+  return Option.some(sql`
+    SELECT i.id FROM ${table} i
+    WHERE ${sql.and([
+      sql`i.${scope} = s.value`,
+      where,
+      cursor === undefined
+        ? sql`1 = 1`
+        : sql`(i.${at}, i.id) < (${cursor.value.at}, ${cursor.value.id})`,
+    ])}
+    ORDER BY i.${at} DESC, i.id DESC LIMIT ${limit}
+  `);
+});
+
+const listPage = (filter: ListFilter) => (allowedJson: string, limit: number) =>
+  SqlClient.SqlClient.use((sql) =>
+    Effect.gen(function* () {
+      const state = filter.state === undefined ? sql`1 = 1` : sql`i.state = ${filter.state}`;
+      const ids = yield* newestPerScope(OPERATIONS, allowedJson, filter.before, state, limit);
+      if (Option.isNone(ids)) return [];
+      return yield* sql`
+        SELECT o.id FROM json_each(${allowedJson}) AS s
+        JOIN operations o ON o.id IN (${ids.value})
+        ORDER BY o.created_at DESC, o.id DESC LIMIT ${limit}
+      `.pipe(Rows.all(IdRow));
+    }),
+  );
+
+const at = (millis: number | null) => (millis === null ? null : DateTime.makeUnsafe(millis));
+
+const outputsOf = (operation: Journal.OperationRecord): ReadonlyArray<Runtime.OperationOutput> =>
+  Arr.flatMap(operation.steps, (step) => {
+    const worker = step.checkpoint.worker;
+    if (worker?.phase !== "exited" && worker?.phase !== "timed_out") return [];
+    return [
+      {
+        step: step.idx,
+        tag: step.tag,
+        attempts: step.attempts,
+        outcome: worker.phase,
+        exitCode: worker.phase === "exited" ? worker.exitCode : null,
+        output: worker.logs,
+      },
+    ];
+  });
+
+const outputCursorOf = (
+  outputs: ReadonlyArray<Runtime.OperationOutput>,
+): Runtime.OperationOutputCursor | null =>
+  Option.getOrNull(Option.map(Arr.last(outputs), (output) => `${output.step}:${output.attempts}`));
+
+const parseOutputCursor = (cursor: Runtime.OperationOutputCursor) => {
+  const [step, attempts] = cursor.split(":");
+  return { step: Number(step), attempts: Number(attempts) };
+};
+
+const describe = (operation: Journal.OperationRecord): Runtime.Operation => ({
+  id: operation.id,
+  kind: operation.kind,
+  actor: operation.actor,
+  requestId: operation.requestId,
+  state: operation.state,
+  scope: operation.scope,
+  error: operation.error,
+  steps: Arr.map(operation.steps, (step) => ({
+    index: step.idx,
+    tag: step.tag,
+    state: step.state,
+    attempts: step.attempts,
+    startedAt: at(step.startedAt),
+    finishedAt: at(step.finishedAt),
+  })),
+  outputCursor: outputCursorOf(outputsOf(operation)),
+  createdAt: DateTime.makeUnsafe(operation.createdAt),
+  finishedAt: at(operation.finishedAt),
+});
+
+const readOperation = (operationId: Ids.OperationId) =>
+  Effect.flatMap(Journal.readOperation(operationId), (found) =>
+    Effect.fromOption(found).pipe(Effect.mapError(() => NotFound.make({ resource: operationId }))),
+  );
+
+const make = Effect.gen(function* () {
+  const authorizer = yield* Authorizer;
+
+  const visibleOperation = Effect.fn("OperationQueries.visibleOperation")(function* (
+    viewer: Viewer,
+    id: Ids.OperationId,
+  ) {
+    const operation = yield* readOperation(id);
+    if (!(yield* readsOperationsOn(viewer, operation.scope))) {
+      return yield* NotFound.make({ resource: id });
+    }
+    return operation;
+  });
+
+  const list: Shape["list"] = (principal, filter) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.gen(function* () {
+        const page = yield* scopedPage(viewer, filter.scope, listPage(filter), filter.limit);
+        const items = yield* Effect.forEach(
+          page.items,
+          (row) => Effect.map(readOperation(row.id), describe),
+          { concurrency: 1 },
+        );
+        return { items, nextBefore: page.nextBefore };
+      }).pipe(Effect.catchTags({ NotFound: Effect.die })),
+    );
+
+  const get: Shape["get"] = (principal, id) =>
+    authorizer.read(principal, (viewer) => Effect.map(visibleOperation(viewer, id), describe));
+
+  const log: Shape["log"] = (principal, id, after) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.gen(function* () {
+        const operation = yield* visibleOperation(viewer, id);
+        if (isAccessScope(operation.scope)) {
+          yield* viewer.require("config.read", { scope: operation.scope });
+        }
+        const outputs = outputsOf(operation);
+        const since = after === undefined ? undefined : parseOutputCursor(after);
+        return {
+          entries: Arr.filter(
+            outputs,
+            (output) =>
+              since === undefined ||
+              output.step > since.step ||
+              (output.step === since.step && output.attempts > since.attempts),
+          ),
+          outputCursor: outputCursorOf(outputs),
+        };
+      }),
+    );
+
+  return OperationQueries.of({ list, get, log });
+});
+
+export const layer = Layer.effect(OperationQueries, make);
