@@ -39,14 +39,6 @@ FROM workspace AS server-modules
 RUN pnpm install --frozen-lockfile --prod --filter "@alloco/server..."
 
 FROM ${NODE_IMAGE}
-# Must equal `@alloco/contract`'s `VERSION` (checked below). The digest is unknown until push, so
-# the installer and updater pass it at runtime as `ALLOCO_IMAGE_DIGEST`.
-ARG ALLOCO_VERSION
-LABEL org.opencontainers.image.title="alloco" \
-      org.opencontainers.image.description="A single-node PaaS for game servers and web apps" \
-      org.opencontainers.image.source="https://github.com/xpdustry/alloco" \
-      org.opencontainers.image.licenses="Apache-2.0" \
-      org.opencontainers.image.version="${ALLOCO_VERSION}"
 
 # - `setfacl`: share-group permissions and shared restores in the contained worker.
 # - `xz`, `bzip2`, `gzip`, `zstd`, `tar`, `unzip`: contained-worker archives and GitHub releases.
@@ -83,10 +75,37 @@ COPY --chmod=u=rwX,go=rX packages/server/src packages/server/src
 COPY --chmod=u=rwX,go=rX recipes recipes
 COPY --from=panel /app/packages/panel/dist packages/panel/dist
 
+# Stamp the build's version into `@alloco/contract` and the OCI label so runtime `/v1/healthz`,
+# CLI, and image metadata always match. Placed last so apt-get and dependency layers stay cached.
+# The image digest is unknown until push, so installer/updater pass it as `ALLOCO_IMAGE_DIGEST`.
+ARG ALLOCO_VERSION
+LABEL org.opencontainers.image.title="alloco" \
+      org.opencontainers.image.description="A single-node PaaS for game servers and web apps" \
+      org.opencontainers.image.source="https://github.com/xpdustry/alloco" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${ALLOCO_VERSION}"
+
 RUN node --input-type=module -e ' \
-  const { VERSION } = await import("/app/packages/contract/src/Version.ts"); \
-  if (process.env.ALLOCO_VERSION !== VERSION) { \
-    console.error(`--build-arg ALLOCO_VERSION=${process.env.ALLOCO_VERSION ?? ""} is not ${VERSION}, the version @alloco/contract reports`); \
+  import * as fs from "node:fs"; \
+  const v = process.env.ALLOCO_VERSION ?? ""; \
+  const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u; \
+  if (!semver.test(v)) { \
+    console.error(`--build-arg ALLOCO_VERSION=${v} is not a valid SemVer/CalVer version`); \
+    process.exit(1); \
+  } \
+  const file = "/app/packages/contract/src/Version.ts"; \
+  const before = fs.readFileSync(file, "utf8"); \
+  const line = `export const VERSION = ${JSON.stringify(v)};`; \
+  const after = before.replace(/^export const VERSION = ".*";$/mu, line); \
+  if (!after.includes(line)) { \
+    console.error("could not stamp VERSION in /app/packages/contract/src/Version.ts"); \
+    process.exit(1); \
+  } \
+  fs.writeFileSync(file, after, { mode: 0o644 }); \
+  fs.chmodSync(file, 0o644); \
+  const { VERSION, BUILDER_IMAGE } = await import(file); \
+  if (VERSION !== v || !BUILDER_IMAGE) { \
+    console.error(`Version.ts reports VERSION=${VERSION}, BUILDER_IMAGE=${BUILDER_IMAGE}; expected ${v}`); \
     process.exit(1); \
   }'
 

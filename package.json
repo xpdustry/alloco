@@ -28,6 +28,7 @@
     "build:panel": "pnpm --filter @alloco/panel build",
     "serve:fake": "pnpm build:panel && node packages/server/src/app/ServeFake.ts",
     "check": "node packages/panel/genApi.ts && pnpm run --no-bail --aggregate-output \"/^(format:check|gen:api:check|lint|typecheck|fallow|test)$/\"",
+    "print:version": "node packages/server/src/app/PrintVersion.ts",
     "test:e2e": "pnpm --filter @alloco/panel test:e2e"
   },
   "devDependencies": {

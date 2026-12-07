@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing tag to release (vX.Y.Z)
-        required: true
+        description: Optional explicit tag (vX.Y.Z or vX.Y.Z-pre); leave blank for auto CalVer
+        required: false
         type: string
 
 permissions:
@@ -17,26 +17,21 @@ concurrency:
   group: ${{ github.workflow }}-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
-env:
-  TAG: ${{ inputs.tag || github.ref_name }}
-
 jobs:
   check:
     name: Check
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
-
-      # The tag names the version @alloco/contract reports, which the alloco image labels itself with.
-      - name: Match tag and version
-        run: |
-          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$TAG is not a vX.Y.Z tag"; exit 1; }
-          version=$(sed -n 's/^export const VERSION = "\(.*\)";$/\1/p' packages/contract/src/Version.ts)
-          [[ $version == "${TAG#v}" ]] || { echo "::error::$TAG does not match VERSION ${version:-(none)}"; exit 1; }
+          fetch-depth: 0
+          fetch-tags: true
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -45,6 +40,45 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "26"
+
+      # Compute version once from HEAD's fixed commit timestamp (UTC) or the explicit SemVer/CalVer
+      # tag, and pass version + tag + sha unchanged to every downstream job.
+      - name: Calculate and validate version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          explicit_tag=""
+          if [[ -n $INPUT_TAG ]]; then
+            explicit_tag=$INPUT_TAG
+            if git rev-parse -q --verify "refs/tags/$explicit_tag^{commit}" >/dev/null; then
+              git checkout --detach "refs/tags/$explicit_tag"
+            fi
+          elif [[ $EVENT_NAME == "push" ]]; then
+            explicit_tag=$REF_NAME
+          fi
+
+          sha=$(git rev-parse HEAD)
+          args=(--release)
+          [[ -n $explicit_tag ]] && args+=(--tag "$explicit_tag")
+          version=$(node packages/server/src/app/PrintVersion.ts "${args[@]}")
+          tag="v$version"
+
+          if existing=$(git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>/dev/null); then
+            if [[ $existing != "$sha" ]]; then
+              echo "::error::$tag already exists on $existing (not $sha)"
+              exit 1
+            fi
+          fi
+
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "sha=$sha"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag at $sha"
 
       - name: Find pnpm store
         id: pnpm-store
@@ -71,11 +105,15 @@ jobs:
     permissions:
       contents: write
       packages: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: ${{ needs.check.outputs.tag }}
+      RELEASE_SHA: ${{ needs.check.outputs.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: ${{ needs.check.outputs.sha }}
 
       # GHCR repository names are lowercase.
       - name: Name images
@@ -83,7 +121,6 @@ jobs:
         run: |
           owner=${GITHUB_REPOSITORY_OWNER,,}
           {
-            echo "version=${TAG#v}"
             echo "alloco=ghcr.io/$owner/alloco"
             echo "gateway=ghcr.io/$owner/alloco-gateway"
           } >> "$GITHUB_OUTPUT"
@@ -105,8 +142,8 @@ jobs:
           context: .
           file: docker/alloco.Dockerfile
           platforms: linux/amd64
-          build-args: ALLOCO_VERSION=${{ steps.names.outputs.version }}
-          tags: ${{ steps.names.outputs.alloco }}:${{ steps.names.outputs.version }}
+          build-args: ALLOCO_VERSION=${{ needs.check.outputs.version }}
+          tags: ${{ steps.names.outputs.alloco }}:${{ needs.check.outputs.version }}
           push: true
           cache-from: type=gha,scope=alloco
 
@@ -117,14 +154,13 @@ jobs:
           context: .
           file: docker/gateway.Dockerfile
           platforms: linux/amd64
-          tags: ${{ steps.names.outputs.gateway }}:${{ steps.names.outputs.version }}
+          tags: ${{ steps.names.outputs.gateway }}:${{ needs.check.outputs.version }}
           push: true
           cache-from: type=gha,scope=gateway
 
       # The manifest install.sh and `alloco update run --manifest` read, every image by digest.
       - name: Write manifest.json
         env:
-          VERSION: ${{ steps.names.outputs.version }}
           ALLOCO: ${{ steps.names.outputs.alloco }}@${{ steps.alloco.outputs.digest }}
           GATEWAY: ${{ steps.names.outputs.gateway }}@${{ steps.gateway.outputs.digest }}
         run: |
@@ -174,6 +210,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          extra=()
+          [[ $VERSION == *-* ]] && extra+=(--prerelease)
           gh release view "$TAG" >/dev/null 2>&1 ||
-            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+            gh release create "$TAG" --target "$RELEASE_SHA" --title "$TAG" --generate-notes "${extra[@]}"
           gh release upload "$TAG" manifest.json install/install.sh --clobber

@@ -92,8 +92,12 @@ describe("images", () => {
           );
         }
         assert.match(BUILDER_IMAGE, /^moby\/buildkit:.+-rootless$/u);
+        const alloco = read("docker/alloco.Dockerfile");
+        assert.include(alloco, 'org.opencontainers.image.version="${ALLOCO_VERSION}"');
+        assert.include(alloco, "/app/packages/contract/src/Version.ts");
         const releaseYaml = read(".github/workflows/release.yaml");
         assert.include(releaseYaml, "packages/contract/src/Version.ts");
+        assert.include(releaseYaml, "packages/server/src/app/PrintVersion.ts");
         assert.notInclude(releaseYaml, BUILDER_IMAGE);
       }),
   );

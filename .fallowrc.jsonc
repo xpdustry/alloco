@@ -4,6 +4,7 @@
   "entry": [
     "packages/server/src/app/Boot.ts",
     "packages/server/src/app/Cli.ts",
+    "packages/server/src/app/PrintVersion.ts",
     "packages/server/src/app/ServeFake.ts",
     "packages/server/src/cli/*/main.ts",
     // The contained worker, run by node in alloco's image.

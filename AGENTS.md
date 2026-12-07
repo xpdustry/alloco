@@ -5,9 +5,10 @@ Single-node PaaS for game servers and web apps on Docker. Node 26, Effect 4.
 ## Workspace
 
 - `packages/contract` (`@alloco/contract`): `/v1` `HttpApi`, prefixed UUIDv7 IDs, RFC 9457
-  Problems, and `VERSION` / `BUILDER_IMAGE` (`src/Version.ts`, checked against workspace
-  `package.json`s, Dockerfiles, and `release.yaml` in `Dockerfiles.test.ts`).
-  `@alloco/contract/pure` holds zero-Effect, panel-safe helpers (no Node/server imports).
+  Problems, and `VERSION` / `BUILDER_IMAGE` (`src/Version.ts`; release/CI Docker builds stamp
+  `VERSION` from `pnpm print:version` via `ALLOCO_VERSION`, and `Dockerfiles.test.ts` checks
+  `package.json`s, Dockerfiles, and `release.yaml`). `@alloco/contract/pure` holds zero-Effect,
+  panel-safe helpers (no Node/server imports).
 - `packages/server` (`@alloco/server`): single executable. `src/<zone>/` follows `.fallowrc.jsonc`'s
   acyclic zone ladder (`app/` is the composition root); cross-zone imports use `#<zone>/File.ts`.
 - `packages/panel` (`@alloco/panel`): React 19 + Vite 8 + Tailwind 4 + React Compiler. Talks to the
