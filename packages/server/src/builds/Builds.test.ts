@@ -1001,6 +1001,25 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
     ),
   );
 
+  it.effect("runs no build on a builds network another installation made", () =>
+    world(({ admin, org }) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        yield* (yield* FakeEngineControl).plantForeignNetwork(
+          BuildObjects.networkName(engine.installation),
+          { [Label.installation]: "other", [Label.kind]: "build-network" },
+        );
+        const project = yield* TestAccess.project(org, "web");
+        const { operation } = yield* buildOnce(admin, project);
+        assert.strictEqual(operation.state, "failed");
+        assert.strictEqual(failedStep(operation), "build.prepare");
+        assert.include(operation.error ?? "", "this installation did not make");
+        const containers = yield* BuildObjects.containersOf(engine);
+        assert.deepStrictEqual(containers, [], "nothing joined the foreign network");
+      }),
+    ),
+  );
+
   it.effect("fails a build whose load the engine fails, holding nothing", () =>
     world(
       ({ admin, org }) =>

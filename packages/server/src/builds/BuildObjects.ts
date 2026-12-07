@@ -5,6 +5,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
+import { EngineConflict } from "#engine/Errors.ts";
 import { Label, type Labels, objectName } from "#engine/Labels.ts";
 import type { ContainerSummary, EngineShape, VolumeInspect } from "#engine/Objects.ts";
 import type { ReadDb } from "#store/ReadDb.ts";
@@ -18,16 +19,32 @@ export const scratchName = (installation: string, build: Ids.BuildId) =>
 
 export const networkName = (installation: string) => objectName(installation, "builds");
 
-/** Ensures the dedicated builds bridge exists (isolated from project bridges). */
+/**
+ * Ensures the dedicated builds bridge exists (isolated from project bridges). Docker names networks
+ * engine-wide, so a create conflict counts only when the network by that name is this
+ * installation's: builds never join a bridge someone else made.
+ */
 export const ensureNetwork = Effect.fn("BuildObjects.ensureNetwork")(function* (
   engine: EngineShape,
 ) {
   const name = networkName(engine.installation);
-  const found = yield* engine.listNetworks({ [Label.kind]: "build-network" });
-  if (Arr.some(found, (network) => network.name === name)) return name;
-  yield* engine
-    .createNetwork({ name, kind: "build-network" })
-    .pipe(Effect.catchTags({ EngineConflict: () => Effect.void }));
+  const ours = Effect.map(engine.listNetworks({ [Label.kind]: "build-network" }), (found) =>
+    Arr.some(found, (network) => network.name === name),
+  );
+  if (yield* ours) return name;
+  yield* engine.createNetwork({ name, kind: "build-network" }).pipe(
+    Effect.catchTags({
+      EngineConflict: (conflict) =>
+        Effect.flatMap(ours, (raced) =>
+          raced
+            ? Effect.void
+            : EngineConflict.make({
+                operation: conflict.operation,
+                detail: `a network named ${name} exists that this installation did not make: remove it to run builds`,
+              }),
+        ),
+    }),
+  );
   return name;
 });
 
