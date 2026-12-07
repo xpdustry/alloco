@@ -1,8 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 
+import { inodeCapOf } from "#host/ProjectQuota.ts";
 import { RESULT_PREFIX } from "#worker/AllocoWorker.ts";
 
-import { inodeCapOf } from "../VolumeRows.ts";
 import { archiveOutcomeOf, roomOf } from "./WorkerSteps.ts";
 
 const walked = { bytesUsed: 900, inodesUsed: 10, capBytes: 1000, source: "walk" } as const;

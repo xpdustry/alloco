@@ -782,6 +782,44 @@ layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer), { buildPerTest: true
       }),
     );
 
+    it.effect("streams a regular file of exactly its expected size, refusing symlinks", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const host = yield* liveHost();
+        const dir = yield* tempDir;
+        const outside = yield* tempDir;
+        const bytes = new Uint8Array(200_000).map((_, index) => index % 251);
+        yield* fs.makeDirectory(`${dir}/scratch`);
+        yield* fs.writeFile(`${dir}/scratch/image.tar`, bytes);
+        yield* fs.writeFile(`${outside}/image.tar`, bytes);
+        const read = (relPath: string, size: number) =>
+          host.streamFile(dir, relPath, { size }).pipe(Stream.runCollect, Effect.flip);
+        const streamed = yield* host
+          .streamFile(dir, "scratch/image.tar", { size: bytes.length })
+          .pipe(Stream.runCollect);
+        assert.deepStrictEqual(Buffer.concat(streamed), Buffer.from(bytes));
+        const resized = yield* read("scratch/image.tar", bytes.length - 1);
+        assert.include(resized, {
+          _tag: "FileUnreadable",
+          reason: `holds ${bytes.length} bytes, not ${bytes.length - 1}`,
+        });
+        const missing = yield* read("scratch/gone.tar", 1);
+        assert.include(missing, {
+          _tag: "FileUnreadable",
+          reason: "missing",
+        });
+        const folder = yield* read("scratch", 4096);
+        assert.include(folder, {
+          _tag: "FileUnreadable",
+          reason: "not a regular file",
+        });
+        yield* fs.symlink(`${outside}/image.tar`, `${dir}/scratch/link.tar`);
+        yield* fs.symlink(outside, `${dir}/swapped`);
+        assert.strictEqual((yield* read("scratch/link.tar", bytes.length))._tag, "SymlinkRefused");
+        assert.strictEqual((yield* read("swapped/image.tar", bytes.length))._tag, "SymlinkRefused");
+      }),
+    );
+
     it.effect("counts a sparse file at its blocks, and shows a walker its full size", () =>
       Effect.gen(function* () {
         const host = yield* liveHost();

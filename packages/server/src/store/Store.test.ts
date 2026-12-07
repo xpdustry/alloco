@@ -27,6 +27,7 @@ const TABLES = [
   "backup_policy",
   "bootstrap_token",
   "build",
+  "build_quota",
   "dns_record",
   "domain_claim",
   "effective_spec",

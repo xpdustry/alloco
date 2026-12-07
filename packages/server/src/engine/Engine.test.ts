@@ -11,7 +11,6 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -623,32 +622,6 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("engine/Live", (it) => {
     }),
   );
 
-  it.effect("sizes a plain volume as the daemon's disk usage walk reports it", () =>
-    Effect.gen(function* () {
-      const { engine, seen } = yield* against(
-        either(rootful, (call) =>
-          call.path.startsWith("/v1.54/system/df")
-            ? {
-                json: {
-                  VolumeUsage: {
-                    Items: [
-                      { Name: "scratch", UsageData: { RefCount: 1, Size: 6 * 1024 ** 3 } },
-                      { Name: "remote", UsageData: { RefCount: 0, Size: -1 } },
-                    ],
-                  },
-                },
-              }
-            : undefined,
-        ),
-      );
-      const sized = yield* Effect.forEach(["scratch", "remote", "bound"], engine.volumeSize, {
-        concurrency: 1,
-      });
-      assert.deepStrictEqual(sized, [Option.some(6 * 1024 ** 3), Option.none(), Option.none()]);
-      assert.include(paths(seen), "GET /v1.54/system/df?type=volume&verbose=true");
-    }),
-  );
-
   it.effect("refuses a rootless daemon before touching anything", () =>
     Effect.gen(function* () {
       const { engine, seen } = yield* against(
@@ -1037,7 +1010,7 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("engine/Live", (it) => {
   );
 
   it.effect(
-    "streams an image load, refuses Docker's error line and removes only the requested tag",
+    "streams an image load, refuses Docker's error and unpack lines and removes only the requested tag",
     () =>
       Effect.gen(function* () {
         let loads = 0;
@@ -1049,7 +1022,12 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("engine/Live", (it) => {
                 chunks:
                   loads === 1
                     ? ['{"stream":"Loaded image"}\n']
-                    : ['{"errorDetail":{"message":"bad image"},"error":"bad image"}\n'],
+                    : loads === 2
+                      ? ['{"errorDetail":{"message":"bad image"},"error":"bad image"}\n']
+                      : [
+                          '{"stream":"Loaded image: alloco.local/build:bld_test\\n"}\r\n',
+                          '{"stream":"Error unpacking image alloco.local/build:bld_test: failed to extract layer sha256:1234: write /var/lib/docker/rootfs/x: no space left on device\\n"}\r\n',
+                        ],
               };
             }
             if (
@@ -1066,6 +1044,13 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("engine/Live", (it) => {
         assert.include(failed, {
           _tag: "EngineError",
           detail: "bad image",
+        });
+        // Docker 29's containerd store answers 200 and reports a failed unpack only in-band.
+        const unpacked = yield* Effect.flip(engine.loadImage(Stream.make(encoder.encode("full"))));
+        assert.include(unpacked, {
+          _tag: "EngineError",
+          detail:
+            "Error unpacking image alloco.local/build:bld_test: failed to extract layer sha256:1234: write /var/lib/docker/rootfs/x: no space left on device",
         });
         yield* engine.removeImage("alloco.local/build:bld_test");
         assert.include(

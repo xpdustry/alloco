@@ -814,7 +814,7 @@ describe("alloco install", () => {
           fs.writeFileString(file, `{"version": "${version}", "images": ${images}}`);
         yield* write(
           "0.1.0",
-          `{"alloco": "${IMAGE}", "gateway": "${GATEWAY}", "builder": "moby/buildkit:v0.26.3-rootless"}`,
+          `{"alloco": "${IMAGE}", "gateway": "${GATEWAY}", "builder": "moby/buildkit:v0.35.1-rootless"}`,
         );
         const dry = yield* w.alloco([
           "--manifest",

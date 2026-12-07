@@ -19,6 +19,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
+import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import * as CatalogLayer from "#catalog/CatalogLayer.ts";
 import { Projects } from "#catalog/Projects.ts";
@@ -35,6 +36,7 @@ import * as EventBus from "#events/EventBus.ts";
 import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
+import * as QuotaGuard from "#host/QuotaGuard.ts";
 import { Logger } from "#observability/Logger.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import * as StorageLayer from "#storage/StorageLayer.ts";
@@ -197,9 +199,15 @@ export const zone = (
         })),
       ),
     ),
-    Layer.provideMerge(FakeBuildKit.layer),
+    Layer.provideMerge(
+      Layer.merge(
+        FakeBuildKit.layer,
+        BuildDisks.layer({ volumesDir: VOLUMES, usernsRemapOffset: 0 }),
+      ),
+    ),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
     Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES, managedDir: MANAGED })),
+    Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(
       TestCatalog.gateway({
         adminSocket: "/run/alloco/gateway/admin.sock",

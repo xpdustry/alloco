@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { bootstrapped } from "#access/TestAccess.ts";
 import * as BackupStore from "#backup-store/BackupStore.ts";
+import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
 import * as BuildSteps from "#builds/BuildSteps.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
@@ -30,6 +31,7 @@ import type * as CaddySync from "#gateway/CaddySync.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
+import * as QuotaGuard from "#host/QuotaGuard.ts";
 import { silent } from "#observability/Logger.ts";
 import { StepFailed } from "#ops/Errors.ts";
 import * as Locks from "#ops/Locks.ts";
@@ -127,9 +129,11 @@ const zone = (directory: string, options: Options) => {
     ),
     Layer.provideMerge(BackupSteps.layer({ volumesDir: VOLUMES, backupsDir })),
     Layer.provideMerge(BuildSteps.layer({ workerImage: WORKER })),
+    Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES, usernsRemapOffset: 0 })),
     Layer.provideMerge(LifecycleLayer.core(lifecycle)),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
     Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES, managedDir: MANAGED })),
+    Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(BackupStore.layer.pipe(Layer.provide(NodeHttpClient.layerUndici))),
     Layer.provideMerge(
       TestCatalog.gateway({

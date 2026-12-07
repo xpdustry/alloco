@@ -10,11 +10,11 @@ import * as Router from "#api/Router.ts";
 import type * as Security from "#api/Security.ts";
 import * as BackupStore from "#backup-store/BackupStore.ts";
 import * as S3Reach from "#backup-store/S3Reach.ts";
+import * as BuildDisks from "#builds/BuildDisks.ts";
 import type { BuildKit } from "#builds/BuildKit.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
 import * as Builds from "#builds/Builds.ts";
 import * as BuildSteps from "#builds/BuildSteps.ts";
-import type * as GitReach from "#builds/GitReach.ts";
 import * as CatalogLayer from "#catalog/CatalogLayer.ts";
 import { Domains } from "#catalog/Domains.ts";
 import * as HostPorts from "#catalog/HostPorts.ts";
@@ -25,6 +25,7 @@ import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import type * as CaddyContainerOptions from "#gateway/CaddyContainer.ts";
 import type { CloudflareDns } from "#gateway/CloudflareDns.ts";
 import { Host } from "#host/Host.ts";
+import * as QuotaGuard from "#host/QuotaGuard.ts";
 import * as BackupPolicies from "#lifecycle/BackupPolicies.ts";
 import * as Backups from "#lifecycle/Backups.ts";
 import * as BackupScheduler from "#lifecycle/BackupScheduler.ts";
@@ -75,9 +76,6 @@ export interface NodeOptions {
   readonly dataDir?: string | undefined;
   readonly logDir?: string | undefined;
   readonly imageDigest?: string | undefined;
-  readonly gitLookup?: GitReach.Lookup | undefined;
-  /** Public node addresses blocked from build git fetches. */
-  readonly nodeAddresses?: ReadonlyArray<string> | undefined;
   readonly metrics?: LifecycleLayer.Options["metrics"] | undefined;
   /** Release feed and data directory for one-click updates from Node › System. */
   readonly update?: SelfUpdate.Options | undefined;
@@ -153,8 +151,6 @@ export const buildDomain = <
     UnitSteps.layer,
     BuildSteps.layer({
       workerImage: node.workerImage,
-      lookup: node.gitLookup,
-      nodeAddresses: node.nodeAddresses,
     }),
   );
   const system = Layer.merge(
@@ -215,8 +211,17 @@ export const buildDomain = <
       AccessLayer.layer({ passwordHash: node.passwordHash, allocoPort: node.allocoPort }),
     ),
     // Placed below NodeProbe so its builder check probes BuildKit.
-    Layer.provideMerge(platform.buildKit),
-    Layer.provideMerge(platform.engine),
+    Layer.provideMerge(
+      Layer.merge(
+        platform.buildKit,
+        BuildDisks.layer({
+          volumesDir: node.volumesDir,
+          usernsRemapOffset: node.usernsRemapOffset,
+        }),
+      ),
+    ),
+    // One guard: NodeProbe settles it for volumes' and builds' quotas alike.
+    Layer.provideMerge(Layer.merge(QuotaGuard.layer, platform.engine)),
     Layer.provideMerge(platform.host),
     Layer.provideMerge(NodeBuild.layer({ imageDigest: node.imageDigest })),
   );

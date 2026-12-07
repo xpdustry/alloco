@@ -4,6 +4,7 @@
  * row so remaining steps skip to `cleanup`; only engine or journal errors pause for recovery.
  */
 import { Ids, System } from "@alloco/contract";
+import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -18,7 +19,8 @@ import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import { Engine } from "#engine/Engine.ts";
-import { Label } from "#engine/Labels.ts";
+import { Host } from "#host/Host.ts";
+import { inodeCapOf } from "#host/ProjectQuota.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import { StepFailed, StepRefused } from "#ops/Errors.ts";
 import * as Journal from "#ops/Journal.ts";
@@ -28,12 +30,12 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 
-import { BUILDER_USER, BuildKit, type BuildJob, type BuildOutcome, imageTag } from "./BuildKit.ts";
+import { BuildDisks, type DiskFailure, type Limit } from "./BuildDisks.ts";
+import { BuildKit, type BuildJob, type BuildOutcome, imageTag } from "./BuildKit.ts";
 import { BuildLogs } from "./BuildLogs.ts";
 import * as BuildObjects from "./BuildObjects.ts";
 import * as BuildRows from "./BuildRows.ts";
 import * as FetchScript from "./FetchScript.ts";
-import * as GitReach from "./GitReach.ts";
 
 const BUILD_STEPS = {
   prepare: "build.prepare",
@@ -45,17 +47,23 @@ const BUILD_STEPS = {
 
 const Build = Schema.Struct({ buildId: Ids.BuildId });
 const Limited = Schema.Struct({ buildId: Ids.BuildId, limits: System.BuildSettings });
-/** Persisted absolute deadline per load attempt so restarts do not reset the timeout. */
-const LoadDeadline = Schema.Struct({ attempt: Schema.Int, deadline: Schema.Int });
+/**
+ * Persisted absolute deadline per load attempt so restarts do not reset the timeout, and whether
+ * the engine answered a load: Docker tags an image before it unpacks it, so the tag alone does not
+ * prove a load finished.
+ */
+const LoadState = Schema.Struct({
+  attempt: Schema.Int,
+  deadline: Schema.Int,
+  loaded: Schema.Boolean,
+});
+/** The attempt whose cache is prepared: a rerun after a restart may find its builder running on it. */
+const BuildState = Schema.Struct({ attempt: Schema.Int });
 
 export interface Options {
-  /** Pinned alloco worker image used for scratch ownership handover and git fetch. */
+  /** Pinned alloco worker image the git fetch runs in. */
   readonly workerImage: string;
   readonly cancelPoll?: Duration.Input | undefined;
-  readonly lookup?: GitReach.Lookup | undefined;
-  /** Node public addresses blocked from git fetch to prevent SSRF to local ports/gateway. */
-  readonly nodeAddresses?: ReadonlyArray<string> | undefined;
-  readonly interfaceAddresses?: (() => ReadonlyArray<string>) | undefined;
 }
 
 export const stepsOf = (
@@ -69,7 +77,6 @@ export const stepsOf = (
   { tag: BUILD_STEPS.cleanup, input: { buildId } },
 ];
 
-const GiB = 1024 ** 3;
 const TAIL_LINES = 6;
 
 const tail = (logs: string) =>
@@ -83,15 +90,24 @@ const withTail = (summary: string, logs: string) => {
   return last === "" ? summary : `${summary}\n${last}`;
 };
 
-const buildError = (outcome: Exclude<BuildOutcome, { readonly status: "ok" }>, job: BuildJob) => {
+/** What a build or checkout that hit `limit` ran out of. */
+const outOfDisk = (what: string, limit: Limit, diskBytes: number) => {
+  const disk = `${Bytes.format(diskBytes)} disk`;
+  return limit === "bytes"
+    ? `${what} ran out of its ${disk}.`
+    : `${what} ran out of files: its ${disk} holds at most ${inodeCapOf(diskBytes)}.`;
+};
+
+type BuildEnd =
+  | Exclude<BuildOutcome, { readonly status: "ok" }>
+  | { readonly status: "disk_full"; readonly limit: Limit; readonly logs: string };
+
+const buildError = (outcome: BuildEnd, job: BuildJob) => {
   switch (outcome.status) {
     case "failed":
       return withTail("The build failed.", outcome.logs);
     case "disk_full":
-      return withTail(
-        `The build ran out of its ${Math.round(job.limits.diskBytes / GiB)} GiB disk.`,
-        outcome.logs,
-      );
+      return withTail(outOfDisk("The build", outcome.limit, job.limits.diskBytes), outcome.logs);
     case "timed_out":
       return withTail(
         `The build ran past its ${job.limits.timeoutMinutes}-minute limit.`,
@@ -171,10 +187,10 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   const secrets = yield* Secrets;
   const buildKit = yield* BuildKit;
   const logs = yield* BuildLogs;
+  const host = yield* Host;
   const commits = yield* CommitCoordinator;
+  const disks = yield* BuildDisks;
   const cancelPoll = options.cancelPoll ?? "250 millis";
-  const lookup = options.lookup ?? GitReach.systemLookup;
-  const interfaceAddresses = options.interfaceAddresses ?? GitReach.interfaceAddresses;
 
   const whileCancellable = <A, E, R>(
     context: Steps.StepContext,
@@ -197,8 +213,6 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         return yield* effect;
       }),
     );
-
-  const scratchOf = (build: Ids.BuildId) => BuildObjects.scratchName(engine.installation, build);
 
   const settle = (context: Steps.StepContext, row: BuildRows.Row, ended: BuildRows.Outcome) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
@@ -247,12 +261,16 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     return Option.some(row);
   });
 
-  /** Runs a worker and settles worker-level failures on the `builds` row instead of failing the step. */
+  /**
+   * Runs a worker and settles worker-level failures on the `builds` row instead of failing the step;
+   * `outOfDisk` names a failure the kernel held at a disk cap.
+   */
   const ranOrSettled = Effect.fn("BuildSteps.ranOrSettled")(function* (
     context: Steps.StepContext,
     row: BuildRows.Row,
     request: Steps.StepWorkerRequest,
     summary: string,
+    outOfDisk: Effect.Effect<string | undefined, DiskFailure>,
   ) {
     if (yield* wasCancelled(row.id)) {
       yield* settle(context, row, { outcome: "cancelled", error: "Cancelled before it finished." });
@@ -267,8 +285,13 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       }
       return yield* ran.failure;
     }
+    const full =
+      ran.failure._tag === "WorkerFailed" || ran.failure._tag === "WorkerDiskCapReached"
+        ? yield* outOfDisk
+        : undefined;
     const reason =
-      ran.failure._tag === "WorkerTimedOut" ? `${summary} It ran past its time limit.` : summary;
+      full ??
+      (ran.failure._tag === "WorkerTimedOut" ? `${summary} It ran past its time limit.` : summary);
     yield* failOrCancel(context, row, withTail(reason, workerLogs(ran.failure)));
     return Option.none();
   });
@@ -329,7 +352,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       ),
     );
 
-  /** Removes build containers, scratch volume, and discardable image only on confirmed `abandon` (retries still need scratch). */
+  /** Removes build containers, scratch, and discardable image only on confirmed `abandon` (retries still need scratch). */
   const discardOnAbandon = (context: Steps.CleanupContext) =>
     context.reason !== "abandon"
       ? Effect.void
@@ -345,7 +368,8 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
               rows,
               (row) =>
                 settleAbandoned(row, failureOf(operation)).pipe(
-                  Effect.andThen(BuildObjects.removeAll(engine, row.id, context.operationId)),
+                  Effect.andThen(BuildObjects.removeAll(engine, context.operationId)),
+                  Effect.andThen(disks.removeScratch(row.id)),
                   Effect.andThen(discardImage(row.id)),
                 ),
               { concurrency: 1, discard: true },
@@ -360,25 +384,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       const row = found.value;
       if (!(yield* admitted(context, row, input.limits))) return;
       yield* BuildObjects.ensureNetwork(engine);
-      const scratch = scratchOf(row.id);
-      yield* engine.createVolume({
-        name: scratch,
-        kind: "build-scratch",
-        labels: { [Label.build]: row.id, [Label.operation]: context.operationId },
-      });
-      // New Docker volumes are root-owned; transfer ownership to `BUILDER_USER` before fetch/build.
-      yield* ranOrSettled(
-        context,
-        row,
-        {
-          kind: "hand-over",
-          image: options.workerImage,
-          entrypoint: ["/bin/sh", "-c"],
-          command: [`chmod 0700 /work && chown ${BUILDER_USER.uid}:${BUILDER_USER.gid} /work`],
-          mounts: [{ type: "volume", name: scratch, target: "/work" }],
-        },
-        "The build's scratch disk could not be prepared.",
-      );
+      yield* disks.prepareScratch(row.id, input.limits.diskBytes);
     }),
     cleanup: discardOnAbandon,
   });
@@ -400,17 +406,6 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       const found = yield* live(context, input.buildId);
       if (Option.isNone(found)) return;
       const row = found.value;
-      const reach = yield* GitReach.reach(row.repository, lookup, [
-        ...(options.nodeAddresses ?? []),
-        ...interfaceAddresses(),
-      ]);
-      if ("problem" in reach) {
-        return yield* fail(
-          context,
-          row,
-          `${row.repository} could not be fetched: ${reach.problem}`,
-        );
-      }
       const credential = yield* opened(row);
       const network = BuildObjects.networkName(engine.installation);
       const request = FetchScript.fetchRequest(
@@ -421,18 +416,21 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
           context: row.context,
           dockerfile: row.dockerfile,
         },
-        reach.resolve,
         options.workerImage,
-        scratchOf(row.id),
+        disks.scratchOf(row.id),
         network,
         credential,
-        input.limits.diskBytes,
       );
       const ran = yield* ranOrSettled(
         context,
         row,
         request,
         `${row.repository} at ${row.ref} could not be fetched.`,
+        Effect.map(disks.scratchFull(row.id), (limit) =>
+          limit === undefined
+            ? undefined
+            : outOfDisk("The checkout", limit, input.limits.diskBytes),
+        ),
       );
       if (Option.isNone(ran)) return;
       yield* logs.append(row.id, Str.split(Str.trimEnd(ran.value.logs), "\n"));
@@ -451,20 +449,48 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     cleanup: discardOnAbandon,
   });
 
+  /**
+   * The kernel refuses writes at a cap with ENOSPC, so a failed build it holds at a cap ran out of
+   * disk; a cache left at its cap would fail the next build too. A builder that was killed never
+   * trimmed its cache, and one that failed with a full disk did not either.
+   */
+  const endOf = Effect.fn("BuildSteps.endOf")(function* (
+    row: BuildRows.Row,
+    job: BuildJob,
+    outcome: Exclude<BuildOutcome, { readonly status: "ok" }>,
+  ) {
+    const failedItself = outcome.status === "failed" && !(yield* wasCancelled(row.id));
+    const cache = failedItself ? yield* disks.cacheFull(row.project_id) : undefined;
+    yield* disks.trimCache(row.project_id, job.limits.diskBytes);
+    if (!failedItself) return outcome;
+    const limit = cache ?? (yield* disks.scratchFull(row.id));
+    return limit === undefined
+      ? outcome
+      : ({ status: "disk_full", limit, logs: outcome.logs } satisfies BuildEnd);
+  });
+
   const jobOf = (row: BuildRows.Row, limits: System.BuildSettings): BuildJob => ({
     buildId: row.id,
-    scratchVolume: scratchOf(row.id),
+    scratch: disks.scratchOf(row.id),
+    cache: disks.cacheOf(row.project_id),
     network: BuildObjects.networkName(engine.installation),
+    context: row.context,
     dockerfile: row.dockerfile,
     limits,
   });
 
   const build = Steps.define(Limited, {
-    run: Effect.fn("BuildSteps.build")(function* (context, input) {
+    state: BuildState,
+    run: Effect.fn("BuildSteps.build")(function* (context, input, checkpoint) {
       const found = yield* live(context, input.buildId);
       if (Option.isNone(found)) return;
       const row = found.value;
       const job = jobOf(row, input.limits);
+      const prepared = yield* checkpoint.read;
+      if (!Option.exists(prepared, (state) => state.attempt === context.attempt)) {
+        yield* disks.prepareCache(row.project_id, input.limits.diskBytes);
+        yield* checkpoint.write({ attempt: context.attempt });
+      }
       const ran = yield* Effect.result(
         whileCancellable(
           context,
@@ -474,6 +500,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       );
       if (Result.isFailure(ran)) {
         if (ran.failure._tag === "EngineConflict" && (yield* wasCancelled(row.id))) {
+          yield* disks.trimCache(row.project_id, job.limits.diskBytes);
           return yield* settle(context, row, {
             outcome: "cancelled",
             error: "Cancelled while it ran.",
@@ -483,7 +510,9 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       }
       const outcome = ran.success;
       if (outcome.status !== "ok") {
-        return yield* failOrCancel(context, row, buildError(outcome, job));
+        // The cache is settled before the build is: a retry after a crash finds the build open.
+        const ended = yield* endOf(row, job, outcome);
+        return yield* failOrCancel(context, row, buildError(ended, job));
       }
       if (outcome.imageBytes > job.limits.diskBytes)
         return yield* fail(context, row, "BuildKit reported an image larger than its disk limit.");
@@ -504,6 +533,21 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   });
 
   const IMAGE_ID = /^sha256:[0-9a-f]{64}$/u;
+  const ARCHIVE = "image.tar";
+
+  const succeeded = Effect.fn("BuildSteps.succeeded")(function* (
+    context: Steps.StepContext,
+    row: BuildRows.Row,
+    imageId: string,
+    imageBytes: number,
+  ) {
+    if (!IMAGE_ID.test(imageId)) {
+      return yield* fail(context, row, `The engine loaded the image as ${imageId}.`);
+    }
+    const current = yield* live(context, row.id);
+    if (Option.isNone(current)) return;
+    yield* settle(context, row, { outcome: "succeeded", imageId, imageBytes });
+  });
 
   const cancelRequested = Effect.fn("BuildSteps.cancelRequested")(function* (build: Ids.BuildId) {
     while ((yield* readDb.read(BuildRows.rowOf(build))).cancel_requested_at === null) {
@@ -513,7 +557,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
 
   const loadDeadline = Effect.fn("BuildSteps.loadDeadline")(function* (
     context: Steps.StepContext,
-    checkpoint: Steps.Checkpoint<typeof LoadDeadline.Type>,
+    checkpoint: Steps.Checkpoint<typeof LoadState.Type>,
     timeoutMinutes: number,
   ) {
     const now = yield* Clock.currentTimeMillis;
@@ -521,12 +565,12 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     const saved = Option.filter(state, (state) => state.attempt === context.attempt);
     if (Option.isSome(saved)) return saved.value.deadline;
     const deadline = now + timeoutMinutes * 60_000;
-    yield* checkpoint.write({ attempt: context.attempt, deadline });
+    yield* checkpoint.write({ attempt: context.attempt, deadline, loaded: false });
     return deadline;
   });
 
   const load = Steps.define(Limited, {
-    state: LoadDeadline,
+    state: LoadState,
     run: Effect.fn("BuildSteps.load")(function* (context, input, checkpoint) {
       const found = yield* live(context, input.buildId);
       if (Option.isNone(found)) return;
@@ -538,22 +582,45 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         row,
         `Loading the image ran past its ${input.limits.timeoutMinutes}-minute limit.`,
       );
+      // A load the engine answered before a crash is not loaded again; any other is, from scratch.
+      const saved = yield* checkpoint.read;
+      if (Option.exists(saved, (state) => state.loaded)) {
+        const loadedBefore = yield* engine
+          .inspectImage(imageTag(row.id))
+          .pipe(Effect.asSome, Effect.catchTags({ EngineNotFound: () => Effect.succeedNone }));
+        if (Option.isSome(loadedBefore)) {
+          return yield* succeeded(context, row, loadedBefore.value.id, imageBytes);
+        }
+      }
       const now = yield* Clock.currentTimeMillis;
       const deadline = yield* loadDeadline(context, checkpoint, input.limits.timeoutMinutes);
       if (now >= deadline) return yield* timedOut;
-      // Closing the scope aborts the HTTP upload and removes the reader; Docker discards partial loads.
-      const loading = Effect.scoped(
-        Effect.flatMap(
-          buildKit.image({ buildId: row.id, scratchVolume: scratchOf(row.id) }, imageBytes),
-          (archive) => engine.loadImage(archive),
-        ),
-      ).pipe(
-        Effect.as({ _tag: "loaded" } as const),
-        Effect.catchTags({
-          BuildImageInvalid: (refused) => Effect.succeed({ _tag: "refused", refused } as const),
-          EngineBadRequest: (refused) => Effect.succeed({ _tag: "refused", refused } as const),
-        }),
-      );
+      // Interrupting the load aborts the HTTP upload; Docker discards partial loads.
+      // The engine's and the host's details name host paths: they are the operator's, not the tenant's.
+      const refused = (summary: string, detail: string) =>
+        Effect.as(Effect.logError(summary, detail).pipe(Effect.annotateLogs({ build: row.id })), {
+          _tag: "refused",
+          detail: summary,
+        } as const);
+      const unreadable = (detail: string) => refused("The built image could not be read.", detail);
+      const engineRefused = (detail: string) =>
+        refused("The engine could not load the built image.", detail);
+      const loading = engine
+        .loadImage(
+          host.streamFile(disks.scratchOf(row.id), ARCHIVE, {
+            size: imageBytes,
+          }),
+        )
+        .pipe(
+          Effect.as({ _tag: "loaded" } as const),
+          Effect.catchTags({
+            FileUnreadable: (error) => unreadable(error.reason),
+            SymlinkRefused: () => unreadable(`${ARCHIVE} is a symlink`),
+            HostFsError: (error) => unreadable(error.detail),
+            EngineBadRequest: (error) => engineRefused(error.detail),
+            EngineError: (error) => engineRefused(error.detail),
+          }),
+        );
       const ended = yield* Effect.raceFirst(
         loading,
         Effect.as(cancelRequested(row.id), { _tag: "cancelled" } as const),
@@ -565,7 +632,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       );
       switch (ended._tag) {
         case "refused":
-          return yield* fail(context, row, ended.refused.message);
+          return yield* fail(context, row, ended.detail);
         case "cancelled":
           return yield* settle(context, row, {
             outcome: "cancelled",
@@ -576,13 +643,9 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
         case "loaded":
           break;
       }
+      yield* checkpoint.write({ attempt: context.attempt, deadline, loaded: true });
       const image = yield* engine.inspectImage(imageTag(row.id));
-      if (!IMAGE_ID.test(image.id)) {
-        return yield* fail(context, row, `The engine loaded the image as ${image.id}.`);
-      }
-      const current = yield* live(context, row.id);
-      if (Option.isNone(current)) return;
-      yield* settle(context, row, { outcome: "succeeded", imageId: image.id, imageBytes });
+      yield* succeeded(context, row, image.id, imageBytes);
     }),
     cleanup: discardOnAbandon,
   });
@@ -616,7 +679,8 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   /** Cleans up engine objects and fails the operation via `StepRefused` if the build failed so operation state matches build state. */
   const cleanup = Steps.define(Build, {
     run: Effect.fn("BuildSteps.cleanup")(function* (context, input) {
-      yield* BuildObjects.removeAll(engine, input.buildId, context.operationId);
+      yield* BuildObjects.removeAll(engine, context.operationId);
+      yield* disks.removeScratch(input.buildId);
       const found = yield* readDb.read(BuildRows.rowOf(input.buildId));
       if (found.outcome === null)
         yield* fail(context, found, "The build ended without an outcome.");

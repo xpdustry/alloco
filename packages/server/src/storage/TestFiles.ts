@@ -11,6 +11,7 @@ import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import * as EventBus from "#events/EventBus.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
+import * as QuotaGuard from "#host/QuotaGuard.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
@@ -21,7 +22,6 @@ import * as TestStore from "#store/TestStore.ts";
 
 import * as Files from "./Files.ts";
 import * as FileSteps from "./files/WorkerSteps.ts";
-import * as QuotaGuard from "./QuotaGuard.ts";
 import * as StorageLayer from "./StorageLayer.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
@@ -66,6 +66,7 @@ const zone = (directory: string, options: NodeOptions) => {
     ),
     Layer.provideMerge(QuotaGuard.settled(true)),
     Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES, ...remap })),
+    Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
     Layer.provideMerge(
       Secrets.layer.pipe(

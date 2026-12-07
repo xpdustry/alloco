@@ -11,12 +11,12 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
+import * as ProjectQuota from "#host/ProjectQuota.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import { MiB, onNode } from "./TestFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
-import * as VolumeRows from "./VolumeRows.ts";
 import * as Volumes from "./Volumes.ts";
 
 const write = <A, E>(statement: Effect.Effect<A, E, SqlClient.SqlClient>) =>
@@ -151,7 +151,7 @@ layer(TestStore.platform, { buildPerTest: true })("Volume rules", (it) => {
       Effect.gen(function* () {
         const volumes = yield* Volumes.Volumes;
         const host = yield* FakeHostControl;
-        const inodes = VolumeRows.inodeCapOf(volume.capBytes);
+        const inodes = ProjectQuota.inodeCapOf(volume.capBytes);
         const overAt = Effect.fn("VolumeRules.overAt")(function* (
           bytesUsed: number,
           inodesUsed: number,

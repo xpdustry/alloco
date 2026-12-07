@@ -12,12 +12,12 @@ import * as TestAccess from "#access/TestAccess.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
+import * as ProjectQuota from "#host/ProjectQuota.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as Files from "./Files.ts";
 import { UPLOAD_CHUNK_BYTES } from "./files/UploadChunks.ts";
 import { mountReadOnly, onNode, type NodeOptions } from "./TestFiles.ts";
-import * as VolumeRows from "./VolumeRows.ts";
 
 const encoder = new TextEncoder();
 
@@ -102,7 +102,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files rules", (it) => {
         const files = yield* Files.Files;
         yield* files.writeFile(admin, unit, "/data/a.txt", encoder.encode("a"));
         const host = yield* FakeHostControl;
-        yield* usage(directory, MiBs(1), VolumeRows.inodeCapOf(volume.capBytes));
+        yield* usage(directory, MiBs(1), ProjectQuota.inodeCapOf(volume.capBytes));
         yield* host.failWrites(directory, "EDQUOT");
         // An overwrite needs no new inode, so only the kernel says no.
         const refused = yield* Effect.flip(

@@ -35,10 +35,10 @@ import { CaddySync } from "#gateway/CaddySync.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
+import { QuotaGuard } from "#host/QuotaGuard.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as RecipeParser from "#recipe-format/Parser.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
-import { QuotaGuard } from "#storage/QuotaGuard.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
 import * as Volumes from "#storage/Volumes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
@@ -135,10 +135,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         const engine = yield* Engine;
         const lostUnit = yield* Ids.make("unt");
         const lostVolume = yield* Ids.make("vol");
-        const lostBuild = yield* Ids.make("bld");
         const containerName = objectName(engine.installation, lostUnit);
         const volumeName = objectName(engine.installation, lostVolume);
-        const scratchName = objectName(engine.installation, lostBuild, "scratch");
         yield* engine.createContainer({
           name: containerName,
           kind: "server",
@@ -153,18 +151,11 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           kind: "volume",
           labels: { [Label.volume]: lostVolume },
         });
-        yield* engine.createVolume({
-          name: scratchName,
-          kind: "build-scratch",
-          labels: { [Label.build]: lostBuild },
-        });
-        // A Git build's BuildKit and fetch workers carry their operation, its image reader its build.
+        // A Git build's BuildKit and fetch workers carry their operation.
         const lostBuildOp = yield* Ids.make("op");
         const lostFetchOp = yield* Ids.make("op");
-        const lostReadBuild = yield* Ids.make("bld");
         const builderName = objectName(engine.installation, lostBuildOp, "1");
         const fetchName = objectName(engine.installation, lostFetchOp, "0");
-        const readerName = objectName(engine.installation, lostReadBuild, "image-read");
         const worker = {
           image: IMAGE,
           user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
@@ -180,14 +171,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         yield* engine.createContainer({
           ...worker,
           name: fetchName,
-          kind: "helper",
+          kind: "builder",
           labels: { [Label.operation]: lostFetchOp, [Label.step]: "0" },
-        });
-        yield* engine.createContainer({
-          ...worker,
-          name: readerName,
-          kind: "helper",
-          labels: { [Label.build]: lostReadBuild },
         });
         const containersBefore = yield* engine.listContainers();
         const volumesBefore = yield* engine.listVolumes();
@@ -199,11 +184,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           assert.strictEqual(found.value.status, "report");
           assert.strictEqual(
             found.value.found,
-            `4 containers and 2 volumes the database does not know: ${Arr.join(
-              Arr.sort(
-                [containerName, builderName, fetchName, readerName, volumeName, scratchName],
-                Order.String,
-              ),
+            `3 containers and 1 volume the database does not know: ${Arr.join(
+              Arr.sort([containerName, builderName, fetchName, volumeName], Order.String),
               ", ",
             )}`,
           );

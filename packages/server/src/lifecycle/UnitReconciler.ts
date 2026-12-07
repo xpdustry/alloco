@@ -54,6 +54,7 @@ import {
 } from "#engine/Objects.ts";
 import { inspectUnitContainer, nameHolder, straysOf } from "#engine/UnitContainer.ts";
 import type { HostFsError, SymlinkRefused } from "#host/Errors.ts";
+import { inodeCapOf } from "#host/ProjectQuota.ts";
 import * as KeyedLock from "#locks/KeyedLock.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { Logger } from "#observability/Logger.ts";
@@ -64,7 +65,6 @@ import { OperationBusy } from "#ops/Errors.ts";
 import * as Holds from "#ops/Holds.ts";
 import * as Locks from "#ops/Locks.ts";
 import type { TemplateError } from "#storage/Errors.ts";
-import { inodeCapOf } from "#storage/VolumeRows.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import {
   Conflict,

@@ -23,6 +23,8 @@ import { FakeHostControl } from "#host/FakeHost.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { containerGid, containerUid, hostGid, hostUid } from "#host/Ownership.ts";
+import * as ProjectQuota from "#host/ProjectQuota.ts";
+import * as QuotaGuard from "#host/QuotaGuard.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
@@ -35,7 +37,6 @@ import * as TestWorker from "#worker/TestWorker.ts";
 
 import { KeyPatches } from "./KeyPatches.ts";
 import { ManagedFiles, managedPathsIn } from "./ManagedFiles.ts";
-import * as QuotaGuard from "./QuotaGuard.ts";
 import * as StorageLayer from "./StorageLayer.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
@@ -74,6 +75,7 @@ const zone = (
     Layer.provideMerge(
       StorageLayer.layer({ volumesDir: VOLUMES, managedDir: MANAGED, ...storage }),
     ),
+    Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(CatalogVariables.layer),
     Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
     Layer.provideMerge(Secrets.layer),
@@ -311,7 +313,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           assert.deepStrictEqual(observed2, {
             projectId: VolumeQuota.FIRST_QUOTA_PROJECT,
             bytesCap: 64 * MiB,
-            inodesCap: VolumeRows.inodeCapOf(64 * MiB),
+            inodesCap: ProjectQuota.inodeCapOf(64 * MiB),
           });
           const bound = yield* engine.inspectVolume(`alloco.test.${volume.id}`);
           assert.deepStrictEqual(bound.options, { type: "none", o: "bind", device: dir });
@@ -329,7 +331,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
               optional: false,
               room: {
                 bytes: 64 * MiB - 4096,
-                inodes: VolumeRows.inodeCapOf(64 * MiB) - 1,
+                inodes: ProjectQuota.inodeCapOf(64 * MiB) - 1,
                 blockBytes: 4096,
               },
               owner: { uid: 1000, gid: 2000 },
@@ -417,7 +419,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
 
           yield* host.setUsage(directoryOf(prepared), {
             bytesUsed: 4096,
-            inodesUsed: VolumeRows.inodeCapOf(raised.capBytes) + 1,
+            inodesUsed: ProjectQuota.inodeCapOf(raised.capBytes) + 1,
           });
           yield* (yield* Host).invalidateDiskUsageCache(directoryOf(prepared));
           const overInodes = yield* volumes.isOverCap(volume.id);
@@ -434,7 +436,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           assert.deepInclude(belowInodes, {
             _tag: "Conflict",
             code: "cap_below_usage",
-            detail: `The volume has ${VolumeRows.inodeCapOf(raised.capBytes) + 1} entries. A ${16 * MiB} byte cap allows ${VolumeRows.inodeCapOf(16 * MiB)}. Increase the cap or remove files.`,
+            detail: `The volume has ${ProjectQuota.inodeCapOf(raised.capBytes) + 1} entries. A ${16 * MiB} byte cap allows ${ProjectQuota.inodeCapOf(16 * MiB)}. Increase the cap or remove files.`,
           });
           assert.include(belowInodes.message, "entries");
         }),
@@ -1325,7 +1327,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           yield* realHost.setVolumeQuota(dir, {
             projectId: VolumeQuota.FIRST_QUOTA_PROJECT,
             bytesCap: 96 * MiB,
-            inodesCap: VolumeRows.inodeCapOf(96 * MiB),
+            inodesCap: ProjectQuota.inodeCapOf(96 * MiB),
           });
           yield* commits.commit(
             SqlClient.SqlClient.use((sql) =>

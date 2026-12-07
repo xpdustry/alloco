@@ -349,7 +349,7 @@ describe("alloco update", () => {
       const good = yield* manifest(
         "manifest",
         shipped(
-          `{"alloco": "${TestUpdater.TARGET.image}", "gateway": null, "builder": "moby/buildkit:v0.26.3-rootless"}`,
+          `{"alloco": "${TestUpdater.TARGET.image}", "gateway": null, "builder": "moby/buildkit:v0.35.1-rootless"}`,
         ),
       );
       const both = yield* update([

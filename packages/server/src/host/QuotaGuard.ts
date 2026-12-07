@@ -24,7 +24,7 @@ interface Shape {
   readonly probeWith: (probe: Effect.Effect<void>) => Effect.Effect<void>;
 }
 
-export class QuotaGuard extends Context.Service<QuotaGuard, Shape>()("alloco/storage/QuotaGuard") {}
+export class QuotaGuard extends Context.Service<QuotaGuard, Shape>()("alloco/host/QuotaGuard") {}
 
 const make = Effect.gen(function* () {
   const verdict = yield* Ref.make<Verdict>("pending");

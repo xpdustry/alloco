@@ -281,7 +281,6 @@ const Domain = Layer.unwrap(
         logDir: `${dataDir}/${LogFile.DIRECTORY}`,
         imageDigest: Option.getOrUndefined(node.imageDigest),
         allocoPort: gateway.panelPort,
-        nodeAddresses: gateway.nodeAddresses,
         update: {
           dataDir,
           manifestUrl: Option.getOrUndefined(node.manifestUrl),
@@ -296,7 +295,6 @@ const Domain = Layer.unwrap(
         cloudflareDns: CloudflareDns.layer().pipe(Layer.provide(PublicHttp)),
         buildKit: BuildKit.layer({
           builderImage: Option.getOrUndefined(node.builderImage),
-          workerImage: node.workerImage,
         }),
         selfContainers: SelfContainers.layer({ socketPath: node.socketPath }),
         releases: PublicHttp,

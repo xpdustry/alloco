@@ -117,7 +117,6 @@ interface Shape {
   readonly setImageFile: (image: string, path: string, text: string) => Effect.Effect<void>;
   readonly imageFile: (image: string, path: string) => Effect.Effect<Option.Option<string>>;
   readonly setStats: (id: ContainerId, stats: ContainerStats) => Effect.Effect<void>;
-  readonly setVolumeSize: (name: string, bytes: number) => Effect.Effect<void>;
   readonly appendLogs: (id: ContainerId, chunks: ReadonlyArray<OutputChunk>) => Effect.Effect<void>;
   readonly writeOutput: (id: ContainerId, chunk: OutputChunk) => Effect.Effect<void>;
   readonly stdinOf: (id: ContainerId) => Effect.Effect<ReadonlyArray<Uint8Array>>;
@@ -291,7 +290,6 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
   const containers = new Map<ContainerId, FakeContainer>();
   const networks = new Map<NetworkId, NetworkInspect>();
   const volumes = new Map<string, VolumeInspect>();
-  const volumeSizes = new Map<string, number>();
   const images = new Map<string, ImageInspect>();
   const missingImages = new Map<string, Partial<ImageInspect>>();
   const imageSizes = new Map<string, number>();
@@ -664,15 +662,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
         });
       }
       volumes.delete(name);
-      volumeSizes.delete(name);
     }),
-    volumeSize: (name) =>
-      Effect.map(gate("size volumes"), () => {
-        const volume = volumes.get(name);
-        return volume === undefined || volume.options["device"] !== undefined
-          ? Option.none()
-          : Option.some(volumeSizes.get(name) ?? 0);
-      }),
 
     pullImage: (ref) =>
       Effect.suspend(() =>
@@ -1015,10 +1005,6 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     setArchive: (imageRef, path, archive) =>
       Effect.sync(() => {
         archives.set(`${imageRef}\u0000${path}`, archive);
-      }),
-    setVolumeSize: (name, bytes) =>
-      Effect.sync(() => {
-        volumeSizes.set(name, bytes);
       }),
     setStats: (id, stats) =>
       Effect.map(existing(id), (container) => {

@@ -89,7 +89,7 @@ const buildCreate = Command.make(
     context: Args.flag(
       "context",
       Wire.BuildCreate.fields.context.schema,
-      "Build context directory inside the repository (default: .)",
+      "Build context directory inside the repository (default: .); only . includes .git, its history and tags",
     ).pipe(Flag.optional),
     dockerfile: Args.flag(
       "dockerfile",
@@ -234,10 +234,10 @@ const showSettings = Render.answer(System.RevisedBuildSettings, (settings) =>
 
 const settingsGet = Command.make("get", {}, () =>
   Calls.read((api) => api.system.getBuildSettings(), showSettings),
-).pipe(Command.withDescription("Show what each build's VM gets (node admin)"));
+).pipe(Command.withDescription("Show what each build gets (node admin)"));
 
 const mib = (name: string, description: string) =>
-  Args.count(name, `${description} in MiB`).pipe(
+  Args.count(name, description).pipe(
     Flag.map((value) => value * Bytes.MiB),
     Flag.optional,
   );
@@ -246,8 +246,11 @@ const settingsSet = Command.make(
   "set",
   {
     cpuMillis: Args.count("cpu-millis", "CPU in millicores").pipe(Flag.optional),
-    memoryBytes: mib("memory-mib", "Memory"),
-    diskBytes: mib("disk-mib", "Disk"),
+    memoryBytes: mib("memory-mib", "Memory in MiB"),
+    diskBytes: mib(
+      "disk-mib",
+      "Disk in MiB for a build's checkout and image, and again for its project's build cache, which keeps about a quarter between builds",
+    ),
     timeoutMinutes: Args.count("timeout-minutes", "Time a build may run").pipe(Flag.optional),
     revision: Args.revision,
     approval: Calls.approval,
@@ -274,9 +277,7 @@ const settingsSet = Command.make(
       yield* showSettings(saved);
     }),
 ).pipe(
-  Command.withDescription(
-    "Change what each build's VM gets; unset flags keep their value (node admin)",
-  ),
+  Command.withDescription("Change what each build gets; unset flags keep their value (node admin)"),
 );
 
 const settings = Command.make("settings").pipe(

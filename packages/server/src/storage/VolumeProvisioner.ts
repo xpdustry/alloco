@@ -23,6 +23,8 @@ import { Label, objectName } from "#engine/Labels.ts";
 import { requirePresent } from "#engine/VolumePresence.ts";
 import { Host } from "#host/Host.ts";
 import { remapGid, remapUid } from "#host/Ownership.ts";
+import { inodeCapOf } from "#host/ProjectQuota.ts";
+import { QuotaGuard } from "#host/QuotaGuard.ts";
 import { StepFailed } from "#ops/Errors.ts";
 import * as Journal from "#ops/Journal.ts";
 import * as Locks from "#ops/Locks.ts";
@@ -35,13 +37,11 @@ import type { WorkerDiskCapReached, WorkerFailed } from "#worker/Errors.ts";
 
 import { SeedCapExceeded, SeedFailed } from "./Errors.ts";
 import * as QuietVolume from "./QuietVolume.ts";
-import { QuotaGuard } from "./QuotaGuard.ts";
 import { ownershipIn } from "./VolumeOwnership.ts";
 import {
   DEFAULT_BLOCK_BYTES,
   emptyRoomOf,
   fetchVolume,
-  inodeCapOf,
   type Preparation as Done,
   recordPreparation,
   remapOffsetOf,

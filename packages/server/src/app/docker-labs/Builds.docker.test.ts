@@ -24,10 +24,8 @@ const clean = Effect.gen(function* () {
   const engine = yield* Engine;
   const containers = yield* engine.listContainers({ [Label.kind]: "builder" });
   const helpers = yield* engine.listContainers({ [Label.kind]: "helper" });
-  const volumes = yield* engine.listVolumes({ [Label.kind]: "build-scratch" });
   assert.deepStrictEqual(containers, []);
   assert.deepStrictEqual(helpers, []);
-  assert.deepStrictEqual(volumes, []);
   const db = yield* ReadDb;
   const locks = yield* db.read(
     SqlClient.SqlClient.use(

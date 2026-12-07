@@ -464,7 +464,7 @@ const statements: ReadonlyArray<string> = [
     id TEXT PRIMARY KEY CHECK (id GLOB 'val_*'),
     volume_id TEXT NOT NULL REFERENCES volume (id),
     directory TEXT NOT NULL,
-    quota_project_id INTEGER CHECK (quota_project_id >= 1),
+    quota_project_id INTEGER CHECK (quota_project_id BETWEEN 1 AND 1073741823),
     preparation_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(preparation_json)),
     created_at INTEGER NOT NULL,
     released_at INTEGER
@@ -815,6 +815,15 @@ const statements: ReadonlyArray<string> = [
   `CREATE INDEX build_project ON build (project_id, created_at)`,
   `CREATE INDEX build_image ON build (image_id)
    WHERE image_id IS NOT NULL AND image_removed_at IS NULL`,
+
+  // Quota project IDs of build directories, from 2^30 so they never meet a volume's: a build's
+  // scratch or a project's build cache. A row outlives its directory, never the reverse.
+  `CREATE TABLE build_quota (
+    owner_id TEXT PRIMARY KEY CHECK (owner_id GLOB 'bld_*' OR owner_id GLOB 'prj_*'),
+    quota_project_id INTEGER NOT NULL UNIQUE
+      CHECK (quota_project_id BETWEEN 1073741824 AND 4294967294),
+    created_at INTEGER NOT NULL
+  ) STRICT`,
 
   `CREATE TABLE upload (
     id TEXT PRIMARY KEY CHECK (id GLOB 'upl_*'),

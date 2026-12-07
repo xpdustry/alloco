@@ -15,6 +15,7 @@ import * as Str from "effect/String";
 
 import { Engine } from "#engine/Engine.ts";
 import { Host } from "#host/Host.ts";
+import { inodeCapOf } from "#host/ProjectQuota.ts";
 import { StepRefused } from "#ops/Errors.ts";
 import * as Steps from "#ops/Steps.ts";
 import { KeyRing } from "#store/KeyRing.ts";
@@ -24,7 +25,7 @@ import { archiveDeadlineMs } from "#worker/Specs.ts";
 
 import { OverLimit } from "../Errors.ts";
 import * as QuietVolume from "../QuietVolume.ts";
-import { DEFAULT_BLOCK_BYTES, inodeCapOf, writersOf } from "../VolumeRows.ts";
+import { DEFAULT_BLOCK_BYTES, writersOf } from "../VolumeRows.ts";
 import { Volumes } from "../Volumes.ts";
 import { VolumeWrites } from "../VolumeWrites.ts";
 import * as Managed from "./Managed.ts";

@@ -1,5 +1,5 @@
-/** Fake `BuildKit` backed by `FakeEngine` for tests and `serve:fake`. */
-import { Ids } from "@alloco/contract";
+/** Fake `BuildKit` backed by `FakeEngine` for tests and `serve:fake`: a build that succeeds leaves its archive in its scratch, as BuildKit does. */
+import { FileMode, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -7,7 +7,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
 import * as Crypto from "#crypto/Crypto.ts";
@@ -16,9 +15,9 @@ import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import type { CreateBody } from "#engine/Hardening.ts";
 import { archive, entry } from "#engine/TestTar.ts";
+import { Host } from "#host/Host.ts";
 
 import { BuildKit, imageTag, type Probe, RESULT_PREFIX, runOn } from "./BuildKit.ts";
-import { BuildImageInvalid } from "./Errors.ts";
 import { COMMIT_PREFIX } from "./FetchScript.ts";
 
 export const FAKE_BUILDER_IMAGE = "moby/buildkit:fake-rootless";
@@ -91,6 +90,7 @@ const USABLE: Probe = { usable: true, detail: "BuildKit starts (fake)" };
 
 const make = Effect.gen(function* () {
   const engine = yield* Engine;
+  const host = yield* Host;
   const engineControl = yield* FakeEngineControl;
   yield* engineControl.addImage(FAKE_BUILDER_IMAGE);
   const answer = yield* Ref.make(USABLE);
@@ -108,19 +108,20 @@ const make = Effect.gen(function* () {
       Option.isSome(known) ? Effect.succeed(known.value) : probe,
     ),
     latest: Ref.get(latest),
-    run: runOn(engine, FAKE_BUILDER_IMAGE),
-    image: (job, imageBytes) => {
-      const left = fakeImage(job.buildId);
-      return Effect.succeed(
-        imageBytes === left.bytes.length
-          ? Stream.make(left.bytes)
-          : Stream.fail(
-              BuildImageInvalid.make({
-                detail: `it holds ${left.bytes.length} bytes, not the ${imageBytes} the build reported`,
-              }),
-            ),
-      );
-    },
+    run: (context, job, onLine) =>
+      Effect.tap(runOn(engine, FAKE_BUILDER_IMAGE)(context, job, onLine), (outcome) =>
+        outcome.status === "ok"
+          ? host
+              .writeFileAt(job.scratch, "image.tar", fakeImage(job.buildId).bytes, {
+                mode: FileMode.of({
+                  owner: { r: true, w: true },
+                  group: { r: true },
+                  other: { r: true },
+                }),
+              })
+              .pipe(Effect.orDie)
+          : Effect.void,
+      ),
   });
   const control = FakeBuildKitControl.of({
     setProbe: (next) => Ref.set(answer, next),

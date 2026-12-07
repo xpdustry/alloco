@@ -4,6 +4,24 @@ import { QuotaError, QuotaUnavailable } from "./Errors.ts";
 import * as Native from "./Native.ts";
 import type { HostShape } from "./Results.ts";
 
+/** Default ext4 bytes-per-inode ratio: a quota's inode cap follows its byte cap. */
+const BYTES_PER_INODE = 16 * 1024;
+const MIN_INODES = 1024;
+
+/** The inode cap for a `capBytes` byte cap, so zero-byte files cannot exhaust the filesystem's inodes. */
+export const inodeCapOf = (capBytes: number) =>
+  Math.max(MIN_INODES, Math.floor(capBytes / BYTES_PER_INODE));
+
+/** The lowest project id from `first` that `taken`, in ascending order, leaves free. */
+export const lowestFree = (taken: Iterable<number>, first: number) => {
+  let next = first;
+  for (const id of taken) {
+    if (id > next) break;
+    if (id === next) next += 1;
+  }
+  return next;
+};
+
 // Errnos indicating missing quota support (EPERM, ESRCH, EACCES, EINVAL, ENOTTY, ENOSYS, EOPNOTSUPP).
 const UNAVAILABLE_ERRNOS = new Set([1, 3, 13, 22, 25, 38, 95]);
 

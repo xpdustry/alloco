@@ -19,6 +19,7 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import { HostFsError, type SymlinkRefused } from "#host/Errors.ts";
 import { Host } from "#host/Host.ts";
+import { inodeCapOf } from "#host/ProjectQuota.ts";
 import type { PathInfo } from "#host/Results.ts";
 import { Conflict } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
@@ -27,13 +28,7 @@ import { inReserved } from "#worker/contained/Leftovers.ts";
 import { FilesNotFound, FilesOverDiskLimit, FilesPathRefused } from "../Errors.ts";
 import { isBelow, isNormalizedTarget, relativeTo } from "../Paths.ts";
 import { ownershipIn } from "../VolumeOwnership.ts";
-import {
-  fetchVolume,
-  inodeCapOf,
-  remapOffsetOf,
-  type VolumeOwner,
-  type VolumeRecord,
-} from "../VolumeRows.ts";
+import { fetchVolume, remapOffsetOf, type VolumeOwner, type VolumeRecord } from "../VolumeRows.ts";
 import { Volumes } from "../Volumes.ts";
 
 const isHostFsError = Schema.is(HostFsError);

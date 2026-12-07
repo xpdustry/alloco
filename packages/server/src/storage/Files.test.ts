@@ -27,6 +27,8 @@ import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
+import * as ProjectQuota from "#host/ProjectQuota.ts";
+import * as QuotaGuard from "#host/QuotaGuard.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
@@ -44,7 +46,6 @@ import { reserveOf } from "./DiskRoom.ts";
 import * as Files from "./Files.ts";
 import { UPLOAD_CHUNK_BYTES } from "./files/UploadChunks.ts";
 import * as FileSteps from "./files/WorkerSteps.ts";
-import * as QuotaGuard from "./QuotaGuard.ts";
 import * as StorageLayer from "./StorageLayer.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
@@ -107,6 +108,7 @@ const zone = (
     // No NodeProbe here: the seccomp guard probe passed.
     Layer.provideMerge(QuotaGuard.settled(true)),
     Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES })),
+    Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
     Layer.provideMerge(Secrets.layer),
     Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
@@ -488,7 +490,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           Effect.gen(function* () {
             const files = yield* Files.Files;
             const host = yield* FakeHostControl;
-            const inodesCap = VolumeRows.inodeCapOf(volume.capBytes);
+            const inodesCap = ProjectQuota.inodeCapOf(volume.capBytes);
             yield* files.writeFile(admin, unit, "/data/existing.txt", encoder.encode("v1"));
             yield* files.mkdir(admin, unit, "/data/existing_dir");
             yield* files.writeFile(admin, unit, "/data/existing.tar.gz", encoder.encode("old"));
@@ -576,7 +578,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         Effect.gen(function* () {
           const files = yield* Files.Files;
           const host = yield* FakeHostControl;
-          const inodesCap = VolumeRows.inodeCapOf(volume.capBytes);
+          const inodesCap = ProjectQuota.inodeCapOf(volume.capBytes);
           yield* files.writeFile(admin, unit, "/data/existing.tar.gz", encoder.encode("old"));
           yield* host.setUsage(directory, { bytesUsed: 32 * 1024, inodesUsed: inodesCap });
           yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
@@ -839,7 +841,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
             assert.deepInclude(unpack?.input.room, room);
             assert.strictEqual(
               unpack?.input.room?.inodes,
-              VolumeRows.inodeCapOf(volume.capBytes) - 5,
+              ProjectQuota.inodeCapOf(volume.capBytes) - 5,
             );
             assert.match(unpack?.input.staging ?? "", /^\.alloco-extract-op_/u);
             assert.deepInclude(pack?.input, {

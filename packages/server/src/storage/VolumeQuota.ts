@@ -6,6 +6,8 @@ import { SqlClient } from "effect/sql";
 
 import type { QuotaError } from "#host/Errors.ts";
 import { Host } from "#host/Host.ts";
+import { inodeCapOf, lowestFree } from "#host/ProjectQuota.ts";
+import { QuotaGuard } from "#host/QuotaGuard.ts";
 import * as KeyedLock from "#locks/KeyedLock.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
@@ -13,8 +15,7 @@ import type { StoreFailure } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 
-import { QuotaGuard } from "./QuotaGuard.ts";
-import { inodeCapOf, PreparationSchema, recordPreparation } from "./VolumeRows.ts";
+import { PreparationSchema, recordPreparation } from "./VolumeRows.ts";
 
 /** Reserves project IDs below 1000 for non-alloco workloads sharing the filesystem. */
 export const FIRST_QUOTA_PROJECT = 1000;
@@ -56,12 +57,10 @@ export const nextQuotaProject = Effect.gen(function* () {
     SELECT quota_project_id FROM volume_allocation
     WHERE released_at IS NULL AND quota_project_id IS NOT NULL ORDER BY quota_project_id
   `.pipe(Rows.all(QuotaIdRow));
-  let next = FIRST_QUOTA_PROJECT;
-  for (const { quota_project_id: id } of taken) {
-    if (id > next) break;
-    if (id === next) next += 1;
-  }
-  return next;
+  return lowestFree(
+    taken.map((row) => row.quota_project_id),
+    FIRST_QUOTA_PROJECT,
+  );
 });
 
 export const make = Effect.gen(function* () {

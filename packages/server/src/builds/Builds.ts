@@ -21,7 +21,6 @@ import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import * as GitUrls from "#catalog/GitUrls.ts";
 import { fetchIntegration } from "#catalog/Integrations.ts";
 import { Engine } from "#engine/Engine.ts";
-import type { EngineFailure } from "#engine/Errors.ts";
 import type { OperationBusy } from "#ops/Errors.ts";
 import * as Journal from "#ops/Journal.ts";
 import * as Locks from "#ops/Locks.ts";
@@ -72,8 +71,6 @@ interface Shape {
     after: number | undefined,
     epoch?: string,
   ) => Effect.Effect<Wire.BuildLog, ReadFailure<Refused | NotFound>>;
-  /** Removes orphaned build containers, scratch volumes, and unwanted images. */
-  readonly sweep: Effect.Effect<void, EngineFailure | StoreFailure>;
 }
 
 export class Builds extends Context.Service<Builds, Shape>()("alloco/builds/Builds") {}
@@ -294,7 +291,13 @@ const make = Effect.gen(function* () {
     return answer(JOURNAL_EPOCH, pageOf(numbered, fromIn(JOURNAL_EPOCH)));
   });
 
-  return Builds.of({ list, get, create, cancel, log, sweep: BuildObjects.sweep(engine, readDb) });
+  return Builds.of({
+    list,
+    get,
+    create,
+    cancel,
+    log,
+  });
 });
 
 export const layer = Layer.effect(Builds, make);

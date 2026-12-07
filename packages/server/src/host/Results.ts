@@ -233,6 +233,16 @@ export interface HostShape {
     relPath: string,
     options: { readonly maxBytes: number },
   ) => Effect.Effect<Option.Option<FileRead>, SymlinkRefused | HostFsError | FileUnreadable>;
+  /**
+   * Streams a regular file under `root` that holds exactly `size` bytes, opened `O_NOFOLLOW` via
+   * pinned handles. Fails with `FileUnreadable` when it is missing, not a regular file, or another
+   * size, before or while it is read.
+   */
+  readonly streamFile: (
+    root: string,
+    relPath: string,
+    options: { readonly size: number },
+  ) => Stream.Stream<Uint8Array, SymlinkRefused | HostFsError | FileUnreadable>;
   /** Unlinks one file or empty directory via `unlinkat` on its pinned parent. */
   readonly removePath: (
     root: string,
@@ -240,10 +250,13 @@ export interface HostShape {
   ) => Effect.Effect<Removal, SymlinkRefused | HostFsError>;
   /** Recursively removes `path` via pinned handles, unlinking inner symlinks and refusing a symlink at `path` itself. */
   readonly removeTree: (path: string) => Effect.Effect<void, SymlinkRefused | HostFsError>;
-  /** Recursively removes `relPath` under `root` via pinned `O_NOFOLLOW` handles, refusing symlinks at any component. */
+  /**
+   * Recursively removes `relPath` under `root` via pinned `O_NOFOLLOW` handles, refusing symlinks at
+   * any component; `kept` when a concurrent writer refilled it before its own `rmdir`.
+   */
   readonly removeTreeAt: (
     root: string,
     relPath: string,
-  ) => Effect.Effect<"removed" | "missing", SymlinkRefused | HostFsError>;
+  ) => Effect.Effect<Removal, SymlinkRefused | HostFsError>;
   readonly readCgroupMetrics: (cgroupPath: string) => Effect.Effect<CgroupMetrics, CgroupNotFound>;
 }

@@ -19,7 +19,7 @@
  * - `ALLOCO_LAB_TOOLS_IMAGE`: what the labs look into volumes with, and the echo recipe's
  *   runtime; without one, `alloco-lab/tools` is built from `alpine:3.21`.
  * - `ALLOCO_LAB_CADDY_IMAGE` (`caddy:2-alpine`), `ALLOCO_LAB_NODE_IMAGE` (`node:26-slim`) and
- *   `ALLOCO_LAB_BUILDER_IMAGE` (`moby/buildkit:v0.26.3-rootless`).
+ *   `ALLOCO_LAB_BUILDER_IMAGE` (`moby/buildkit:v0.35.1-rootless`).
  */
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the docker CLI builds and inspects images the engine API does not.
 import * as NodeChildProcess from "node:child_process";
@@ -374,6 +374,8 @@ export interface Overrides {
   readonly caddyClientSocket?: string;
   /** How long a soft-quota disk usage walk stays cached, shortened by the soft-cap labs. */
   readonly diskUsageMaxAgeMs?: number;
+  /** An image built from alloco's, for a lab whose git fetches must trust its own CA. */
+  readonly workerImage?: string;
 }
 
 /**
@@ -387,7 +389,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
   overrides: Overrides = {},
 ) {
   const { socket, caddyImage, builderImage } = yield* settings;
-  const worker = yield* workerImage;
+  const worker = overrides.workerImage ?? (yield* workerImage);
   const caddy = yield* imageId(caddyImage);
   const root = persisted?.root ?? (yield* scratch("node-"));
   const fs = yield* FileSystem.FileSystem;
@@ -481,7 +483,6 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
       cloudflareDns: FakeCloudflareDns.layer(),
       buildKit: BuildKit.layer({
         builderImage,
-        workerImage: worker,
       }),
       selfContainers: FakeSelfContainers.layer,
       releases: TestSystem.releaseFeed(TestSystem.RELEASE),

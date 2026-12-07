@@ -19,6 +19,7 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as BackupStore from "#backup-store/BackupStore.ts";
 import * as S3Reach from "#backup-store/S3Reach.ts";
+import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import { Projects } from "#catalog/Projects.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
@@ -31,6 +32,7 @@ import { ContainerId } from "#engine/Objects.ts";
 import { archive, entry } from "#engine/TestTar.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
+import * as QuotaGuard from "#host/QuotaGuard.ts";
 import { silent } from "#observability/Logger.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import type * as Steps from "#ops/Steps.ts";
@@ -209,9 +211,12 @@ const zone = (directory: string, volumesDir: string, backupsDir: string, script:
     ),
     Layer.provideMerge(BackupSteps.layer({ volumesDir, backupsDir })),
     Layer.provideMerge(LifecycleLayer.core({ volumesDir, cgroupRoot: "/sys/fs/cgroup" })),
-    Layer.provideMerge(FakeBuildKit.layer),
+    Layer.provideMerge(
+      Layer.merge(FakeBuildKit.layer, BuildDisks.layer({ volumesDir, usernsRemapOffset: 0 })),
+    ),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
     Layer.provideMerge(StorageLayer.layer({ volumesDir })),
+    Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(
       Layer.effect(
         BackupStore.BackupStore,

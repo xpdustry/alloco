@@ -26,6 +26,8 @@ import { objectName } from "#engine/Labels.ts";
 import { resourceDeleted } from "#events/Drafts.ts";
 import type { HostFsError, QuotaError } from "#host/Errors.ts";
 import { Host } from "#host/Host.ts";
+import { inodeCapOf } from "#host/ProjectQuota.ts";
+import { QuotaGuard } from "#host/QuotaGuard.ts";
 import { OperationBusy } from "#ops/Errors.ts";
 import * as Locks from "#ops/Locks.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
@@ -42,7 +44,6 @@ import {
   VolumeUnmeasurable,
 } from "./Errors.ts";
 import * as QuietVolume from "./QuietVolume.ts";
-import { QuotaGuard } from "./QuotaGuard.ts";
 import * as VolumeQuota from "./VolumeQuota.ts";
 import {
   activeAllocation,
@@ -51,7 +52,6 @@ import {
   DEFAULT_VOLUMES_DIR,
   fetchCurrent,
   fetchVolume,
-  inodeCapOf,
   refuseTakenName,
   remapOffsetOf,
   selectVolumes,

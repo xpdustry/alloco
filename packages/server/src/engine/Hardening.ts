@@ -130,7 +130,7 @@ export interface ResourcesBody {
 // Only the gateway uses restart policy `always`; the supervisor restarts all other containers.
 const restartPolicyOf = (kind: Kind) => (kind === "gateway" ? "always" : "no");
 
-// Rootless BuildKit (v0.26.3) needs `newuidmap`/`newgidmap` file caps (blocked by `no-new-privileges`),
+// Rootless BuildKit (v0.35.1) needs `newuidmap`/`newgidmap` file caps (blocked by `no-new-privileges`),
 // userns unshare/mount (blocked by seccomp/AppArmor), and per-RUN `/proc` mounts (blocked by masked paths).
 const NESTED_SECURITY_OPT = ["seccomp=unconfined"] as const;
 

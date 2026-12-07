@@ -23,7 +23,6 @@ import {
   sessionOf,
 } from "#api/TestHttp.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
-import * as GitReach from "#builds/GitReach.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
@@ -156,7 +155,6 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
       passwordHash: CHEAP_PASSWORD_HASH,
       // Avoid replaying 2s metric samples across large TestClock jumps.
       metrics: { sampleIntervalMs: 60_000 },
-      gitLookup: GitReach.fakeLookup,
       dataDir: DATA_DIR,
       ...(options?.gatewayImage === undefined
         ? {}

@@ -144,7 +144,10 @@ interface Shape {
   readonly failQuota: (dir: string, errno: string | undefined) => Effect.Effect<void>;
   /** Injects `errno` on writes and directory creations under `root` until cleared with `undefined`. */
   readonly failWrites: (root: string, errno: string | undefined) => Effect.Effect<void>;
-  /** Injects `errno` on `removePath` under `root` until cleared with `undefined`. */
+  /**
+   * Injects `errno` on `removePath` and `removeTreeAt` under `root` until cleared with `undefined`;
+   * `ENOTEMPTY` makes `removeTreeAt` keep an existing tree, as a concurrent writer would.
+   */
   readonly failRemovals: (root: string, errno: string | undefined) => Effect.Effect<void>;
 }
 
@@ -623,6 +626,27 @@ const make = Effect.gen(function* () {
           return Effect.succeedSome({ content: entry.content.slice(), info: infoOf(entry) });
         },
       ),
+    streamFile: (root, relPath, { size }) =>
+      Stream.unwrap(
+        Effect.flatMap(lookup(root, relPath), ({ path, found }) => {
+          if (Option.isNone(found)) {
+            return Effect.fail(FileUnreadable.make({ path, reason: "missing" }));
+          }
+          const entry = found.value;
+          if (entry.type !== "file") {
+            return Effect.fail(FileUnreadable.make({ path, reason: "not a regular file" }));
+          }
+          if (entry.content.byteLength !== size) {
+            return Effect.fail(
+              FileUnreadable.make({
+                path,
+                reason: `holds ${entry.content.byteLength} bytes, not ${size}`,
+              }),
+            );
+          }
+          return Effect.succeed(Stream.make(entry.content.slice()));
+        }),
+      ),
     removePath: (root, relPath) =>
       Effect.andThen(
         intercepted("removePath", joinVirtual(root, relPath)),
@@ -658,10 +682,19 @@ const make = Effect.gen(function* () {
           : lookup(root, relPath),
       ).pipe(
         Effect.flatMap(({ path, found }) => {
-          if (Option.isNone(found)) return Effect.succeed("missing" as const);
-          for (const child of childrenOf(path)) entries.delete(child);
-          entries.delete(path);
-          return Effect.succeed("removed" as const);
+          const errno = failingRemovals.get(root);
+          if (errno === "ENOTEMPTY" && Option.isSome(found)) return Effect.succeed<Removal>("kept");
+          if (errno !== undefined) {
+            return Effect.fail(HostFsError.make({ operation: "remove", path, detail: errno }));
+          }
+          if (Option.isNone(found)) return Effect.succeed<Removal>("missing");
+          // The kernel's quota record outlives the tree, but its usage and inodes go with it.
+          for (const gone of [...childrenOf(path), path]) {
+            entries.delete(gone);
+            usages.delete(gone);
+            projects.delete(gone);
+          }
+          return Effect.succeed<Removal>("removed");
         }),
       ),
     readCgroupMetrics: (path) =>
