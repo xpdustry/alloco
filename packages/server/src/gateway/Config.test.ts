@@ -301,6 +301,10 @@ describe("gateway/Config", () => {
       [{ apps: { tls: { certificates: {} } } }, '"apps.tls.certificates" belongs to alloco'],
       [{ handlers: { handler: "x" } }, '"handlers" must be a list'],
       [{ handlers: [{ handler: 1 }] }, '"handlers" must be a list'],
+      [
+        { handlers: [{ handler: "subroute", routes: [{ "@id": "waf", handle: [] }] }] },
+        '"handlers" must hold no "@id"',
+      ],
       // Listeners, and the spellings Go's decoder folds onto alloco's fields.
       [{ apps: { http: { http_port: 8080 } } }, '"apps.http.http_port" belongs to alloco'],
       [{ apps: { http: { https_port: 8443 } } }, '"apps.http.https_port" belongs to alloco'],
@@ -349,11 +353,29 @@ describe("gateway/Config", () => {
       assert.strictEqual(at(encoder, "format"), "filter");
       assert.deepStrictEqual(at(encoder, "wrap"), { format: "json" });
       for (const field of ["request>uri", "request>headers>Referer", "resp_headers>Location"]) {
-        const actions = listOf(at(encoder, "fields", field, "actions"));
-        assert.strictEqual(at(encoder, "fields", field, "filter"), "query", field);
-        for (const parameter of ["code", "token", "secret", "password", "X-Amz-Signature"]) {
-          assert.deepInclude(actions, { type: "replace", parameter, value: "REDACTED" }, field);
-        }
+        assert.deepStrictEqual(
+          at(encoder, "fields", field),
+          { filter: "regexp", regexp: GatewayConfig.SECRET_VALUE, value: "${1}REDACTED" },
+          field,
+        );
+      }
+      // Go's RE2 takes `(?i)` up front; JavaScript takes it as a flag. Only secret values go.
+      const secretValue = new RegExp(GatewayConfig.SECRET_VALUE.replace("(?i)", ""), "giu");
+      const redacted = (url: string) => url.replace(secretValue, "$1REDACTED");
+      assert.strictEqual(
+        redacted("/invite?code=abc&x=1&Code=d%zz;e&TOKEN=f#g"),
+        "/invite?code=REDACTED&x=1&Code=REDACTED&TOKEN=REDACTED#g",
+      );
+      assert.strictEqual(
+        redacted("/s?X-Amz-Signature=1&sig=2"),
+        "/s?X-Amz-Signature=REDACTED&sig=REDACTED",
+      );
+      for (const kept of [
+        "/?id=1';DROP TABLE users--&b=2&a=1",
+        "/?q=%zz&z=1&a=<script>",
+        "/codes?xcode=1&code_x=2&secretive=3",
+      ]) {
+        assert.strictEqual(redacted(kept), kept);
       }
       // Bare, Caddy autosaves it; overlaid, never.
       assert.isUndefined(at(config, "admin", "config"));

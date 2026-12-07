@@ -341,7 +341,6 @@ const rangeStartsAt = (ranges: ReadonlyArray<SubordinateRange>, offset: number) 
   });
 };
 
-/** Checks that `ALLOCO_USERNS_OFFSET` matches Docker's `userns-remap` range start. */
 /** The operator's `gateway-overlay.json`: degraded only when it is the reason it is not served. */
 export const gatewayOverlay = (overlay: OverlayStatus): Check => {
   const base = { id: "gateway-overlay", title: "Gateway overlay" };
@@ -352,7 +351,7 @@ export const gatewayOverlay = (overlay: OverlayStatus): Check => {
         status: "degraded",
         found: `${OVERLAY_FILE} is not applied: ${overlay.detail ?? "no reason given"}`,
         effect: "None of its handlers (an AppSec bouncer, say) runs on any domain.",
-        fix: `Fix or remove ${OVERLAY_FILE} in alloco's data directory (/srv/alloco/data by default): alloco rereads it within 30 seconds, or at once on Sync gateway in Node › Health.`,
+        fix: `Fix or remove ${OVERLAY_FILE} in alloco's data directory (/srv/alloco/data by default). alloco reads the file again within 30 seconds, tries an overlay Caddy refused again every 5 minutes, and does both at once on Sync gateway in Node › Health.`,
       };
     case "applied":
       return {
@@ -381,6 +380,7 @@ export const gatewayOverlay = (overlay: OverlayStatus): Check => {
   }
 };
 
+/** Checks that `ALLOCO_USERNS_OFFSET` matches Docker's `userns-remap` range start. */
 const usernsRemap = (probe: HostProbe, info: EngineInfo, offset: number): Check => {
   const remaps = usernsOf(info);
   const base = { id: "userns-remap", title: "User namespace remap" };

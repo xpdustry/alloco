@@ -26,6 +26,7 @@ import type { CreateBody } from "#engine/Hardening.ts";
 import { Label, objectName } from "#engine/Labels.ts";
 import { ContainerId } from "#engine/Objects.ts";
 import type * as EventBus from "#events/EventBus.ts";
+import type * as CaddySync from "#gateway/CaddySync.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
@@ -76,6 +77,7 @@ export interface Options {
   readonly records?: Map<string, ReadonlyArray<string>>;
   readonly probes?: boolean;
   readonly policy?: Partial<Supervision.Policy>;
+  readonly readOverlay?: CaddySync.CaddySyncOptions["readOverlay"];
 }
 
 const workersOf = (helpers: Helpers | undefined) =>
@@ -134,6 +136,7 @@ const zone = (directory: string, options: Options) => {
         adminSocket: ADMIN_SOCKET,
         panelPort: PANEL_PORT,
         records: options.records ?? new Map(),
+        ...(options.readOverlay === undefined ? {} : { readOverlay: options.readOverlay }),
       }),
     ),
     Layer.provideMerge(TestCatalog.zone(directory, options.ring ?? {})),

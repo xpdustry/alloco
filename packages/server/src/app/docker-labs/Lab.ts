@@ -61,6 +61,7 @@ import * as Engine from "#engine/Engine.ts";
 import * as FakeSelfContainers from "#engine/FakeSelfContainers.ts";
 import { Label } from "#engine/Labels.ts";
 import * as Caddy from "#gateway/Caddy.ts";
+import * as CaddySync from "#gateway/CaddySync.ts";
 import * as Cloudflare from "#gateway/Cloudflare.ts";
 import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
 import * as Host from "#host/Host.ts";
@@ -306,7 +307,7 @@ export interface NodeDirs {
   readonly root: string;
   readonly adminSocket: string;
   readonly logDir: string;
-  /** The operator's `gateway-overlay.json`, read on every gateway sync; none until written. */
+  /** The operator's `gateway-overlay.json` in the node's data directory, read on every gateway sync. */
   readonly overlayFile: string;
 }
 
@@ -401,7 +402,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
     root,
     adminSocket: `${root}/gateway/admin.sock`,
     logDir: `${root}/logs`,
-    overlayFile: `${root}/gateway-overlay.json`,
+    overlayFile: `${store}/gateway-overlay.json`,
   };
   const stored = TestNode.storeOf(store);
   const engine = Layer.unwrap(
@@ -423,20 +424,20 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
     }),
   ).pipe(Layer.provide(stored));
   const publicHttp = Layer.fresh(NodeHttpClient.layerUndici);
-  const gateway = GatewayLayer.layer({
-    adminSocket: dirs.adminSocket,
-    panelPort: PANEL_PORT,
-    proxyToken: Redacted.make(PROXY_TOKEN),
-    accessLog: `${dirs.logDir}/access.log`,
-    cloudflareEvery: null,
-    readOverlay: fs
-      .exists(dirs.overlayFile)
-      .pipe(
-        Effect.flatMap((exists) =>
-          exists ? Effect.asSome(fs.readFile(dirs.overlayFile)) : Effect.succeedNone,
-        ),
-      ),
-  }).pipe(
+  // As `Boot.ts` reads it: through the host's own reader, from the node's data directory.
+  const synced = Layer.unwrap(
+    Effect.map(Effect.service(Host.Host), (host) =>
+      GatewayLayer.layer({
+        adminSocket: dirs.adminSocket,
+        panelPort: PANEL_PORT,
+        proxyToken: Redacted.make(PROXY_TOKEN),
+        accessLog: `${dirs.logDir}/access.log`,
+        cloudflareEvery: null,
+        readOverlay: CaddySync.overlayIn(host.readFile, store),
+      }),
+    ),
+  ).pipe(Layer.provide(Host.layer()));
+  const gateway = synced.pipe(
     Layer.provideMerge(
       Caddy.layer({
         socketPath: overrides.caddyClientSocket ?? dirs.adminSocket,

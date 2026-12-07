@@ -74,20 +74,16 @@ const CF_HEADER = "CF-Connecting-IP";
 const LOG_MODE = "0644";
 /** Where an access log line holds a URL: its query's credentials replaced, as the node's telemetry does. */
 const URL_FIELDS = ["request>uri", "request>headers>Referer", "resp_headers>Location"];
+const regexpEscaped = (text: string) => text.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+/** Only a secret parameter's value goes: the rest of the URL stays byte for byte, for a log reader. */
+export const SECRET_VALUE = `(?i)([?&](?:${Arr.join(Arr.map(SECRET_QUERY_PARAMS, regexpEscaped), "|")})=)[^&#]*`;
 const accessEncoder: Json = {
   format: "filter",
   wrap: { format: "json" },
   fields: Record.fromEntries(
     Arr.map(URL_FIELDS, (field) => [
       field,
-      {
-        filter: "query",
-        actions: Arr.map(SECRET_QUERY_PARAMS, (parameter) => ({
-          type: "replace",
-          parameter,
-          value: "REDACTED",
-        })),
-      },
+      { filter: "regexp", regexp: SECRET_VALUE, value: "${1}REDACTED" },
     ]),
   ),
 };
@@ -143,6 +139,13 @@ const reaches = (apps: Json, path: ReadonlyArray<string>): boolean => {
   return next !== undefined && (rest.length === 0 || (isObject(next) && reaches(next, rest)));
 };
 
+const keysIn = (value: unknown): ReadonlyArray<string> => {
+  if (Arr.isArray(value)) return Arr.flatMap(value, keysIn);
+  return isObject(value)
+    ? Arr.flatMap(Record.toEntries(value), ([key, field]) => [key, ...keysIn(field)])
+    : [];
+};
+
 /** The overlay as parsed JSON, or why it is refused before Caddy ever sees it. */
 export const checkOverlay = (input: unknown): Overlay | string => {
   if (!isObject(input)) return "it must be a JSON object";
@@ -171,6 +174,9 @@ export const checkOverlay = (input: unknown): Overlay | string => {
     if (Option.isSome(reserved)) {
       return `"apps.${Arr.join(reserved.value, ".")}" belongs to alloco: routes, listeners and certificates cannot be overlaid`;
     }
+  }
+  if (keysIn(handlers).includes("@id")) {
+    return '"handlers" must hold no "@id": every domain\'s route gets a copy, and Caddy refuses a repeated one';
   }
   if (
     handlers !== undefined &&

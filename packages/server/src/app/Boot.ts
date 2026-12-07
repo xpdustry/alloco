@@ -32,6 +32,7 @@ import * as Engine from "#engine/Engine.ts";
 import * as SelfContainers from "#engine/SelfContainers.ts";
 import * as EventBus from "#events/EventBus.ts";
 import * as Caddy from "#gateway/Caddy.ts";
+import * as CaddySync from "#gateway/CaddySync.ts";
 import * as Cloudflare from "#gateway/Cloudflare.ts";
 import * as CloudflareDns from "#gateway/CloudflareDns.ts";
 import * as GatewayConfigRender from "#gateway/Config.ts";
@@ -157,11 +158,7 @@ const GatewayLive = Layer.unwrap(
       adminSocket,
       panelPort: gateway.panelPort,
       panelHostnames: Arr.map(origins, (origin) => origin.hostname),
-      readOverlay: host
-        .readFile(dataDir, GatewayConfigRender.OVERLAY_FILE, {
-          maxBytes: GatewayConfigRender.MAX_OVERLAY_BYTES,
-        })
-        .pipe(Effect.map(Option.map((read) => read.content))),
+      readOverlay: CaddySync.overlayIn(host.readFile, dataDir),
     }).pipe(
       Layer.provideMerge(Caddy.layer({ socketPath: adminSocket })),
       Layer.provideMerge(Cloudflare.layer().pipe(Layer.provide(PublicHttp))),

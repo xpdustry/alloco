@@ -57,6 +57,10 @@ class Refused extends Schema.TaggedError<Refused>()("Refused", { detail: Schema.
 
 /** Answers every request with the headers it came with, on 8080. */
 const SERVER = `require("node:http").createServer((request, response) => {
+  if (request.url === "/go") {
+    response.writeHead(302, { location: "/x?b=2&Token=lab-location-code-4&a=1" });
+    return response.end();
+  }
   response.setHeader("content-type", "application/json");
   response.end(JSON.stringify({ ok: "unit-http", headers: request.headers }));
 }).listen(8080);`;
@@ -316,21 +320,32 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway",
           { referer: `https://${PANEL}/invite?code=lab-referer-code-2` },
           "/v1/invites/preview?code=lab-preview-code-3",
         );
+        yield* Lab.httpsGet(TENANT, {}, "/go");
+        // Everything else in a URL is logged byte for byte, as a log-based WAF reads it.
+        const payload = "/?id=1';DROP%20TABLE%20users--&b=2&a=1&q=%zz";
+        yield* Lab.httpsGet(TENANT, {}, payload);
         const logged = yield* Lab.eventually(
           Effect.flatMap(FileSystem.FileSystem, (fs) =>
             fs.readFileString(`${dirs.logDir}/access.log`),
           ).pipe(
             Effect.filterOrElse(
-              (text) => text.includes("/v1/invites/preview"),
+              (text) => text.includes("/v1/invites/preview") && text.includes("DROP%20TABLE"),
               () => NotYet.make({ detail: "the requests are not logged yet" }),
             ),
           ),
         );
-        for (const code of ["lab-invite-code-1", "lab-referer-code-2", "lab-preview-code-3"]) {
+        for (const code of [
+          "lab-invite-code-1",
+          "lab-referer-code-2",
+          "lab-preview-code-3",
+          "lab-location-code-4",
+        ]) {
           assert.notInclude(logged, code);
         }
         assert.include(logged, "/invite?code=REDACTED&x=1");
         assert.include(logged, `https://${PANEL}/invite?code=REDACTED`);
+        assert.include(logged, '"Location":["/x?b=2&Token=REDACTED&a=1"]');
+        assert.include(logged, `"uri":"${payload}"`);
 
         yield* domains.setPanelHostname(scene.admin, null);
         yield* converged;

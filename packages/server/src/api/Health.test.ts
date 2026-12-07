@@ -1,6 +1,7 @@
 import { Access, Catalog, ReadinessCheck } from "@alloco/contract";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { gatewayVerdict } from "#lifecycle/Readiness.ts";
@@ -81,6 +82,45 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
       }),
     ),
   );
+
+  it.effect("shows the gateway overlay's state as it is now, right after a sync", () => {
+    const overlay = { current: Option.none<string>() };
+    return TestLifecycle.world(
+      () =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const overlayCheck = Effect.fn("overlayCheck")(function* () {
+            const sent = yield* send("/v1/node/health", { cookie });
+            const { report } = yield* decodeReport(sent.json);
+            const found = report.checks.filter((check) => check.id === "gateway-overlay");
+            assert.lengthOf(found, 1);
+            return found[0];
+          });
+          const none = yield* overlayCheck();
+          assert.include(none, { status: "pass" });
+          // No probe runs in between: the sync alone changes what Node › Health says.
+          overlay.current = Option.some('{"apps": ');
+          const synced = yield* send("/v1/node/gateway/reconcile", { method: "POST", cookie });
+          assert.strictEqual(synced.status, 200);
+          const refused = yield* overlayCheck();
+          assert.include(refused, { status: "degraded" });
+          assert.include(refused?.found, "it is not valid JSON");
+          overlay.current = Option.none();
+          yield* send("/v1/node/gateway/reconcile", { method: "POST", cookie });
+          const removed = yield* overlayCheck();
+          assert.include(removed, {
+            status: "pass",
+            found: "No gateway-overlay.json",
+          });
+        }),
+      {
+        readOverlay: Effect.sync(() =>
+          Option.map(overlay.current, (text) => new TextEncoder().encode(text)),
+        ),
+      },
+    );
+  });
 
   it.effect("reads Node Health through a node admin's token once its owner allows it", () =>
     TestLifecycle.world(({ org }) =>
