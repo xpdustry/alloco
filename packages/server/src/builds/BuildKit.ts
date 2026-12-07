@@ -48,6 +48,8 @@ const PROBE_TIMEOUT = Duration.seconds(60);
 const FOLLOW_EVERY = Duration.millis(500);
 const MiB = 1024 * 1024;
 const STDERR_KEPT = 16 * 1024;
+/** JVM, cargo and pnpm builds start thousands of threads; `Hardening.ts` caps any container at 4096. */
+const BUILD_PIDS_LIMIT = 4096;
 const TAIL_LINES = 6;
 
 /** Covers the image's declared `VOLUME` so Docker does not create an anonymous volume (builds use `--root /work/buildkit`). */
@@ -194,7 +196,7 @@ export const buildRequest = (job: BuildJob, image: string): Steps.StepWorkerRequ
   limits: {
     cpuMillis: job.limits.cpuMillis,
     memoryBytes: job.limits.memoryBytes,
-    pidsLimit: SMALL_LIMITS.pidsLimit,
+    pidsLimit: BUILD_PIDS_LIMIT,
   },
   deadlineMs: Duration.toMillis(Duration.minutes(job.limits.timeoutMinutes)),
 });

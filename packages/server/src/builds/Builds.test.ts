@@ -411,7 +411,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           buildKit.value.body.HostConfig.Memory,
           System.DEFAULT_BUILD_SETTINGS.memoryBytes,
         );
-        assert.strictEqual(buildKit.value.body.HostConfig.PidsLimit, 512);
+        assert.strictEqual(buildKit.value.body.HostConfig.PidsLimit, 4096, "room for JVM, cargo and pnpm threads");
 
         const log = yield* builds.log(admin, id, undefined);
         const lines = Arr.map(log.entries, (entry) => entry.text);
