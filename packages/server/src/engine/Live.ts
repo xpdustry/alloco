@@ -65,6 +65,7 @@ const STOP_TIMEOUT_SECONDS = 10;
 const CONTROL_TIMEOUT = Duration.seconds(30);
 const VOLUME_SIZE_TIMEOUT = Duration.minutes(2);
 const STOP_SLACK = Duration.seconds(15);
+const UNPACK_FAILED = "Error unpacking image ";
 
 /* Go's `os.FileMode` type bits, as the archive path-stat header carries them. */
 const MODE_DIR = 2 ** 31;
@@ -666,12 +667,18 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
     return yield* inspectImage(ref);
   });
 
-  // Docker returns HTTP 200 and reports pull/load errors in-band as JSON lines.
+  // Docker returns HTTP 200 and reports pull/load errors in-band as JSON lines. With the containerd
+  // image store, a load that imported but failed to unpack says so only as a `stream` line
+  // (moby `daemon/containerd/image_exporter.go`, `LoadImage`).
   const failOnErrorLine = (operation: string, response: HttpClientResponse.HttpClientResponse) =>
     bodyStream(operation, response).pipe(
       lines(operation, Wire.Progress),
       Stream.runForEach((progress) => {
-        const detail = progress.errorDetail?.message ?? progress.error;
+        const unpacked =
+          progress.stream?.startsWith(UNPACK_FAILED) === true
+            ? Str.trim(progress.stream)
+            : undefined;
+        const detail = progress.errorDetail?.message ?? progress.error ?? unpacked;
         return detail === undefined
           ? Effect.void
           : Effect.fail(EngineError.make({ operation, detail }));

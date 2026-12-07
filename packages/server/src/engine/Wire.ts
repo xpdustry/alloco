@@ -94,6 +94,7 @@ export const Image = Schema.Struct({
 });
 
 export const Progress = Schema.Struct({
+  stream: Schema.String.pipe(Schema.optionalKey),
   error: Schema.String.pipe(Schema.optionalKey),
   errorDetail: Schema.Struct({ message: Schema.String.pipe(Schema.optionalKey) }).pipe(
     Schema.optionalKey,
