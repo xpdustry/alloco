@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { bootstrapped } from "#access/TestAccess.ts";
 import * as BackupStore from "#backup-store/BackupStore.ts";
+import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
 import * as BuildSteps from "#builds/BuildSteps.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
@@ -127,6 +128,7 @@ const zone = (directory: string, options: Options) => {
     ),
     Layer.provideMerge(BackupSteps.layer({ volumesDir: VOLUMES, backupsDir })),
     Layer.provideMerge(BuildSteps.layer({ workerImage: WORKER })),
+    Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES, usernsRemapOffset: 0 })),
     Layer.provideMerge(LifecycleLayer.core(lifecycle)),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
     Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES, managedDir: MANAGED })),

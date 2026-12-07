@@ -135,10 +135,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         const engine = yield* Engine;
         const lostUnit = yield* Ids.make("unt");
         const lostVolume = yield* Ids.make("vol");
-        const lostBuild = yield* Ids.make("bld");
         const containerName = objectName(engine.installation, lostUnit);
         const volumeName = objectName(engine.installation, lostVolume);
-        const scratchName = objectName(engine.installation, lostBuild, "scratch");
         yield* engine.createContainer({
           name: containerName,
           kind: "server",
@@ -152,11 +150,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           name: volumeName,
           kind: "volume",
           labels: { [Label.volume]: lostVolume },
-        });
-        yield* engine.createVolume({
-          name: scratchName,
-          kind: "build-scratch",
-          labels: { [Label.build]: lostBuild },
         });
         // A Git build's BuildKit and fetch workers carry their operation, its image reader its build.
         const lostBuildOp = yield* Ids.make("op");
@@ -199,9 +192,9 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           assert.strictEqual(found.value.status, "report");
           assert.strictEqual(
             found.value.found,
-            `4 containers and 2 volumes the database does not know: ${Arr.join(
+            `4 containers and 1 volume the database does not know: ${Arr.join(
               Arr.sort(
-                [containerName, builderName, fetchName, readerName, volumeName, scratchName],
+                [containerName, builderName, fetchName, readerName, volumeName],
                 Order.String,
               ),
               ", ",

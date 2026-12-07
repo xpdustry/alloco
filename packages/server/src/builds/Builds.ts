@@ -30,6 +30,7 @@ import { type StoreFailure, NotFound, Conflict, Invalid } from "#store/Errors.ts
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 
+import { BuildDisks, type DiskFailure } from "./BuildDisks.ts";
 import { BuildKit } from "./BuildKit.ts";
 import { BuildLogs, JOURNAL_EPOCH, type Page, pageOf } from "./BuildLogs.ts";
 import * as BuildObjects from "./BuildObjects.ts";
@@ -72,8 +73,8 @@ interface Shape {
     after: number | undefined,
     epoch?: string,
   ) => Effect.Effect<Wire.BuildLog, ReadFailure<Refused | NotFound>>;
-  /** Removes orphaned build containers, scratch volumes, and unwanted images. */
-  readonly sweep: Effect.Effect<void, EngineFailure | StoreFailure>;
+  /** Removes orphaned build containers, unwanted images, and disks no build or project uses. */
+  readonly sweep: Effect.Effect<void, EngineFailure | DiskFailure>;
 }
 
 export class Builds extends Context.Service<Builds, Shape>()("alloco/builds/Builds") {}
@@ -125,6 +126,7 @@ const make = Effect.gen(function* () {
   const engine = yield* Engine;
   const buildKit = yield* BuildKit;
   const logs = yield* BuildLogs;
+  const disks = yield* BuildDisks;
 
   const list: Shape["list"] = (principal, project) =>
     authorizer.read(principal, (viewer) =>
@@ -294,7 +296,14 @@ const make = Effect.gen(function* () {
     return answer(JOURNAL_EPOCH, pageOf(numbered, fromIn(JOURNAL_EPOCH)));
   });
 
-  return Builds.of({ list, get, create, cancel, log, sweep: BuildObjects.sweep(engine, readDb) });
+  return Builds.of({
+    list,
+    get,
+    create,
+    cancel,
+    log,
+    sweep: Effect.andThen(BuildObjects.sweep(engine, readDb), disks.sweep),
+  });
 });
 
 export const layer = Layer.effect(Builds, make);

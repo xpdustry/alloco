@@ -24,7 +24,6 @@ const Kinds = [
   "gateway",
   "gateway-volume",
   "builder",
-  "build-scratch",
   "build-network",
 ] as const;
 
@@ -35,7 +34,7 @@ export type ResourceType = "container" | "network" | "volume";
 const RESOURCE_KINDS: Readonly<Record<ResourceType, ReadonlySet<string>>> = {
   container: new Set<Kind>(["server", "installer", "helper", "gateway", "builder"]),
   network: new Set<Kind>(["project-network", "build-network"]),
-  volume: new Set<Kind>(["volume", "gateway-volume", "build-scratch"]),
+  volume: new Set<Kind>(["volume", "gateway-volume"]),
 };
 
 export type Labels = Readonly<Record<string, string>>;

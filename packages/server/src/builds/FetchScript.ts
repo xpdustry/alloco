@@ -132,7 +132,7 @@ const split = (credential: Credential) => {
 export const fetchRequest = (
   source: Source,
   image: string,
-  scratchVolume: string,
+  scratch: string,
   network: string,
   credential: Credential | undefined,
 ): Steps.StepWorkerRequest => {
@@ -157,7 +157,7 @@ export const fetchRequest = (
           }),
     },
     user: BUILDER_USER,
-    mounts: [{ type: "volume", name: scratchVolume, target: "/work" }],
+    mounts: [{ type: "folder", source: scratch, target: "/work" }],
     network: { mode: "bridge", network },
     redact:
       credential === undefined || secret === undefined

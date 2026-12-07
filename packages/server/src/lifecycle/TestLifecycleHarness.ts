@@ -19,6 +19,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
+import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import * as CatalogLayer from "#catalog/CatalogLayer.ts";
 import { Projects } from "#catalog/Projects.ts";
@@ -197,7 +198,12 @@ export const zone = (
         })),
       ),
     ),
-    Layer.provideMerge(FakeBuildKit.layer),
+    Layer.provideMerge(
+      Layer.merge(
+        FakeBuildKit.layer,
+        BuildDisks.layer({ volumesDir: VOLUMES, usernsRemapOffset: 0 }),
+      ),
+    ),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
     Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES, managedDir: MANAGED })),
     Layer.provideMerge(

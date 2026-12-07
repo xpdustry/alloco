@@ -83,7 +83,7 @@ const run = (
       dockerfile: "Dockerfile",
     },
     "alloco/alloco:test",
-    "scratch",
+    "/srv/alloco/volumes/.builds/scratch/bld",
     "builds",
     options.token === true
       ? {

@@ -178,6 +178,12 @@ export const RULES: ReadonlyArray<Rule> = [
     by: "builds, after each build",
   },
   {
+    what: "Build scratch and build caches",
+    keep: "a build's scratch until it ends; a project's build cache until the project is deleted, trimmed to a quarter of the build disk after each build",
+    why: "A warm cache makes the next build fast; nothing else reads either.",
+    by: "builds, after each build and on every engine pass",
+  },
+  {
     what: "alloco.db backups",
     keep: "the newest scheduled ones up to the node's count; manual ones until removed",
     why: "Recovery needs a recent copy, not every copy.",

@@ -7,15 +7,12 @@ import { SqlClient } from "effect/sql";
 
 import { EngineConflict } from "#engine/Errors.ts";
 import { Label, type Labels, objectName } from "#engine/Labels.ts";
-import type { ContainerSummary, EngineShape, VolumeInspect } from "#engine/Objects.ts";
+import type { ContainerSummary, EngineShape } from "#engine/Objects.ts";
 import type { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 
 import { IMAGE_REPOSITORY } from "./BuildKit.ts";
 import * as BuildRows from "./BuildRows.ts";
-
-export const scratchName = (installation: string, build: Ids.BuildId) =>
-  objectName(installation, build);
 
 export const networkName = (installation: string) => objectName(installation, "builds");
 
@@ -53,9 +50,6 @@ const removeContainer = (engine: EngineShape, container: ContainerSummary) =>
     .removeContainer(container.id, { force: true })
     .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
 
-const removeVolume = (engine: EngineShape, volume: VolumeInspect) =>
-  engine.removeVolume(volume.name).pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
-
 /** Restricts cleanup to `builder` and `helper` containers so user images forging build labels are ignored. */
 const isBuildContainer = (container: ContainerSummary) => {
   const kind = container.labels[Label.kind];
@@ -75,14 +69,6 @@ export const removeAll = Effect.fn("BuildObjects.removeAll")(function* (
     operation === undefined ? [] : yield* buildContainers(engine, { [Label.operation]: operation });
   const containers = Arr.dedupeWith([...byBuild, ...byOperation], (a, b) => a.id === b.id);
   yield* Effect.forEach(containers, (container) => removeContainer(engine, container), {
-    concurrency: 1,
-    discard: true,
-  });
-  const volumes = yield* engine.listVolumes({
-    [Label.build]: build,
-    [Label.kind]: "build-scratch",
-  });
-  yield* Effect.forEach(volumes, (volume) => removeVolume(engine, volume), {
     concurrency: 1,
     discard: true,
   });
@@ -155,39 +141,11 @@ const orphaned = (owner: Owner, running: boolean) => {
   return Effect.map(open, (stillRuns) => !stillRuns);
 };
 
-const orphans = Effect.fn("BuildObjects.orphans")(function* (
-  containers: ReadonlyArray<ContainerSummary>,
-  volumes: ReadonlyArray<VolumeInspect>,
-) {
-  const lostContainers = yield* Effect.filter(
+const orphans = (containers: ReadonlyArray<ContainerSummary>) =>
+  Effect.filter(
     containers,
     (container) => orphaned(ownerOf(container.labels), container.state === "running"),
     { concurrency: 1 },
-  );
-  const lostVolumes = yield* Effect.filter(
-    volumes,
-    (volume) => orphaned(ownerOf(volume.labels), false),
-    { concurrency: 1 },
-  );
-  return { containers: lostContainers, volumes: lostVolumes };
-});
-
-const removeOrphans = (
-  engine: EngineShape,
-  found: {
-    readonly containers: ReadonlyArray<ContainerSummary>;
-    readonly volumes: ReadonlyArray<VolumeInspect>;
-  },
-) =>
-  Effect.andThen(
-    Effect.forEach(found.containers, (container) => removeContainer(engine, container), {
-      concurrency: 1,
-      discard: true,
-    }),
-    Effect.forEach(found.volumes, (volume) => removeVolume(engine, volume), {
-      concurrency: 1,
-      discard: true,
-    }),
   );
 
 export const containersOf = (engine: EngineShape) =>
@@ -203,15 +161,6 @@ export const containersOf = (engine: EngineShape) =>
       ...builders,
       ...Arr.filter(helpers, (helper) => helper.labels[Label.build] !== undefined),
     ],
-  );
-
-const listed = (engine: EngineShape) =>
-  Effect.all(
-    {
-      containers: containersOf(engine),
-      volumes: engine.listVolumes({ [Label.kind]: "build-scratch" }),
-    },
-    { concurrency: 1 },
   );
 
 /** Untags build images marked unwanted in SQLite (including imports that finished after a cancel/crash). */
@@ -236,13 +185,16 @@ export const sweepImages = Effect.fn("BuildObjects.sweepImages")(function* (
   );
 });
 
-/** Sweeps orphaned build containers, scratch volumes, and unwanted build images. */
+/** Sweeps orphaned build containers and unwanted build images (`BuildDisks.sweep` takes the disks). */
 export const sweep = Effect.fn("BuildObjects.sweep")(function* (
   engine: EngineShape,
   readDb: ReadDb["Service"],
 ) {
-  const found = yield* listed(engine);
-  const lost = yield* readDb.read(orphans(found.containers, found.volumes));
-  yield* removeOrphans(engine, lost);
+  const containers = yield* containersOf(engine);
+  const lost = yield* readDb.read(orphans(containers));
+  yield* Effect.forEach(lost, (container) => removeContainer(engine, container), {
+    concurrency: 1,
+    discard: true,
+  });
   yield* sweepImages(engine, readDb);
 });

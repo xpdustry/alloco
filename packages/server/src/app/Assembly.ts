@@ -10,6 +10,7 @@ import * as Router from "#api/Router.ts";
 import type * as Security from "#api/Security.ts";
 import * as BackupStore from "#backup-store/BackupStore.ts";
 import * as S3Reach from "#backup-store/S3Reach.ts";
+import * as BuildDisks from "#builds/BuildDisks.ts";
 import type { BuildKit } from "#builds/BuildKit.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
 import * as Builds from "#builds/Builds.ts";
@@ -209,7 +210,15 @@ export const buildDomain = <
       AccessLayer.layer({ passwordHash: node.passwordHash, allocoPort: node.allocoPort }),
     ),
     // Placed below NodeProbe so its builder check probes BuildKit.
-    Layer.provideMerge(platform.buildKit),
+    Layer.provideMerge(
+      Layer.merge(
+        platform.buildKit,
+        BuildDisks.layer({
+          volumesDir: node.volumesDir,
+          usernsRemapOffset: node.usernsRemapOffset,
+        }),
+      ),
+    ),
     Layer.provideMerge(platform.engine),
     Layer.provideMerge(platform.host),
     Layer.provideMerge(NodeBuild.layer({ imageDigest: node.imageDigest })),

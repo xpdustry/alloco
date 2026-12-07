@@ -19,6 +19,7 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as BackupStore from "#backup-store/BackupStore.ts";
 import * as S3Reach from "#backup-store/S3Reach.ts";
+import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import { Projects } from "#catalog/Projects.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
@@ -209,7 +210,9 @@ const zone = (directory: string, volumesDir: string, backupsDir: string, script:
     ),
     Layer.provideMerge(BackupSteps.layer({ volumesDir, backupsDir })),
     Layer.provideMerge(LifecycleLayer.core({ volumesDir, cgroupRoot: "/sys/fs/cgroup" })),
-    Layer.provideMerge(FakeBuildKit.layer),
+    Layer.provideMerge(
+      Layer.merge(FakeBuildKit.layer, BuildDisks.layer({ volumesDir, usernsRemapOffset: 0 })),
+    ),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
     Layer.provideMerge(StorageLayer.layer({ volumesDir })),
     Layer.provideMerge(

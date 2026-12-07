@@ -11,12 +11,14 @@ import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import type { CreateBody } from "#engine/Hardening.ts";
 import type { EngineShape } from "#engine/Objects.ts";
 import * as FakeHost from "#host/FakeHost.ts";
+import { FakeHostControl } from "#host/FakeHost.ts";
 import * as VolumeStartLocks from "#locks/VolumeStartLocks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as Secrets from "#store/Secrets.ts";
 
+import * as BuildDisks from "./BuildDisks.ts";
 import * as BuildLogs from "./BuildLogs.ts";
 import * as Builds from "./Builds.ts";
 import * as BuildSteps from "./BuildSteps.ts";
@@ -24,6 +26,8 @@ import * as FakeBuildKit from "./FakeBuildKit.ts";
 
 export const REPOSITORY = "https://github.com/acme/app";
 const WORKER = "alloco/alloco:test";
+/** Where the builds zone keeps its disks, as `.builds` under the node's volumes. */
+export const VOLUMES = "/srv/alloco/volumes";
 
 export const built = Effect.fn("TestBuilds.built")(function* (
   project: Ids.ProjectId,
@@ -67,6 +71,7 @@ const zone = (script: Script, decorate: Decorate, cancelPoll: Duration.Input | u
       ),
     ),
     Layer.provideMerge(BuildSteps.layer({ workerImage: WORKER, cancelPoll })),
+    Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES, usernsRemapOffset: 0 })),
     Layer.provideMerge(Layer.merge(FakeBuildKit.layer, BuildLogs.layer)),
     Layer.provideMerge(Layer.mergeAll(Secrets.layer, VolumeStartLocks.layer, FakeHost.layer)),
     Layer.provideMerge(Layer.fresh(TestOps.workersOn)),
@@ -93,6 +98,7 @@ export const world = <A, E, R>(
   TestAccess.world((seeded) =>
     Effect.gen(function* () {
       yield* (yield* FakeEngineControl).addImage(WORKER);
+      yield* (yield* FakeHostControl).addDirectory(VOLUMES);
       return yield* test(seeded);
       // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the per-test entry point over the seeded access world.
     }).pipe(Effect.provide(zone(script, decorate, cancelPoll))),

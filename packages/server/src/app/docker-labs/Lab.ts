@@ -481,7 +481,6 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
       cloudflareDns: FakeCloudflareDns.layer(),
       buildKit: BuildKit.layer({
         builderImage,
-        workerImage: worker,
       }),
       selfContainers: FakeSelfContainers.layer,
       releases: TestSystem.releaseFeed(TestSystem.RELEASE),

@@ -18,6 +18,7 @@ import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import { BuildDisks } from "#builds/BuildDisks.ts";
 import * as BuildObjects from "#builds/BuildObjects.ts";
 import { Engine } from "#engine/Engine.ts";
 import { EngineOffline } from "#engine/Errors.ts";
@@ -80,6 +81,7 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
   const managedFiles = yield* ManagedFiles;
   const reconciler = yield* UnitReconciler;
   const readDb = yield* ReadDb;
+  const buildDisks = yield* BuildDisks;
   const logger = yield* Logger;
   const status = yield* Ref.make<EngineStatus>("offline");
   const passes = yield* Ref.make(0);
@@ -158,6 +160,7 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
       yield* reconciler.sweep;
     }
     yield* step("builds", BuildObjects.sweep(engine, readDb));
+    yield* step("buildDisks", buildDisks.sweep);
     yield* step("volumeDeletes", volumes.finishDeletes);
     yield* step("fileRedactions", redactDropped);
   });

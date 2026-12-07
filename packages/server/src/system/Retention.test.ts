@@ -672,6 +672,7 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
             "metric_rollup",
             "backup",
             "build",
+            "build_quota",
             "upload",
             "secret_version",
           ]);

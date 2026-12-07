@@ -625,7 +625,6 @@ const OWNERS: ReadonlyMap<string, ReadonlyArray<Owner>> = new Map<Kind, Readonly
   ["helper", [OPERATION, BUILD]],
   ["builder", [OPERATION, BUILD]],
   ["volume", [{ label: Label.volume, table: "volume" }]],
-  ["build-scratch", [BUILD]],
 ]);
 
 interface Claimed {
