@@ -144,7 +144,7 @@ interface Shape {
   readonly failQuota: (dir: string, errno: string | undefined) => Effect.Effect<void>;
   /** Injects `errno` on writes and directory creations under `root` until cleared with `undefined`. */
   readonly failWrites: (root: string, errno: string | undefined) => Effect.Effect<void>;
-  /** Injects `errno` on `removePath` under `root` until cleared with `undefined`. */
+  /** Injects `errno` on `removePath` and `removeTreeAt` under `root` until cleared with `undefined`. */
   readonly failRemovals: (root: string, errno: string | undefined) => Effect.Effect<void>;
 }
 
@@ -623,6 +623,27 @@ const make = Effect.gen(function* () {
           return Effect.succeedSome({ content: entry.content.slice(), info: infoOf(entry) });
         },
       ),
+    streamFile: (root, relPath, { size }) =>
+      Stream.unwrap(
+        Effect.flatMap(lookup(root, relPath), ({ path, found }) => {
+          if (Option.isNone(found)) {
+            return Effect.fail(FileUnreadable.make({ path, reason: "missing" }));
+          }
+          const entry = found.value;
+          if (entry.type !== "file") {
+            return Effect.fail(FileUnreadable.make({ path, reason: "not a regular file" }));
+          }
+          if (entry.content.byteLength !== size) {
+            return Effect.fail(
+              FileUnreadable.make({
+                path,
+                reason: `holds ${entry.content.byteLength} bytes, not ${size}`,
+              }),
+            );
+          }
+          return Effect.succeed(Stream.make(entry.content.slice()));
+        }),
+      ),
     removePath: (root, relPath) =>
       Effect.andThen(
         intercepted("removePath", joinVirtual(root, relPath)),
@@ -658,6 +679,10 @@ const make = Effect.gen(function* () {
           : lookup(root, relPath),
       ).pipe(
         Effect.flatMap(({ path, found }) => {
+          const errno = failingRemovals.get(root);
+          if (errno !== undefined) {
+            return Effect.fail(HostFsError.make({ operation: "remove", path, detail: errno }));
+          }
           if (Option.isNone(found)) return Effect.succeed("missing" as const);
           for (const child of childrenOf(path)) entries.delete(child);
           entries.delete(path);

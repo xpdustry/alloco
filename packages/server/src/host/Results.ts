@@ -233,6 +233,16 @@ export interface HostShape {
     relPath: string,
     options: { readonly maxBytes: number },
   ) => Effect.Effect<Option.Option<FileRead>, SymlinkRefused | HostFsError | FileUnreadable>;
+  /**
+   * Streams a regular file under `root` that holds exactly `size` bytes, opened `O_NOFOLLOW` via
+   * pinned handles. Fails with `FileUnreadable` when it is missing, not a regular file, or another
+   * size, before or while it is read.
+   */
+  readonly streamFile: (
+    root: string,
+    relPath: string,
+    options: { readonly size: number },
+  ) => Stream.Stream<Uint8Array, SymlinkRefused | HostFsError | FileUnreadable>;
   /** Unlinks one file or empty directory via `unlinkat` on its pinned parent. */
   readonly removePath: (
     root: string,

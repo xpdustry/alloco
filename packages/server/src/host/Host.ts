@@ -3,6 +3,7 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
 import * as TxScope from "#locks/TxScope.ts";
 
@@ -44,6 +45,13 @@ export const fence = (host: HostShape): HostShape => {
     statRoot: fenced("statRoot", host.statRoot),
     listDir: fenced("listDir", host.listDir),
     readFile: fenced("readFile", host.readFile),
+    streamFile: (root, relPath, options) =>
+      Stream.unwrap(
+        Effect.as(
+          TxScope.assertOutsideWriteTx("Host.streamFile"),
+          host.streamFile(root, relPath, options),
+        ),
+      ),
     removePath: fenced("removePath", host.removePath),
     removeTree: fenced("removeTree", host.removeTree),
     removeTreeAt: fenced("removeTreeAt", host.removeTreeAt),

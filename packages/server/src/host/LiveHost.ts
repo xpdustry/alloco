@@ -794,6 +794,87 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
       ),
     );
 
+  const streamFile: HostShape["streamFile"] = (rootDir, relPath, { size }) => {
+    interface Opened {
+      readonly fd: number;
+      readonly target: string;
+      readonly close: () => void;
+    }
+    const unreadable = (target: string, reason: string) =>
+      FileUnreadable.make({ path: target, reason });
+    const openRegular = Effect.fn("Host.openRegular")(function* (
+      libc: Native.Libc,
+      dirFd: Native.DirFd,
+      name: string,
+      target: string,
+    ) {
+      const file = libc.openFileAt(dirFd, name);
+      if (!file.ok) {
+        if (file.errno === Native.ENOENT) return yield* unreadable(target, "missing");
+        if (file.errno === Native.ELOOP) {
+          return yield* SymlinkRefused.make({ root: rootDir, path: target });
+        }
+        return yield* failedCall("read", target, file.errno);
+      }
+      const fd = file.value;
+      const close = () => {
+        libc.close(fd);
+      };
+      const stat = yield* onFd<NodeFS.Stats>("read", target, (done) => {
+        NodeFS.fstat(fd, done);
+      }).pipe(Effect.onError(() => Effect.sync(close)));
+      if (!stat.isFile() || stat.size !== size) {
+        close();
+        return yield* unreadable(
+          target,
+          stat.isFile() ? `holds ${stat.size} bytes, not ${size}` : "not a regular file",
+        );
+      }
+      const opened: Opened = { fd, target, close };
+      return opened;
+    });
+    const opened = Effect.gen(function* () {
+      const libc = yield* native.pipe(Effect.mapError(fsError("read", rootDir)));
+      const found = yield* withParent(
+        "read",
+        rootDir,
+        relPath,
+        Option.none<Opened>(),
+        (dirFd, name, target) => Effect.asSome(openRegular(libc, dirFd, name, target)),
+      );
+      if (Option.isNone(found)) {
+        return yield* unreadable(path.join(rootDir, relPath), "missing");
+      }
+      return found.value;
+    });
+    const chunks = ({ fd, target }: Opened) =>
+      Stream.paginate(0, (read: number) =>
+        Effect.gen(function* () {
+          const buffer = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+          const got = yield* onFd<number>("read", target, (done) => {
+            NodeFS.read(fd, buffer, 0, buffer.length, null, (error, bytesRead) =>
+              done(error, bytesRead),
+            );
+          });
+          const total = read + got;
+          if (got === 0 ? total !== size : total > size) {
+            return yield* unreadable(target, "changed size while it was read");
+          }
+          const next: readonly [ReadonlyArray<Uint8Array>, Option.Option<number>] =
+            got === 0
+              ? [[], Option.none()]
+              : [[new Uint8Array(buffer.subarray(0, got))], Option.some(total)];
+          return next;
+        }),
+      );
+    return Stream.unwrap(
+      Effect.map(
+        Effect.acquireRelease(opened, (file) => Effect.sync(file.close)),
+        chunks,
+      ),
+    );
+  };
+
   const ensureVolumeDir: HostShape["ensureVolumeDir"] = Effect.fn("Host.ensureVolumeDir")(
     function* (target, owner) {
       const operation = "ensure volume dir";
@@ -849,6 +930,7 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     statRoot,
     listDir,
     readFile,
+    streamFile,
     removePath,
     removeTree,
     removeTreeAt,
