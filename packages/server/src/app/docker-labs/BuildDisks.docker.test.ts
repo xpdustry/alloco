@@ -4,15 +4,18 @@
  * the builds network under two names, from a repository with a tag, a submodule and a Dockerfile
  * per branch, the fetch trusting its CA through an image built from alloco's. A build runs
  * rootless BuildKit on its capped scratch and its project's capped cache; a second one reuses the
- * cache, pruned back to a quarter of the disk; a RUN step cannot leave its quota project and
+ * cache; a third grows it past a quarter of the disk and is trimmed back to it; a RUN step cannot
+ * leave its quota project and
  * meets ENOSPC at the cap, which the node reports as the build running out of disk and answers
  * by dropping the cache; a submodule on another host never sees the token; cleanup and project
  * deletion take what they should, by the kernel's count.
  */
-import { Gateway } from "@alloco/contract";
+import { Gateway, type Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
@@ -120,6 +123,11 @@ RUN touch /mine; chattr -p 7 /mine; chattr -P /; echo "project=$(lsattr -p /mine
 RUN dd if=/dev/zero of=/fill bs=1M count=3072; echo "dd-exit=$?"; exit 1
 `;
 
+/** A layer that grows the cache past what is kept between builds, slowly enough to watch. */
+const BLOAT_DOCKERFILE = `FROM alpine:3.21
+RUN dd if=/dev/zero of=/blob bs=1M count=640 && sleep 3
+`;
+
 const git = (dir: string, args: ReadonlyArray<string>) =>
   Lab.host("git", ["-C", dir, "-c", "user.name=lab", "-c", "user.email=lab@alloco.test", ...args]);
 
@@ -154,7 +162,8 @@ const withSubmodule = Effect.fn("withSubmodule")(function* (dir: string, url: st
 
 /**
  * The repositories the server answers, under `root/<host>/`: `app.git` (branches `main`, `full`,
- * `foreign` and `linked`, tag `v1.0.0` one commit behind `main`) and `sub.git` on both hosts.
+ * `bloat`, `foreign` and `linked`, tag `v1.0.0` one commit behind `main`) and `sub.git` on both
+ * hosts.
  */
 const repositories = Effect.fn("repositories")(function* (root: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -170,6 +179,9 @@ const repositories = Effect.fn("repositories")(function* (root: string) {
   yield* withSubmodule(app, `https://${HOST}:${PORT}/sub.git`, sub);
   yield* git(app, ["checkout", "--quiet", "-b", "full"]);
   yield* commit(app, "full", { Dockerfile: FULL_DOCKERFILE });
+  yield* git(app, ["checkout", "--quiet", "main"]);
+  yield* git(app, ["checkout", "--quiet", "-b", "bloat"]);
+  yield* commit(app, "bloat", { Dockerfile: BLOAT_DOCKERFILE });
   yield* git(app, ["checkout", "--quiet", "main"]);
   yield* git(app, ["checkout", "--quiet", "-b", "foreign"]);
   yield* withSubmodule(app, `https://${OTHER}:${PORT}/sub.git`, sub);
@@ -373,14 +385,22 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: build disks", (it
                 const volumes = `${mount}/volumes`;
                 const cacheDir = `${volumes}/.builds/cache/${project}`;
 
-                const build = Effect.fn("build")(function* (ref: string, context?: string) {
+                const build = Effect.fn("build")(function* (
+                  ref: string,
+                  context?: string,
+                  watch?: (id: Ids.BuildId) => Effect.Effect<void, never, ReadDb>,
+                ) {
                   const { operationId, buildId } = yield* builds.create(scene.admin, project, {
                     repository: `https://${HOST}:${PORT}/app.git`,
                     ref,
                     integrationId,
                     ...(context === undefined ? {} : { context }),
                   });
+                  const watching = yield* Effect.forkChild(
+                    watch === undefined ? Effect.void : watch(buildId),
+                  );
                   yield* runner.awaitOperation(operationId);
+                  yield* Fiber.interrupt(watching);
                   const ended = (yield* builds.get(scene.admin, buildId)).value;
                   const log = yield* builds.log(scene.admin, buildId, undefined);
                   const text = Arr.join(
@@ -417,7 +437,32 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: build disks", (it
                 const warm = yield* xfsProject(mount, cacheId);
                 assert.isAtMost(warm.usedBytes, DISK / 4);
 
-                // 3. A RUN step cannot leave its quota project, and the kernel stops it at the cap.
+                // 3. A build that grows the cache past a quarter of the disk is trimmed back to
+                // it, its scratch capped by the kernel while it runs.
+                const peaks = { scratchHard: 0, cacheUsed: 0 };
+                const sample = Effect.fn("sample")(function* (id: Ids.BuildId) {
+                  const scratchId = yield* quotaIdOf(id);
+                  if (scratchId !== undefined) {
+                    const scratch = yield* Effect.exit(xfsProject(mount, scratchId));
+                    if (Exit.isSuccess(scratch)) {
+                      peaks.scratchHard = Math.max(peaks.scratchHard, scratch.value.hardBytes);
+                    }
+                  }
+                  const growing = yield* Effect.exit(xfsProject(mount, cacheId));
+                  if (Exit.isSuccess(growing)) {
+                    peaks.cacheUsed = Math.max(peaks.cacheUsed, growing.value.usedBytes);
+                  }
+                });
+                const watchDisks = (id: Ids.BuildId) =>
+                  Lab.watch(Effect.ignore(sample(id)), "250 millis");
+                const bloat = yield* build("bloat", undefined, watchDisks);
+                assert.strictEqual(bloat.build.state, "succeeded", bloat.build.error ?? "");
+                assert.strictEqual(peaks.scratchHard, DISK, "the kernel caps the scratch");
+                assert.isAbove(peaks.cacheUsed, DISK / 4, "the cache grew past what it keeps");
+                const trimmed = yield* xfsProject(mount, cacheId);
+                assert.isAtMost(trimmed.usedBytes, DISK / 4, "and was trimmed back after");
+
+                // 4. A RUN step cannot leave its quota project, and the kernel stops it at the cap.
                 const full = yield* build("full");
                 assert.strictEqual(full.build.state, "failed");
                 assert.include(full.build.error ?? "", "The build ran out of its 2 GiB disk.");
@@ -436,7 +481,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: build disks", (it
                 const dropped = yield* xfsProject(mount, cacheId);
                 assert.strictEqual(dropped.usedBytes, 0, "the kernel counts nothing left");
 
-                // 4. A submodule on another host never sees the token.
+                // 5. A submodule on another host never sees the token.
                 const foreign = yield* build("foreign");
                 assert.strictEqual(foreign.build.state, "failed");
                 const logged = yield* fs.readFileString(requests);
@@ -453,12 +498,12 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: build disks", (it
                 );
                 assert.isTrue(Arr.some(seen, (request) => request.host === HOST && request.auth));
 
-                // 5. A context that is a symlink in the repository never reaches BuildKit.
+                // 6. A context that is a symlink in the repository never reaches BuildKit.
                 const linked = yield* build("linked", "ctx");
                 assert.strictEqual(linked.build.state, "failed");
                 assert.include(linked.build.error ?? "", "There is no directory ctx");
 
-                // 6. Deleting the project takes its cache and frees its id.
+                // 7. Deleting the project takes its cache and frees its id.
                 const again = yield* build("main");
                 assert.strictEqual(again.build.state, "succeeded", again.build.error ?? "");
                 const kept = yield* fs.exists(cacheDir);
