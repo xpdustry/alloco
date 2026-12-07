@@ -261,7 +261,7 @@ const writeMovedDefaults = Effect.fn("UnitEdits.writeMovedDefaults")(function* (
   if (!plan.moved) return;
   const sql = yield* SqlClient.SqlClient;
   const { unit, organisationId } = plan.located;
-  const keys = yield* sql`SELECT key FROM variables WHERE unit_id = ${unit.id}`.pipe(
+  const keys = yield* sql`SELECT key FROM variable WHERE unit_id = ${unit.id}`.pipe(
     Rows.all(Schema.Struct({ key: Schema.String })),
   );
   const defaults = defaultsOf(plan.toRecipe, [], new Set(Arr.map(keys, (row) => row.key)));

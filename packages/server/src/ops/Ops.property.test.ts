@@ -105,8 +105,8 @@ const scriptedStep = (run: Run, idx: number): Steps.StepHandler => ({
 
 /** Every lock belongs to an operation that has not ended. */
 const strandedHolds = TestAccess.select`
-  SELECT 'lock ' || l.resource_key FROM operation_locks l
-    JOIN operations o ON o.id = l.operation_id WHERE o.finished_at IS NOT NULL
+  SELECT 'lock ' || l.resource_key FROM operation_lock l
+    JOIN operation o ON o.id = l.operation_id WHERE o.finished_at IS NOT NULL
 `;
 
 const checkInvariants = Effect.fn("checkInvariants")(function* (

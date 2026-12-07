@@ -92,7 +92,7 @@ export const onNode = Effect.fn("TestFiles.onNode")(function* <A, E, R>(
     yield* commits.commit(
       SqlClient.SqlClient.use((sql) =>
         Effect.as(
-          sql`UPDATE organisations SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
+          sql`UPDATE organisation SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
           { result: undefined },
         ),
       ),
@@ -137,7 +137,7 @@ export const mountReadOnly = (unit: Ids.UnitId) =>
   Effect.flatMap(CommitCoordinator, (commits) =>
     commits.commit(
       SqlClient.SqlClient.use((sql) =>
-        Effect.as(sql`UPDATE mounts SET read_only = 1 WHERE unit_id = ${unit}`, {
+        Effect.as(sql`UPDATE mount SET read_only = 1 WHERE unit_id = ${unit}`, {
           result: undefined,
         }),
       ),

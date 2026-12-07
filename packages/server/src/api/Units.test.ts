@@ -359,7 +359,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           yield* commits.commit(
             Effect.as(
               SqlClient.SqlClient.use(
-                (sql) => sql`UPDATE runs SET first_seq = NULL WHERE id = ${crashed.id}`,
+                (sql) => sql`UPDATE run SET first_seq = NULL WHERE id = ${crashed.id}`,
               ),
               { result: undefined },
             ),

@@ -89,7 +89,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Git builds", (it) => {
         }
         yield* (yield* CommitCoordinator).commit(
           SqlClient.SqlClient.use((sql) =>
-            Effect.as(sql`UPDATE builds SET image_removed_at = 1 WHERE id = ${build.id}`, {
+            Effect.as(sql`UPDATE build SET image_removed_at = 1 WHERE id = ${build.id}`, {
               result: undefined,
             }),
           ),
@@ -156,8 +156,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/Git builds", (it) => {
             build,
             log: log.json,
             operation: done,
-            journal: yield* select`SELECT * FROM operation_steps`,
-            database: yield* select`SELECT * FROM secret_versions`,
+            journal: yield* select`SELECT * FROM operation_step`,
+            database: yield* select`SELECT * FROM secret_version`,
           };
           for (const [surface, value] of Object.entries(surfaces)) {
             assert.notInclude(Formatter.format(value), marker, surface);

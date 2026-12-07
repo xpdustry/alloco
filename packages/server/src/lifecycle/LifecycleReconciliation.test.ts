@@ -705,7 +705,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         const paper = yield* server(scene, "paper");
         yield* write(
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE units SET wanted_state = 'running' WHERE id = ${paper.id}`,
+            (sql) => sql`UPDATE unit SET wanted_state = 'running' WHERE id = ${paper.id}`,
           ),
         );
         const control = yield* FakeEngineControl;
@@ -856,13 +856,13 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
             SqlClient.SqlClient.use((sql) =>
               Effect.all(
                 [
-                  sql`UPDATE units SET wanted_state = 'running' WHERE id IN (${db.id}, ${web.id}, ${locked.id}, ${huge.id})`,
+                  sql`UPDATE unit SET wanted_state = 'running' WHERE id IN (${db.id}, ${web.id}, ${locked.id}, ${huge.id})`,
                   sql`
-                INSERT INTO operations (id, kind, actor, state, scope, input_json, created_at)
+                INSERT INTO operation (id, kind, actor, state, scope, input_json, created_at)
                 VALUES (${operation}, 'update', 'system', 'needs_attention',
                   ${`unit:${locked.id}`}, ${envelope}, 0)
               `,
-                  sql`INSERT INTO operation_locks (resource_key, operation_id, acquired_at) VALUES (${lockKey}, ${operation}, 0)`,
+                  sql`INSERT INTO operation_lock (resource_key, operation_id, acquired_at) VALUES (${lockKey}, ${operation}, 0)`,
                 ],
                 { concurrency: 1, discard: true },
               ),
@@ -877,7 +877,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           const starts = Arr.filter(Arr.drop(calls, before), (call) => call === "start container");
           assert.strictEqual(starts.length, 2);
           const order = yield* TestAccess.select`
-            SELECT u.name FROM runs r JOIN units u ON u.id = r.unit_id
+            SELECT u.name FROM run r JOIN unit u ON u.id = r.unit_id
             WHERE r.cause IS NULL ORDER BY r.started_at, r.rowid
           `;
           assert.deepStrictEqual(
@@ -911,7 +911,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         yield* startNow(paper.id);
         yield* write(
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE units SET observed_state = 'stopped' WHERE id = ${paper.id}`,
+            (sql) => sql`UPDATE unit SET observed_state = 'stopped' WHERE id = ${paper.id}`,
           ),
         );
         yield* supervisor.boot;
@@ -947,7 +947,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           );
           yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, []));
           const wanted = yield* cell(
-            TestAccess.select`SELECT wanted_state FROM units WHERE id = ${paper.id}`,
+            TestAccess.select`SELECT wanted_state FROM unit WHERE id = ${paper.id}`,
           );
           assert.strictEqual(wanted, "stopped");
         }),
@@ -991,7 +991,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           assert.strictEqual(stop, "OperationBusy");
           const restart = yield* TestAccess.refusal(supervisor.restart(scene.admin, paper.id));
           assert.strictEqual(restart, "OperationBusy");
-          yield* check(TestAccess.select`SELECT count(*) FROM stop_intents`, (actual) =>
+          yield* check(TestAccess.select`SELECT count(*) FROM stop_intent`, (actual) =>
             assert.deepStrictEqual(actual, [[0]]),
           );
           yield* check(isRunning(container), (running) => assert.isTrue(running));
@@ -1064,7 +1064,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
             (unit) => unit.state === "running" && unit.run?.containerId === stray,
           );
           yield* check(
-            TestAccess.select`SELECT applied_container_id FROM units WHERE id = ${paper.id}`,
+            TestAccess.select`SELECT applied_container_id FROM unit WHERE id = ${paper.id}`,
             (actual) => assert.deepStrictEqual(actual, [[stray]]),
           );
           yield* check(historyOf(paper.id), (actual) =>
@@ -1224,7 +1224,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         );
         yield* check(isRunning(after), (running) => assert.isFalse(running));
         yield* check(
-          TestAccess.select`SELECT applied_container_id FROM units WHERE id = ${paper.id}`,
+          TestAccess.select`SELECT applied_container_id FROM unit WHERE id = ${paper.id}`,
           (actual) => assert.deepStrictEqual(actual, [[after]]),
         );
       }),
@@ -1263,11 +1263,11 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           assert.deepStrictEqual(actual, ["unit.start", "unit.start.failed"]),
         );
         const failed =
-          yield* TestAccess.select`SELECT actor, json_extract(detail_json, '$.reason') FROM history_entries WHERE unit_id = ${paper.id} AND verb = 'unit.start.failed'`;
+          yield* TestAccess.select`SELECT actor, json_extract(detail_json, '$.reason') FROM history_entry WHERE unit_id = ${paper.id} AND verb = 'unit.start.failed'`;
         assert.deepStrictEqual(failed, [["system", cause]]);
         // The stream tells whoever asked for the start, in the same commit.
         const asker = yield* cell(
-          TestAccess.select`SELECT actor FROM history_entries WHERE unit_id = ${paper.id} AND verb = 'unit.start'`,
+          TestAccess.select`SELECT actor FROM history_entry WHERE unit_id = ${paper.id} AND verb = 'unit.start'`,
         );
         assert.match(String(asker), /^person:/u);
         const signals = yield* Queue.clear(live);
@@ -1404,7 +1404,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, reserved));
           yield* write(
             SqlClient.SqlClient.use(
-              (sql) => sql`DELETE FROM operation_locks WHERE operation_id = ${operation}`,
+              (sql) => sql`DELETE FROM operation_lock WHERE operation_id = ${operation}`,
             ),
           );
           yield* stopNow(paper.id);
@@ -1566,7 +1566,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           yield* TestClock.adjust(60_000);
           yield* metrics.flushRollups;
           const rollups =
-            yield* TestAccess.select`SELECT bucket, rx_bytes FROM metric_rollups WHERE unit_id = ${paper.id}`;
+            yield* TestAccess.select`SELECT bucket, rx_bytes FROM metric_rollup WHERE unit_id = ${paper.id}`;
           assert.deepStrictEqual(rollups, [[minute, 150]]);
         }),
       ),
@@ -1812,7 +1812,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
         assert.strictEqual((yield* runtimeOf(paper.id)).state, "stopped");
         const open = yield* (yield* ReadDb).read(
           SqlClient.SqlClient.use(
-            (sql) => sql`SELECT unit_id FROM stop_intents WHERE ended_at IS NULL`.values,
+            (sql) => sql`SELECT unit_id FROM stop_intent WHERE ended_at IS NULL`.values,
           ),
         );
         assert.deepStrictEqual(open, [], "no stop left unfinished");
@@ -1829,7 +1829,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
         const web = yield* server(scene, "web", { startsAfter: [db.id] });
         yield* write(
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE units SET wanted_state = 'running' WHERE id = ${web.id}`,
+            (sql) => sql`UPDATE unit SET wanted_state = 'running' WHERE id = ${web.id}`,
           ),
         );
         yield* watcher.start;
@@ -2004,7 +2004,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
         const failed = yield* Effect.flip((yield* UnitReconciler).restart(scene.admin, paper.id));
         assert.strictEqual(failed._tag, "EngineError");
         yield* check(
-          TestAccess.select`SELECT wanted_state FROM units WHERE id = ${paper.id}`,
+          TestAccess.select`SELECT wanted_state FROM unit WHERE id = ${paper.id}`,
           (actual) => assert.deepStrictEqual(actual, [["running"]]),
         );
         yield* watcher.start;
@@ -2219,7 +2219,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
           seen.value.observedState,
           seen.value.runtime.cause,
         ]);
-        const stored = TestAccess.select`SELECT observed_state FROM units WHERE id = ${unitId}`;
+        const stored = TestAccess.select`SELECT observed_state FROM unit WHERE id = ${unitId}`;
         yield* control.disconnect;
         yield* supervisor.boot;
         yield* check(shown, (actual) =>
@@ -2349,7 +2349,7 @@ install: []
           const started = yield* startNow(unit.id);
           assert.strictEqual(started._tag, "alreadyRunning");
           const specs = yield* TestAccess.select`
-            SELECT applied_spec_id = desired_spec_id, applied_container_id FROM units
+            SELECT applied_spec_id = desired_spec_id, applied_container_id FROM unit
             WHERE id = ${unit.id}
           `;
           assert.deepStrictEqual(specs, [[made === "desired" ? 1 : null, created.id]]);

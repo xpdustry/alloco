@@ -105,19 +105,19 @@ const recipeGame = Effect.fn("recipeGame")(function* (
     SqlClient.SqlClient.use((sql) =>
       Effect.gen(function* () {
         yield* sql`
-        INSERT INTO recipes (id, slug, name, created_at, updated_at)
+        INSERT INTO recipe (id, slug, name, created_at, updated_at)
         VALUES (${recipe}, 'paper', 'Paper', 0, 0)
       `;
         yield* sql`
-        INSERT INTO recipe_revisions (id, recipe_id, number, yaml, hash, created_at)
+        INSERT INTO recipe_revision (id, recipe_id, number, yaml, hash, created_at)
         VALUES (${revision}, ${recipe}, 1, ${yaml}, 'hash', 0)
       `;
         yield* sql`
-        INSERT INTO effective_specs
+        INSERT INTO effective_spec
           (id, unit_id, image_ref, image_digest, spec_json, hash, recipe_revision_id, created_at)
         VALUES (${spec}, ${unit.id}, ${IMAGE}, ${IMAGE}, ${json}, 'hash', ${revision}, 0)
       `;
-        yield* sql`UPDATE units SET desired_spec_id = ${spec} WHERE id = ${unit.id}`;
+        yield* sql`UPDATE unit SET desired_spec_id = ${spec} WHERE id = ${unit.id}`;
         if (allocation !== undefined) {
           yield* VolumeRows.recordPreparation(allocation, { engineVolume: "alloco.test.world" });
         }

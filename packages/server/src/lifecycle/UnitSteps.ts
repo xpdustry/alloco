@@ -184,7 +184,7 @@ const make = Effect.gen(function* () {
     const project = Access.projectScope(located.unit.projectId);
     for (const volume of made) {
       yield* sql`
-        UPDATE volumes SET deleted_at = ${now}, updated_at = ${now}
+        UPDATE volume SET deleted_at = ${now}, updated_at = ${now}
         WHERE id = ${volume} AND deleted_at IS NULL
       `;
     }
@@ -423,7 +423,7 @@ const make = Effect.gen(function* () {
       const backups = yield* backupsHolding(id);
       if (Arr.some(backups, (backup) => backup.state !== "failed")) continue;
       yield* sql`
-        UPDATE volumes SET deleted_at = ${now}, updated_at = ${now}
+        UPDATE volume SET deleted_at = ${now}, updated_at = ${now}
         WHERE id = ${id} AND deleted_at IS NULL
       `;
       events.push(

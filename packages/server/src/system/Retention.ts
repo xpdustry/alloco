@@ -244,97 +244,97 @@ const deleteFrom = (table: string) => (sql: SqlClient.SqlClient, ids: ReadonlyAr
 /** Ordered with child tables before referenced parent tables. */
 const ROW_RULES: ReadonlyArray<RowRule> = [
   {
-    name: "operations",
+    name: "operation",
     days: OPERATIONS_DAYS,
     due: (sql, cutoff, limit) => sql`
-      SELECT o.id FROM operations o
+      SELECT o.id FROM operation o
       WHERE o.finished_at < ${cutoff}
-        AND NOT EXISTS (SELECT 1 FROM operation_locks l WHERE l.operation_id = o.id)
+        AND NOT EXISTS (SELECT 1 FROM operation_lock l WHERE l.operation_id = o.id)
         AND o.id IS NOT (
-          SELECT n.id FROM operations n WHERE n.scope = o.scope
+          SELECT n.id FROM operation n WHERE n.scope = o.scope
           ORDER BY n.created_at DESC, n.id DESC LIMIT 1
         )
       ORDER BY o.finished_at LIMIT ${limit}
     `,
     remove: (sql, ids) =>
       Effect.andThen(
-        sql`DELETE FROM operation_steps WHERE ${sql.in("operation_id", ids)}`,
-        sql`DELETE FROM operations WHERE ${sql.in("id", ids)}`,
+        sql`DELETE FROM operation_step WHERE ${sql.in("operation_id", ids)}`,
+        sql`DELETE FROM operation WHERE ${sql.in("id", ids)}`,
       ),
   },
   {
-    name: "history_entries",
+    name: "history_entry",
     days: HISTORY_DAYS,
     due: (sql, cutoff, limit) => sql`
-      SELECT id FROM history_entries WHERE at < ${cutoff} ORDER BY at LIMIT ${limit}
+      SELECT id FROM history_entry WHERE at < ${cutoff} ORDER BY at LIMIT ${limit}
     `,
-    remove: deleteFrom("history_entries"),
+    remove: deleteFrom("history_entry"),
   },
   {
-    name: "runs",
+    name: "run",
     days: RUNS_DAYS,
     due: (sql, cutoff, limit) => sql`
-      SELECT r.id FROM runs r
+      SELECT r.id FROM run r
       WHERE r.exited_at < ${cutoff}
-        AND NOT EXISTS (SELECT 1 FROM units u WHERE u.observed_run_id = r.id)
+        AND NOT EXISTS (SELECT 1 FROM unit u WHERE u.observed_run_id = r.id)
         AND r.id IS NOT (
-          SELECT n.id FROM runs n WHERE n.unit_id = r.unit_id
+          SELECT n.id FROM run n WHERE n.unit_id = r.unit_id
           ORDER BY n.started_at DESC, n.id DESC LIMIT 1
         )
       ORDER BY r.exited_at LIMIT ${limit}
     `,
-    remove: deleteFrom("runs"),
+    remove: deleteFrom("run"),
   },
   {
-    name: "stop_intents",
+    name: "stop_intent",
     days: LAPSED_DAYS,
     due: (sql, cutoff, limit) => sql`
-      SELECT CAST(id AS TEXT) AS id FROM stop_intents
+      SELECT CAST(id AS TEXT) AS id FROM stop_intent
       WHERE ended_at < ${cutoff} ORDER BY ended_at LIMIT ${limit}
     `,
-    remove: (sql, ids) => sql`DELETE FROM stop_intents WHERE ${sql.in("id", Arr.map(ids, Number))}`,
+    remove: (sql, ids) => sql`DELETE FROM stop_intent WHERE ${sql.in("id", Arr.map(ids, Number))}`,
   },
   {
-    name: "session_allowances",
+    name: "session_allowance",
     days: LAPSED_DAYS,
     due: (sql, cutoff, limit) => sql`
-      SELECT id FROM session_allowances WHERE expires_at < ${cutoff} LIMIT ${limit}
+      SELECT id FROM session_allowance WHERE expires_at < ${cutoff} LIMIT ${limit}
     `,
-    remove: deleteFrom("session_allowances"),
+    remove: deleteFrom("session_allowance"),
   },
   {
-    name: "approval_requests",
+    name: "approval_request",
     days: LAPSED_DAYS,
     due: (sql, cutoff, limit) => sql`
-      SELECT q.id FROM approval_requests q
+      SELECT q.id FROM approval_request q
       WHERE q.expires_at < ${cutoff}
-        AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.request_id = q.id)
-        AND NOT EXISTS (SELECT 1 FROM session_allowances a WHERE a.request_id = q.id)
+        AND NOT EXISTS (SELECT 1 FROM operation o WHERE o.request_id = q.id)
+        AND NOT EXISTS (SELECT 1 FROM session_allowance a WHERE a.request_id = q.id)
       ORDER BY q.expires_at LIMIT ${limit}
     `,
-    remove: deleteFrom("approval_requests"),
+    remove: deleteFrom("approval_request"),
   },
   {
-    name: "sessions",
+    name: "session",
     days: LAPSED_DAYS,
     due: (sql, cutoff, limit) => sql`
-      SELECT id FROM sessions WHERE expires_at < ${cutoff} ORDER BY expires_at LIMIT ${limit}
+      SELECT id FROM session WHERE expires_at < ${cutoff} ORDER BY expires_at LIMIT ${limit}
     `,
-    remove: deleteFrom("sessions"),
+    remove: deleteFrom("session"),
   },
   {
-    name: "invites",
+    name: "invite",
     days: LAPSED_DAYS,
     due: (sql, cutoff, limit) => sql`
-      SELECT id FROM invites WHERE expires_at < ${cutoff} ORDER BY expires_at LIMIT ${limit}
+      SELECT id FROM invite WHERE expires_at < ${cutoff} ORDER BY expires_at LIMIT ${limit}
     `,
-    remove: deleteFrom("invites"),
+    remove: deleteFrom("invite"),
   },
 ];
 
 export const PRUNED_TABLES: ReadonlyArray<string> = [
   ...Arr.map(ROW_RULES, (rule) => rule.name),
-  "operation_steps",
+  "operation_step",
 ];
 
 const make = Effect.fn("Retention.make")(function* (options: Options) {
@@ -374,10 +374,10 @@ const make = Effect.fn("Retention.make")(function* (options: Options) {
     const texts = yield* readDb.read(
       SqlClient.SqlClient.use((sql) =>
         sql`
-          SELECT input_json AS text FROM operations WHERE finished_at IS NULL
-          UNION ALL SELECT s.checkpoint_json FROM operation_steps s
-            JOIN operations o ON o.id = s.operation_id WHERE o.finished_at IS NULL
-          UNION ALL SELECT id FROM operations WHERE finished_at IS NULL
+          SELECT input_json AS text FROM operation WHERE finished_at IS NULL
+          UNION ALL SELECT s.checkpoint_json FROM operation_step s
+            JOIN operation o ON o.id = s.operation_id WHERE o.finished_at IS NULL
+          UNION ALL SELECT id FROM operation WHERE finished_at IS NULL
         `.pipe(Rows.all(TextRow)),
       ),
     );
@@ -397,8 +397,8 @@ const make = Effect.fn("Retention.make")(function* (options: Options) {
     const allocations = yield* readDb.read(
       SqlClient.SqlClient.use((sql) =>
         sql`
-          SELECT a.volume_id, a.directory FROM volume_allocations a
-          JOIN volumes v ON v.id = a.volume_id AND v.deleted_at IS NULL
+          SELECT a.volume_id, a.directory FROM volume_allocation a
+          JOIN volume v ON v.id = a.volume_id AND v.deleted_at IS NULL
           WHERE a.released_at IS NULL AND json_extract(a.preparation_json, '$.directory') = 1
         `.pipe(Rows.all(AllocationRow)),
       ),
@@ -440,7 +440,7 @@ const make = Effect.fn("Retention.make")(function* (options: Options) {
   const sweepRings = Effect.gen(function* () {
     const live = yield* readDb.read(
       SqlClient.SqlClient.use((sql) =>
-        sql`SELECT id FROM units WHERE deleted_at IS NULL`.pipe(Rows.all(UnitRow)),
+        sql`SELECT id FROM unit WHERE deleted_at IS NULL`.pipe(Rows.all(UnitRow)),
       ),
     );
     const keep = new Set<string>(Arr.map(live, (row) => row.id));
@@ -493,11 +493,11 @@ const make = Effect.fn("Retention.make")(function* (options: Options) {
         ...Arr.map(ROW_RULES, (row) => rule(row.name, pruneRows(row, now))),
         rule("failed_backups", backups.expireFailed(now - Kept.FAILED_BACKUP_DAYS * DAY_MS)),
         rule(
-          "secret_versions",
+          "secret_version",
           Effect.map(secrets.purgeUnreferenced, (ids) => ids.length),
         ),
         rule(
-          "uploads",
+          "upload",
           Effect.map(files.pruneExpiredUploads, (ids) => ids.length),
         ),
         rule("scratch", sweepScratch),

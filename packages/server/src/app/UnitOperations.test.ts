@@ -65,7 +65,7 @@ const backUp = Effect.fn("backUp")(function* (node: Node, volume: Ids.VolumeId) 
   ).pipe(Effect.fromOption, Effect.orDie);
 });
 
-const locksHeld = TestAccess.select`SELECT resource_key FROM operation_locks`;
+const locksHeld = TestAccess.select`SELECT resource_key FROM operation_lock`;
 
 layer(TestStore.platform, { buildPerTest: true })("app/Unit operations", (it) => {
   it.effect("fails a restart that stopped its unit and could not start it, freeing it", () =>
@@ -139,7 +139,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit operations", (it) =>
           const saved = yield* unitOf(node, lobby.id);
           assert.deepStrictEqual(saved.config?.process?.cmd, ["serve", "--next"]);
           const specs = yield* TestAccess.select`
-            SELECT s.spec_json FROM units u JOIN effective_specs s
+            SELECT s.spec_json FROM unit u JOIN effective_spec s
             ON s.id = u.desired_spec_id WHERE u.id = ${lobby.id}
           `;
           const text = yield* jsonText(specs);

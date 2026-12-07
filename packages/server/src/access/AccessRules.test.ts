@@ -103,7 +103,7 @@ layer(TestStore.platform, { buildPerTest: true })("access rules", (it) => {
         const commits = yield* CommitCoordinator;
         yield* commits.commit(
           SqlClient.SqlClient.use((sql) =>
-            Effect.as(sql`UPDATE bootstrap_tokens SET used_at = NULL`, { result: undefined }),
+            Effect.as(sql`UPDATE bootstrap_token SET used_at = NULL`, { result: undefined }),
           ),
         );
         const authenticator = yield* Authenticator;

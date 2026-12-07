@@ -93,7 +93,7 @@ const make = Effect.gen(function* () {
               sql`SELECT health_checks_json FROM installation WHERE singleton = 1`.pipe(
                 Rows.oneOption(StoredRow),
               ),
-              sql`SELECT check_json FROM health_findings ORDER BY id`.pipe(Rows.all(FindingRow)),
+              sql`SELECT check_json FROM health_finding ORDER BY id`.pipe(Rows.all(FindingRow)),
               Clock.currentTimeMillis,
             ],
             { concurrency: 1 },

@@ -237,7 +237,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           yield* writeRows(
             SqlClient.SqlClient.use(
               (sql) => sql`
-              INSERT INTO managed_files (id, unit_id, target, kind, content, created_at, updated_at)
+              INSERT INTO managed_file (id, unit_id, target, kind, content, created_at, updated_at)
               VALUES (${file}, ${lobby.id}, '/etc/motd', 'text', 'hi', 0, 0)
             `,
             ),
@@ -245,7 +245,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           yield* writeRows(
             SqlClient.SqlClient.use(
               (sql) => sql`
-              INSERT INTO key_patches (unit_id, target, format, entries_json, created_at, updated_at)
+              INSERT INTO key_patch (unit_id, target, format, entries_json, created_at, updated_at)
               VALUES (${lobby.id}, '/server.properties', 'properties', '{}', 0, 0)
             `,
             ),
@@ -263,14 +263,14 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           yield* retire(lobby.id);
           yield* refused(units.get(admin, lobby.id), "NotFound");
           const rows =
-            yield* select`SELECT name, deleted_at IS NOT NULL FROM units WHERE id = ${lobby.id}`;
+            yield* select`SELECT name, deleted_at IS NOT NULL FROM unit WHERE id = ${lobby.id}`;
           assert.deepStrictEqual(rows, [["lobby-1", 1]]);
           const left = yield* select`
-              SELECT (SELECT count(*) FROM unit_ports WHERE unit_id = ${lobby.id}),
-                (SELECT count(*) FROM mounts WHERE unit_id = ${lobby.id}),
-                (SELECT count(*) FROM managed_files WHERE unit_id = ${lobby.id}),
-                (SELECT count(*) FROM key_patches WHERE unit_id = ${lobby.id}),
-                (SELECT count(*) FROM shares WHERE id = ${share.id} AND revoked_at IS NULL)
+              SELECT (SELECT count(*) FROM unit_port WHERE unit_id = ${lobby.id}),
+                (SELECT count(*) FROM mount WHERE unit_id = ${lobby.id}),
+                (SELECT count(*) FROM managed_file WHERE unit_id = ${lobby.id}),
+                (SELECT count(*) FROM key_patch WHERE unit_id = ${lobby.id}),
+                (SELECT count(*) FROM share WHERE id = ${share.id} AND revoked_at IS NULL)
             `;
           assert.deepStrictEqual(left, [[0, 0, 0, 0, 0]], "a deleted server holds nothing");
           yield* organisations.releasePortRange(admin, org, range.id);
@@ -470,7 +470,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
             const cleared = yield* setRanges([]);
             assert.deepStrictEqual(cleared.portRanges, []);
             const released = yield* select`
-            SELECT count(*) FROM port_ranges
+            SELECT count(*) FROM port_range
             WHERE organisation_id = ${org} AND released_at IS NOT NULL
           `;
             assert.isAbove(Number(released[0]?.[0]), 0, "unused ranges are released, not erased");
@@ -497,7 +497,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           yield* writeRows(
             SqlClient.SqlClient.use(
               (sql) => sql`
-              INSERT INTO domain_claims (id, port_id, kind, hostname, verification_token,
+              INSERT INTO domain_claim (id, port_id, kind, hostname, verification_token,
                 acme_state, created_at, updated_at)
               VALUES (${domain}, ${web.id}, 'http', 'map.example.org', ${"0".repeat(32)},
                 'waiting_for_dns', 0, 0)
@@ -540,8 +540,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           yield* refused(units.updatePort(admin, hub.id, web.id, { hostPort: 31_003 }), "NotFound");
 
           const left = yield* select`
-            SELECT d.port_id, (SELECT count(*) FROM port_claims WHERE port_id = ${web.id})
-            FROM domain_claims d WHERE d.id = ${domain}
+            SELECT d.port_id, (SELECT count(*) FROM port_claim WHERE port_id = ${web.id})
+            FROM domain_claim d WHERE d.id = ${domain}
           `;
           assert.deepStrictEqual(left, [[web.id, 0]], "the domain stays on the same port");
         }),
@@ -569,7 +569,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           const observe = (state: string) =>
             writeRows(
               SqlClient.SqlClient.use(
-                (sql) => sql`UPDATE units SET observed_state = ${state} WHERE id = ${lobby.id}`,
+                (sql) => sql`UPDATE unit SET observed_state = ${state} WHERE id = ${lobby.id}`,
               ),
             );
           const live = "Stop the server before changing or unpublishing a live public port.";
@@ -684,7 +684,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           yield* writeRows(
             SqlClient.SqlClient.use(
               (sql) => sql`
-              INSERT INTO port_ranges (id, organisation_id, from_port, to_port, created_at)
+              INSERT INTO port_range (id, organisation_id, from_port, to_port, created_at)
               VALUES (${range}, ${org}, 4000, 4200, 0)
             `,
             ),
@@ -868,12 +868,12 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
             ],
           );
           const [row] =
-            yield* select`SELECT value, secret_version_id FROM variables WHERE key = 'TOKEN'`;
+            yield* select`SELECT value, secret_version_id FROM variable WHERE key = 'TOKEN'`;
           assert.strictEqual(row?.[0], null);
           const version = String(row?.[1]);
           assert.match(version, /^scv_/u);
           const [sealed] =
-            yield* select`SELECT scope, envelope FROM secret_versions WHERE id = ${version}`;
+            yield* select`SELECT scope, envelope FROM secret_version WHERE id = ${version}`;
           assert.strictEqual(sealed?.[0], `org:${org}`);
           const envelope = sealed?.[1];
           assert.instanceOf(envelope, Uint8Array);
@@ -930,7 +930,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           assert.strictEqual(fromUnit.value, "hunter2-but-longer");
 
           const entries = yield* select`
-            SELECT organisation_id, project_id, unit_id, verb, detail_json FROM history_entries
+            SELECT organisation_id, project_id, unit_id, verb, detail_json FROM history_entry
             WHERE verb = 'secret.revealed' ORDER BY at, unit_id
           `;
           assert.deepStrictEqual(
@@ -996,10 +996,10 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
             "Owner of another server does not see this one",
           );
           assert.strictEqual(byAgent, "Forbidden");
-          const asked = yield* select`SELECT id FROM approval_requests`;
+          const asked = yield* select`SELECT id FROM approval_request`;
           assert.deepStrictEqual(asked, [], "a token is refused, never asks");
           const recorded = yield* select`
-            SELECT id FROM history_entries WHERE verb = 'secret.revealed'
+            SELECT id FROM history_entry WHERE verb = 'secret.revealed'
           `;
           assert.deepStrictEqual(recorded, [], "a refused reveal records nothing");
         }),
@@ -1026,7 +1026,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           assert.strictEqual(asked._tag, "ApprovalRequired");
           if (asked._tag !== "ApprovalRequired") return;
           const approval = { approval: asked.requestId };
-          const stored = yield* select`SELECT payload_digest FROM approval_requests`;
+          const stored = yield* select`SELECT payload_digest FROM approval_request`;
           const beforeApproval = yield* refusal(
             variables.edit(agent, owner, set("other"), approval),
           );

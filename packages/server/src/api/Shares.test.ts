@@ -42,7 +42,7 @@ const startsAfter = (unit: Ids.UnitId, after: Ids.UnitId) =>
     commits.commit(
       SqlClient.SqlClient.use((sql) =>
         Effect.as(
-          sql`INSERT INTO unit_dependencies (unit_id, starts_after_unit_id) VALUES (${unit}, ${after})`,
+          sql`INSERT INTO unit_dependency (unit_id, starts_after_unit_id) VALUES (${unit}, ${after})`,
           { result: undefined },
         ),
       ),

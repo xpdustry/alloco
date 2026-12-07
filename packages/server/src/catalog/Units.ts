@@ -165,7 +165,7 @@ const freeAddress = Effect.fn("Units.freeAddress")(function* (project: Catalog.P
   const sql = yield* SqlClient.SqlClient;
   const network = networkOf(project.subnet);
   const rows = yield* sql`
-    SELECT bridge_ip FROM units WHERE project_id = ${project.id} AND deleted_at IS NULL
+    SELECT bridge_ip FROM unit WHERE project_id = ${project.id} AND deleted_at IS NULL
   `.pipe(Rows.all(AddressRow));
   const fenced = yield* fencedAddresses(network);
   const taken = new Set([...Arr.map(rows, (row) => row.bridge_ip), ...fenced]);
@@ -189,7 +189,7 @@ const refuseTakenName = Effect.fn("Units.refuseTakenName")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const taken = yield* sql`
-    SELECT id FROM units
+    SELECT id FROM unit
     WHERE project_id = ${project} AND name = ${name} AND deleted_at IS NULL AND id IS NOT ${except}
   `.pipe(Rows.ids);
   if (taken.length > 0) {
@@ -204,7 +204,7 @@ const requireRecipe = Effect.fn("Units.requireRecipe")(function* (recipe: Ids.Re
   if (recipe === null) return;
   const sql = yield* SqlClient.SqlClient;
   const found = yield* sql`
-    SELECT id FROM recipes WHERE id = ${recipe} AND deleted_at IS NULL
+    SELECT id FROM recipe WHERE id = ${recipe} AND deleted_at IS NULL
   `.pipe(Rows.ids);
   if (found.length === 0) {
     return yield* NotFound.make({ resource: recipe });
@@ -214,7 +214,7 @@ const requireRecipe = Effect.fn("Units.requireRecipe")(function* (recipe: Ids.Re
 const sharedWith = (org: Ids.OrgId, target: typeof TargetRow.Type) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT id FROM shares
+      SELECT id FROM share
       WHERE revoked_at IS NULL AND receiving_organisation_id = ${org}
         AND scope = ${Access.unitScope(target.id)}
     `.pipe(
@@ -254,7 +254,7 @@ const unreachableDependency = Effect.fn("Units.unreachableDependency")(function*
       ? []
       : yield* sql`
           SELECT u.id, u.project_id, p.organisation_id
-          FROM units u JOIN projects p ON p.id = u.project_id AND p.deleted_at IS NULL
+          FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
           WHERE u.deleted_at IS NULL AND ${sql.in("u.id", startsAfter)}
         `.pipe(Rows.all(TargetRow));
   for (const id of startsAfter) {
@@ -294,9 +294,9 @@ const refuseDeleting = Effect.fn("Units.refuseDeleting")(function* (
   if (units.length === 0) return;
   const sql = yield* SqlClient.SqlClient;
   const deleting = yield* sql`
-    SELECT u.name FROM units u
-    JOIN operation_locks l ON l.resource_key = 'unit:' || u.id
-    JOIN operations o ON o.id = l.operation_id AND o.kind = 'unit.delete'
+    SELECT u.name FROM unit u
+    JOIN operation_lock l ON l.resource_key = 'unit:' || u.id
+    JOIN operation o ON o.id = l.operation_id AND o.kind = 'unit.delete'
     WHERE ${sql.in("u.id", units)} ORDER BY u.name LIMIT 1
   `.pipe(Rows.all(DeletingRow));
   const [first] = deleting;
@@ -330,11 +330,11 @@ const writeDependencies = Effect.fn("Units.writeDependencies")(function* (
   startsAfter: ReadonlyArray<Ids.UnitId>,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  yield* sql`DELETE FROM unit_dependencies WHERE unit_id = ${unit}`;
+  yield* sql`DELETE FROM unit_dependency WHERE unit_id = ${unit}`;
   yield* Effect.forEach(
     startsAfter,
     (after) => sql`
-      INSERT INTO unit_dependencies (unit_id, starts_after_unit_id) VALUES (${unit}, ${after})
+      INSERT INTO unit_dependency (unit_id, starts_after_unit_id) VALUES (${unit}, ${after})
     `,
     { concurrency: 1, discard: true },
   );
@@ -357,7 +357,7 @@ export const insertUnit = Effect.fn("Units.insertUnit")(function* (
   );
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
-    INSERT INTO units
+    INSERT INTO unit
       (id, project_id, name, kind, recipe_id, bridge_ip, limits_json, wanted_state, created_at,
         updated_at)
     VALUES (${id}, ${project.id}, ${input.name}, ${input.kind}, ${input.recipeId ?? null},
@@ -393,8 +393,8 @@ const DependantRow = Schema.Struct({
 export const refuseDependants = Effect.fn("Units.refuseDependants")(function* (located: Located) {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql`
-    SELECT d.unit_id, u.name, u.project_id FROM unit_dependencies d
-    JOIN units u ON u.id = d.unit_id AND u.deleted_at IS NULL
+    SELECT d.unit_id, u.name, u.project_id FROM unit_dependency d
+    JOIN unit u ON u.id = d.unit_id AND u.deleted_at IS NULL
     WHERE d.starts_after_unit_id = ${located.unit.id} ORDER BY u.name
   `.pipe(Rows.all(DependantRow));
   if (rows.length === 0) return;
@@ -421,12 +421,12 @@ export const retireUnit = Effect.fn("Units.retireUnit")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const released = yield* sql`
-    SELECT d.id, d.kind FROM domain_claims d JOIN unit_ports p ON p.id = d.port_id
+    SELECT d.id, d.kind FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
     WHERE p.unit_id = ${located.unit.id}
   `.pipe(Rows.all(ReleasedRow));
   const routed = Arr.filter(released, (row) => row.kind === "http").length;
   yield* sql`
-    UPDATE units SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${located.unit.id}
+    UPDATE unit SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${located.unit.id}
   `;
   const rights = yield* endScope(
     authorizer,
@@ -500,7 +500,7 @@ export const updateRecord = Effect.fn("Units.updateRecord")(function* (
   }
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
-    UPDATE units SET name = ${name}, limits_json = ${yield* limitsJson(limits)},
+    UPDATE unit SET name = ${name}, limits_json = ${yield* limitsJson(limits)},
       revision = revision + 1, updated_at = ${now}
     WHERE id = ${unit.id}
   `;
@@ -524,7 +524,7 @@ const claimHostPort = Effect.fn("Units.claimHostPort")(function* (
   if (context.nodePorts.includes(hostPort))
     return yield* unavailable(`${port} is reserved for the node. Choose another port.`);
   const ranges = yield* sql`
-    SELECT id FROM port_ranges
+    SELECT id FROM port_range
     WHERE organisation_id = ${org} AND released_at IS NULL
       AND from_port <= ${hostPort} AND to_port >= ${hostPort}
   `.pipe(Rows.ids);
@@ -534,7 +534,7 @@ const claimHostPort = Effect.fn("Units.claimHostPort")(function* (
     );
   }
   const claimed = yield* sql`
-    SELECT port_id AS id FROM port_claims WHERE host_port = ${hostPort} AND protocol = ${protocol}
+    SELECT port_id AS id FROM port_claim WHERE host_port = ${hostPort} AND protocol = ${protocol}
   `.pipe(Rows.ids);
   if (claimed.length > 0) {
     return yield* unavailable(`${port} is published by another server. Choose another port.`);
@@ -554,7 +554,7 @@ export const insertPort = Effect.fn("Units.insertPort")(function* (
   const sql = yield* SqlClient.SqlClient;
   const unit = located.unit.id;
   const existing = yield* sql`
-    SELECT id FROM unit_ports
+    SELECT id FROM unit_port
     WHERE unit_id = ${unit} AND container_port = ${input.containerPort}
       AND protocol = ${input.protocol}
   `.pipe(Rows.ids);
@@ -571,13 +571,13 @@ export const insertPort = Effect.fn("Units.insertPort")(function* (
   const id = yield* Ids.make("prt");
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
-    INSERT INTO unit_ports (id, unit_id, container_port, protocol, http, created_at)
+    INSERT INTO unit_port (id, unit_id, container_port, protocol, http, created_at)
     VALUES (${id}, ${unit}, ${input.containerPort}, ${input.protocol},
       ${input.http === true ? 1 : 0}, ${now})
   `;
   if (hostPort !== null) {
     yield* sql`
-      INSERT INTO port_claims (host_port, protocol, port_id, created_at)
+      INSERT INTO port_claim (host_port, protocol, port_id, created_at)
       VALUES (${hostPort}, ${input.protocol}, ${id}, ${now})
     `;
   }
@@ -746,12 +746,12 @@ const make = Effect.gen(function* () {
           if (found.hostPort === input.hostPort) return { result: found, events: [] };
           yield* refuseLiveHostPort(located, found);
           const now = yield* Clock.currentTimeMillis;
-          yield* sql`DELETE FROM port_claims WHERE port_id = ${found.id}`;
+          yield* sql`DELETE FROM port_claim WHERE port_id = ${found.id}`;
           // A direct domain names a published port: unpublishing it releases the domain.
           const released =
             input.hostPort === null
               ? yield* sql`
-                  DELETE FROM domain_claims WHERE port_id = ${found.id} AND kind = 'direct'
+                  DELETE FROM domain_claim WHERE port_id = ${found.id} AND kind = 'direct'
                   RETURNING id, kind
                 `.pipe(Rows.all(ReleasedRow))
               : [];
@@ -761,7 +761,7 @@ const make = Effect.gen(function* () {
               inUse,
             });
             yield* sql`
-            INSERT INTO port_claims (host_port, protocol, port_id, created_at)
+            INSERT INTO port_claim (host_port, protocol, port_id, created_at)
             VALUES (${input.hostPort}, ${found.protocol}, ${found.id}, ${now})
           `;
           }
@@ -796,11 +796,11 @@ const make = Effect.gen(function* () {
         const found = yield* portOf(target, port);
         yield* Locks.assertUnlocked([Locks.unitLock(target)]);
         yield* refuseLiveHostPort(located, found);
-        yield* sql`DELETE FROM port_claims WHERE port_id = ${found.id}`;
+        yield* sql`DELETE FROM port_claim WHERE port_id = ${found.id}`;
         const released = yield* sql`
-          DELETE FROM domain_claims WHERE port_id = ${found.id} RETURNING id, kind
+          DELETE FROM domain_claim WHERE port_id = ${found.id} RETURNING id, kind
         `.pipe(Rows.all(ReleasedRow));
-        yield* sql`DELETE FROM unit_ports WHERE id = ${found.id}`;
+        yield* sql`DELETE FROM unit_port WHERE id = ${found.id}`;
         const now = yield* Clock.currentTimeMillis;
         return {
           result: undefined,

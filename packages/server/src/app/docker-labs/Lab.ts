@@ -314,7 +314,7 @@ export interface NodeDirs {
 /** Every build the installation's store records: its image carries no installation label. */
 const builds = ReadDb.ReadDb.use((readDb) =>
   readDb.read(
-    SqlClient.SqlClient.use((sql) => sql`SELECT id FROM builds`).pipe(
+    SqlClient.SqlClient.use((sql) => sql`SELECT id FROM build`).pipe(
       Rows.all(Schema.Struct({ id: Ids.BuildId })),
     ),
   ),

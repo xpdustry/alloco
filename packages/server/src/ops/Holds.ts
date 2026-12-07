@@ -19,10 +19,10 @@ const UnitRow = Schema.Struct({ id: Ids.UnitId });
 export const holderOf = (unitId: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT operation_id AS id FROM operation_locks WHERE resource_key = ${unitLock(unitId)}
+      SELECT operation_id AS id FROM operation_lock WHERE resource_key = ${unitLock(unitId)}
       UNION ALL
-      SELECT s.operation_id AS id FROM operation_steps s
-      JOIN operations o ON o.id = s.operation_id AND o.finished_at IS NULL
+      SELECT s.operation_id AS id FROM operation_step s
+      JOIN operation o ON o.id = s.operation_id AND o.finished_at IS NULL
       WHERE s.writer_states_json <> '[]' AND EXISTS (
         SELECT 1 FROM json_each(s.writer_states_json) w
         WHERE json_extract(w.value, '$.writer') = ${unitId}
@@ -37,11 +37,11 @@ export const holderOf = (unitId: Ids.UnitId) =>
 export const unitsOf = (operationId: Ids.OperationId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT substr(resource_key, 6) AS id FROM operation_locks
+      SELECT substr(resource_key, 6) AS id FROM operation_lock
       WHERE operation_id = ${operationId} AND resource_key GLOB 'unit:*'
       UNION
       SELECT json_extract(w.value, '$.writer') AS id
-      FROM operation_steps s, json_each(s.writer_states_json) w
+      FROM operation_step s, json_each(s.writer_states_json) w
       WHERE s.operation_id = ${operationId}
     `.pipe(Rows.all(UnitRow), Effect.map(Arr.map((row) => row.id))),
   );

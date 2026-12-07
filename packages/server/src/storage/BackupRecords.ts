@@ -16,7 +16,7 @@ export const BackupState = Schema.Literals(["running", "done", "failed", "deleti
 /** Checks whether an unfinished restore reads `backup` (mirrors `backups_pinned` for clear errors). */
 export const restoringFrom = (sql: SqlClient.SqlClient, backup: Statement.Fragment) => sql`
   EXISTS (
-    SELECT 1 FROM operations o WHERE o.finished_at IS NULL AND o.source_backup_id = ${backup}
+    SELECT 1 FROM operation o WHERE o.finished_at IS NULL AND o.source_backup_id = ${backup}
   )
 `;
 
@@ -26,7 +26,7 @@ export const restoringFrom = (sql: SqlClient.SqlClient, backup: Statement.Fragme
  */
 export const pinnedBeforeRestore = (sql: SqlClient.SqlClient, backup: Statement.Fragment) => sql`
   EXISTS (
-    SELECT 1 FROM volumes v WHERE v.restore_safety_id = ${backup} AND v.deleted_at IS NULL
+    SELECT 1 FROM volume v WHERE v.restore_safety_id = ${backup} AND v.deleted_at IS NULL
   )
 `;
 
@@ -38,15 +38,15 @@ export const pinnedBeforeRestore = (sql: SqlClient.SqlClient, backup: Statement.
 export const pinBeforeRestore = (volume: Ids.VolumeId, safety: Ids.BackupId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      UPDATE volumes SET restore_safety_id = ${safety}
+      UPDATE volume SET restore_safety_id = ${safety}
       WHERE id = ${volume} AND (restore_safety_id IS NULL OR NOT EXISTS (
-        SELECT 1 FROM backups b
-        WHERE b.id = volumes.restore_safety_id AND b.state IN ('done', 'missing')
+        SELECT 1 FROM backup b
+        WHERE b.id = volume.restore_safety_id AND b.state IN ('done', 'missing')
       ) OR EXISTS (
-        SELECT 1 FROM backups b
-        JOIN mounts m ON m.volume_id = volumes.id
-        JOIN runs r ON r.unit_id = m.unit_id AND r.started_at > b.created_at
-        WHERE b.id = volumes.restore_safety_id
+        SELECT 1 FROM backup b
+        JOIN mount m ON m.volume_id = volume.id
+        JOIN run r ON r.unit_id = m.unit_id AND r.started_at > b.created_at
+        WHERE b.id = volume.restore_safety_id
       ))
     `.pipe(Effect.asVoid),
   );
@@ -54,14 +54,14 @@ export const pinBeforeRestore = (volume: Ids.VolumeId, safety: Ids.BackupId) =>
 /** Releases the pre-restore pin after a restore succeeds. */
 export const unpinAfterRestore = (volume: Ids.VolumeId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`UPDATE volumes SET restore_safety_id = NULL WHERE id = ${volume}`.pipe(Effect.asVoid),
+    sql`UPDATE volume SET restore_safety_id = NULL WHERE id = ${volume}`.pipe(Effect.asVoid),
   );
 
 /** Releases `safety`'s pin if the restore aborted before modifying the volume. */
 export const unpinUnchanged = (volume: Ids.VolumeId, safety: Ids.BackupId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      UPDATE volumes SET restore_safety_id = NULL
+      UPDATE volume SET restore_safety_id = NULL
       WHERE id = ${volume} AND restore_safety_id = ${safety}
     `.pipe(Effect.asVoid),
   );
@@ -103,7 +103,7 @@ interface Named {
 
 export const forgetBackup = (backup: Named, now: number) =>
   SqlClient.SqlClient.use((sql) =>
-    Effect.as(sql`DELETE FROM backups WHERE id = ${backup.id}`, {
+    Effect.as(sql`DELETE FROM backup WHERE id = ${backup.id}`, {
       result: undefined,
       events: [
         resourceDeleted({
@@ -119,7 +119,7 @@ export const forgetBackup = (backup: Named, now: number) =>
 export const claimDeletion = (backup: Named, now: number) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      UPDATE backups SET state = 'deleting'
+      UPDATE backup SET state = 'deleting'
       WHERE id = ${backup.id} AND state <> 'running' AND NOT ${restoringFrom(sql, sql`${backup.id}`)}
       RETURNING id
     `.pipe(
@@ -144,7 +144,7 @@ export const backupsHolding = (volume: Ids.VolumeId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
       SELECT b.id, b.project_id, b.state, ${restoringFrom(sql, sql`b.id`)} AS pinned
-      FROM backups b
+      FROM backup b
       WHERE b.volume_id = ${volume}
       ORDER BY b.seq
     `.pipe(Rows.all(VolumeBackupRow)),

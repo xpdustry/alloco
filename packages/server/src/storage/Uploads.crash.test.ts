@@ -110,7 +110,7 @@ const arrange = Effect.gen(function* () {
   const commits = yield* CommitCoordinator;
   yield* commits.commit(
     SqlClient.SqlClient.use((sql) =>
-      Effect.as(sql`UPDATE organisations SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`, {
+      Effect.as(sql`UPDATE organisation SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`, {
         result: undefined,
       }),
     ),
@@ -201,7 +201,7 @@ const stagingDirs = Effect.gen(function* () {
 const reserved = (volume: Ids.VolumeId) =>
   Effect.map(
     TestAccess.select`
-        SELECT COALESCE(SUM(total_bytes), 0) FROM uploads
+        SELECT COALESCE(SUM(total_bytes), 0) FROM upload
         WHERE volume_id = ${volume} AND completed_at IS NULL
       `,
     (rows) => Number(rows[0]?.[0]),
@@ -226,7 +226,7 @@ const converged = Effect.fn("converged")(function* (flow: Flow, scene: Scene) {
   }
   const kept = yield* contentOf(`${scene.directory}/server.properties`);
   assert.deepStrictEqual(Option.getOrUndefined(kept), KEPT);
-  const rows = yield* TestAccess.select`SELECT id FROM uploads`;
+  const rows = yield* TestAccess.select`SELECT id FROM upload`;
   assert.deepStrictEqual(rows, []);
   const held = yield* reserved(scene.volume);
   assert.strictEqual(held, 0);

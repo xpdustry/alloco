@@ -174,17 +174,17 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         yield* created(node, richGame(node, recipe.latestRevision.id));
 
         const journal =
-          yield* TestAccess.select`SELECT input_json FROM operations UNION ALL SELECT checkpoint_json FROM operation_steps`;
+          yield* TestAccess.select`SELECT input_json FROM operation UNION ALL SELECT checkpoint_json FROM operation_step`;
         const journaled = yield* jsonText(journal);
         assert.notInclude(journaled, "hunter2");
 
         const [server] = yield* serverEnvs;
         assert.includeMembers([...(server?.env ?? [])], ["MOTD=hello", "RCON_PASSWORD=hunter2"]);
         const files =
-          yield* TestAccess.select`SELECT target FROM managed_files UNION ALL SELECT target FROM key_patches`;
+          yield* TestAccess.select`SELECT target FROM managed_file UNION ALL SELECT target FROM key_patch`;
         assert.deepStrictEqual(files, [["/data/eula.txt"], ["/data/server.properties"]]);
         const sealed =
-          yield* TestAccess.select`SELECT kind, value, secret_version_id IS NOT NULL FROM variables ORDER BY key`;
+          yield* TestAccess.select`SELECT kind, value, secret_version_id IS NOT NULL FROM variable ORDER BY key`;
         assert.deepStrictEqual(sealed, [
           ["value", "hello", 0],
           ["secret", null, 1],
@@ -272,7 +272,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         );
         assert.include(edits.detail, "RCON_PASSWORD");
         const stored = yield* TestAccess.select`
-          SELECT kind, value FROM variables WHERE key = 'RCON_PASSWORD'
+          SELECT kind, value FROM variable WHERE key = 'RCON_PASSWORD'
         `;
         assert.deepStrictEqual(stored, [["secret", null]]);
       }),
@@ -322,7 +322,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         const fitsBody = yield* jsonText(fits.json);
         assert.strictEqual(fits.status, 200, fitsBody);
         const stored = yield* TestAccess.select`
-          SELECT key, value FROM variables WHERE key IN ('MODE', 'PVP', 'SLOTS') ORDER BY key
+          SELECT key, value FROM variable WHERE key IN ('MODE', 'PVP', 'SLOTS') ORDER BY key
         `;
         assert.deepStrictEqual(stored, [
           ["MODE", "survival"],
@@ -403,7 +403,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         );
         assert.strictEqual(gone.detail, 'For server "paper": RCON_PASSWORD is required.');
         const stored = yield* TestAccess.select`
-          SELECT key, kind, value FROM variables WHERE project_id IS NOT NULL ORDER BY key
+          SELECT key, kind, value FROM variable WHERE project_id IS NOT NULL ORDER BY key
         `;
         assert.deepStrictEqual(stored, [
           ["PVP", "value", "true"],
@@ -459,7 +459,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         );
         yield* edited(node, unit.id, { recipeRevisionId: typed });
         const slots = yield* TestAccess.select`
-          SELECT value FROM variables WHERE unit_id = ${unit.id} AND key = 'SLOTS'
+          SELECT value FROM variable WHERE unit_id = ${unit.id} AND key = 'SLOTS'
         `;
         assert.deepStrictEqual(slots, [["10"]]);
       }),
@@ -487,7 +487,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
           Arr.map(ran, (step) => [step.tag, step.state]),
           [[RECIPE_STEPS.check, "failed"]],
         );
-        const backups = yield* TestAccess.select`SELECT id FROM backups`;
+        const backups = yield* TestAccess.select`SELECT id FROM backup`;
         assert.deepStrictEqual(backups, []);
       }),
     ),
@@ -502,13 +502,13 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         const next = yield* revised(node, recipe.id, RICHER);
         yield* edited(node, unit.id, { recipeRevisionId: next.latestRevision.id });
         const desired = yield* TestAccess.select`
-            SELECT s.recipe_revision_id FROM units u JOIN effective_specs s
+            SELECT s.recipe_revision_id FROM unit u JOIN effective_spec s
             ON s.id = u.desired_spec_id WHERE u.id = ${unit.id}
           `;
         assert.deepStrictEqual(desired, [[next.latestRevision.id]]);
-        const managed = yield* TestAccess.select`SELECT target FROM managed_files`;
+        const managed = yield* TestAccess.select`SELECT target FROM managed_file`;
         assert.deepStrictEqual(managed, []);
-        const keys = yield* TestAccess.select`SELECT entries_json FROM key_patches`;
+        const keys = yield* TestAccess.select`SELECT entries_json FROM key_patch`;
         const patches = yield* jsonText(keys);
         assert.include(patches, "richer");
       }),
@@ -550,9 +550,9 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         const next = yield* revised(node, recipe.id, FLIPPED);
         yield* edited(node, unit.id, { recipeRevisionId: next.latestRevision.id });
         const files =
-          yield* TestAccess.select`SELECT target FROM managed_files WHERE unit_id = ${unit.id}`;
+          yield* TestAccess.select`SELECT target FROM managed_file WHERE unit_id = ${unit.id}`;
         const patches =
-          yield* TestAccess.select`SELECT target FROM key_patches WHERE unit_id = ${unit.id}`;
+          yield* TestAccess.select`SELECT target FROM key_patch WHERE unit_id = ${unit.id}`;
         assert.deepStrictEqual(files, [["/data/server.properties"]]);
         assert.deepStrictEqual(patches, [["/data/eula.txt"]]);
       }),

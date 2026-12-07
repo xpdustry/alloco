@@ -139,7 +139,7 @@ const selectIntegrations = (org: Ids.OrgId, id?: Ids.IntegrationId) =>
     sql`
       SELECT id, organisation_id, name, kind, address, access_key_id,
         credential_secret_version_id IS NOT NULL AS has_credential, revision, created_at, updated_at
-      FROM integrations
+      FROM integration
       WHERE organisation_id = ${org} ${id === undefined ? sql`` : sql`AND id = ${id}`}
       ORDER BY name
     `.pipe(Rows.all(IntegrationRow), Effect.map(Arr.map(integrationOf))),
@@ -298,21 +298,21 @@ const HostnameRow = Schema.Struct({ hostname: Schema.String });
 const backupUsesOf = Effect.fn("Integrations.backupUsesOf")(function* (id: Ids.IntegrationId) {
   const sql = yield* SqlClient.SqlClient;
   const policies = yield* Rows.count(sql`
-    SELECT count(*) AS count FROM backup_policies WHERE destination_integration_id = ${id}
+    SELECT count(*) AS count FROM backup_policy WHERE destination_integration_id = ${id}
   `);
   // Hardcodes `BackupSteps.STEPS.store` and `StoreInput` path (pinned in `Backups.test.ts`).
   const pending = yield* Rows.count(sql`
-    SELECT count(*) AS count FROM operation_steps s
-    JOIN operations o ON o.id = s.operation_id AND o.finished_at IS NULL
+    SELECT count(*) AS count FROM operation_step s
+    JOIN operation o ON o.id = s.operation_id AND o.finished_at IS NULL
     WHERE s.tag = 'lifecycle.backup.store'
       AND s.state NOT IN ('done', 'skipped')
       AND s.checkpoint_json ->> '$.input.destination.integrationId' = ${id}
       AND NOT EXISTS (
-        SELECT 1 FROM backups b WHERE b.id = s.checkpoint_json ->> '$.input.backupId'
+        SELECT 1 FROM backup b WHERE b.id = s.checkpoint_json ->> '$.input.backupId'
       )
   `);
   const backups = yield* Rows.count(sql`
-    SELECT count(*) AS count FROM backups WHERE destination_integration_id = ${id}
+    SELECT count(*) AS count FROM backup WHERE destination_integration_id = ${id}
   `);
   return [
     ...uses(policies, "backup policy sends", "backup policies send", "to it"),
@@ -327,7 +327,7 @@ const checkAttached = Effect.fn("Integrations.checkAttached")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const records = yield* Rows.count(
-    sql`SELECT count(*) AS count FROM dns_records WHERE integration_id = ${id}`,
+    sql`SELECT count(*) AS count FROM dns_record WHERE integration_id = ${id}`,
   );
   if (records > 0) {
     return yield* Conflict.make({
@@ -336,7 +336,7 @@ const checkAttached = Effect.fn("Integrations.checkAttached")(function* (
     });
   }
   const attached = yield* sql`
-    SELECT hostname FROM domain_claims WHERE dns_integration_id = ${id}
+    SELECT hostname FROM domain_claim WHERE dns_integration_id = ${id}
   `.pipe(Rows.all(HostnameRow));
   const outside = Arr.findFirst(
     attached,
@@ -353,7 +353,7 @@ const checkAttached = Effect.fn("Integrations.checkAttached")(function* (
 const refuseTakenName = (org: Ids.OrgId, name: string, except: Ids.IntegrationId | null) =>
   SqlClient.SqlClient.use((sql) =>
     Rows.count(sql`
-      SELECT count(*) AS count FROM integrations
+      SELECT count(*) AS count FROM integration
       WHERE organisation_id = ${org} AND name = ${name} AND id IS NOT ${except}
     `),
   ).pipe(
@@ -367,7 +367,7 @@ const CredentialRow = Schema.Struct({ credential: Schema.NullOr(Ids.SecretVersio
 
 const credentialOf = (id: Ids.IntegrationId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`SELECT credential_secret_version_id AS credential FROM integrations WHERE id = ${id}`.pipe(
+    sql`SELECT credential_secret_version_id AS credential FROM integration WHERE id = ${id}`.pipe(
       Rows.oneOr(CredentialRow, () => NotFound.make({ resource: id })),
     ),
   );
@@ -445,17 +445,17 @@ const make = Effect.gen(function* () {
           detail: `The endpoint cannot change while backups use it: ${Arr.join(backups, ", ")}. Rotate its credentials instead, or add an integration for the new endpoint.`,
         });
       }
-      yield* sql`UPDATE integrations SET address = ${address} WHERE id = ${current.id}`;
+      yield* sql`UPDATE integration SET address = ${address} WHERE id = ${current.id}`;
     }
     if (input.accessKeyId !== undefined) {
       const accessKeyId = yield* checkAccessKeyId(current.kind, input.accessKeyId);
-      yield* sql`UPDATE integrations SET access_key_id = ${accessKeyId} WHERE id = ${current.id}`;
+      yield* sql`UPDATE integration SET access_key_id = ${accessKeyId} WHERE id = ${current.id}`;
     }
     if (input.credential === undefined) return rendered && address !== current.address;
     const credential = yield* checkCredential(input.credential);
     const sealed = yield* seal(org, current.id, credential);
     yield* sql`
-      UPDATE integrations SET credential_secret_version_id = ${sealed} WHERE id = ${current.id}
+      UPDATE integration SET credential_secret_version_id = ${sealed} WHERE id = ${current.id}
     `;
     return rendered;
   });
@@ -501,7 +501,7 @@ const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const sealed = yield* seal(target, id, credential);
         yield* sql`
-          INSERT INTO integrations
+          INSERT INTO integration
             (id, organisation_id, name, kind, address, access_key_id, credential_secret_version_id,
               created_at, updated_at)
           VALUES (${id}, ${target}, ${name}, ${input.kind}, ${address}, ${accessKeyId}, ${sealed},
@@ -560,7 +560,7 @@ const make = Effect.gen(function* () {
         yield* refuseTakenName(target, name, id);
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
-          UPDATE integrations SET name = ${name}, revision = revision + 1, updated_at = ${now}
+          UPDATE integration SET name = ${name}, revision = revision + 1, updated_at = ${now}
           WHERE id = ${id} AND organisation_id = ${target}
         `;
         const rendered = yield* writeRendered(target, current, input);
@@ -586,18 +586,18 @@ const make = Effect.gen(function* () {
         yield* fetchIntegration(target, id);
         const domains = yield* Rows.count(
           sql`
-            SELECT count(*) AS count FROM domain_claims
+            SELECT count(*) AS count FROM domain_claim
             WHERE dns_integration_id = ${id} AND kind = 'http'
           `,
         );
         const direct = yield* Rows.count(
           sql`
-            SELECT count(*) AS count FROM domain_claims
+            SELECT count(*) AS count FROM domain_claim
             WHERE dns_integration_id = ${id} AND kind = 'direct'
           `,
         );
         const records = yield* Rows.count(
-          sql`SELECT count(*) AS count FROM dns_records WHERE integration_id = ${id}`,
+          sql`SELECT count(*) AS count FROM dns_record WHERE integration_id = ${id}`,
         );
         const users = [
           ...uses(domains, "domain issues", "domains issue", "through it"),
@@ -621,7 +621,7 @@ const make = Effect.gen(function* () {
             detail: `Still in use: ${Arr.join(users, ", ")}.`,
           });
         }
-        yield* sql`DELETE FROM integrations WHERE id = ${id} AND organisation_id = ${target}`;
+        yield* sql`DELETE FROM integration WHERE id = ${id} AND organisation_id = ${target}`;
         const now = yield* Clock.currentTimeMillis;
         return {
           result: undefined,

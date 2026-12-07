@@ -26,7 +26,7 @@ const durable = Effect.gen(function* () {
   const snapshot = yield* readDb.snapshotRead(
     "epoch",
     SqlClient.SqlClient.use((sql) =>
-      sql`SELECT count(*) AS count FROM organisations`.pipe(Effect.flatMap(decodeCount)),
+      sql`SELECT count(*) AS count FROM organisation`.pipe(Effect.flatMap(decodeCount)),
     ),
   );
   return { organisations: snapshot.value[0].count, eventSeq: snapshot.eventSeq };

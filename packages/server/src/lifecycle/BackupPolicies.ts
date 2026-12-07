@@ -123,7 +123,7 @@ const selectPolicies = (where: ReturnType<SqlClient.SqlClient["and"]>) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
     SELECT id, organisation_id, name, tiers_json, destination_json, revision, created_at
-    FROM backup_policies WHERE deleted_at IS NULL AND ${where} ORDER BY name
+    FROM backup_policy WHERE deleted_at IS NULL AND ${where} ORDER BY name
   `.pipe(Rows.all(PolicyRow), Effect.map(Arr.map(policyOf))),
   );
 
@@ -159,7 +159,7 @@ const refuseTakenName = Effect.fn("BackupPolicies.refuseTakenName")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const taken = yield* sql`
-    SELECT count(*) AS count FROM backup_policies
+    SELECT count(*) AS count FROM backup_policy
     WHERE organisation_id = ${org} AND name = ${name} AND deleted_at IS NULL AND id IS NOT ${except}
   `.pipe(Rows.count);
   if (taken > 0) {
@@ -212,7 +212,7 @@ const make = Effect.gen(function* () {
     readDb
       .read(
         SqlClient.SqlClient.use((sql) =>
-          sql`SELECT organisation_id FROM backup_policies WHERE id = ${policy}`.pipe(
+          sql`SELECT organisation_id FROM backup_policy WHERE id = ${policy}`.pipe(
             Rows.all(OrgRow),
           ),
         ),
@@ -269,7 +269,7 @@ const make = Effect.gen(function* () {
           const tiers = yield* Effect.orDie(encodeTiers(input.tiers));
           const destination = yield* Effect.orDie(encodeDestination(input.destination));
           yield* sql`
-          INSERT INTO backup_policies
+          INSERT INTO backup_policy
             (id, organisation_id, name, tiers_json, destination_json, created_at, updated_at)
           VALUES (${id}, ${target}, ${input.name}, ${tiers}, ${destination}, ${now}, ${now})
         `;
@@ -313,7 +313,7 @@ const make = Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis;
             const tiers = yield* Effect.orDie(encodeTiers(next.tiers));
             yield* sql`
-            UPDATE backup_policies
+            UPDATE backup_policy
             SET name = ${next.name}, tiers_json = ${tiers}, destination_json = ${destination},
               revision = revision + 1, updated_at = ${now}
             WHERE id = ${policy}
@@ -347,13 +347,13 @@ const make = Effect.gen(function* () {
           if (replacement !== null) yield* ownPolicy(current.organisationId, replacement);
           const now = yield* Clock.currentTimeMillis;
           const moved = yield* sql`
-            UPDATE volumes SET backup_policy_id = ${replacement}, revision = revision + 1,
+            UPDATE volume SET backup_policy_id = ${replacement}, revision = revision + 1,
               updated_at = ${now}
             WHERE backup_policy_id = ${policy} AND deleted_at IS NULL
             RETURNING id, project_id
           `.pipe(Rows.all(VolumeRow));
           yield* sql`
-            UPDATE backup_policies
+            UPDATE backup_policy
             SET deleted_at = ${now}, updated_at = ${now}
             WHERE id = ${policy}
           `;

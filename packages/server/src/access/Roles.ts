@@ -98,13 +98,13 @@ const refuseBuiltIn = (role: Ids.RoleId) =>
 const heldRoles = (now: number) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      SELECT role_id, scope FROM memberships
+      SELECT role_id, scope FROM membership
       UNION ALL
-      SELECT g.role_id, g.scope FROM token_grants g
-      JOIN tokens t ON t.id = g.token_id AND t.revoked_at IS NULL
+      SELECT g.role_id, g.scope FROM token_grant g
+      JOIN token t ON t.id = g.token_id AND t.revoked_at IS NULL
         AND (t.expires_at IS NULL OR t.expires_at > ${now})
       UNION ALL
-      SELECT role_id, scope FROM invites
+      SELECT role_id, scope FROM invite
       WHERE used_at IS NULL AND withdrawn_at IS NULL AND expires_at > ${now}
     `,
   ).pipe(Rows.all(HeldRow));
@@ -114,7 +114,7 @@ const fetch = Effect.fn("Roles.fetch")(function* (org: Ids.OrgId) {
   const rows = yield* sql`
     SELECT id, organisation_id, name, revision, console_level, power_level, data_level,
       configuration_level, network_level, access_level
-    FROM roles
+    FROM role
     WHERE deleted_at IS NULL AND (organisation_id IS NULL OR organisation_id = ${org})
     ORDER BY organisation_id IS NOT NULL, id
   `.pipe(Rows.all(RoleRow));
@@ -149,7 +149,7 @@ const refuseTakenName = Effect.fn("Roles.refuseTakenName")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const taken = yield* sql`
-    SELECT id FROM roles
+    SELECT id FROM role
     WHERE name = ${name} AND deleted_at IS NULL AND id IS NOT ${except}
       AND (organisation_id IS NULL OR organisation_id = ${org})
   `.pipe(Rows.ids);
@@ -165,7 +165,7 @@ const insert = Effect.fn("Roles.insert")(function* (org: Ids.OrgId, input: RoleI
   const now = yield* Clock.currentTimeMillis;
   const levels = PermissionMatrix.clampLevels(input.levels);
   yield* sql`
-    INSERT INTO roles
+    INSERT INTO role
       (id, organisation_id, name, console_level, power_level, data_level, configuration_level,
         network_level, access_level, created_at, updated_at)
     VALUES (${id}, ${org}, ${input.name}, ${levels.console}, ${levels.power}, ${levels.data},
@@ -221,7 +221,7 @@ const make = Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;
           const expected = input.revision;
           const changed = yield* sql`
-            UPDATE roles SET name = ${input.name}, console_level = ${levels.console},
+            UPDATE role SET name = ${input.name}, console_level = ${levels.console},
               power_level = ${levels.power}, data_level = ${levels.data},
               configuration_level = ${levels.config}, network_level = ${levels.network},
               access_level = ${levels.access}, revision = revision + 1, updated_at = ${now}
@@ -270,7 +270,7 @@ const make = Effect.gen(function* () {
             });
           }
           yield* sql`
-            UPDATE roles SET deleted_at = ${now}, updated_at = ${now}
+            UPDATE role SET deleted_at = ${now}, updated_at = ${now}
             WHERE id = ${removed} AND organisation_id = ${owner} AND deleted_at IS NULL
             RETURNING id
           `.pipe(Rows.orNotFound(removed));

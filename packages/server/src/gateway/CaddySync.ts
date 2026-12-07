@@ -127,17 +127,17 @@ const selectRoutes = SqlClient.SqlClient.use(
   (sql) => sql`
     SELECT d.hostname, d.acme_state, d.origin_lock, u.bridge_ip,
       p.container_port, i.credential_secret_version_id AS credential
-    FROM domain_claims d
-    JOIN unit_ports p ON p.id = d.port_id
-    JOIN units u ON u.id = p.unit_id AND u.deleted_at IS NULL
-    LEFT JOIN integrations i ON i.id = d.dns_integration_id
+    FROM domain_claim d
+    JOIN unit_port p ON p.id = d.port_id
+    JOIN unit u ON u.id = p.unit_id AND u.deleted_at IS NULL
+    LEFT JOIN integration i ON i.id = d.dns_integration_id
     WHERE d.kind = 'http' AND d.acme_state = 'active'
     ORDER BY d.hostname
   `,
 ).pipe(Rows.all(RouteRow));
 
 const selectFences = SqlClient.SqlClient.use(
-  (sql) => sql`SELECT kind, value, revision FROM gateway_fences ORDER BY kind, value`,
+  (sql) => sql`SELECT kind, value, revision FROM gateway_fence ORDER BY kind, value`,
 ).pipe(Rows.all(FenceRow));
 
 const escaped = (text: string) => Str.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&")(text);
@@ -334,7 +334,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
           Effect.forEach(
             fences,
             (fence) => sql`
-              DELETE FROM gateway_fences
+              DELETE FROM gateway_fence
               WHERE kind = ${fence.kind} AND value = ${fence.value} AND revision = ${fence.revision}
             `,
             { concurrency: 1, discard: true },

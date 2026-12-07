@@ -142,7 +142,7 @@ const onNode = Effect.fn("onNode")(function* <A, E, R>(
     yield* commits.commit(
       SqlClient.SqlClient.use((sql) =>
         Effect.as(
-          sql`UPDATE organisations SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
+          sql`UPDATE organisation SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
           {
             result: undefined,
           },
@@ -237,7 +237,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         const commits = yield* CommitCoordinator;
         yield* commits.commit(
           SqlClient.SqlClient.use((sql) =>
-            Effect.as(sql`UPDATE mounts SET read_only = 1 WHERE unit_id = ${unit}`, {
+            Effect.as(sql`UPDATE mount SET read_only = 1 WHERE unit_id = ${unit}`, {
               result: undefined,
             }),
           ),
@@ -625,7 +625,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         yield* commits.commit(
           SqlClient.SqlClient.use((sql) =>
             Effect.as(
-              sql`UPDATE mounts SET volume_id = ${other.id} WHERE volume_id = ${volume.id}`,
+              sql`UPDATE mount SET volume_id = ${other.id} WHERE volume_id = ${volume.id}`,
               { result: undefined },
             ),
           ),
@@ -681,11 +681,11 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           Effect.as(
             Effect.andThen(
               sql`
-                INSERT INTO operations (id, kind, actor, state, scope, created_at)
+                INSERT INTO operation (id, kind, actor, state, scope, created_at)
                 VALUES (${operation}, 'backup.volume', 'system', 'running', 'node', 0)
               `,
               sql`
-                INSERT INTO operation_locks (resource_key, operation_id, acquired_at)
+                INSERT INTO operation_lock (resource_key, operation_id, acquired_at)
                 VALUES (${Locks.volumeLock(volume.id)}, ${operation}, 0)
               `,
             ),
@@ -714,7 +714,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         assert.deepStrictEqual(untouched, [undefined, undefined, undefined]);
         yield* commits.commit(
           SqlClient.SqlClient.use((sql) =>
-            Effect.as(sql`DELETE FROM operation_locks WHERE operation_id = ${operation}`, {
+            Effect.as(sql`DELETE FROM operation_lock WHERE operation_id = ${operation}`, {
               result: undefined,
             }),
           ),
@@ -942,7 +942,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         yield* engine.startContainer(server);
         yield* commits.commit(
           SqlClient.SqlClient.use((sql) =>
-            Effect.as(sql`UPDATE units SET applied_container_id = ${server} WHERE id = ${unit}`, {
+            Effect.as(sql`UPDATE unit SET applied_container_id = ${server} WHERE id = ${unit}`, {
               result: undefined,
             }),
           ),
@@ -963,7 +963,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         const after = yield* engine.inspectContainer(server);
         assert.isTrue(after.state.running && !after.state.paused);
         const held = yield* (yield* ReadDb).read(
-          SqlClient.SqlClient.use((sql) => sql`SELECT count(*) AS n FROM operation_locks`.values),
+          SqlClient.SqlClient.use((sql) => sql`SELECT count(*) AS n FROM operation_lock`.values),
         );
         assert.deepStrictEqual(held, [[0]]);
       }),
@@ -1008,7 +1008,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         // The caller hears only that it has no result; the operation says why, and lets go.
         const ended = yield* (yield* ReadDb).read(
           SqlClient.SqlClient.use(
-            (sql) => sql`SELECT state, error FROM operations ORDER BY created_at, id`.values,
+            (sql) => sql`SELECT state, error FROM operation ORDER BY created_at, id`.values,
           ),
         );
         const blocked = Arr.filter(ended, (row) => String(row[1]).includes("backup-agent"));
@@ -1017,7 +1017,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           ["failed", "failed"],
         );
         const held = yield* (yield* ReadDb).read(
-          SqlClient.SqlClient.use((sql) => sql`SELECT count(*) AS n FROM operation_locks`.values),
+          SqlClient.SqlClient.use((sql) => sql`SELECT count(*) AS n FROM operation_lock`.values),
         );
         assert.deepStrictEqual(held, [[0]]);
         const archives = yield* archiveBodies;
@@ -1045,7 +1045,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         yield* engine.startContainer(server);
         yield* commits.commit(
           SqlClient.SqlClient.use((sql) =>
-            Effect.as(sql`UPDATE units SET applied_container_id = ${server} WHERE id = ${unit}`, {
+            Effect.as(sql`UPDATE unit SET applied_container_id = ${server} WHERE id = ${unit}`, {
               result: undefined,
             }),
           ),
@@ -1125,7 +1125,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           yield* engine.startContainer(server);
           yield* commits.commit(
             SqlClient.SqlClient.use((sql) =>
-              Effect.as(sql`UPDATE units SET applied_container_id = ${server} WHERE id = ${unit}`, {
+              Effect.as(sql`UPDATE unit SET applied_container_id = ${server} WHERE id = ${unit}`, {
                 result: undefined,
               }),
             ),
@@ -1315,7 +1315,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           yield* Fiber.join(save);
           const reserved = yield* Fiber.join(reserve);
           assert.strictEqual(reserved, "FilesOverDiskLimit");
-          const rows = yield* TestAccess.select`SELECT id FROM uploads`;
+          const rows = yield* TestAccess.select`SELECT id FROM upload`;
           assert.deepStrictEqual(rows, []);
         }),
       { softQuota: true },
@@ -1431,10 +1431,10 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           { concurrency: 1 },
         );
         assert.deepStrictEqual(refusals, ["FilesNotFound", "FilesPathRefused", "FilesPathRefused"]);
-        const operations = yield* TestAccess.select`SELECT id FROM operations`;
+        const operations = yield* TestAccess.select`SELECT id FROM operation`;
         const before = operations.length;
         yield* files.listDir(admin, unit, "/data/world");
-        const after = yield* TestAccess.select`SELECT id FROM operations`;
+        const after = yield* TestAccess.select`SELECT id FROM operation`;
         assert.strictEqual(after.length, before);
         const bodies = yield* helperBodies;
         assert.deepStrictEqual(bodies, []);
@@ -1689,7 +1689,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         const fresh = yield* TestAccess.refusal(save("approved"));
         assert.strictEqual(fresh, "ApprovalRequired");
 
-        const before = yield* TestAccess.select`SELECT id FROM operations`;
+        const before = yield* TestAccess.select`SELECT id FROM operation`;
         const rename = (to: string, options?: RunOptions) =>
           files.rename(agent, unit, "/data/agent.txt", to, options);
         const renaming = yield* approve(rename("/data/renamed.txt"));
@@ -1698,7 +1698,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         yield* rename("/data/renamed.txt", renaming);
         const removing = yield* approve(files.remove(agent, unit, "/data/renamed.txt"));
         yield* files.remove(agent, unit, "/data/renamed.txt", removing);
-        const after = yield* TestAccess.select`SELECT id FROM operations`;
+        const after = yield* TestAccess.select`SELECT id FROM operation`;
         assert.strictEqual(after.length - before.length, 2);
       }),
     ),
@@ -1736,7 +1736,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         // Day-old unrecorded orphan goes; stuck recorded upload, stuck orphan, and live upload stay.
         const firstPruned = yield* files.pruneExpiredUploads;
         assert.deepStrictEqual(firstPruned, [orphan]);
-        const remaining = yield* TestAccess.select`SELECT id FROM uploads ORDER BY id`;
+        const remaining = yield* TestAccess.select`SELECT id FROM upload ORDER BY id`;
         assert.deepStrictEqual(
           remaining,
           [upload.id, live.id].toSorted().map((id) => [id]),
@@ -1746,7 +1746,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         yield* host.removeEntry(staging);
         const secondPruned = yield* files.pruneExpiredUploads;
         assert.deepStrictEqual(secondPruned, [upload.id]);
-        const afterUnstuck = yield* TestAccess.select`SELECT id FROM uploads`;
+        const afterUnstuck = yield* TestAccess.select`SELECT id FROM upload`;
         assert.deepStrictEqual(afterUnstuck, [[live.id]]);
       }),
     ),
@@ -1809,7 +1809,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         assert.deepStrictEqual(pruned, []);
         const kept = yield* host.entry(part);
         assert.strictEqual(kept?.type, "file");
-        const rows = yield* TestAccess.select`SELECT id FROM uploads`;
+        const rows = yield* TestAccess.select`SELECT id FROM upload`;
         assert.deepStrictEqual(rows, [[upload.id]]);
       }),
     ),
@@ -1830,12 +1830,12 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         const gone = yield* host.entry(staging);
         assert.isUndefined(gone);
         const marked =
-          yield* TestAccess.select`SELECT completed_at IS NOT NULL FROM uploads WHERE id = ${upload.id}`;
+          yield* TestAccess.select`SELECT completed_at IS NOT NULL FROM upload WHERE id = ${upload.id}`;
         assert.deepStrictEqual(marked, [[1]]);
         yield* files.completeUpload(admin, upload.id);
         const landed = yield* host.entry(`${directory}/landed.bin`);
         assert.strictEqual(landed?.type === "file" ? decoder.decode(landed.content) : "", "abc");
-        const rows = yield* TestAccess.select`SELECT id FROM uploads`;
+        const rows = yield* TestAccess.select`SELECT id FROM upload`;
         assert.deepStrictEqual(rows, []);
       }),
     ),

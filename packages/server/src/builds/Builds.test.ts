@@ -62,7 +62,7 @@ const integration = Effect.fn("integration")(function* (
               plaintext: Redacted.make(token),
             });
       yield* sql`
-        INSERT INTO integrations
+        INSERT INTO integration
           (id, organisation_id, name, kind, address, credential_secret_version_id, created_at,
             updated_at)
         VALUES (${id}, ${org}, ${id}, ${kind}, ${address}, ${sealed}, 0, 0)
@@ -90,7 +90,7 @@ const buildOnce = Effect.fn("buildOnce")(function* (
 /** What a build leaves behind: locks, builder containers and scratch volumes. */
 const leftovers = Effect.gen(function* () {
   const engine = yield* Engine;
-  const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+  const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
   const containers = yield* BuildObjects.containersOf(engine);
   const volumes = yield* engine.listVolumes({ [Label.kind]: "build-scratch" });
   return {
@@ -222,7 +222,7 @@ const failedStep = (operation: {
   );
 
 const buildOf = Effect.fn("buildOf")(function* (operation: Ids.OperationId) {
-  const [row] = yield* TestAccess.select`SELECT id FROM builds WHERE operation_id = ${operation}`;
+  const [row] = yield* TestAccess.select`SELECT id FROM build WHERE operation_id = ${operation}`;
   return Ids.BuildId.make(String(row?.[0]));
 });
 
@@ -359,7 +359,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         });
         assert.strictEqual(spelled.build.repository, REPOSITORY);
         assert.strictEqual(spelled.build.state, "succeeded");
-        const none = yield* TestAccess.select`SELECT count(*) FROM builds`;
+        const none = yield* TestAccess.select`SELECT count(*) FROM build`;
         assert.deepStrictEqual(none, [[1]]);
       }),
     ),
@@ -586,7 +586,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           const engine = yield* Engine;
           const project = yield* TestAccess.project(org, "web");
           const { id, operation } = yield* buildOnce(admin, project);
-          const [row] = yield* TestAccess.select`SELECT operation_id FROM builds WHERE id = ${id}`;
+          const [row] = yield* TestAccess.select`SELECT operation_id FROM build WHERE id = ${id}`;
           const opId = Ids.OperationId.make(String(row?.[0]));
           assert.strictEqual(operation.state, "done");
           const server = yield* engine.createContainer({
@@ -627,7 +627,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
               const busy = yield* TestAccess.refusal(builds.create(admin, project, source));
               assert.strictEqual(busy, "Conflict");
               const [row] =
-                yield* TestAccess.select`SELECT id FROM builds WHERE operation_id = ${operation}`;
+                yield* TestAccess.select`SELECT id FROM build WHERE operation_id = ${operation}`;
               const id = Ids.BuildId.make(String(row?.[0]));
               const before = yield* published;
               yield* builds.cancel(admin, id);
@@ -661,7 +661,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           const stuck = yield* settled(operation);
           assert.strictEqual(stuck.state, "needs_attention");
           const [row] =
-            yield* TestAccess.select`SELECT id FROM builds WHERE operation_id = ${operation}`;
+            yield* TestAccess.select`SELECT id FROM build WHERE operation_id = ${operation}`;
           const id = Ids.BuildId.make(String(row?.[0]));
           assert.strictEqual((yield* builds.get(admin, id)).value.state, "needs_attention");
           yield* control.reconnect;
@@ -690,12 +690,12 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         const { operationId: operation } = yield* builds.create(admin, project, source);
         assert.strictEqual((yield* settled(operation)).state, "needs_attention");
         const [row] =
-          yield* TestAccess.select`SELECT id FROM builds WHERE operation_id = ${operation}`;
+          yield* TestAccess.select`SELECT id FROM build WHERE operation_id = ${operation}`;
         const id = Ids.BuildId.make(String(row?.[0]));
         yield* control.reconnect;
         yield* (yield* CommitCoordinator).commit(
           SqlClient.SqlClient.use((sql) =>
-            Effect.as(sql`UPDATE organisations SET recipes_only = 1 WHERE id = ${org}`, {
+            Effect.as(sql`UPDATE organisation SET recipes_only = 1 WHERE id = ${org}`, {
               result: undefined,
             }),
           ),
@@ -726,7 +726,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
             code: "builds_disabled",
             detail: "no user namespaces here",
           });
-          const none = yield* TestAccess.select`SELECT count(*) FROM builds`;
+          const none = yield* TestAccess.select`SELECT count(*) FROM build`;
           assert.deepStrictEqual(none, [[0]]);
           yield* fake.setProbe({ usable: true, detail: "BuildKit starts" });
           yield* buildKit.probe;
@@ -749,7 +749,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         assert.isTrue(isApprovalRequired(asked));
         if (!isApprovalRequired(asked)) return;
         const approval = { approval: asked.requestId };
-        const none = yield* TestAccess.select`SELECT count(*) FROM builds`;
+        const none = yield* TestAccess.select`SELECT count(*) FROM build`;
         assert.deepStrictEqual(none, [[0]]);
         yield* tokens.decide(admin, asked.requestId, "allow_once");
         const otherRef = yield* TestAccess.refusal(
@@ -799,9 +799,9 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
             const others = Arr.filter(bodies, ({ body }) => !isFetch(body));
             assert.isFalse(Str.includes("hunter2")(canonicalJson(others)));
             const journal = yield* TestAccess.select`
-                SELECT checkpoint_json FROM operation_steps
-                UNION ALL SELECT input_json FROM operations
-                UNION ALL SELECT coalesce(error, '') FROM builds
+                SELECT checkpoint_json FROM operation_step
+                UNION ALL SELECT input_json FROM operation
+                UNION ALL SELECT coalesce(error, '') FROM build
               `;
             const written = canonicalJson(journal);
             assert.notInclude(written, "hunter2");
@@ -889,11 +889,11 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
               Effect.as(
                 Effect.andThen(
                   sql`
-                    INSERT INTO effective_specs
+                    INSERT INTO effective_spec
                       (id, unit_id, image_ref, image_digest, spec_json, hash, created_at)
                     VALUES (${spec}, ${unit}, '', ${first.build.imageId ?? ""}, '{}', 'h', 0)
                   `,
-                  sql`UPDATE units SET desired_spec_id = ${spec} WHERE id = ${unit}`,
+                  sql`UPDATE unit SET desired_spec_id = ${spec} WHERE id = ${unit}`,
                 ),
                 { result: undefined },
               ),
@@ -967,7 +967,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
             });
             assert.deepInclude(after, { containers: 1, volumes: 1, locks: 1 });
             const [row] =
-              yield* TestAccess.select`SELECT id FROM builds WHERE operation_id = ${operation}`;
+              yield* TestAccess.select`SELECT id FROM build WHERE operation_id = ${operation}`;
             yield* builds.cancel(admin, Ids.BuildId.make(String(row?.[0])));
             yield* settled(operation);
             const remaining = yield* leftovers;

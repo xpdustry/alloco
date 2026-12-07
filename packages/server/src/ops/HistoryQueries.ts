@@ -47,7 +47,7 @@ const EntryRow = Schema.Struct({
 });
 type EntryRow = typeof EntryRow.Type;
 
-const HISTORY: Filed = { table: "history_entries", scope: "place", at: "at" };
+const HISTORY: Filed = { table: "history_entry", scope: "place", at: "at" };
 
 const entryOf = (row: EntryRow): History.HistoryEntry => ({
   id: row.id,
@@ -78,11 +78,11 @@ const make = Effect.gen(function* () {
             o.username AS actor_owner_name,
             h.verb, h.detail_json, h.operation_id, h.request_id
           FROM json_each(${allowedJson}) AS s
-          JOIN history_entries h ON h.id IN (${ids.value})
-          LEFT JOIN persons p ON h.actor GLOB 'person:*' AND p.id = substr(h.actor, 8)
+          JOIN history_entry h ON h.id IN (${ids.value})
+          LEFT JOIN person p ON h.actor GLOB 'person:*' AND p.id = substr(h.actor, 8)
             AND p.deactivated_at IS NULL
-          LEFT JOIN tokens t ON h.actor GLOB 'token:*' AND t.id = substr(h.actor, 7)
-          LEFT JOIN persons o ON o.id = t.person_id AND o.deactivated_at IS NULL
+          LEFT JOIN token t ON h.actor GLOB 'token:*' AND t.id = substr(h.actor, 7)
+          LEFT JOIN person o ON o.id = t.person_id AND o.deactivated_at IS NULL
           ORDER BY h.at DESC, h.id DESC LIMIT ${limit}
         `.pipe(Rows.all(EntryRow));
       }),

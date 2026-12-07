@@ -59,7 +59,7 @@ const ProjectRow = Schema.Struct({ project_id: Ids.ProjectId });
 
 const deletedUnitProject = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`SELECT project_id FROM units WHERE id = ${unit} AND deleted_at IS NOT NULL`.pipe(
+    sql`SELECT project_id FROM unit WHERE id = ${unit} AND deleted_at IS NOT NULL`.pipe(
       Rows.oneOption(ProjectRow),
     ),
   );
@@ -110,9 +110,9 @@ const scopesWithin = Effect.fn("OperationQueries.scopesWithin")(function* (
   const sql = yield* SqlClient.SqlClient;
   if (place === undefined) {
     const rows = yield* sql`
-      SELECT 'org:' || id AS scope FROM organisations
-      UNION ALL SELECT 'project:' || id FROM projects
-      UNION ALL SELECT 'unit:' || id FROM units
+      SELECT 'org:' || id AS scope FROM organisation
+      UNION ALL SELECT 'project:' || id FROM project
+      UNION ALL SELECT 'unit:' || id FROM unit
     `.pipe(Rows.all(ScopeRow));
     return ["node", ...Arr.map(rows, (row) => row.scope)];
   }
@@ -122,15 +122,15 @@ const scopesWithin = Effect.fn("OperationQueries.scopesWithin")(function* (
       return [place];
     case "project": {
       const rows = yield* sql`
-        SELECT 'unit:' || id AS scope FROM units WHERE project_id = ${parsed.id}
+        SELECT 'unit:' || id AS scope FROM unit WHERE project_id = ${parsed.id}
       `.pipe(Rows.all(ScopeRow));
       return [place, ...Arr.map(rows, (row) => row.scope)];
     }
     case "org": {
       const rows = yield* sql`
-        SELECT 'project:' || id AS scope FROM projects WHERE organisation_id = ${parsed.id}
+        SELECT 'project:' || id AS scope FROM project WHERE organisation_id = ${parsed.id}
         UNION ALL
-        SELECT 'unit:' || u.id AS scope FROM units u JOIN projects p ON p.id = u.project_id
+        SELECT 'unit:' || u.id AS scope FROM unit u JOIN project p ON p.id = u.project_id
         WHERE p.organisation_id = ${parsed.id}
       `.pipe(Rows.all(ScopeRow));
       return [place, ...Arr.map(rows, (row) => row.scope)];
@@ -169,12 +169,12 @@ export const scopedPage = Effect.fn("OperationQueries.scopedPage")(function* <
 });
 
 export interface Filed {
-  readonly table: "operations" | "history_entries";
+  readonly table: "operation" | "history_entry";
   readonly scope: "scope" | "place";
   readonly at: "created_at" | "at";
 }
 
-const OPERATIONS: Filed = { table: "operations", scope: "scope", at: "created_at" };
+const OPERATIONS: Filed = { table: "operation", scope: "scope", at: "created_at" };
 
 /**
  * Builds a correlated subquery selecting the newest `limit` row IDs per allowed scope past
@@ -220,7 +220,7 @@ const listPage = (filter: ListFilter) => (allowedJson: string, limit: number) =>
       if (Option.isNone(ids)) return [];
       return yield* sql`
         SELECT o.id FROM json_each(${allowedJson}) AS s
-        JOIN operations o ON o.id IN (${ids.value})
+        JOIN operation o ON o.id IN (${ids.value})
         ORDER BY o.created_at DESC, o.id DESC LIMIT ${limit}
       `.pipe(Rows.all(IdRow));
     }),

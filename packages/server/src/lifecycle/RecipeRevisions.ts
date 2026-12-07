@@ -16,7 +16,7 @@ export const recipeAt = Effect.fn("RecipeRevisions.recipeAt")(function* (
   revision: Ids.RecipeRevisionId,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const row = yield* sql`SELECT yaml FROM recipe_revisions WHERE id = ${revision}`.pipe(
+  const row = yield* sql`SELECT yaml FROM recipe_revision WHERE id = ${revision}`.pipe(
     Rows.oneOr(YamlRow, () =>
       RecipeInvalid.make({ issues: [`recipe revision ${revision} does not exist`] }),
     ),
@@ -28,7 +28,7 @@ export const recipeAt = Effect.fn("RecipeRevisions.recipeAt")(function* (
 
 const revisionOfSpec = (spec: Ids.SpecId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`SELECT recipe_revision_id FROM effective_specs WHERE id = ${spec}`.pipe(
+    sql`SELECT recipe_revision_id FROM effective_spec WHERE id = ${spec}`.pipe(
       Rows.oneOption(RevisionRow),
       Effect.map(Option.flatMap((row) => Option.fromNullishOr(row.recipe_revision_id))),
     ),
@@ -63,9 +63,9 @@ export const holdsInstallerScratch = Effect.fn("RecipeRevisions.holdsInstallerSc
 ) {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql`
-    SELECT DISTINCT m.target, s.recipe_revision_id FROM mounts m
-    JOIN units u ON u.id = m.unit_id AND u.deleted_at IS NULL
-    JOIN effective_specs s ON s.id IN (u.desired_spec_id, u.applied_spec_id)
+    SELECT DISTINCT m.target, s.recipe_revision_id FROM mount m
+    JOIN unit u ON u.id = m.unit_id AND u.deleted_at IS NULL
+    JOIN effective_spec s ON s.id IN (u.desired_spec_id, u.applied_spec_id)
     WHERE m.volume_id = ${volume} AND s.recipe_revision_id IS NOT NULL
   `.pipe(Rows.all(InstallerRow));
   const installer = yield* Effect.findFirst(rows, (row) =>

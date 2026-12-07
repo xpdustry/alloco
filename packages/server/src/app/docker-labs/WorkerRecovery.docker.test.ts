@@ -100,7 +100,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Worker restart qualifi
                   SqlClient.SqlClient.use(
                     (sql) =>
                       sql`
-              SELECT checkpoint_json FROM operation_steps
+              SELECT checkpoint_json FROM operation_step
               WHERE operation_id = ${id} AND json_extract(checkpoint_json, '$.worker.phase') = 'started'
             `.values,
                   ),

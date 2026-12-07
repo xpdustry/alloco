@@ -35,7 +35,7 @@ layer(TestStore.platform, { buildPerTest: true })("A Files change whose mount mo
         const moveMount = (target: string) =>
           commits.commit(
             SqlClient.SqlClient.use((sql) =>
-              Effect.as(sql`UPDATE mounts SET target = ${target} WHERE unit_id = ${unit}`, {
+              Effect.as(sql`UPDATE mount SET target = ${target} WHERE unit_id = ${unit}`, {
                 result: undefined,
               }),
             ),

@@ -55,10 +55,10 @@ const heldUnits = (sql: SqlClient.SqlClient, org: Ids.OrgId | undefined) => sql`
     ) AS memory_mib,
     coalesce(u.observed_state IN ${sql.literal(ACTIVE_STATES)}, 0) AS active,
     l.operation_id, coalesce(u.observed_at, u.updated_at) AS since
-  FROM units u
-  JOIN projects p ON p.id = u.project_id AND p.deleted_at IS NULL
-  LEFT JOIN operation_locks l ON l.resource_key = 'unit:' || u.id
-  LEFT JOIN operations op ON op.id = l.operation_id
+  FROM unit u
+  JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
+  LEFT JOIN operation_lock l ON l.resource_key = 'unit:' || u.id
+  LEFT JOIN operation op ON op.id = l.operation_id
   WHERE u.deleted_at IS NULL
     AND (
       u.observed_state IN ${sql.literal(ACTIVE_STATES)}
@@ -96,12 +96,12 @@ const readStanding = (org: Ids.OrgId, except: Ids.UnitId | null) =>
       ), v AS (
         SELECT coalesce(sum(v.cap_bytes >> 20), 0) AS disk_mib,
           coalesce(sum(v.cap_bytes & 1048575), 0) AS disk_rest
-        FROM volumes v JOIN projects p ON p.id = v.project_id AND p.deleted_at IS NULL
+        FROM volume v JOIN project p ON p.id = v.project_id AND p.deleted_at IS NULL
         WHERE p.organisation_id = ${org} AND v.deleted_at IS NULL
       )
       SELECT o.budget_cpu_millis, o.budget_memory_bytes, o.budget_disk_bytes,
         r.cpu, r.memory_mib, v.disk_mib, v.disk_rest
-      FROM organisations o, r, v WHERE o.id = ${org} AND o.deleted_at IS NULL
+      FROM organisation o, r, v WHERE o.id = ${org} AND o.deleted_at IS NULL
     `,
   ).pipe(
     Rows.oneOption(BudgetRow),
@@ -169,7 +169,7 @@ export const admitUnit = Effect.fn("BudgetUsage.admitUnit")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const found = yield* sql`
-    SELECT p.organisation_id FROM units u JOIN projects p ON p.id = u.project_id
+    SELECT p.organisation_id FROM unit u JOIN project p ON p.id = u.project_id
     WHERE u.id = ${unitId}
   `.pipe(Rows.oneOption(OrgRow));
   if (Option.isNone(found)) return yield* Effect.die(`unit ${unitId} does not exist`);
@@ -190,7 +190,7 @@ export const admitGrowth = Effect.fn("BudgetUsage.admitGrowth")(function* (
   const sql = yield* SqlClient.SqlClient;
   const found = yield* sql`
     SELECT coalesce(observed_state IN ${sql.literal(ACTIVE_STATES)}, 0) AS active
-    FROM units WHERE id = ${unitId}
+    FROM unit WHERE id = ${unitId}
   `.pipe(Rows.oneOption(ActiveRow));
   if (Option.exists(found, (row) => row.active === 1)) yield* admitUnit(unitId, limits, from);
 });

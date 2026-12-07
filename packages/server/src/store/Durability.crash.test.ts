@@ -29,7 +29,7 @@ const durable = Effect.gen(function* () {
   const snapshot = yield* readDb.snapshotRead(
     "epoch",
     SqlClient.SqlClient.use((sql) =>
-      sql`SELECT count(*) AS count FROM organisations`.pipe(Effect.flatMap(decodeCount)),
+      sql`SELECT count(*) AS count FROM organisation`.pipe(Effect.flatMap(decodeCount)),
     ),
   );
   return { organisations: snapshot.value[0].count, eventSeq: snapshot.eventSeq };
@@ -101,7 +101,7 @@ layer(TestStore.platform, { buildPerTest: true, concurrent: true })(
         try {
           assert.strictEqual(db.prepare("PRAGMA integrity_check").get()?.["integrity_check"], "ok");
           assert.strictEqual(
-            db.prepare("SELECT count(*) AS n FROM organisations").get()?.["n"],
+            db.prepare("SELECT count(*) AS n FROM organisation").get()?.["n"],
             committed,
           );
           assert.strictEqual(

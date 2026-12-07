@@ -204,10 +204,10 @@ const ancestryOf = Effect.fn("OperationRunner.ancestryOf")(function* (scope: Eve
   const sql = yield* SqlClient.SqlClient;
   const [row] = yield* (
     place.kind === "project"
-      ? sql`SELECT organisation_id, id AS project_id FROM projects WHERE id = ${place.id}`
+      ? sql`SELECT organisation_id, id AS project_id FROM project WHERE id = ${place.id}`
       : sql`
           SELECT p.organisation_id, p.id AS project_id
-          FROM units u JOIN projects p ON p.id = u.project_id WHERE u.id = ${place.id}
+          FROM unit u JOIN project p ON p.id = u.project_id WHERE u.id = ${place.id}
         `
   ).pipe(Rows.all(AncestryRow));
   const ancestry: Ancestry = {
@@ -1049,7 +1049,7 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
     const detail = yield* encodeRecovery({ decision, step: stepIdx, tag });
     const place = yield* ancestryOf(operation.scope);
     yield* sql`
-      INSERT INTO history_entries
+      INSERT INTO history_entry
         (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json, operation_id)
       VALUES (${entryId}, ${now}, ${place.org}, ${place.project}, ${place.unit},
         ${PrincipalLoader.actorKey(actor)}, 'operation.recovered', ${detail}, ${operation.id})

@@ -35,7 +35,7 @@ const UNREFERENCED_GRACE_MS = 24 * 60 * 60 * 1000;
 
 export class Secrets extends Context.Service<Secrets, Shape>()("alloco/store/Secrets") {}
 
-const TABLE = "secret_versions";
+const TABLE = "secret_version";
 const DIGEST_DOMAIN = "secret-value";
 
 const SealedRow = Schema.Struct({
@@ -61,7 +61,7 @@ const make = Effect.gen(function* () {
         input.plaintext,
       );
       yield* sql`
-        INSERT INTO secret_versions (id, scope, key_name, envelope, digest, created_at)
+        INSERT INTO secret_version (id, scope, key_name, envelope, digest, created_at)
         VALUES (${id}, ${input.scope}, ${input.keyName}, ${envelope},
           ${yield* digest(input.plaintext)}, ${now})
       `;
@@ -73,7 +73,7 @@ const make = Effect.gen(function* () {
     function* (id) {
       const row = yield* readDb.read(
         SqlClient.SqlClient.use(
-          (sql) => sql`SELECT scope, key_name, envelope FROM secret_versions WHERE id = ${id}`,
+          (sql) => sql`SELECT scope, key_name, envelope FROM secret_version WHERE id = ${id}`,
         ).pipe(Rows.oneOr(SealedRow, () => SecretNotFound.make({ secretVersionId: id }))),
       );
       return yield* keyRing.open(
@@ -88,8 +88,8 @@ const make = Effect.gen(function* () {
       Effect.flatMap(
         Clock.currentTimeMillis,
         (now) => sql`
-          DELETE FROM secret_versions
-          WHERE id NOT IN (SELECT id FROM active_secret_refs)
+          DELETE FROM secret_version
+          WHERE id NOT IN (SELECT id FROM active_secret_ref)
             AND created_at < ${now - UNREFERENCED_GRACE_MS}
           RETURNING id
         `,

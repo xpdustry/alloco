@@ -100,7 +100,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Start order", (it) => {
           [200, 422],
         );
         const edges = yield* TestAccess.select`
-          SELECT unit_id, starts_after_unit_id FROM unit_dependencies
+          SELECT unit_id, starts_after_unit_id FROM unit_dependency
           WHERE unit_id IN (${a.id}, ${b.id})
         `;
         assert.strictEqual(edges.length, 1);

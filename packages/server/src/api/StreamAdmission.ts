@@ -19,8 +19,8 @@ const ExpiryRow = Schema.Struct({ expires_at: Schema.NullOr(Schema.Int) });
 export const expiryOf = (principal: Principal) =>
   SqlClient.SqlClient.use((sql) =>
     (principal.kind === "session"
-      ? sql`SELECT expires_at FROM sessions WHERE id = ${principal.id}`
-      : sql`SELECT expires_at FROM tokens WHERE id = ${principal.id}`
+      ? sql`SELECT expires_at FROM session WHERE id = ${principal.id}`
+      : sql`SELECT expires_at FROM token WHERE id = ${principal.id}`
     ).pipe(
       Rows.all(ExpiryRow),
       Effect.map(([row]) => row?.expires_at ?? null),

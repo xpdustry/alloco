@@ -63,7 +63,7 @@ const unharmed = Effect.gen(function* () {
   assert.deepStrictEqual(helpers, []);
   const readDb = yield* ReadDb;
   const locks = yield* readDb.read(
-    SqlClient.SqlClient.use((sql) => sql`SELECT resource_key FROM operation_locks`.values),
+    SqlClient.SqlClient.use((sql) => sql`SELECT resource_key FROM operation_lock`.values),
   );
   assert.deepStrictEqual(locks, []);
 });
@@ -195,7 +195,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Storage failure qualif
           );
           const readDb = yield* ReadDb;
           const locks = yield* readDb.read(
-            SqlClient.SqlClient.use((sql) => sql`SELECT resource_key FROM operation_locks`.values),
+            SqlClient.SqlClient.use((sql) => sql`SELECT resource_key FROM operation_lock`.values),
           );
           assert.deepStrictEqual(locks, []);
           const engine = yield* Engine;

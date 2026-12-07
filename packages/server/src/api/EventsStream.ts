@@ -155,13 +155,13 @@ const orgOfScope = (scope: string) =>
       case "org":
         return Effect.succeed(ref.id);
       case "project":
-        return sql`SELECT organisation_id FROM projects WHERE id = ${ref.id}`.pipe(
+        return sql`SELECT organisation_id FROM project WHERE id = ${ref.id}`.pipe(
           Rows.oneOption(OrgRow),
           Effect.map((row) => Option.getOrNull(Option.map(row, (found) => found.organisation_id))),
         );
       case "unit":
         return sql`
-        SELECT p.organisation_id FROM units u JOIN projects p ON p.id = u.project_id
+        SELECT p.organisation_id FROM unit u JOIN project p ON p.id = u.project_id
         WHERE u.id = ${ref.id}
       `.pipe(
           Rows.oneOption(OrgRow),
@@ -217,14 +217,14 @@ const childScopes = (scope: Extract<StreamScope, { readonly kind: "org" | "proje
   SqlClient.SqlClient.use((sql) =>
     (scope.kind === "org"
       ? sql`
-        SELECT 'project:' || id AS id FROM projects
+        SELECT 'project:' || id AS id FROM project
         WHERE organisation_id = ${scope.id} AND deleted_at IS NULL
         UNION ALL
-        SELECT 'unit:' || u.id FROM units u
-        JOIN projects p ON p.id = u.project_id AND p.deleted_at IS NULL
+        SELECT 'unit:' || u.id FROM unit u
+        JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
         WHERE p.organisation_id = ${scope.id} AND u.deleted_at IS NULL
       `
-      : sql`SELECT 'unit:' || id AS id FROM units WHERE project_id = ${scope.id} AND deleted_at IS NULL`
+      : sql`SELECT 'unit:' || id AS id FROM unit WHERE project_id = ${scope.id} AND deleted_at IS NULL`
     ).pipe(
       Rows.all(IdRow),
       Effect.map((rows) =>

@@ -366,7 +366,7 @@ const arrange = Effect.gen(function* () {
   yield* operationRunner.awaitOperation(taken);
   const readDb = yield* ReadDb;
   const [first] = yield* readDb.read(
-    SqlClient.SqlClient.use((sql) => sql`SELECT id FROM backups`.pipe(Rows.all(BackupIdRow))),
+    SqlClient.SqlClient.use((sql) => sql`SELECT id FROM backup`.pipe(Rows.all(BackupIdRow))),
   );
   if (first === undefined) return yield* Effect.die("the first backup was never recorded");
   const budget = yield* budgetHeld;
@@ -397,7 +397,7 @@ const operationsOf = (scenario: Scenario) =>
   Effect.flatMap(ReadDb, (readDb) =>
     readDb.read(
       SqlClient.SqlClient.use((sql) =>
-        sql`SELECT id FROM operations WHERE kind = ${calls[scenario].kind} ORDER BY created_at, id`.pipe(
+        sql`SELECT id FROM operation WHERE kind = ${calls[scenario].kind} ORDER BY created_at, id`.pipe(
           Rows.all(OperationIdRow),
           Effect.map(Arr.map((row) => row.id)),
         ),
@@ -434,7 +434,7 @@ const statesOf = Effect.fn("statesOf")(function* (units: ReadonlyArray<Ids.UnitI
     units,
     (unit) =>
       Effect.flatMap(
-        TestAccess.select`SELECT applied_container_id FROM units WHERE id = ${unit}`,
+        TestAccess.select`SELECT applied_container_id FROM unit WHERE id = ${unit}`,
         (rows) => {
           const container: unknown = rows[0]?.[0];
           return typeof container === "string"
@@ -469,7 +469,7 @@ const converged = Effect.fn("converged")(function* (
   machine: Machine,
   calls: number,
 ) {
-  const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+  const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
   assert.deepStrictEqual(locks, []);
   const budget = yield* budgetHeld;
   assert.deepStrictEqual(budget, scene.budget);
@@ -477,10 +477,10 @@ const converged = Effect.fn("converged")(function* (
   assert.deepStrictEqual(states, ["running", "running"]);
   const left = yield* helpersLeft;
   assert.deepStrictEqual(left, []);
-  const backups = yield* TestAccess.select`SELECT kind, state FROM backups ORDER BY created_at, id`;
+  const backups = yield* TestAccess.select`SELECT kind, state FROM backup ORDER BY created_at, id`;
   assert.deepStrictEqual(backups, expectedBackups(scenario, calls));
   const [[latest] = []] =
-    yield* TestAccess.select`SELECT object_key FROM backups ORDER BY created_at DESC, id DESC LIMIT 1`;
+    yield* TestAccess.select`SELECT object_key FROM backup ORDER BY created_at DESC, id DESC LIMIT 1`;
   const fs = yield* FileSystem.FileSystem;
   const stored = yield* fs.readFile(`${machine.backupsDir}/${String(latest)}`);
   assert.strictEqual(sha256Hex(stored), sha256Hex(VOLUME_ARCHIVE));

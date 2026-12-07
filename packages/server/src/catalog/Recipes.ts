@@ -159,11 +159,11 @@ const seenBy = (sql: SqlClient.SqlClient, organisations: "all" | ReadonlySet<Ids
   return sql.and([
     sql`(
       EXISTS (
-        SELECT 1 FROM organisations o
+        SELECT 1 FROM organisation o
         WHERE o.deleted_at IS NULL AND ${sql.in("o.id", orgs)} AND ${allows(sql)}
       )
       OR EXISTS (
-        SELECT 1 FROM units u JOIN projects p ON p.id = u.project_id
+        SELECT 1 FROM unit u JOIN project p ON p.id = u.project_id
         WHERE u.recipe_id = r.id AND u.deleted_at IS NULL AND ${sql.in("p.organisation_id", orgs)}
       )
     )`,
@@ -171,7 +171,7 @@ const seenBy = (sql: SqlClient.SqlClient, organisations: "all" | ReadonlySet<Ids
 };
 
 const runnableIn = (sql: SqlClient.SqlClient, org: Ids.OrgId) =>
-  sql.and([sql`EXISTS (SELECT 1 FROM organisations o WHERE o.id = ${org} AND ${allows(sql)})`]);
+  sql.and([sql`EXISTS (SELECT 1 FROM organisation o WHERE o.id = ${org} AND ${allows(sql)})`]);
 
 const visibleTo = (viewer: Viewer) =>
   SqlClient.SqlClient.useSync((sql) => seenBy(sql, viewer.organisationsSeen));
@@ -181,9 +181,9 @@ const selectRecipes = (where: Where) =>
     sql`
       SELECT r.id, r.slug, r.name, r.share_groups_json, r.revision, r.created_at,
         v.id AS revision_id, v.number, v.yaml, v.hash, v.created_at AS revision_created_at
-      FROM recipes r
-      JOIN recipe_revisions v ON v.recipe_id = r.id
-        AND v.number = (SELECT max(number) FROM recipe_revisions WHERE recipe_id = r.id)
+      FROM recipe r
+      JOIN recipe_revision v ON v.recipe_id = r.id
+        AND v.number = (SELECT max(number) FROM recipe_revision WHERE recipe_id = r.id)
       WHERE r.deleted_at IS NULL AND ${where} ORDER BY r.slug
     `.pipe(Rows.all(RecipeRow), Effect.map(Arr.map(recipeOf))),
   );
@@ -204,10 +204,10 @@ const fetchRevisions = Effect.fn("Recipes.fetchRevisions")(function* (
     page.before === undefined
       ? sql`1 = 1`
       : sql`number < (
-          SELECT number FROM recipe_revisions WHERE id = ${page.before} AND recipe_id = ${recipe}
+          SELECT number FROM recipe_revision WHERE id = ${page.before} AND recipe_id = ${recipe}
         )`;
   const rows = yield* sql`
-    SELECT id, recipe_id, number, hash, created_at FROM recipe_revisions
+    SELECT id, recipe_id, number, hash, created_at FROM recipe_revision
     WHERE recipe_id = ${recipe} AND ${before} ORDER BY number DESC LIMIT ${page.limit + 1}
   `.pipe(Rows.all(SummaryRow));
   const revisions = Arr.map(Arr.take(rows, page.limit), summaryOf);
@@ -226,7 +226,7 @@ const fetchRevision = Effect.fn("Recipes.fetchRevision")(function* (
   const sql = yield* SqlClient.SqlClient;
   yield* fetchRecipe(recipe, visible);
   return yield* sql`
-    SELECT id, recipe_id, number, yaml, hash, created_at FROM recipe_revisions
+    SELECT id, recipe_id, number, yaml, hash, created_at FROM recipe_revision
     WHERE id = ${revision} AND recipe_id = ${recipe}
   `.pipe(
     Rows.all(RevisionRow),
@@ -253,7 +253,7 @@ const appendRevision = Effect.fn("Recipes.appendRevision")(function* (
   yield* refuseInvalid(yaml);
   const id = yield* Ids.make("rcv");
   yield* sql`
-    INSERT INTO recipe_revisions (id, recipe_id, number, yaml, hash, created_at)
+    INSERT INTO recipe_revision (id, recipe_id, number, yaml, hash, created_at)
     VALUES (${id}, ${recipe}, ${number}, ${yaml}, ${hashOf(yaml)}, ${now})
   `;
 });
@@ -261,7 +261,7 @@ const appendRevision = Effect.fn("Recipes.appendRevision")(function* (
 const refuseTakenSlug = Effect.fn("Recipes.refuseTakenSlug")(function* (slug: string) {
   const sql = yield* SqlClient.SqlClient;
   const taken = yield* sql`
-    SELECT id FROM recipes WHERE slug = ${slug} AND deleted_at IS NULL
+    SELECT id FROM recipe WHERE slug = ${slug} AND deleted_at IS NULL
   `.pipe(Rows.ids);
   if (taken.length > 0) {
     return yield* Conflict.make({
@@ -288,7 +288,7 @@ const applyUpdate = Effect.fn("Recipes.applyUpdate")(function* (
     yield* appendRevision(current.id, latest.number + 1, input.yaml, now);
   }
   yield* sql`
-    UPDATE recipes SET name = ${input.name ?? current.name},
+    UPDATE recipe SET name = ${input.name ?? current.name},
       share_groups_json = ${yield* shareGroupsJson(input.shareGroups ?? current.shareGroups)},
       revision = revision + 1, updated_at = ${now}
     WHERE id = ${current.id}
@@ -300,7 +300,7 @@ const insertRecipe = Effect.fn("Recipes.insertRecipe")(function* (input: Catalog
   const id = yield* Ids.make("rcp");
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
-    INSERT INTO recipes (id, slug, name, share_groups_json, created_at, updated_at)
+    INSERT INTO recipe (id, slug, name, share_groups_json, created_at, updated_at)
     VALUES (${id}, ${input.slug}, ${input.name},
       ${yield* shareGroupsJson(input.shareGroups ?? [])}, ${now}, ${now})
   `;
@@ -313,7 +313,7 @@ const insertRecipe = Effect.fn("Recipes.insertRecipe")(function* (input: Catalog
 
 /** Includes soft-deleted slugs so deleted built-ins are not re-seeded on reboot. */
 const knownSlugs = SqlClient.SqlClient.use((sql) =>
-  sql`SELECT DISTINCT slug AS id FROM recipes`.pipe(
+  sql`SELECT DISTINCT slug AS id FROM recipe`.pipe(
     Rows.ids,
     Effect.map((rows) => new Set(Arr.map(rows, (row) => row.id))),
   ),
@@ -401,7 +401,7 @@ const make = Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* fetchRecipe(recipe);
         const units = yield* sql`
-          SELECT count(*) AS count FROM units WHERE recipe_id = ${recipe} AND deleted_at IS NULL
+          SELECT count(*) AS count FROM unit WHERE recipe_id = ${recipe} AND deleted_at IS NULL
         `.pipe(Rows.count);
         if (units > 0) {
           return yield* Conflict.make({
@@ -413,7 +413,7 @@ const make = Effect.gen(function* () {
           });
         }
         const now = yield* Clock.currentTimeMillis;
-        yield* sql`UPDATE recipes SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${recipe}`;
+        yield* sql`UPDATE recipe SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${recipe}`;
         return {
           result: undefined,
           events: [resourceDeleted({ scope: "node", resourceId: recipe, now })],

@@ -30,7 +30,7 @@ export const sessionsOpen = (dataDir: string) =>
     dataDir,
     SqlClient.SqlClient.use((sql) =>
       sql<{ readonly count: number }>`
-      SELECT count(*) AS count FROM sessions WHERE revoked_at IS NULL
+      SELECT count(*) AS count FROM session WHERE revoked_at IS NULL
     `.pipe(Effect.map(([row]) => row?.count ?? 0)),
     ),
   );
@@ -51,12 +51,12 @@ export const seeded = Effect.gen(function* () {
     SqlClient.SqlClient.use((sql) =>
       Effect.gen(function* () {
         yield* sql`
-        INSERT INTO persons (id, username, password_hash, node_admin, created_at, updated_at, disabled_at)
+        INSERT INTO person (id, username, password_hash, node_admin, created_at, updated_at, disabled_at)
         VALUES (${PERSON_ID}, ${USERNAME}, 'not-a-hash', 1, ${NOW}, ${NOW}, ${NOW})
       `;
         for (const n of [1, 2]) {
           yield* sql`
-          INSERT INTO sessions (id, person_id, secret_hash, created_at, last_seen_at, expires_at)
+          INSERT INTO session (id, person_id, secret_hash, created_at, last_seen_at, expires_at)
           VALUES (${`ses_${n}`}, ${PERSON_ID}, ${`hash-${n}`}, ${NOW}, ${NOW}, ${NOW * 2})
         `;
         }

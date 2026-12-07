@@ -325,7 +325,7 @@ const rowsWhere = (where: Where & { readonly kind?: Domain["kind"] }) =>
         d.acme_state, d.dns_integration_id, d.origin_lock, d.route_revision,
         d.dns_lost_at, d.dns_lost_detail, d.dns_provision, d.dns_proxied, d.dns_state, d.dns_detail,
         d.created_at, d.updated_at
-      FROM domain_claims d JOIN unit_ports p ON p.id = d.port_id
+      FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
       WHERE ${sql.and([
         ...(where.unit === undefined ? [] : [sql`p.unit_id = ${where.unit}`]),
         ...(where.id === undefined ? [] : [sql`d.id = ${where.id}`]),
@@ -344,7 +344,7 @@ const selectHttpRows = (where: Where) =>
 export const primaryDomain = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT d.hostname FROM domain_claims d JOIN unit_ports p ON p.id = d.port_id
+      SELECT d.hostname FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
       WHERE p.unit_id = ${unit} AND d.kind = 'http' ORDER BY d.created_at, d.id LIMIT 1
     `.pipe(
       Rows.oneOption(HostnameRow),
@@ -470,7 +470,7 @@ const checkProvisioning = (hostname: string, flags: Omit<Flags, "originLock">) =
 const refuseDirect = Effect.fn("Domains.refuseDirect")(function* (hostname: string) {
   const sql = yield* SqlClient.SqlClient;
   const held = yield* Rows.count(
-    sql`SELECT count(*) AS count FROM domain_claims WHERE hostname = ${hostname} AND kind = 'direct'`,
+    sql`SELECT count(*) AS count FROM domain_claim WHERE hostname = ${hostname} AND kind = 'direct'`,
   );
   if (held > 0) {
     return yield* Conflict.make({
@@ -487,9 +487,9 @@ const refuseAnyClaim = Effect.fn("Domains.refuseAnyClaim")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const held = yield* sql`
-    SELECT u.project_id = ${project} AS own FROM domain_claims d
-    JOIN unit_ports p ON p.id = d.port_id
-    JOIN units u ON u.id = p.unit_id
+    SELECT u.project_id = ${project} AS own FROM domain_claim d
+    JOIN unit_port p ON p.id = d.port_id
+    JOIN unit u ON u.id = p.unit_id
     WHERE d.hostname = ${hostname}
     ORDER BY own DESC LIMIT 1
   `.pipe(Rows.oneOption(OwnRow));
@@ -541,7 +541,7 @@ const panelHostnameOf = Effect.fn("Domains.panelHostnameOf")(function* (input: s
   yield* refuseDirect(hostname);
   const claimed = yield* sql`
     SELECT d.id, p.unit_id, d.verified_at IS NOT NULL AS verified
-    FROM domain_claims d JOIN unit_ports p ON p.id = d.port_id
+    FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
     WHERE d.kind = 'http' AND d.hostname IN (${hostname}, ${`*.${parent}`})
   `.pipe(Rows.all(PanelOverlapRow));
   if (Arr.some(claimed, (row) => row.verified === 1)) {
@@ -551,7 +551,7 @@ const panelHostnameOf = Effect.fn("Domains.panelHostnameOf")(function* (input: s
     });
   }
   if (claimed.length > 0) {
-    yield* sql`DELETE FROM domain_claims WHERE ${sql.in(
+    yield* sql`DELETE FROM domain_claim WHERE ${sql.in(
       "id",
       Arr.map(claimed, (row) => row.id),
     )}`;
@@ -578,9 +578,9 @@ const overlapping = (hostname: string, project: Ids.ProjectId, held: boolean) =>
     const name = withoutWildcard(hostname);
     const coveringWildcards = Arr.map(ancestry(name), (zone) => `*.${zone}`);
     return sql`
-      SELECT d.id, p.unit_id, d.hostname FROM domain_claims d
-      JOIN unit_ports p ON p.id = d.port_id
-      JOIN units u ON u.id = p.unit_id
+      SELECT d.id, p.unit_id, d.hostname FROM domain_claim d
+      JOIN unit_port p ON p.id = d.port_id
+      JOIN unit u ON u.id = p.unit_id
       WHERE u.project_id != ${project}
         AND ${
           held
@@ -603,7 +603,7 @@ const fencedOverlap = (hostname: string) =>
     const name = withoutWildcard(hostname);
     const coveringWildcards = Arr.map(ancestry(name), (zone) => `*.${zone}`);
     return sql`
-      SELECT value AS hostname FROM gateway_fences
+      SELECT value AS hostname FROM gateway_fence
       WHERE kind = 'hostname' AND (${sql.or([
         sql`value = ${hostname}`,
         sql.in("value", coveringWildcards),
@@ -636,9 +636,9 @@ const refuseTaken = Effect.fn("Domains.refuseTaken")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const own = yield* sql`
-    SELECT d.id FROM domain_claims d
-    JOIN unit_ports p ON p.id = d.port_id
-    JOIN units u ON u.id = p.unit_id
+    SELECT d.id FROM domain_claim d
+    JOIN unit_port p ON p.id = d.port_id
+    JOIN unit u ON u.id = p.unit_id
     WHERE u.project_id = ${project} AND d.hostname = ${hostname}
   `.pipe(Rows.ids);
   if (own.length > 0) {
@@ -790,7 +790,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           const { hostname, integration } = yield* checkHttpClaim(place, input);
           const provision = input.provisionDns === true;
           yield* sql`
-            INSERT INTO domain_claims
+            INSERT INTO domain_claim
               (id, port_id, kind, hostname, verification_token, acme_state, dns_integration_id,
                 origin_lock, dns_provision, dns_proxied, dns_state, created_at, updated_at)
             VALUES (${id}, ${input.portId}, 'http', ${hostname}, ${Crypto.randomHex(16)},
@@ -801,7 +801,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         } else {
           const { hostname, integration } = yield* checkDirectClaim(place, port, input);
           yield* sql`
-            INSERT INTO domain_claims
+            INSERT INTO domain_claim
               (id, port_id, kind, hostname, dns_integration_id, dns_provision, dns_state,
                 created_at, updated_at)
             VALUES (${id}, ${input.portId}, 'direct', ${hostname}, ${integration}, 1, 'pending',
@@ -844,7 +844,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         const routing = routingMoved(current, next);
         if (provisioning || routing) {
           yield* sql`
-            UPDATE domain_claims
+            UPDATE domain_claim
             SET dns_integration_id = ${next.dnsIntegrationId},
               origin_lock = ${next.originLock ? 1 : 0},
               route_revision = route_revision + ${routing ? 1 : 0},
@@ -877,7 +877,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         yield* fetchUnit(target);
         yield* fetchDomain(target, id);
         const before = yield* primaryDomain(target);
-        yield* sql`DELETE FROM domain_claims WHERE id = ${id}`;
+        yield* sql`DELETE FROM domain_claim WHERE id = ${id}`;
         const now = yield* Clock.currentTimeMillis;
         const after = yield* primaryDomain(target);
         return {
@@ -908,7 +908,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     if (integration !== undefined && integration !== current.dnsIntegrationId) {
       yield* requireDirectIntegration(org, integration, current.hostname);
       yield* sql`
-        UPDATE domain_claims
+        UPDATE domain_claim
         SET dns_integration_id = ${integration}, dns_state = 'pending', dns_detail = NULL,
           updated_at = ${now}
         WHERE id = ${current.id}
@@ -940,7 +940,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         }
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
-          UPDATE domain_claims SET dns_state = 'pending', dns_detail = NULL, updated_at = ${now}
+          UPDATE domain_claim SET dns_state = 'pending', dns_detail = NULL, updated_at = ${now}
           WHERE id = ${id}
         `;
         const domain = yield* fetchDomain(target, id);
@@ -977,7 +977,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         // Defer activation until Caddy confirms the old route's fence is cleared.
         if ((yield* fencedOverlap(domain.hostname)).length > 0) return { result: domain.acmeState };
         const moved = yield* sql`
-          UPDATE domain_claims
+          UPDATE domain_claim
           SET acme_state = 'active', verified_at = ${now},
             route_revision = route_revision + 1, updated_at = ${now}
           WHERE id = ${id} AND hostname = ${domain.hostname} AND acme_state = 'waiting_for_dns'
@@ -986,7 +986,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         if (moved.length === 0) return { result: domain.acmeState };
         const superseded = yield* overlapping(domain.hostname, unit.projectId, false);
         if (superseded.length > 0) {
-          yield* sql`DELETE FROM domain_claims WHERE ${sql.in(
+          yield* sql`DELETE FROM domain_claim WHERE ${sql.in(
             "id",
             Arr.map(superseded, (row) => row.id),
           )}`;
@@ -1024,7 +1024,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         const sql = yield* SqlClient.SqlClient;
         const now = yield* Clock.currentTimeMillis;
         const moved = yield* sql`
-          UPDATE domain_claims
+          UPDATE domain_claim
           SET dns_lost_at = ${detail === null ? null : sql`COALESCE(dns_lost_at, ${now})`},
             dns_lost_detail = ${detail}, updated_at = ${now}
           WHERE id = ${domain.id} AND acme_state = 'active'
@@ -1059,7 +1059,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     const ids = yield* readDb.read(
       SqlClient.SqlClient.use((sql) =>
         sql`
-          SELECT id FROM domain_claims WHERE kind = 'http' AND acme_state = ${state} ORDER BY id
+          SELECT id FROM domain_claim WHERE kind = 'http' AND acme_state = ${state} ORDER BY id
         `.pipe(Rows.all(ClaimIdRow)),
       ),
     );
@@ -1081,7 +1081,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     const warned = yield* readDb.read(
       SqlClient.SqlClient.use((sql) =>
         sql`
-          SELECT id FROM domain_claims WHERE kind = 'http' AND dns_lost_at IS NOT NULL
+          SELECT id FROM domain_claim WHERE kind = 'http' AND dns_lost_at IS NOT NULL
         `.pipe(Rows.ids),
       ),
     );

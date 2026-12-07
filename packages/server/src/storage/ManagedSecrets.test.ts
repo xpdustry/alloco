@@ -101,7 +101,7 @@ const onNode = Effect.fn("onNode")(function* <A, E, R>(
     yield* commits.commit(
       SqlClient.SqlClient.use((sql) =>
         Effect.as(
-          sql`UPDATE organisations SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
+          sql`UPDATE organisation SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
           {
             result: undefined,
           },
@@ -444,7 +444,7 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
           if (secret === undefined) return yield* Effect.die("the secret file is managed");
           yield* managed.delete(owner, unit, secret.id);
           yield* host.failWrites(directory, undefined);
-          const pending = yield* TestAccess.select`SELECT rel_path FROM file_redactions ORDER BY 1`;
+          const pending = yield* TestAccess.select`SELECT rel_path FROM file_redaction ORDER BY 1`;
           const still = yield* host.entry(`${directory}/cfg/server.properties`);
           table["pending removal"] = {
             rows: pending,
@@ -592,7 +592,7 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
               "link.env": yield* content("cfg/link.env"),
               "motd.txt": yield* content("motd.txt"),
               owner: server?.type === "file" ? [server.uid, server.gid] : undefined,
-              rows: yield* TestAccess.select`SELECT rel_path FROM file_redactions`,
+              rows: yield* TestAccess.select`SELECT rel_path FROM file_redaction`,
               guarded: yield* (yield* ReadDb).read(managedPathsIn(volume.id)),
             },
             {

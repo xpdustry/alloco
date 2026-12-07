@@ -69,11 +69,11 @@ const ddlOf = (file: string) =>
  * still tested. A row each migration must carry forward untouched.
  */
 const SEED = [
-  `INSERT INTO persons (id, username, password_hash, node_admin, created_at, updated_at)
+  `INSERT INTO person (id, username, password_hash, node_admin, created_at, updated_at)
    VALUES ('per_00000000000000000000000001', 'ada', 'hash', 1, 1, 1)`,
-  `INSERT INTO sessions (id, person_id, secret_hash, created_at, last_seen_at, expires_at)
+  `INSERT INTO session (id, person_id, secret_hash, created_at, last_seen_at, expires_at)
    VALUES ('ses_00000000000000000000000001', 'per_00000000000000000000000001', 's', 1, 1, 2)`,
-  `INSERT INTO organisations
+  `INSERT INTO organisation
      (id, name, budget_cpu_millis, budget_memory_bytes, budget_disk_bytes, created_at, updated_at)
    VALUES ('org_00000000000000000000000001', 'acme', 1000, 1048576, NULL, 1, 1)`,
 ];

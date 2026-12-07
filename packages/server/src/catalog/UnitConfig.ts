@@ -73,12 +73,12 @@ export const recordAppliedLimits = Effect.fn("UnitConfig.recordAppliedLimits")(f
 ) {
   const sql = yield* SqlClient.SqlClient;
   const row = yield* sql`
-    SELECT limits_json, applied_config FROM units WHERE id = ${unitId}
+    SELECT limits_json, applied_config FROM unit WHERE id = ${unitId}
   `.pipe(Rows.oneOption(LimitsRow));
   if (Option.isNone(row) || row.value.applied_config === null) return;
   const applied = withLimits(row.value.applied_config, row.value.limits_json);
   yield* sql`
-    UPDATE units SET applied_config = ${applied}, applied_limits_json = limits_json
+    UPDATE unit SET applied_config = ${applied}, applied_limits_json = limits_json
     WHERE id = ${unitId}
   `;
 });
@@ -90,7 +90,7 @@ export const recordRedacted = Effect.fn("UnitConfig.recordRedacted")(function* (
   relPath: string,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const row = yield* sql`SELECT applied_config FROM units WHERE id = ${unitId}`.pipe(
+  const row = yield* sql`SELECT applied_config FROM unit WHERE id = ${unitId}`.pipe(
     Rows.oneOption(Schema.Struct({ applied_config: Schema.NullOr(Schema.String) })),
   );
   if (Option.isNone(row) || row.value.applied_config === null) return;
@@ -98,7 +98,7 @@ export const recordRedacted = Effect.fn("UnitConfig.recordRedacted")(function* (
   const place = `${placeKey(volume, relPath)}:`;
   const written = Arr.filter(parts.written, (entry) => !entry.startsWith(place));
   if (written.length === parts.written.length) return;
-  yield* sql`UPDATE units SET applied_config = ${joined({ ...parts, written })} WHERE id = ${unitId}`;
+  yield* sql`UPDATE unit SET applied_config = ${joined({ ...parts, written })} WHERE id = ${unitId}`;
 });
 
 const BehindRow = Schema.Struct({
@@ -109,7 +109,7 @@ const BehindRow = Schema.Struct({
 export const limitsBehind = (unitId: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT limits_json, applied_config FROM units
+      SELECT limits_json, applied_config FROM unit
       WHERE id = ${unitId} AND applied_config IS NOT NULL
         AND (observed_unconfirmed = 1 OR observed_state IN ('starting', 'running', 'stopping'))
     `.pipe(
@@ -128,34 +128,34 @@ export const fingerprint = Effect.fn("UnitConfig.fingerprint")(function* (unitId
   const sql = yield* SqlClient.SqlClient;
   const unit = yield* sql`
     SELECT u.name, u.bridge_ip, s.image_digest, s.spec_json
-    FROM units u LEFT JOIN effective_specs s ON s.id = u.desired_spec_id
+    FROM unit u LEFT JOIN effective_spec s ON s.id = u.desired_spec_id
     WHERE u.id = ${unitId}
   `.values;
-  const limits = yield* sql`SELECT limits_json FROM units WHERE id = ${unitId}`.pipe(
+  const limits = yield* sql`SELECT limits_json FROM unit WHERE id = ${unitId}`.pipe(
     Rows.oneOption(Schema.Struct({ limits_json: Schema.fromJsonString(Catalog.UnitLimits) })),
   );
   // Matches `ContainerSpec.readInputs` mount selection.
   const mounts = yield* sql`
     SELECT m.volume_id, m.target, m.read_only, v.share_group_gid,
       json_extract(a.preparation_json, '$.engineVolume')
-    FROM mounts m
-    JOIN volumes v ON v.id = m.volume_id AND v.deleted_at IS NULL
-    JOIN volume_allocations a ON a.volume_id = v.id AND a.released_at IS NULL
+    FROM mount m
+    JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
+    JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
     WHERE m.unit_id = ${unitId} ORDER BY m.target
   `.values;
   const ports = yield* sql`
     SELECT p.container_port, p.protocol, c.host_port
-    FROM unit_ports p JOIN port_claims c ON c.port_id = p.id
+    FROM unit_port p JOIN port_claim c ON c.port_id = p.id
     WHERE p.unit_id = ${unitId} ORDER BY p.container_port, p.protocol
   `.values;
   const environment = yield* Environment.read(unitId);
   const variables = Environment.effective(environment);
   const files = yield* sql`
-    SELECT target, kind, executable, templated, content, blob_ref FROM managed_files
+    SELECT target, kind, executable, templated, content, blob_ref FROM managed_file
     WHERE unit_id = ${unitId} ORDER BY target
   `.values;
   const patches = yield* sql`
-    SELECT target, format, entries_json FROM key_patches WHERE unit_id = ${unitId}
+    SELECT target, format, entries_json FROM key_patch WHERE unit_id = ${unitId}
     ORDER BY target
   `.values;
   const builtins = (yield* templated(unitId)) ? yield* builtinsOf(unitId) : null;
@@ -197,8 +197,8 @@ export const fingerprint = Effect.fn("UnitConfig.fingerprint")(function* (unitId
 const templated = (unitId: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT (SELECT count(*) FROM managed_files WHERE unit_id = ${unitId} AND templated = 1)
-        + (SELECT count(*) FROM key_patches WHERE unit_id = ${unitId}) AS count
+      SELECT (SELECT count(*) FROM managed_file WHERE unit_id = ${unitId} AND templated = 1)
+        + (SELECT count(*) FROM key_patch WHERE unit_id = ${unitId}) AS count
     `.pipe(
       Rows.count,
       Effect.map((count) => count > 0),
@@ -209,10 +209,10 @@ const templated = (unitId: Ids.UnitId) =>
 const builtinsOf = Effect.fn("UnitConfig.builtinsOf")(function* (unitId: Ids.UnitId) {
   const sql = yield* SqlClient.SqlClient;
   const project = yield* sql`
-    SELECT p.name FROM units u JOIN projects p ON p.id = u.project_id WHERE u.id = ${unitId}
+    SELECT p.name FROM unit u JOIN project p ON p.id = u.project_id WHERE u.id = ${unitId}
   `.values;
   const domain = yield* sql`
-    SELECT d.hostname FROM domain_claims d JOIN unit_ports p ON p.id = d.port_id
+    SELECT d.hostname FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
     WHERE p.unit_id = ${unitId} AND d.kind = 'http' ORDER BY d.created_at, d.id LIMIT 1
   `.values;
   return [project, domain];

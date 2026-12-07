@@ -355,7 +355,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
           const commits = yield* CommitCoordinator;
           yield* commits.commit(
             SqlClient.SqlClient.use((sql) =>
-              Effect.as(sql`UPDATE persons SET deactivated_at = 1 WHERE username = 'bob'`, {
+              Effect.as(sql`UPDATE person SET deactivated_at = 1 WHERE username = 'bob'`, {
                 result: undefined,
               }),
             ),

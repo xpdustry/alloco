@@ -139,7 +139,7 @@ export const scene = Effect.fn("TestOps.scene")(function* () {
   yield* write(
     SqlClient.SqlClient.use(
       (sql) => sql`
-      UPDATE organisations SET budget_cpu_millis = 8000, budget_memory_bytes = ${8192 * MiB}
+      UPDATE organisation SET budget_cpu_millis = 8000, budget_memory_bytes = ${8192 * MiB}
       WHERE id = ${org}
     `,
     ),

@@ -153,7 +153,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/Environment", (it) 
         yield* commits.commit(
           Effect.as(
             SqlClient.SqlClient.use(
-              (sql) => sql`UPDATE units SET deleted_at = 1 WHERE id = ${unit}`,
+              (sql) => sql`UPDATE unit SET deleted_at = 1 WHERE id = ${unit}`,
             ),
             { result: undefined },
           ),

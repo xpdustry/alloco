@@ -134,7 +134,7 @@ const expectFile = Effect.fn("expectFile")(function* (path: string, expected: st
 const expectRemovals = Effect.fn("expectRemovals")(function* (
   expected: ReadonlyArray<ReadonlyArray<string>>,
 ) {
-  const pending = yield* TestAccess.select`SELECT rel_path FROM file_redactions ORDER BY 1`;
+  const pending = yield* TestAccess.select`SELECT rel_path FROM file_redaction ORDER BY 1`;
   assert.deepStrictEqual(pending, expected);
 });
 
@@ -203,7 +203,7 @@ const app = (name: string, extra: Readonly<Record<string, unknown>> = {}) => ({
 
 /** What Docker was asked to make `unit`'s recorded container of, its labels left out. */
 const madeOf = Effect.fn("madeOf")(function* (unit: Ids.UnitId) {
-  const [row] = yield* TestAccess.select`SELECT applied_container_id FROM units WHERE id = ${unit}`;
+  const [row] = yield* TestAccess.select`SELECT applied_container_id FROM unit WHERE id = ${unit}`;
   const control = yield* FakeEngine.FakeEngineControl;
   const made = yield* control.created;
   const container = yield* Effect.fromOption(Arr.findFirst(made, ({ id }) => id === row?.[0]));
@@ -230,7 +230,7 @@ const renamed = Effect.fn("renamed")(function* (node: Node, name: string) {
 
 /** CPU millis Docker runs `unit`'s container with. */
 const liveCpu = Effect.fn("liveCpu")(function* (unit: Ids.UnitId) {
-  const [row] = yield* TestAccess.select`SELECT applied_container_id FROM units WHERE id = ${unit}`;
+  const [row] = yield* TestAccess.select`SELECT applied_container_id FROM unit WHERE id = ${unit}`;
   const control = yield* FakeEngine.FakeEngineControl;
   const made = yield* control.created;
   const container = yield* Effect.fromOption(Arr.findFirst(made, ({ id }) => id === row?.[0]));
@@ -252,19 +252,19 @@ const withNamedImage = Effect.gen(function* () {
 /** Everything a create makes, to compare before it and after its delete. */
 const footprint = Effect.gen(function* () {
   return {
-    units: yield* TestAccess.select`SELECT name FROM units WHERE deleted_at IS NULL ORDER BY name`,
+    units: yield* TestAccess.select`SELECT name FROM unit WHERE deleted_at IS NULL ORDER BY name`,
     volumes:
-      yield* TestAccess.select`SELECT name FROM volumes WHERE deleted_at IS NULL ORDER BY name`,
+      yield* TestAccess.select`SELECT name FROM volume WHERE deleted_at IS NULL ORDER BY name`,
     allocations:
-      yield* TestAccess.select`SELECT directory FROM volume_allocations WHERE released_at IS NULL ORDER BY 1`,
-    ports: yield* TestAccess.select`SELECT container_port, protocol FROM unit_ports ORDER BY 1`,
-    claims: yield* TestAccess.select`SELECT host_port FROM port_claims ORDER BY 1`,
-    mounts: yield* TestAccess.select`SELECT unit_id, volume_id FROM mounts ORDER BY 1, 2`,
-    variables: yield* TestAccess.select`SELECT key FROM variables ORDER BY key`,
-    files: yield* TestAccess.select`SELECT target FROM managed_files ORDER BY 1`,
-    removals: yield* TestAccess.select`SELECT rel_path FROM file_redactions ORDER BY 1`,
+      yield* TestAccess.select`SELECT directory FROM volume_allocation WHERE released_at IS NULL ORDER BY 1`,
+    ports: yield* TestAccess.select`SELECT container_port, protocol FROM unit_port ORDER BY 1`,
+    claims: yield* TestAccess.select`SELECT host_port FROM port_claim ORDER BY 1`,
+    mounts: yield* TestAccess.select`SELECT unit_id, volume_id FROM mount ORDER BY 1, 2`,
+    variables: yield* TestAccess.select`SELECT key FROM variable ORDER BY key`,
+    files: yield* TestAccess.select`SELECT target FROM managed_file ORDER BY 1`,
+    removals: yield* TestAccess.select`SELECT rel_path FROM file_redaction ORDER BY 1`,
     budget: yield* TestOps.budgetHolds,
-    locks: yield* TestAccess.select`SELECT resource_key FROM operation_locks ORDER BY 1`,
+    locks: yield* TestAccess.select`SELECT resource_key FROM operation_lock ORDER BY 1`,
   };
 });
 
@@ -784,7 +784,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
           },
           { name: "built", kind: "app", process: { buildId: build?.id } },
         ];
-        const operations = TestAccess.select`SELECT count(*) FROM operations`;
+        const operations = TestAccess.select`SELECT count(*) FROM operation`;
         for (const json of kinds) {
           const unit = yield* created(node, { ...json, start: true });
           const config = yield* Effect.fromNullishOr(unit.config);
@@ -901,7 +901,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
         const directory = yield* directoryOf(volume.volumeId);
         const kept = yield* host.entry(directory);
         assert.strictEqual(kept?.type, "directory");
-        const claims = yield* TestAccess.select`SELECT host_port FROM port_claims`;
+        const claims = yield* TestAccess.select`SELECT host_port FROM port_claim`;
         assert.deepStrictEqual(claims, [[32000]]);
         const deleted = yield* remove(node, made.unit.id);
         yield* deletedWhole(deleted);
@@ -925,7 +925,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
         const deletedKept = yield* remove(node, second.unit.id);
         yield* deletedWhole(deletedKept);
         const volumes =
-          yield* TestAccess.select`SELECT name FROM volumes WHERE deleted_at IS NULL ORDER BY 1`;
+          yield* TestAccess.select`SELECT name FROM volume WHERE deleted_at IS NULL ORDER BY 1`;
         assert.deepStrictEqual(volumes, [["kept-data"], ["world"]]);
       }),
       {

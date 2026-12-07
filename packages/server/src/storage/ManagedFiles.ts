@@ -304,7 +304,7 @@ const selectFiles = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
       SELECT id, unit_id, target, executable, templated, content, revision, created_at
-      FROM managed_files WHERE unit_id = ${unit} AND kind = 'text' ORDER BY target
+      FROM managed_file WHERE unit_id = ${unit} AND kind = 'text' ORDER BY target
     `.pipe(Rows.all(FileRow), Effect.map(Arr.map(fileOf))),
   );
 
@@ -312,7 +312,7 @@ const fetchFile = (unit: Ids.UnitId, file: Ids.ManagedFileId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
       SELECT id, unit_id, target, executable, templated, content, revision, created_at
-      FROM managed_files WHERE id = ${file} AND unit_id = ${unit} AND kind = 'text'
+      FROM managed_file WHERE id = ${file} AND unit_id = ${unit} AND kind = 'text'
     `.pipe(
       Rows.oneOr(FileRow, () => NotFound.make({ resource: file })),
       Effect.map(fileOf),
@@ -346,7 +346,7 @@ const refuseTakenTarget = Effect.fn("ManagedFiles.refuseTakenTarget")(function* 
   }
   const sql = yield* SqlClient.SqlClient;
   const files = yield* sql`
-    SELECT count(*) AS count FROM managed_files WHERE unit_id = ${unit} AND target = ${target}
+    SELECT count(*) AS count FROM managed_file WHERE unit_id = ${unit} AND target = ${target}
   `.pipe(Rows.count);
   if (files > 0)
     return yield* Conflict.make({
@@ -354,7 +354,7 @@ const refuseTakenTarget = Effect.fn("ManagedFiles.refuseTakenTarget")(function* 
       detail: `${target}: ${"Another managed file has this target."}`,
     });
   const patches = yield* sql`
-    SELECT count(*) AS count FROM key_patches WHERE unit_id = ${unit} AND target = ${target}
+    SELECT count(*) AS count FROM key_patch WHERE unit_id = ${unit} AND target = ${target}
   `.pipe(Rows.count);
   if (patches > 0) {
     return yield* Conflict.make({
@@ -392,7 +392,7 @@ const fillsSecret = (content: string, secrets: ReadonlySet<string>) =>
 const mountTargetsOf = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT m.target FROM mounts m JOIN volumes v ON v.id = m.volume_id AND v.deleted_at IS NULL
+      SELECT m.target FROM mount m JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
       WHERE m.unit_id = ${unit}
     `.pipe(Rows.all(MountTargetRow)),
   );
@@ -401,15 +401,15 @@ const mountTargetsOf = (unit: Ids.UnitId) =>
 export const placesOf = Effect.fn("ManagedFiles.placesOf")(function* (unit: Ids.UnitId) {
   const sql = yield* SqlClient.SqlClient;
   const mounts = yield* sql`
-    SELECT m.volume_id, m.target, m.read_only FROM mounts m
-    JOIN volumes v ON v.id = m.volume_id AND v.deleted_at IS NULL
-    JOIN units u ON u.id = m.unit_id AND u.deleted_at IS NULL
+    SELECT m.volume_id, m.target, m.read_only FROM mount m
+    JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
+    JOIN unit u ON u.id = m.unit_id AND u.deleted_at IS NULL
     WHERE m.unit_id = ${unit}
   `.pipe(Rows.all(MountPlaceRow));
   if (mounts.length === 0) return [];
   const files = yield* sql`
     SELECT id, target, templated, rendered_secret, content
-    FROM managed_files WHERE unit_id = ${unit} AND kind = 'text'
+    FROM managed_file WHERE unit_id = ${unit} AND kind = 'text'
   `.pipe(Rows.all(PlacedFileRow));
   const environment = yield* Environment.read(unit);
   const variables = Environment.effective(environment);
@@ -449,8 +449,8 @@ export const placesOf = Effect.fn("ManagedFiles.placesOf")(function* (unit: Ids.
 const placesIn = Effect.fn("ManagedFiles.placesIn")(function* (volume: Ids.VolumeId) {
   const sql = yield* SqlClient.SqlClient;
   const units = yield* sql`
-    SELECT DISTINCT m.unit_id, u.name FROM mounts m
-    JOIN units u ON u.id = m.unit_id AND u.deleted_at IS NULL
+    SELECT DISTINCT m.unit_id, u.name FROM mount m
+    JOIN unit u ON u.id = m.unit_id AND u.deleted_at IS NULL
     WHERE m.volume_id = ${volume} AND m.read_only = 0 ORDER BY u.name
   `.pipe(Rows.all(UnitRow));
   const places = yield* Effect.forEach(units, (unit) => placesOf(unit.unit_id), {
@@ -464,9 +464,7 @@ const samePlace = (a: Place, b: Place) => a.volumeId === b.volumeId && a.relPath
 /** Pending redactions in `volume`: secret-holding paths that nothing manages anymore. */
 const pendingIn = (volume: Ids.VolumeId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`SELECT rel_path FROM file_redactions WHERE volume_id = ${volume}`.pipe(
-      Rows.all(PendingRow),
-    ),
+    sql`SELECT rel_path FROM file_redaction WHERE volume_id = ${volume}`.pipe(Rows.all(PendingRow)),
   );
 
 const sortedPaths = (paths: ReadonlyArray<string>) => Arr.dedupe(paths).toSorted();
@@ -533,7 +531,7 @@ export const archiveOf = Effect.fn("ManagedFiles.archiveOf")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const [setting] = yield* sql`
-    SELECT backup_managed_files FROM volumes WHERE id = ${volume}
+    SELECT backup_managed_files FROM volume WHERE id = ${volume}
   `.pipe(Rows.all(SettingRow));
   const includeManagedFiles = kind === "backup" && setting?.backup_managed_files === 1;
   const live = yield* placesIn(volume);
@@ -550,7 +548,7 @@ export const archiveOf = Effect.fn("ManagedFiles.archiveOf")(function* (
 
 /** Units (including deleted ones) with pending redactions for `redactDropped`. */
 export const unitsWithDueRedactions = SqlClient.SqlClient.use((sql) =>
-  sql`SELECT DISTINCT unit_id FROM file_redactions ORDER BY unit_id`.pipe(
+  sql`SELECT DISTINCT unit_id FROM file_redaction ORDER BY unit_id`.pipe(
     Rows.all(Schema.Struct({ unit_id: Ids.UnitId })),
     Effect.map(Arr.map((row) => row.unit_id)),
   ),
@@ -575,14 +573,14 @@ export const recordRedactions = Effect.fn("ManagedFiles.recordRedactions")(funct
   for (const place of dropped) {
     if (place.redacted === null) continue;
     yield* sql`
-      INSERT INTO file_redactions (unit_id, volume_id, rel_path, redacted_content, created_at)
+      INSERT INTO file_redaction (unit_id, volume_id, rel_path, redacted_content, created_at)
       VALUES (${unit}, ${place.volumeId}, ${place.relPath}, ${place.redacted()}, ${now})
       ON CONFLICT (unit_id, volume_id, rel_path)
         DO UPDATE SET redacted_content = excluded.redacted_content
     `;
     // If the file still exists on the unit (moved to another volume or off a mount), clear its
     // rendered_secret flag so it is not treated as already rendered at the new location.
-    yield* sql`UPDATE managed_files SET rendered_secret = 0 WHERE id = ${place.fileId}`;
+    yield* sql`UPDATE managed_file SET rendered_secret = 0 WHERE id = ${place.fileId}`;
   }
 });
 
@@ -611,7 +609,7 @@ export const refuseSharedPlaces = Effect.fn("ManagedFiles.refuseSharedPlaces")(f
     );
     if (Option.isNone(clash)) continue;
     const names = yield* sql`
-      SELECT u.name AS unit_name, v.name AS volume_name FROM units u, volumes v
+      SELECT u.name AS unit_name, v.name AS volume_name FROM unit u, volume v
       WHERE u.id = ${clash.value.unitId} AND v.id = ${volume}
     `.pipe(Rows.one(Schema.Struct({ unit_name: Schema.String, volume_name: Schema.String })));
     return yield* Conflict.make({
@@ -658,7 +656,7 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
         const id = yield* Ids.make("mfl");
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
-          INSERT INTO managed_files
+          INSERT INTO managed_file
             (id, unit_id, target, kind, executable, templated, content, created_at, updated_at)
           VALUES (${id}, ${unit}, ${input.target}, 'text', ${executable ? 1 : 0}, ${templated ? 1 : 0},
             ${input.content}, ${now}, ${now})
@@ -695,7 +693,7 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
         yield* checkContent(content, templated);
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
-          UPDATE managed_files SET content = ${content}, executable = ${executable ? 1 : 0},
+          UPDATE managed_file SET content = ${content}, executable = ${executable ? 1 : 0},
             templated = ${templated ? 1 : 0}, revision = revision + 1, updated_at = ${now}
           WHERE id = ${current.id}
         `;
@@ -732,7 +730,7 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
       .read(
         SqlClient.SqlClient.use((sql) =>
           sql`
-            SELECT count(*) AS count FROM units
+            SELECT count(*) AS count FROM unit
             WHERE id = ${unit} AND deleted_at IS NULL AND applied_container_id IS NOT NULL
           `.pipe(Rows.count),
         ),
@@ -753,10 +751,10 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
       sql`
         SELECT r.id, r.volume_id, r.rel_path, r.redacted_content, a.directory,
           l.operation_id AS held_by
-        FROM file_redactions r
-        LEFT JOIN volumes v ON v.id = r.volume_id AND v.deleted_at IS NULL
-        LEFT JOIN volume_allocations a ON a.volume_id = v.id AND a.released_at IS NULL
-        LEFT JOIN operation_locks l ON l.resource_key = 'vol:' || r.volume_id
+        FROM file_redaction r
+        LEFT JOIN volume v ON v.id = r.volume_id AND v.deleted_at IS NULL
+        LEFT JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
+        LEFT JOIN operation_lock l ON l.resource_key = 'vol:' || r.volume_id
         WHERE r.unit_id = ${unit}
         ORDER BY r.id
       `.pipe(Rows.all(RedactionRow)),
@@ -807,7 +805,7 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
     commits.commit(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* sql`DELETE FROM file_redactions WHERE id = ${row.id}`;
+        yield* sql`DELETE FROM file_redaction WHERE id = ${row.id}`;
         if (redacted) yield* UnitConfig.recordRedacted(unit, row.volume_id, row.rel_path);
         return { result: undefined };
       }),
@@ -869,7 +867,7 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
             });
           }
           const before = yield* placesOf(unit);
-          yield* sql`DELETE FROM managed_files WHERE id = ${current.id}`;
+          yield* sql`DELETE FROM managed_file WHERE id = ${current.id}`;
           yield* recordRedactions(unit, before);
           const now = yield* Clock.currentTimeMillis;
           return { result: current, events: [unitChanged(unit, now)] };
@@ -1017,7 +1015,7 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`
-          UPDATE managed_files SET rendered_secret = ${containsSecret ? 1 : 0}
+          UPDATE managed_file SET rendered_secret = ${containsSecret ? 1 : 0}
           WHERE id = ${file.id}
         `;
         return { result: undefined };

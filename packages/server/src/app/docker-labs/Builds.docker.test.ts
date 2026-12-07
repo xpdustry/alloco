@@ -31,7 +31,7 @@ const clean = Effect.gen(function* () {
   const db = yield* ReadDb;
   const locks = yield* db.read(
     SqlClient.SqlClient.use(
-      (sql) => sql`SELECT * FROM operation_locks WHERE resource_key = 'node:builds'`,
+      (sql) => sql`SELECT * FROM operation_lock WHERE resource_key = 'node:builds'`,
     ),
   );
   assert.strictEqual(locks.length, 0);

@@ -108,7 +108,7 @@ const make = Effect.fn("DiskRoom.make")(function* (options: Options) {
     const [row] = yield* readDb.read(
       SqlClient.SqlClient.use((sql) =>
         sql`
-          SELECT coalesce(sum(total_bytes - offset_bytes), 0) AS bytes FROM uploads
+          SELECT coalesce(sum(total_bytes - offset_bytes), 0) AS bytes FROM upload
           WHERE completed_at IS NULL AND expires_at > ${now}
         `.pipe(Rows.all(SumRow)),
       ),

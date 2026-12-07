@@ -130,7 +130,7 @@ const removeHeld = Effect.fn("Api.removeHeld")(function* (
     .commit(
       SqlClient.SqlClient.use((sql) =>
         Effect.gen(function* () {
-          yield* sql`DELETE FROM memberships WHERE id = ${membership.id}`;
+          yield* sql`DELETE FROM membership WHERE id = ${membership.id}`;
           const rights = yield* authorizer.invalidateAllowances({
             scope,
             resourceId: membership.id,
@@ -964,7 +964,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
               }),
             ];
             const journaled = select`
-              SELECT (SELECT count(*) FROM operations), (SELECT count(*) FROM operation_locks)
+              SELECT (SELECT count(*) FROM operation), (SELECT count(*) FROM operation_lock)
             `;
             const before = yield* journaled;
 
@@ -1024,8 +1024,8 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
               }),
             ];
             const journaled = select`
-            SELECT (SELECT count(*) FROM operations), (SELECT count(*) FROM units),
-              (SELECT revision FROM units WHERE id = ${first.id})
+            SELECT (SELECT count(*) FROM operation), (SELECT count(*) FROM unit),
+              (SELECT revision FROM unit WHERE id = ${first.id})
           `;
             const before = yield* journaled;
             yield* TestLifecycle.engineDown;

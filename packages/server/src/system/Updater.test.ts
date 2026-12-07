@@ -77,7 +77,7 @@ const unfinished = (id: string, state: "running" | "needs_attention") =>
   onStore(
     SqlClient.SqlClient.use(
       (sql) => sql`
-      INSERT INTO operations (id, kind, actor, state, scope, created_at)
+      INSERT INTO operation (id, kind, actor, state, scope, created_at)
       VALUES (${id}, 'backup', 'system', ${state}, 'node', 1)
     `,
     ),
@@ -85,7 +85,7 @@ const unfinished = (id: string, state: "running" | "needs_attention") =>
 
 const finishAll = onStore(
   SqlClient.SqlClient.use(
-    (sql) => sql`UPDATE operations SET state = 'done', finished_at = 2 WHERE finished_at IS NULL`,
+    (sql) => sql`UPDATE operation SET state = 'done', finished_at = 2 WHERE finished_at IS NULL`,
   ),
 );
 

@@ -240,9 +240,9 @@ layer(TestStore.platform, { buildPerTest: true })("system backups", (it) => {
 
         // The copy is a database of its own: the admin bootstrap made is in it, and no key.
         const restored = new NodeSqlite.DatabaseSync(copy, { readOnly: true });
-        const persons = restored.prepare("SELECT username FROM persons").all();
+        const persons = restored.prepare("SELECT username FROM person").all();
         const sealed = restored
-          .prepare("SELECT id, length(envelope) AS bytes FROM secret_versions WHERE id = ?")
+          .prepare("SELECT id, length(envelope) AS bytes FROM secret_version WHERE id = ?")
           .get(version);
         restored.close();
         assert.strictEqual(sealed?.["id"], version);
@@ -257,7 +257,7 @@ layer(TestStore.platform, { buildPerTest: true })("system backups", (it) => {
         assert.isFalse(Arr.some(scratchLeft, (name) => name.startsWith(".system-backup-")));
 
         const history =
-          yield* TestAccess.select`SELECT verb, organisation_id FROM history_entries WHERE verb LIKE 'system.%'`;
+          yield* TestAccess.select`SELECT verb, organisation_id FROM history_entry WHERE verb LIKE 'system.%'`;
         assert.deepStrictEqual(history, [["system.backup.created", null]]);
         const listed = yield* backups.list(world.admin);
         assert.deepStrictEqual(

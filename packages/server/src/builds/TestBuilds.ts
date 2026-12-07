@@ -38,7 +38,7 @@ export const built = Effect.fn("TestBuilds.built")(function* (
     SqlClient.SqlClient.use((sql) =>
       Effect.as(
         sql`
-          INSERT INTO builds
+          INSERT INTO build
             (id, project_id, repository, ref, operation_id, actor, commit_sha, image_id,
               image_bytes, outcome, created_at, finished_at)
           VALUES (${id}, ${project}, ${REPOSITORY}, 'main', ${operation}, 'system',

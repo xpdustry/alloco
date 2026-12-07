@@ -152,7 +152,7 @@ const fill = Effect.fn("GatewayFenceTest.fill")(function* (
         Effect.forEach(
           rows,
           ({ id, host }) => sql`
-            INSERT INTO units
+            INSERT INTO unit
               (id, project_id, name, kind, bridge_ip, limits_json, wanted_state, created_at,
                 updated_at)
             VALUES (${id}, ${project}, ${`filler-${host}`}, 'app', ${`${network}.${host}`}, '{}',
@@ -169,7 +169,7 @@ const fill = Effect.fn("GatewayFenceTest.fill")(function* (
 /** Live projects straight into SQLite, on every slot no project ever had. */
 const fillSlots = Effect.fn("GatewayFenceTest.fillSlots")(function* (org: Ids.OrgId) {
   const commits = yield* CommitCoordinator;
-  const used = yield* select`SELECT subnet FROM projects`;
+  const used = yield* select`SELECT subnet FROM project`;
   const taken = new Set(Arr.map(used, (row) => String(row[0])));
   const slots = Arr.filter(Arr.range(1, 254), (n) => !taken.has(`10.42.${n}.0/24`));
   const rows = yield* Effect.forEach(
@@ -183,7 +183,7 @@ const fillSlots = Effect.fn("GatewayFenceTest.fillSlots")(function* (org: Ids.Or
         Effect.forEach(
           rows,
           ({ id, slot }) => sql`
-            INSERT INTO projects (id, organisation_id, name, subnet, created_at, updated_at)
+            INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
             VALUES (${id}, ${org}, ${`filler-${slot}`}, ${`10.42.${slot}.0/24`}, 0, 0)
           `,
           { concurrency: 1, discard: true },
@@ -434,12 +434,12 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
           yield* commits.commit(
             SqlClient.SqlClient.use((sql) =>
               Effect.as(
-                sql`UPDATE domain_claims SET port_id = ${second.port.id} WHERE id = ${domain.id}`,
+                sql`UPDATE domain_claim SET port_id = ${second.port.id} WHERE id = ${domain.id}`,
                 { result: undefined },
               ),
             ),
           );
-          const fences = yield* select`SELECT kind, value FROM gateway_fences ORDER BY kind`;
+          const fences = yield* select`SELECT kind, value FROM gateway_fence ORDER BY kind`;
           assert.deepStrictEqual(fences, [
             ["address", first.unit.bridgeIp],
             ["hostname", "moving.example.com"],
@@ -457,7 +457,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
               SqlClient.SqlClient.use((sql) =>
                 Effect.as(
                   sql`
-                    INSERT INTO gateway_fences (kind, value, revision)
+                    INSERT INTO gateway_fence (kind, value, revision)
                     SELECT 'hostname', ${value}, gateway_revision + 1 FROM installation
                   `,
                   { result: undefined },

@@ -32,7 +32,7 @@ const damageLiveStore = Effect.gen(function* () {
   const writeDb = yield* WriteDb;
   yield* writeDb.sql.unsafe("PRAGMA wal_checkpoint(TRUNCATE)");
   const [[rootPage]] = yield* writeDb.sql
-    .unsafe("SELECT rootpage FROM sqlite_schema WHERE name = 'key_patches'")
+    .unsafe("SELECT rootpage FROM sqlite_schema WHERE name = 'key_patch'")
     .values.pipe(Effect.flatMap(decodeRootPage));
   const fd = NodeFS.openSync(writeDb.filename, "r+");
   try {

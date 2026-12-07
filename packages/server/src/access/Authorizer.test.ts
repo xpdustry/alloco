@@ -29,7 +29,7 @@ const recordRestart = Effect.fn("recordRestart")(function* (proof: Restart) {
   const sql = yield* SqlClient.SqlClient;
   const id = yield* Ids.make("aud");
   yield* sql`
-    INSERT INTO history_entries (id, at, actor, verb, unit_id, request_id)
+    INSERT INTO history_entry (id, at, actor, verb, unit_id, request_id)
     VALUES (${id}, 0, ${PrincipalLoader.actorKey(proof.actor)}, 'restarted', ${proof.targets.unit},
       ${proof.requestId ?? null})
   `;
@@ -54,12 +54,12 @@ const restart = Effect.fn("restart")(function* (
 });
 
 const restarts = Effect.map(
-  TestAccess.select`SELECT actor, request_id FROM history_entries ORDER BY id`,
+  TestAccess.select`SELECT actor, request_id FROM history_entry ORDER BY id`,
   Arr.map(([actor, request]) => `${String(actor)} under ${String(request)}`),
 );
 
 const requestStates = Effect.map(
-  TestAccess.select`SELECT state FROM approval_requests ORDER BY id`,
+  TestAccess.select`SELECT state FROM approval_request ORDER BY id`,
   Arr.map(([state]) => state),
 );
 
@@ -315,7 +315,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
         const elsewhere = yield* refusalOf(restart(agent, paper));
         const history = yield* restarts;
         const consumed =
-          yield* TestAccess.select`SELECT count(*) FROM approval_requests WHERE consumed_at IS NOT NULL`;
+          yield* TestAccess.select`SELECT count(*) FROM approval_request WHERE consumed_at IS NOT NULL`;
 
         assert.deepStrictEqual([decided.state, decided.allowedFor], ["allowed", "once"]);
         assert.strictEqual(conflict, "Forbidden", "it covers this payload and no other");
@@ -767,8 +767,8 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
               SqlClient.SqlClient.use((sql) =>
                 Effect.as(
                   loss === "target"
-                    ? sql`UPDATE units SET deleted_at = 1 WHERE id = ${paper}`
-                    : sql`UPDATE units SET project_id = ${destination} WHERE id = ${paper}`,
+                    ? sql`UPDATE unit SET deleted_at = 1 WHERE id = ${paper}`
+                    : sql`UPDATE unit SET project_id = ${destination} WHERE id = ${paper}`,
                   { result: undefined },
                 ),
               ),
@@ -779,7 +779,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
           const history = yield* restarts;
           assert.deepStrictEqual(history, []);
           const consumed =
-            yield* TestAccess.select`SELECT consumed_at FROM approval_requests WHERE id = ${request}`;
+            yield* TestAccess.select`SELECT consumed_at FROM approval_request WHERE id = ${request}`;
           assert.deepStrictEqual(consumed, [[null]]);
         }),
       ),

@@ -30,7 +30,7 @@ const awaitActivity = (
 
 /** Each run's `[generation, first_seq, last_seq]`, oldest first. */
 const spansOf = (unitId: Ids.UnitId) =>
-  TestAccess.select`SELECT generation, first_seq, last_seq FROM runs WHERE unit_id = ${unitId} ORDER BY generation`;
+  TestAccess.select`SELECT generation, first_seq, last_seq FROM run WHERE unit_id = ${unitId} ORDER BY generation`;
 
 /** The server prints `text`, and the console has it: an exit right after keeps it. */
 const printed = Effect.fn("printed")(function* (unitId: Ids.UnitId, text: string, last: string) {
@@ -153,7 +153,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/RunLines", (it) => 
           Effect.as(
             SqlClient.SqlClient.use(
               (sql) =>
-                sql`UPDATE runs SET last_seq = NULL WHERE unit_id = ${unit.id} AND generation = 1`,
+                sql`UPDATE run SET last_seq = NULL WHERE unit_id = ${unit.id} AND generation = 1`,
             ),
             { result: undefined },
           ),

@@ -137,7 +137,7 @@ const PolicyRow = Schema.Struct({
 const encodeRecipeIds = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Ids.RecipeId)));
 
 const liveRecipes = SqlClient.SqlClient.use((sql) =>
-  sql`SELECT id FROM recipes WHERE deleted_at IS NULL`.pipe(
+  sql`SELECT id FROM recipe WHERE deleted_at IS NULL`.pipe(
     Rows.ids,
     Effect.map((rows) => new Set<string>(Arr.map(rows, (row) => row.id))),
   ),
@@ -155,7 +155,7 @@ const policyOf = (row: typeof PolicyRow.Type, live: ReadonlySet<string>): Access
 const recipePolicyOf = Effect.fn("Organisations.recipePolicyOf")(function* (org: Ids.OrgId) {
   const sql = yield* SqlClient.SqlClient;
   const row = yield* sql`
-    SELECT recipes_only, allowed_recipe_ids_json FROM organisations WHERE id = ${org}
+    SELECT recipes_only, allowed_recipe_ids_json FROM organisation WHERE id = ${org}
   `.pipe(Rows.oneOption(PolicyRow));
   if (Option.isNone(row)) return Access.OPEN_RECIPE_POLICY;
   const live = yield* liveRecipes;
@@ -227,10 +227,10 @@ const overlaps = (a: Span, b: Span) => a.fromPort <= b.toPort && b.fromPort <= a
 const claimedBy = (org: Ids.OrgId) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      SELECT DISTINCT c.host_port FROM port_claims c
-      JOIN unit_ports p ON p.id = c.port_id
-      JOIN units u ON u.id = p.unit_id AND u.deleted_at IS NULL
-      JOIN projects j ON j.id = u.project_id AND j.organisation_id = ${org}
+      SELECT DISTINCT c.host_port FROM port_claim c
+      JOIN unit_port p ON p.id = c.port_id
+      JOIN unit u ON u.id = p.unit_id AND u.deleted_at IS NULL
+      JOIN project j ON j.id = u.project_id AND j.organisation_id = ${org}
       ORDER BY c.host_port
     `,
   ).pipe(Rows.all(ClaimRow), Effect.map(Arr.map((row) => row.host_port)));
@@ -248,10 +248,10 @@ const fetch = Effect.fn("Organisations.fetch")(function* (ids: "all" | ReadonlyA
   const rows = yield* sql`
     SELECT id, name, budget_cpu_millis, budget_memory_bytes, budget_disk_bytes, recipes_only,
       allowed_recipe_ids_json, revision, created_at
-    FROM organisations WHERE deleted_at IS NULL AND ${wanted} ORDER BY name
+    FROM organisation WHERE deleted_at IS NULL AND ${wanted} ORDER BY name
   `.pipe(Rows.all(OrganisationRow));
   const ranges = yield* sql`
-    SELECT id, organisation_id, from_port, to_port FROM port_ranges
+    SELECT id, organisation_id, from_port, to_port FROM port_range
     WHERE released_at IS NULL ORDER BY from_port
   `.pipe(Rows.all(RangeRow));
   const live = yield* liveRecipes;
@@ -285,7 +285,7 @@ const refuseTakenName = Effect.fn("Organisations.refuseTakenName")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const taken = yield* sql`
-    SELECT id FROM organisations
+    SELECT id FROM organisation
     WHERE name = ${name} AND deleted_at IS NULL AND id IS NOT ${except}
   `.pipe(Rows.ids);
   if (taken.length > 0) {
@@ -305,7 +305,7 @@ export const insert = Effect.fn("Organisations.insert")(function* (organisation:
   const { id, name, now } = organisation;
   const budget = Access.budgetToBytes(organisation.budget);
   yield* sql`
-    INSERT INTO organisations
+    INSERT INTO organisation
       (id, name, budget_cpu_millis, budget_memory_bytes, budget_disk_bytes, created_at, updated_at)
     VALUES (${id}, ${name}, ${budget.cpuMillis}, ${budget.memoryBytes}, ${budget.diskBytes},
       ${now}, ${now})
@@ -379,13 +379,13 @@ const replaceRanges = Effect.fn("Organisations.replaceRanges")(function* (
     // The `port_ranges_release_in_use` trigger rejects setting `released_at` when a published
     // port falls in the range, even if a replacement range still covers it; delete the row instead.
     yield* carries
-      ? sql`DELETE FROM port_ranges WHERE id = ${range.id}`
-      : sql`UPDATE port_ranges SET released_at = ${now} WHERE id = ${range.id}`;
+      ? sql`DELETE FROM port_range WHERE id = ${range.id}`
+      : sql`UPDATE port_range SET released_at = ${now} WHERE id = ${range.id}`;
   }
   for (const range of added) {
     const id = yield* Ids.make("rng");
     yield* sql`
-      INSERT INTO port_ranges (id, organisation_id, from_port, to_port, created_at)
+      INSERT INTO port_range (id, organisation_id, from_port, to_port, created_at)
       VALUES (${id}, ${org}, ${range.fromPort}, ${range.toPort}, ${now})
     `;
   }
@@ -395,7 +395,7 @@ const replaceRanges = Effect.fn("Organisations.replaceRanges")(function* (
 const bumpRevision = (org: Ids.OrgId, now: number) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      UPDATE organisations SET revision = revision + 1, updated_at = ${now}
+      UPDATE organisation SET revision = revision + 1, updated_at = ${now}
       WHERE id = ${org} AND deleted_at IS NULL
       RETURNING revision
     `,
@@ -444,7 +444,7 @@ const make = Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = yield* Clock.currentTimeMillis;
     const updated = yield* sql`
-      UPDATE organisations SET ${set}, revision = revision + 1, updated_at = ${now}
+      UPDATE organisation SET ${set}, revision = revision + 1, updated_at = ${now}
       WHERE id = ${org} AND deleted_at IS NULL AND revision = ${expected}
       RETURNING id
     `.pipe(Rows.ids);
@@ -542,15 +542,15 @@ const make = Effect.gen(function* () {
         const scope = Access.orgScope(target);
         const now = yield* Clock.currentTimeMillis;
         const projects = yield* sql`
-          SELECT count(*) AS count FROM projects
+          SELECT count(*) AS count FROM project
           WHERE organisation_id = ${target} AND deleted_at IS NULL
         `.pipe(Rows.count);
         const policies = yield* sql`
-          SELECT count(*) AS count FROM backup_policies
+          SELECT count(*) AS count FROM backup_policy
           WHERE organisation_id = ${target} AND deleted_at IS NULL
         `.pipe(Rows.count);
         const integrations = yield* sql`
-          SELECT count(*) AS count FROM integrations WHERE organisation_id = ${target}
+          SELECT count(*) AS count FROM integration WHERE organisation_id = ${target}
         `.pipe(Rows.count);
         if (projects + policies + integrations > 0) {
           const left = [
@@ -568,25 +568,25 @@ const make = Effect.gen(function* () {
           });
         }
         yield* sql`
-          UPDATE organisations SET deleted_at = ${now}, updated_at = ${now}
+          UPDATE organisation SET deleted_at = ${now}, updated_at = ${now}
           WHERE id = ${target} AND deleted_at IS NULL
           RETURNING id
         `.pipe(Rows.orNotFound(target));
-        yield* sql`DELETE FROM memberships WHERE scope = ${scope}`;
-        yield* sql`DELETE FROM token_grants WHERE scope = ${scope}`;
+        yield* sql`DELETE FROM membership WHERE scope = ${scope}`;
+        yield* sql`DELETE FROM token_grant WHERE scope = ${scope}`;
         yield* sql`
-          UPDATE invites SET withdrawn_at = ${now}
+          UPDATE invite SET withdrawn_at = ${now}
           WHERE organisation_id = ${target} AND used_at IS NULL AND withdrawn_at IS NULL
         `;
         const revokedShares = yield* sql`
-          UPDATE shares SET revoked_at = ${now}
+          UPDATE share SET revoked_at = ${now}
           WHERE (source_organisation_id = ${target} OR receiving_organisation_id = ${target})
             AND revoked_at IS NULL
           RETURNING source_organisation_id, receiving_organisation_id
         `.pipe(Rows.all(ShareOrgRow));
-        yield* sql`UPDATE roles SET deleted_at = ${now} WHERE organisation_id = ${target}`;
+        yield* sql`UPDATE role SET deleted_at = ${now} WHERE organisation_id = ${target}`;
         yield* sql`
-          UPDATE port_ranges SET released_at = ${now}
+          UPDATE port_range SET released_at = ${now}
           WHERE organisation_id = ${target} AND released_at IS NULL
         `;
         const rights = yield* authorizer.invalidateAllowances({ scope, resourceId: target });
@@ -629,7 +629,7 @@ const make = Effect.gen(function* () {
         const problem = rangeProblem(range, nodePorts);
         if (problem !== null) return yield* refused(problem);
         const overlapping = yield* sql`
-          SELECT id FROM port_ranges
+          SELECT id FROM port_range
           WHERE released_at IS NULL AND from_port <= ${toPort} AND to_port >= ${fromPort}
         `.pipe(Rows.ids);
         if (overlapping.length > 0) {
@@ -640,7 +640,7 @@ const make = Effect.gen(function* () {
         const id = yield* Ids.make("rng");
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
-          INSERT INTO port_ranges (id, organisation_id, from_port, to_port, created_at)
+          INSERT INTO port_range (id, organisation_id, from_port, to_port, created_at)
           VALUES (${id}, ${proof.targets.org}, ${fromPort}, ${toPort}, ${now})
         `;
         const added: Access.PortRange = {
@@ -669,11 +669,11 @@ const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const { org, resource } = proof.targets;
         const claimed = yield* sql`
-          SELECT count(*) AS count FROM port_ranges r
-          JOIN port_claims c ON c.host_port BETWEEN r.from_port AND r.to_port
-          JOIN unit_ports p ON p.id = c.port_id
-          JOIN units u ON u.id = p.unit_id AND u.deleted_at IS NULL
-          JOIN projects j ON j.id = u.project_id AND j.organisation_id = ${org}
+          SELECT count(*) AS count FROM port_range r
+          JOIN port_claim c ON c.host_port BETWEEN r.from_port AND r.to_port
+          JOIN unit_port p ON p.id = c.port_id
+          JOIN unit u ON u.id = p.unit_id AND u.deleted_at IS NULL
+          JOIN project j ON j.id = u.project_id AND j.organisation_id = ${org}
           WHERE r.id = ${resource} AND r.organisation_id = ${org} AND r.released_at IS NULL
         `.pipe(Rows.count);
         if (claimed > 0) {
@@ -683,7 +683,7 @@ const make = Effect.gen(function* () {
           });
         }
         yield* sql`
-          UPDATE port_ranges SET released_at = ${now}
+          UPDATE port_range SET released_at = ${now}
           WHERE id = ${resource} AND organisation_id = ${org} AND released_at IS NULL
           RETURNING id
         `.pipe(Rows.orNotFound(resource));
@@ -714,7 +714,7 @@ const make = Effect.gen(function* () {
           Order.mapInput(Order.Number, (range: Span) => range.fromPort),
         );
         const held = yield* sql`
-          SELECT id, organisation_id, from_port, to_port FROM port_ranges WHERE released_at IS NULL
+          SELECT id, organisation_id, from_port, to_port FROM port_range WHERE released_at IS NULL
         `.pipe(Rows.all(RangeRow), Effect.map(Arr.map(rangeOf)));
         const mine = Arr.filter(held, (range) => range.organisationId === target);
         const others = Arr.filter(held, (range) => range.organisationId !== target);

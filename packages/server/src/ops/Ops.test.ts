@@ -71,7 +71,7 @@ const done: Steps.StepHandler = { run: () => Effect.void };
 /** Waits until a person's abandon of `id` is committed, and so claimed. */
 const abandonDecided = (id: Ids.OperationId) =>
   TestAccess.select`
-      SELECT 1 FROM history_entries
+      SELECT 1 FROM history_entry
       WHERE operation_id = ${id} AND json_extract(detail_json, '$.decision') = 'abandon'
     `.pipe(
     Effect.tap(() => Effect.yieldNow),
@@ -977,13 +977,13 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             const setState = (unit: Ids.UnitId, state: string) =>
               write(
                 SqlClient.SqlClient.use(
-                  (sql) => sql`UPDATE units SET observed_state = ${state} WHERE id = ${unit}`,
+                  (sql) => sql`UPDATE unit SET observed_state = ${state} WHERE id = ${unit}`,
                 ),
               );
             yield* write(
               SqlClient.SqlClient.use(
                 (sql) => sql`
-                  UPDATE units SET limits_json = CASE id
+                  UPDATE unit SET limits_json = CASE id
                     WHEN ${paper} THEN json_object('cpuMillis', 6000, 'memoryMiB', 4096, 'pidsLimit', 512)
                     ELSE json_object('cpuMillis', 3000, 'memoryMiB', 512, 'pidsLimit', 512) END
                   WHERE id IN (${paper}, ${lobby})
@@ -1007,7 +1007,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             yield* write(
               SqlClient.SqlClient.use(
                 (sql) =>
-                  sql`INSERT INTO operation_locks (resource_key, operation_id, acquired_at) VALUES (${Locks.unitLock(paper)}, ${held}, 0)`,
+                  sql`INSERT INTO operation_lock (resource_key, operation_id, acquired_at) VALUES (${Locks.unitLock(paper)}, ${held}, 0)`,
               ),
             );
             // Running and held at once, paper counts once; lobby still fits in the remaining 2000m.
@@ -1037,7 +1037,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             yield* setState(paper, "running");
             yield* write(
               SqlClient.SqlClient.use(
-                (sql) => sql`UPDATE organisations SET budget_cpu_millis = 1000 WHERE id = ${org}`,
+                (sql) => sql`UPDATE organisation SET budget_cpu_millis = 1000 WHERE id = ${org}`,
               ),
             );
             yield* inTx(BudgetUsage.admitGrowth(paper, limits(5000, 4096), limits(6000, 4096)));
@@ -1087,7 +1087,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             ...submission(paper, ["step"]),
             beforeInsert: (actor) =>
               Effect.andThen(
-                SqlClient.SqlClient.use((sql) => sql`SELECT id FROM operations`),
+                SqlClient.SqlClient.use((sql) => sql`SELECT id FROM operation`),
                 Ref.update(actors, (all) => [...all, actor.kind]),
               ),
           });
@@ -1257,7 +1257,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             yield* TestWorker.exit(started, 1);
             const failed = yield* operationRunner.awaitOperation(exits);
             assert.strictEqual(failed.state, "failed");
-            const stored = yield* TestAccess.select`SELECT checkpoint_json FROM operation_steps`;
+            const stored = yield* TestAccess.select`SELECT checkpoint_json FROM operation_step`;
             const journaled = Arr.join(Arr.map(Arr.flatten(stored), String), "\n");
             assert.notInclude(journaled, "swordfish");
             assert.include(journaled, "logs withheld");
@@ -1311,7 +1311,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             const timedOut = yield* Fiber.join(waiting);
             assert.strictEqual(timedOut.error, "timed out after 600000 ms");
 
-            const stored = yield* TestAccess.select`SELECT checkpoint_json FROM operation_steps`;
+            const stored = yield* TestAccess.select`SELECT checkpoint_json FROM operation_step`;
             const journaled = Arr.join(Arr.map(Arr.flatten(stored), String), "\n");
             assert.notInclude(journaled, "hunter2");
             assert.include(journaled, "password=[REDACTED]");
@@ -1804,7 +1804,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             const recorded = yield* TestAccess.select`
                 SELECT operation_id, json_extract(detail_json, '$.decision'), organisation_id,
                   project_id, unit_id
-                FROM history_entries WHERE verb = 'operation.recovered' ORDER BY at, id
+                FROM history_entry WHERE verb = 'operation.recovered' ORDER BY at, id
               `;
             assert.deepStrictEqual(
               Arr.map(recorded, (row) => Arr.join(Arr.map(row, String), ":")),
@@ -1814,7 +1814,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
               ],
             );
             const details = yield* TestAccess.select`
-                SELECT detail_json FROM history_entries WHERE verb = 'operation.recovered'
+                SELECT detail_json FROM history_entry WHERE verb = 'operation.recovered'
                 ORDER BY at, id
               `;
             assert.deepStrictEqual(

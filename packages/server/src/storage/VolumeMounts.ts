@@ -52,7 +52,7 @@ const adopt = Effect.fn("Volumes.adopt")(function* (volume: VolumeRecord, user: 
   const sql = yield* SqlClient.SqlClient;
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
-    UPDATE volumes SET owner_uid = ${containerUid(user.uid)}, owner_gid = ${containerGid(user.gid)},
+    UPDATE volume SET owner_uid = ${containerUid(user.uid)}, owner_gid = ${containerGid(user.gid)},
       revision = revision + 1, updated_at = ${now}
     WHERE id = ${volume.id} AND owner_uid IS NULL AND owner_gid IS NULL
   `;
@@ -95,7 +95,7 @@ export const attachMount = Effect.fn("Volumes.attachMount")(function* (request: 
       reason: "use an absolute, normalized mount path",
     });
   }
-  const others = yield* sql`SELECT target FROM mounts WHERE unit_id = ${request.unitId}`.pipe(
+  const others = yield* sql`SELECT target FROM mount WHERE unit_id = ${request.unitId}`.pipe(
     Rows.all(TargetRow),
   );
   const nested = Arr.findFirst(
@@ -111,7 +111,7 @@ export const attachMount = Effect.fn("Volumes.attachMount")(function* (request: 
   const found = yield* fetchVolume(request.volumeId);
   const volume = yield* owned(found, request);
   const taken = yield* sql`
-    SELECT count(*) AS count FROM mounts
+    SELECT count(*) AS count FROM mount
     WHERE unit_id = ${request.unitId} AND (target = ${request.target} OR volume_id = ${volume.id})
   `.pipe(Rows.count);
   if (taken > 0) {
@@ -121,7 +121,7 @@ export const attachMount = Effect.fn("Volumes.attachMount")(function* (request: 
     });
   }
   yield* sql`
-    INSERT INTO mounts (unit_id, volume_id, target, read_only)
+    INSERT INTO mount (unit_id, volume_id, target, read_only)
     VALUES (${request.unitId}, ${volume.id}, ${request.target}, ${request.readOnly ? 1 : 0})
   `;
   return volume;
@@ -135,7 +135,7 @@ export const refuseForeignMounts = Effect.fn("Volumes.refuseForeignMounts")(func
   user: User,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql`SELECT volume_id FROM mounts WHERE unit_id = ${unit}`.pipe(
+  const rows = yield* sql`SELECT volume_id FROM mount WHERE unit_id = ${unit}`.pipe(
     Rows.all(MountedRow),
   );
   for (const row of rows) {
@@ -162,7 +162,7 @@ export const settleOwnership = Effect.fn("Volumes.settleOwnership")(function* (
   now: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql`SELECT volume_id FROM mounts WHERE unit_id = ${unit}`.pipe(
+  const rows = yield* sql`SELECT volume_id FROM mount WHERE unit_id = ${unit}`.pipe(
     Rows.all(MountedRow),
   );
   const adopted: Array<Events.EventDraft> = [];
@@ -202,7 +202,7 @@ export const claimVolume = Effect.fn("Volumes.claimVolume")(function* (
 
 export const detachMount = (unit: Ids.UnitId, volume: Ids.VolumeId) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`DELETE FROM mounts WHERE unit_id = ${unit} AND volume_id = ${volume}`.pipe(Effect.asVoid),
+    sql`DELETE FROM mount WHERE unit_id = ${unit} AND volume_id = ${volume}`.pipe(Effect.asVoid),
   );
 
 export interface VolumePath {
@@ -223,9 +223,9 @@ const locateInVolume = Effect.fn("Volumes.locateInVolume")(function* (
   const rows = yield* sql`
     SELECT m.volume_id, m.target, m.read_only, a.directory, v.owner_uid, v.owner_gid,
       v.share_group_gid
-    FROM mounts m
-    JOIN volumes v ON v.id = m.volume_id AND v.deleted_at IS NULL
-    JOIN volume_allocations a ON a.volume_id = v.id AND a.released_at IS NULL
+    FROM mount m
+    JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
+    JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
     WHERE m.unit_id = ${unit}
   `.pipe(Rows.all(LocatedRow));
   const row = longestPrefix(rows, path, (candidate) => candidate.target);

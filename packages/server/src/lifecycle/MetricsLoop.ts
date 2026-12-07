@@ -466,7 +466,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
           yield* Effect.forEach(
             pending,
             ({ unitId, rollup }) => sql`
-            INSERT INTO metric_rollups
+            INSERT INTO metric_rollup
               (unit_id, bucket, cpu_nanos, memory_bytes_max, rx_bytes, tx_bytes, read_bytes,
                 written_bytes)
             VALUES (${unitId}, ${rollup.bucket}, ${rollup.cpuNanos}, ${rollup.memoryBytesMax},
@@ -478,7 +478,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
           `,
             { concurrency: 1, discard: true },
           );
-          yield* sql`DELETE FROM metric_rollups WHERE bucket < ${now - rollupRetentionMs}`;
+          yield* sql`DELETE FROM metric_rollup WHERE bucket < ${now - rollupRetentionMs}`;
           return { result: undefined };
         }),
       ),
@@ -498,7 +498,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
               viewer.require("power.read", { unit: unitId }),
               sql`
             SELECT bucket, cpu_nanos, memory_bytes_max, rx_bytes, tx_bytes, read_bytes, written_bytes
-            FROM metric_rollups WHERE unit_id = ${unitId} AND bucket >= ${readOptions?.sinceMs ?? 0}
+            FROM metric_rollup WHERE unit_id = ${unitId} AND bucket >= ${readOptions?.sinceMs ?? 0}
             ORDER BY bucket
           `.pipe(Rows.all(RollupRow)),
             ),

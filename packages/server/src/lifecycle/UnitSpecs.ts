@@ -375,8 +375,8 @@ export const checkProjectEdits = Effect.fn("UnitSpecs.checkProjectEdits")(functi
 ) {
   const sql = yield* SqlClient.SqlClient;
   const units = yield* sql`
-    SELECT u.id, u.name, s.recipe_revision_id FROM units u
-    JOIN effective_specs s ON s.id = u.desired_spec_id
+    SELECT u.id, u.name, s.recipe_revision_id FROM unit u
+    JOIN effective_spec s ON s.id = u.desired_spec_id
     WHERE u.project_id = ${project} AND u.deleted_at IS NULL AND s.recipe_revision_id IS NOT NULL
     ORDER BY u.name, u.id
   `.pipe(Rows.all(RecipeUnitRow));
@@ -443,8 +443,8 @@ export const recipeIdOf = Effect.fn("UnitSpecs.recipeIdOf")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const [row] = yield* sql`
-    SELECT v.recipe_id FROM recipe_revisions v
-    JOIN recipes r ON r.id = v.recipe_id AND r.deleted_at IS NULL
+    SELECT v.recipe_id FROM recipe_revision v
+    JOIN recipe r ON r.id = v.recipe_id AND r.deleted_at IS NULL
     WHERE v.id = ${revision}
   `.pipe(Rows.all(RecipeIdRow));
   if (row === undefined) return yield* invalid(`No recipe holds revision ${revision}.`);
@@ -461,7 +461,7 @@ type MountRow = typeof MountRow.Type;
 export const mountsOf = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-    SELECT volume_id, target, read_only FROM mounts WHERE unit_id = ${unit} ORDER BY volume_id
+    SELECT volume_id, target, read_only FROM mount WHERE unit_id = ${unit} ORDER BY volume_id
   `.pipe(Rows.all(MountRow)),
   );
 
@@ -473,8 +473,8 @@ const SpecRow = Schema.Struct({
 const desiredOf = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-    SELECT s.spec_json, s.recipe_revision_id FROM units u
-    JOIN effective_specs s ON s.id = u.desired_spec_id WHERE u.id = ${unit}
+    SELECT s.spec_json, s.recipe_revision_id FROM unit u
+    JOIN effective_spec s ON s.id = u.desired_spec_id WHERE u.id = ${unit}
   `.pipe(Rows.oneOption(SpecRow)),
   );
 
@@ -561,8 +561,8 @@ export const movedRecipeFiles = Effect.fn("UnitSpecs.movedRecipeFiles")(function
     ...Arr.map(to.keyPatches, (patch) => [patch.target, "keys"] as const),
   ];
   const held = yield* sql`
-    SELECT target, 'file' AS kind FROM managed_files WHERE unit_id = ${unit}
-    UNION ALL SELECT target, 'keys' AS kind FROM key_patches WHERE unit_id = ${unit}
+    SELECT target, 'file' AS kind FROM managed_file WHERE unit_id = ${unit}
+    UNION ALL SELECT target, 'keys' AS kind FROM key_patch WHERE unit_id = ${unit}
   `.pipe(Rows.all(HeldTarget));
   const clash = Arr.findFirst(held, (row) =>
     Arr.some(

@@ -54,14 +54,14 @@ export const managedIn = Effect.fn("Files.managedIn")(function* (volume: Ids.Vol
   const paths = yield* managedPathsIn(volume);
   const mounts = yield* sql`
     SELECT m.unit_id, u.name AS unit_name, m.volume_id, m.target AS mount, m.read_only
-    FROM mounts m
-    JOIN units u ON u.id = m.unit_id AND u.deleted_at IS NULL
-    JOIN volumes v ON v.id = m.volume_id AND v.deleted_at IS NULL
-    WHERE m.unit_id IN (SELECT unit_id FROM mounts WHERE volume_id = ${volume})
+    FROM mount m
+    JOIN unit u ON u.id = m.unit_id AND u.deleted_at IS NULL
+    JOIN volume v ON v.id = m.volume_id AND v.deleted_at IS NULL
+    WHERE m.unit_id IN (SELECT unit_id FROM mount WHERE volume_id = ${volume})
   `.pipe(Rows.all(PlaceRow));
   const files = yield* sql`
-    SELECT f.unit_id, f.target, f.templated FROM managed_files f
-    WHERE f.kind = 'text' AND f.unit_id IN (SELECT unit_id FROM mounts WHERE volume_id = ${volume})
+    SELECT f.unit_id, f.target, f.templated FROM managed_file f
+    WHERE f.kind = 'text' AND f.unit_id IN (SELECT unit_id FROM mount WHERE volume_id = ${volume})
   `.pipe(Rows.all(FileRow));
   const owners = new Map<string, Array<Owner>>();
   for (const file of files) {

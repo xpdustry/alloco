@@ -145,7 +145,7 @@ const requestKey = (kind: string, unitId: Ids.UnitId, request: unknown) =>
 const runningOf = (key: string) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT id FROM operations WHERE finished_at IS NULL AND request_key = ${key}
+      SELECT id FROM operation WHERE finished_at IS NULL AND request_key = ${key}
       ORDER BY created_at DESC LIMIT 1
     `.pipe(Rows.oneOption(OperationRow)),
   );

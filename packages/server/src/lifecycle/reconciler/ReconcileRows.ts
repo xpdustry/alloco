@@ -55,7 +55,7 @@ export const readUnit = (unitId: Ids.UnitId) =>
     sql`
       SELECT u.id, u.project_id, p.organisation_id, u.name, p.name AS project_name, u.bridge_ip,
         p.subnet, u.limits_json, u.desired_spec_id, u.applied_spec_id, u.applied_container_id
-      FROM units u JOIN projects p ON p.id = u.project_id AND p.deleted_at IS NULL
+      FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
       WHERE u.id = ${unitId} AND u.deleted_at IS NULL
     `.pipe(
       Rows.oneOption(UnitRowSchema),
@@ -123,12 +123,12 @@ export interface Read {
 }
 
 const waitingOn = (sql: SqlClient.SqlClient) => sql`
-  SELECT count(*) FROM unit_dependencies d
-  JOIN units a ON a.id = d.starts_after_unit_id AND a.deleted_at IS NULL
-  JOIN projects ap ON ap.id = a.project_id AND ap.deleted_at IS NULL
+  SELECT count(*) FROM unit_dependency d
+  JOIN unit a ON a.id = d.starts_after_unit_id AND a.deleted_at IS NULL
+  JOIN project ap ON ap.id = a.project_id AND ap.deleted_at IS NULL
   WHERE d.unit_id = u.id AND coalesce(a.observed_state, 'new') <> 'running' AND (
     ap.organisation_id = p.organisation_id OR EXISTS (
-      SELECT 1 FROM shares s
+      SELECT 1 FROM share s
       WHERE s.revoked_at IS NULL AND s.receiving_organisation_id = p.organisation_id
         AND s.scope = 'unit:' || a.id
     )
@@ -143,7 +143,7 @@ const configPending = (unitId: Ids.UnitId, applied: string | null, wanted: boole
 export const waiting = (unitId: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     Effect.map(
-      sql`SELECT 1 FROM units WHERE id = ${unitId} AND observed_state = 'waiting'`.values,
+      sql`SELECT 1 FROM unit WHERE id = ${unitId} AND observed_state = 'waiting'`.values,
       (rows) => rows.length > 0,
     ),
   );
@@ -152,7 +152,7 @@ export const stoppedAs = (unitId: Ids.UnitId, wanted: "running" | "stopped" | nu
   SqlClient.SqlClient.use((sql) =>
     Effect.map(
       sql`
-        SELECT 1 FROM units
+        SELECT 1 FROM unit
         WHERE id = ${unitId} AND coalesce(observed_state, 'new') IN ('stopped', 'new')
           AND (${wanted} IS NULL OR wanted_state = ${wanted})
       `.values,
@@ -165,25 +165,25 @@ export const read = Effect.fn("ReconcileRows.read")(function* (unitId: Ids.UnitI
   const found = yield* sql`
     SELECT u.wanted_state, u.observed_state, u.observed_cause, u.observed_unconfirmed,
       u.applied_container_id, u.applied_config,
-      coalesce((SELECT max(generation) FROM runs r WHERE r.unit_id = u.id), 0) AS generation,
+      coalesce((SELECT max(generation) FROM run r WHERE r.unit_id = u.id), 0) AS generation,
       (${waitingOn(sql)}) AS waiting_on
-    FROM units u
-    JOIN projects p ON p.id = u.project_id AND p.deleted_at IS NULL
+    FROM unit u
+    JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
     WHERE u.id = ${unitId} AND u.deleted_at IS NULL
   `.pipe(Rows.oneOption(PassRow));
   if (Option.isNone(found)) return Option.none<Read>();
   const row = found.value;
   const open = yield* sql`
-    SELECT id, container_id, generation, started_at, engine_started_at FROM runs
+    SELECT id, container_id, generation, started_at, engine_started_at FROM run
     WHERE unit_id = ${unitId} AND exited_at IS NULL
     ORDER BY generation DESC LIMIT 1
   `.pipe(Rows.oneOption(OpenRunRow));
   const last = yield* sql`
-    SELECT exited_at, cause FROM runs WHERE unit_id = ${unitId} AND exited_at IS NOT NULL
+    SELECT exited_at, cause FROM run WHERE unit_id = ${unitId} AND exited_at IS NOT NULL
     ORDER BY generation DESC LIMIT 1
   `.pipe(Rows.oneOption(ClosedRunRow));
   const intent = yield* sql`
-    SELECT container_id, reason FROM stop_intents WHERE unit_id = ${unitId} AND ended_at IS NULL
+    SELECT container_id, reason FROM stop_intent WHERE unit_id = ${unitId} AND ended_at IS NULL
     ORDER BY recorded_at DESC LIMIT 1
   `.pipe(Rows.oneOption(IntentRow));
   const holder = yield* Holds.holderOf(unitId);
@@ -251,12 +251,12 @@ export const openRun = Effect.fn("ReconcileRows.openRun")(function* (run: Openin
   const sql = yield* SqlClient.SqlClient;
   const started = run.engineStartedAt.toString();
   yield* sql`
-    UPDATE runs SET exited_at = max(started_at, ${at}), cause = 'unknown'
+    UPDATE run SET exited_at = max(started_at, ${at}), cause = 'unknown'
     WHERE unit_id = ${run.unitId} AND exited_at IS NULL
       AND NOT (container_id = ${run.containerId} AND engine_started_at = ${started})
   `;
   yield* sql`
-    INSERT INTO runs
+    INSERT INTO run
       (id, unit_id, container_id, generation, started_at, engine_started_at, exited_at,
         exit_code, oom_killed, cause, first_seq, last_seq)
     VALUES (${run.runId}, ${run.unitId}, ${run.containerId}, ${run.generation},
@@ -269,7 +269,7 @@ export const openRun = Effect.fn("ReconcileRows.openRun")(function* (run: Openin
 const closeRun = (close: Decisions.Closing, span: RunSpan | null) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      UPDATE runs SET exited_at = ${close.exitedAt}, exit_code = ${close.exitCode},
+      UPDATE run SET exited_at = ${close.exitedAt}, exit_code = ${close.exitCode},
         oom_killed = ${close.cause === "after OOM" ? 1 : 0}, cause = ${close.cause},
         first_seq = coalesce(first_seq, ${span?.firstSeq ?? null}),
         last_seq = CASE WHEN ${span?.lastSeq ?? null} IS NULL THEN last_seq
@@ -287,7 +287,7 @@ export const placeRunLines = (lines: {
 }) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      UPDATE runs SET
+      UPDATE run SET
         first_seq = coalesce(first_seq, ${lines.span.firstSeq}),
         last_seq = CASE WHEN ${lines.span.lastSeq} IS NULL THEN last_seq
           ELSE max(coalesce(last_seq, 0), ${lines.span.lastSeq}) END
@@ -302,14 +302,14 @@ export const recordStopIntent = (
 ) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      INSERT INTO stop_intents (unit_id, container_id, reason, recorded_at)
+      INSERT INTO stop_intent (unit_id, container_id, reason, recorded_at)
       VALUES (${unitId}, ${intent.containerId}, ${intent.reason}, ${intent.at})
     `.pipe(Effect.asVoid),
   );
 
 const endStopIntents = (unitId: Ids.UnitId, at: number) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`UPDATE stop_intents SET ended_at = ${at} WHERE unit_id = ${unitId} AND ended_at IS NULL`.pipe(
+    sql`UPDATE stop_intent SET ended_at = ${at} WHERE unit_id = ${unitId} AND ended_at IS NULL`.pipe(
       Effect.asVoid,
     ),
   );
@@ -319,7 +319,7 @@ const endStopIntents = (unitId: Ids.UnitId, at: number) =>
  * pre-restart running state until Docker is inspected.
  */
 export const unconfirmRunning = SqlClient.SqlClient.use((sql) =>
-  sql`UPDATE units SET observed_unconfirmed = 1 WHERE observed_state = 'running'`.pipe(
+  sql`UPDATE unit SET observed_unconfirmed = 1 WHERE observed_state = 'running'`.pipe(
     Effect.asVoid,
   ),
 );
@@ -337,7 +337,7 @@ export const writeState = Effect.fn("ReconcileRows.writeState")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
-    UPDATE units SET observed_state = ${observed.state}, observed_cause = ${observed.cause},
+    UPDATE unit SET observed_state = ${observed.state}, observed_cause = ${observed.cause},
       observed_at = ${observed.at}, observed_unconfirmed = 0,
       observed_run_id = ${observed.runId === undefined ? sql`observed_run_id` : observed.runId}
     WHERE id = ${observed.unitId}
@@ -363,7 +363,7 @@ export const changeState = Effect.fn("ReconcileRows.changeState")(function* (
   observed: ObservedState,
 ) {
   const current = yield* SqlClient.SqlClient.use(
-    (sql) => sql`SELECT observed_state, observed_cause FROM units WHERE id = ${observed.unitId}`,
+    (sql) => sql`SELECT observed_state, observed_cause FROM unit WHERE id = ${observed.unitId}`,
   ).pipe(Rows.oneOption(CurrentState));
   const same = Option.exists(
     current,
@@ -374,7 +374,7 @@ export const changeState = Effect.fn("ReconcileRows.changeState")(function* (
 
 export const setWanted = (unitId: Ids.UnitId, wanted: "running" | "stopped", at: number) =>
   SqlClient.SqlClient.use((sql) =>
-    sql`UPDATE units SET wanted_state = ${wanted}, updated_at = ${at} WHERE id = ${unitId}`.pipe(
+    sql`UPDATE unit SET wanted_state = ${wanted}, updated_at = ${at} WHERE id = ${unitId}`.pipe(
       Effect.asVoid,
     ),
   );
@@ -400,11 +400,11 @@ export const appendHistory = Effect.fn("ReconcileRows.appendHistory")(function* 
   const id = yield* Ids.make("aud");
   const detail = yield* Effect.orDie(encodeDetail(entry.detail));
   yield* sql`
-    INSERT INTO history_entries
+    INSERT INTO history_entry
       (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json, operation_id)
     SELECT ${id}, ${entry.at}, p.organisation_id, u.project_id, u.id, ${entry.actor},
       ${entry.verb}, ${detail}, ${entry.operationId ?? null}
-    FROM units u JOIN projects p ON p.id = u.project_id WHERE u.id = ${entry.unitId}
+    FROM unit u JOIN project p ON p.id = u.project_id WHERE u.id = ${entry.unitId}
   `;
   const appended: Events.EventDraft = {
     type: "history.appended",
@@ -430,7 +430,7 @@ export const volumesLockedByOther = (
     ? Effect.succeed<ReadonlyArray<Ids.OperationId>>([])
     : SqlClient.SqlClient.use((sql) =>
         sql`
-        SELECT DISTINCT operation_id AS id FROM operation_locks
+        SELECT DISTINCT operation_id AS id FROM operation_lock
         WHERE ${sql.in("resource_key", Arr.map(volumes, Locks.volumeLock))}
         ORDER BY operation_id
       `.pipe(
@@ -446,7 +446,7 @@ export const volumesLockedByOther = (
 const forgetApplied = (unitId: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      UPDATE units SET applied_container_id = NULL, applied_spec_id = NULL,
+      UPDATE unit SET applied_container_id = NULL, applied_spec_id = NULL,
         applied_config = NULL, applied_limits_json = NULL
       WHERE id = ${unitId}
     `.pipe(Effect.asVoid),
@@ -455,7 +455,7 @@ const forgetApplied = (unitId: Ids.UnitId) =>
 const takeContainer = (unitId: Ids.UnitId, containerId: string) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      UPDATE units SET applied_container_id = ${containerId}, applied_spec_id = NULL,
+      UPDATE unit SET applied_container_id = ${containerId}, applied_spec_id = NULL,
         applied_config = NULL, applied_limits_json = NULL
       WHERE id = ${unitId} AND coalesce(applied_container_id, '') <> ${containerId}
     `.pipe(Effect.asVoid),
@@ -537,7 +537,7 @@ export const record = Effect.fn("ReconcileRows.record")(function* (recording: Re
     events.push(state);
   } else if (before.unconfirmed) {
     yield* SqlClient.SqlClient.use(
-      (sql) => sql`UPDATE units SET observed_unconfirmed = 0 WHERE id = ${unitId}`,
+      (sql) => sql`UPDATE unit SET observed_unconfirmed = 0 WHERE id = ${unitId}`,
     );
   }
   if (plan.wanted !== null) yield* setWanted(unitId, plan.wanted, at);
@@ -569,10 +569,10 @@ export const viewRows = (unitId?: Ids.UnitId) =>
       SELECT u.id, u.wanted_state, u.observed_state, u.observed_cause, u.observed_at,
         u.applied_container_id, r.id AS run_id, r.container_id AS run_container_id,
         r.generation AS run_generation, r.engine_started_at AS run_engine_started_at
-      FROM units u
-      JOIN projects p ON p.id = u.project_id AND p.deleted_at IS NULL
-      LEFT JOIN runs r ON r.id = (
-        SELECT id FROM runs WHERE unit_id = u.id AND exited_at IS NULL
+      FROM unit u
+      JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
+      LEFT JOIN run r ON r.id = (
+        SELECT id FROM run WHERE unit_id = u.id AND exited_at IS NULL
         ORDER BY generation DESC LIMIT 1
       )
       WHERE u.deleted_at IS NULL ${unitId === undefined ? sql`` : sql`AND u.id = ${unitId}`}

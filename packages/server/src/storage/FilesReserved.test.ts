@@ -139,7 +139,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files and alloco's reserved n
         yield* commits.commit(
           SqlClient.SqlClient.use((sql) =>
             Effect.as(
-              sql`INSERT INTO file_redactions (unit_id, volume_id, rel_path, redacted_content, created_at)
+              sql`INSERT INTO file_redaction (unit_id, volume_id, rel_path, redacted_content, created_at)
                   VALUES (${unit}, ${volume.id}, 'cfg/server.properties', '', 0)`,
               { result: undefined },
             ),
@@ -175,7 +175,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files and alloco's reserved n
           Arr.map(["rename", "remove", "compress", "extract"], (job) => ({ job, ...each })),
         );
         assert.match(key, /^[0-9a-f]{64}$/u);
-        const rows = yield* TestAccess.select`SELECT input_json FROM operations`;
+        const rows = yield* TestAccess.select`SELECT input_json FROM operation`;
         assert.notInclude(Arr.join(Arr.map(rows.flat(), String), "\n"), key, "never stored");
       }),
     ),

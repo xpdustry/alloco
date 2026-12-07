@@ -372,7 +372,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes, at random", (
             });
             const containerOf = Effect.fn("containerOf")(function* (server: Server) {
               const [row] =
-                yield* TestAccess.select`SELECT applied_container_id FROM units WHERE id = ${server.id}`;
+                yield* TestAccess.select`SELECT applied_container_id FROM unit WHERE id = ${server.id}`;
               return row?.[0] ?? null;
             });
             /** What `server`'s container was made of but its limits, and the limits it runs. */
@@ -775,7 +775,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes, at random", (
                   yield* remember(server, label);
                 }
               }
-              const locks = yield* TestAccess.select`SELECT resource_key FROM operation_locks`;
+              const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
               assert.deepStrictEqual(locks, [], `${label}: locks held once settled`);
             });
 
@@ -787,7 +787,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes, at random", (
               yield* checked({ tag: "delete", target: 0 }, at);
             }
             const removals =
-              yield* TestAccess.select`SELECT volume_id, rel_path FROM file_redactions`;
+              yield* TestAccess.select`SELECT volume_id, rel_path FROM file_redaction`;
             const ours = Arr.filter(removals, ([volume]) =>
               Arr.some(volumes, (one) => one.id === volume),
             );

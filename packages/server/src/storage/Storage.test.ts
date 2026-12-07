@@ -119,13 +119,13 @@ const onNode = Effect.fn("onNode")(function* <A, E, R>(
       SqlClient.SqlClient.use((sql) =>
         Effect.all(
           [
-            sql`UPDATE organisations SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
+            sql`UPDATE organisation SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
             sql`
-            INSERT INTO effective_specs
+            INSERT INTO effective_spec
               (id, unit_id, image_ref, image_digest, spec_json, hash, created_at)
             VALUES (${spec}, ${app}, ${IMAGE}, ${IMAGE}, ${`{"image":"${IMAGE}"}`}, 'app', 0)
           `,
-            sql`UPDATE units SET desired_spec_id = ${spec} WHERE id = ${app}`,
+            sql`UPDATE unit SET desired_spec_id = ${spec} WHERE id = ${app}`,
           ],
           { concurrency: 1 },
         ),
@@ -532,11 +532,11 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
             SqlClient.SqlClient.use((sql) =>
               Effect.andThen(
                 sql`
-                INSERT INTO effective_specs
+                INSERT INTO effective_spec
                   (id, unit_id, image_ref, image_digest, spec_json, hash, created_at)
                 VALUES (${spec}, ${unit}, ${cold}, ${cold}, ${`{"image":"${cold}"}`}, 'cold', 0)
               `,
-                sql`UPDATE units SET desired_spec_id = ${spec} WHERE id = ${unit}`,
+                sql`UPDATE unit SET desired_spec_id = ${spec} WHERE id = ${unit}`,
               ),
             ),
           );
@@ -703,9 +703,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           assert.isDefined(observed9);
 
           yield* write(
-            SqlClient.SqlClient.use(
-              (sql) => sql`DELETE FROM mounts WHERE volume_id = ${shared.id}`,
-            ),
+            SqlClient.SqlClient.use((sql) => sql`DELETE FROM mount WHERE volume_id = ${shared.id}`),
           );
           yield* volumes.delete(admin, shared.id, { deleteBackups: false });
           const observed10 = yield* host.entry(directoryOf(shared));
@@ -1069,7 +1067,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
               yield* commits.commit(
                 SqlClient.SqlClient.use((sql) =>
                   Effect.as(
-                    sql`UPDATE managed_files SET target = ${landsAt} WHERE id = ${made.id}`,
+                    sql`UPDATE managed_file SET target = ${landsAt} WHERE id = ${made.id}`,
                     { result: undefined },
                   ),
                 ),
@@ -1295,7 +1293,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
                 SqlClient.SqlClient.use((sql) =>
                   Effect.as(
                     sql`
-                    UPDATE volumes SET cap_bytes = ${128 * MiB}, revision = revision + 1
+                    UPDATE volume SET cap_bytes = ${128 * MiB}, revision = revision + 1
                     WHERE id = ${volume.id}
                   `,
                     { result: undefined },
@@ -1313,7 +1311,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
             SqlClient.SqlClient.use((sql) =>
               Effect.as(
                 sql`
-                UPDATE volumes SET cap_bytes = ${64 * MiB}, revision = revision + 1
+                UPDATE volume SET cap_bytes = ${64 * MiB}, revision = revision + 1
                 WHERE id = ${volume.id}
               `,
                 { result: undefined },
@@ -1333,7 +1331,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
             SqlClient.SqlClient.use((sql) =>
               Effect.as(
                 sql`
-                UPDATE volumes SET cap_bytes = ${64 * MiB}, revision = revision + 1
+                UPDATE volume SET cap_bytes = ${64 * MiB}, revision = revision + 1
                 WHERE id = ${volume.id}
               `,
                 { result: undefined },
@@ -1558,7 +1556,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
         yield* at(paper, region.id, "/data-region");
         yield* at(lobby, other.id, "/data");
         const recorded = yield* TestAccess.select`
-          SELECT unit_id, target FROM mounts ORDER BY unit_id, target
+          SELECT unit_id, target FROM mount ORDER BY unit_id, target
         `;
         assert.strictEqual(recorded.length, 4);
       }),

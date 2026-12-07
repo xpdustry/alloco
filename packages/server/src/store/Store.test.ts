@@ -22,84 +22,84 @@ import * as TestStore from "./TestStore.ts";
 import { WriteDb } from "./WriteDb.ts";
 
 const TABLES = [
-  "approval_requests",
-  "backup_policies",
-  "backups",
-  "bootstrap_tokens",
-  "builds",
-  "dns_records",
-  "domain_claims",
-  "effective_specs",
-  "file_redactions",
-  "gateway_fences",
-  "health_findings",
-  "history_entries",
+  "approval_request",
+  "backup",
+  "backup_policy",
+  "bootstrap_token",
+  "build",
+  "dns_record",
+  "domain_claim",
+  "effective_spec",
+  "file_redaction",
+  "gateway_fence",
+  "health_finding",
+  "history_entry",
   "installation",
-  "integrations",
-  "invites",
-  "key_patches",
-  "managed_files",
-  "memberships",
-  "metric_rollups",
-  "mounts",
-  "operation_locks",
-  "operation_steps",
-  "operations",
-  "organisations",
-  "persons",
-  "port_claims",
-  "port_ranges",
-  "projects",
-  "recipe_revisions",
-  "recipes",
-  "roles",
-  "runs",
-  "secret_versions",
-  "session_allowances",
-  "sessions",
-  "shares",
-  "stop_intents",
-  "token_grants",
-  "tokens",
-  "unit_dependencies",
-  "unit_ports",
-  "units",
-  "uploads",
-  "variables",
-  "volume_allocations",
-  "volumes",
+  "integration",
+  "invite",
+  "key_patch",
+  "managed_file",
+  "membership",
+  "metric_rollup",
+  "mount",
+  "operation",
+  "operation_lock",
+  "operation_step",
+  "organisation",
+  "person",
+  "port_claim",
+  "port_range",
+  "project",
+  "recipe",
+  "recipe_revision",
+  "role",
+  "run",
+  "secret_version",
+  "session",
+  "session_allowance",
+  "share",
+  "stop_intent",
+  "token",
+  "token_grant",
+  "unit",
+  "unit_dependency",
+  "unit_port",
+  "upload",
+  "variable",
+  "volume",
+  "volume_allocation",
 ];
 
 /** Every column that can name a secret version, by `table.column`: what keeps one alive. */
 const SECRET_REF_SCANNED = [
-  "effective_specs.spec_json",
-  "integrations.credential_secret_version_id",
-  "operation_steps.checkpoint_json",
-  "operations.input_json",
-  "variables.secret_version_id",
+  "effective_spec.spec_json",
+  "integration.credential_secret_version_id",
+  "operation_step.checkpoint_json",
+  "operation.input_json",
+  "variable.secret_version_id",
 ];
 
 /** The other `*_json` and `*secret_version_id` columns, and why none names a secret version. */
 const SECRET_REF_EXEMPT: Readonly<Record<string, string>> = {
-  "approval_requests.constraints_json": "what an approval allows, never a value",
-  "approval_requests.targets_json": "the ids a call names",
-  "backup_policies.destination_json": "a bucket and the integration id reaching it",
-  "backup_policies.tiers_json": "retention counts",
-  "backups.destination_json": "a bucket and the integration id reaching it",
-  "health_findings.check_json": "a finding's text",
-  "history_entries.detail_json": "history redacts secret values before it records",
-  "history_entries.targets_json": "the ids an entry names",
+  "approval_request.constraints_json": "what an approval allows, never a value",
+  "approval_request.targets_json": "the ids a call names",
+  "backup_policy.destination_json": "a bucket and the integration id reaching it",
+  "backup_policy.tiers_json": "retention counts",
+  "backup.destination_json": "a bucket and the integration id reaching it",
+  "health_finding.check_json": "a finding's text",
+  "history_entry.detail_json": "history redacts secret values before it records",
+  "history_entry.targets_json": "the ids an entry names",
   "installation.health_checks_json": "check results",
   "installation.settings_json": "gateway and build settings, no credentials",
-  "key_patches.entries_json": "key patches fill no secret into a file",
-  "operation_steps.writer_states_json": "units and their states",
-  "organisations.allowed_recipe_ids_json": "recipe ids",
-  "recipes.share_groups_json": "group names and ids",
-  "session_allowances.constraints_json": "what an allowance allows, never a value",
-  "session_allowances.targets_json": "the ids a call names",
-  "units.applied_limits_json": "resource limits",
-  "units.limits_json": "resource limits",
-  "volume_allocations.preparation_json": "how a volume was prepared",
+  "key_patch.entries_json": "key patches fill no secret into a file",
+  "operation_step.writer_states_json": "units and their states",
+  "organisation.allowed_recipe_ids_json": "recipe ids",
+  "recipe.share_groups_json": "group names and ids",
+  "session_allowance.constraints_json": "what an allowance allows, never a value",
+  "session_allowance.targets_json": "the ids a call names",
+  "unit.applied_limits_json": "resource limits",
+  "unit.limits_json": "resource limits",
+  "volume_allocation.preparation_json": "how a volume was prepared",
 };
 
 const ColumnRow = Schema.Struct({ place: Schema.String });
@@ -127,7 +127,7 @@ const InstallationRow = Schema.Struct({
 const TableRow = Schema.Struct({ name: Schema.String, strict: Schema.Literal(1) });
 
 const countOrganisations = SqlClient.SqlClient.use(
-  (sql) => sql`SELECT count(*) AS count FROM organisations`,
+  (sql) => sql`SELECT count(*) AS count FROM organisation`,
 ).pipe(Rows.count);
 
 const pragma = (name: string) =>
@@ -203,7 +203,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
                   AND (c.name GLOB '*_json' OR c.name GLOB '*secret_version_id')
                 ORDER BY place
               `.pipe(Rows.all(ColumnRow)),
-                sql`SELECT sql FROM sqlite_master WHERE name = 'active_secret_refs'`.pipe(
+                sql`SELECT sql FROM sqlite_master WHERE name = 'active_secret_ref'`.pipe(
                   Rows.all(ViewRow),
                 ),
               ],
@@ -235,7 +235,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
             sql`
             SELECT id, name, console_level, power_level, data_level, configuration_level,
               network_level, access_level
-            FROM roles WHERE organisation_id IS NULL ORDER BY id
+            FROM role WHERE organisation_id IS NULL ORDER BY id
           `.pipe(Rows.all(RoleRow)),
           ),
         );
@@ -516,7 +516,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
               Effect.flatMap(
                 Ids.make("op"),
                 (operation) => sql`
-                  INSERT INTO builds (id, project_id, repository, ref, operation_id, actor,
+                  INSERT INTO build (id, project_id, repository, ref, operation_id, actor,
                     image_id, manifest_digest, created_at)
                   VALUES (${id}, ${project}, 'https://git.example.com/app', 'main', ${operation},
                     'system', ${imageId}, ${manifestDigest}, 0)
@@ -528,7 +528,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           TestStore.insertOrganisation(org, "builders"),
           SqlClient.SqlClient.use(
             (sql) => sql`
-            INSERT INTO projects (id, organisation_id, name, subnet, created_at, updated_at)
+            INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
             VALUES (${project}, ${org}, 'web', '10.0.0.0/24', 0, 0)
           `,
           ),
@@ -562,21 +562,21 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         const insertProject = (id: string, subnet: string) =>
           SqlClient.SqlClient.use(
             (sql) => sql`
-          INSERT INTO projects (id, organisation_id, name, subnet, created_at, updated_at)
+          INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
           VALUES (${id}, ${other}, 'web', ${subnet}, 0, 0)
         `,
           );
         const insertShare = (id: string) =>
           SqlClient.SqlClient.use(
             (sql) => sql`
-          INSERT INTO shares (id, source_organisation_id, scope, receiving_organisation_id, created_at)
+          INSERT INTO share (id, source_organisation_id, scope, receiving_organisation_id, created_at)
           VALUES (${id}, ${other}, ${`org:${other}`}, ${reborn}, 0)
         `,
           );
         const insertAllocation = (id: string, volumeId: string) =>
           SqlClient.SqlClient.use(
             (sql) => sql`
-          INSERT INTO volume_allocations (id, volume_id, directory, quota_project_id, created_at)
+          INSERT INTO volume_allocation (id, volume_id, directory, quota_project_id, created_at)
           VALUES (${id}, ${volumeId}, ${`/data/${id}`}, 7, 0)
         `,
           );
@@ -586,7 +586,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           TestStore.insertOrganisation(other, "other"),
           TestStore.insertOrganisation(reborn, "acme"),
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE organisations SET deleted_at = 1 WHERE id = ${org}`,
+            (sql) => sql`UPDATE organisation SET deleted_at = 1 WHERE id = ${org}`,
           ),
           TestStore.insertOrganisation(reborn, "acme"),
         ]);
@@ -596,7 +596,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           insertProject(project, "10.42.1.0/24"),
           insertProject(nextProject, "10.42.2.0/24"),
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE projects SET deleted_at = 1 WHERE id = ${project}`,
+            (sql) => sql`UPDATE project SET deleted_at = 1 WHERE id = ${project}`,
           ),
           insertProject(nextProject, "10.42.1.0/24"),
         ]);
@@ -606,7 +606,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           insertShare(share),
           insertShare(nextShare),
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE shares SET revoked_at = 1 WHERE id = ${share}`,
+            (sql) => sql`UPDATE share SET revoked_at = 1 WHERE id = ${share}`,
           ),
           insertShare(nextShare),
         ]);
@@ -615,7 +615,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         const allocations = yield* outcomes([
           SqlClient.SqlClient.use(
             (sql) => sql`
-            INSERT INTO volumes
+            INSERT INTO volume
               (id, project_id, name, cap_bytes, owner_uid, owner_gid, created_at, updated_at)
             VALUES (${volume}, ${nextProject}, 'data', 0, 1000, 1000, 0, 0),
               (${nextVolume}, ${nextProject}, 'more', 0, 1000, 1000, 0, 0)
@@ -624,7 +624,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           insertAllocation(allocation, volume),
           insertAllocation(nextAllocation, nextVolume),
           SqlClient.SqlClient.use(
-            (sql) => sql`UPDATE volume_allocations SET released_at = 1 WHERE id = ${allocation}`,
+            (sql) => sql`UPDATE volume_allocation SET released_at = 1 WHERE id = ${allocation}`,
           ),
           insertAllocation(nextAllocation, nextVolume),
         ]);
@@ -648,7 +648,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           const insertRange = (id: string, from: number, to: number) =>
             SqlClient.SqlClient.use(
               (sql) => sql`
-            INSERT INTO port_ranges (id, organisation_id, from_port, to_port, created_at)
+            INSERT INTO port_range (id, organisation_id, from_port, to_port, created_at)
             VALUES (${id}, ${org}, ${from}, ${to}, 0)
           `,
             );
@@ -657,13 +657,13 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
             TestStore.insertOrganisation(org, "acme"),
             SqlClient.SqlClient.use(
               (sql) => sql`
-            INSERT INTO history_entries (id, at, actor, verb) VALUES (${entry}, 0, 'system', 'booted')
+            INSERT INTO history_entry (id, at, actor, verb) VALUES (${entry}, 0, 'system', 'booted')
           `,
             ),
             SqlClient.SqlClient.use(
-              (sql) => sql`UPDATE history_entries SET verb = 'edited' WHERE id = ${entry}`,
+              (sql) => sql`UPDATE history_entry SET verb = 'edited' WHERE id = ${entry}`,
             ),
-            SqlClient.SqlClient.use((sql) => sql`DELETE FROM history_entries WHERE id = ${entry}`),
+            SqlClient.SqlClient.use((sql) => sql`DELETE FROM history_entry WHERE id = ${entry}`),
           ]);
           assert.deepStrictEqual(history, [true, true, false, true]);
 
@@ -673,20 +673,20 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
             insertRange(secondRange, 26_000, 26_099),
             SqlClient.SqlClient.use(
               (sql) => sql`
-            UPDATE port_ranges SET from_port = 25_050, to_port = 25_150 WHERE id = ${secondRange}
+            UPDATE port_range SET from_port = 25_050, to_port = 25_150 WHERE id = ${secondRange}
           `,
             ),
             SqlClient.SqlClient.use(
               (sql) => sql`
-            UPDATE port_ranges SET from_port = 26_000, to_port = 26_199 WHERE id = ${secondRange}
+            UPDATE port_range SET from_port = 26_000, to_port = 26_199 WHERE id = ${secondRange}
           `,
             ),
             SqlClient.SqlClient.use(
-              (sql) => sql`UPDATE port_ranges SET released_at = 1 WHERE id = ${range}`,
+              (sql) => sql`UPDATE port_range SET released_at = 1 WHERE id = ${range}`,
             ),
             insertRange("rng_reused", 25_050, 25_150),
             SqlClient.SqlClient.use(
-              (sql) => sql`UPDATE port_ranges SET released_at = NULL WHERE id = ${range}`,
+              (sql) => sql`UPDATE port_range SET released_at = NULL WHERE id = ${range}`,
             ),
           ]);
           assert.deepStrictEqual(ranges, [true, false, true, false, true, true, true, false]);
@@ -694,40 +694,40 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           const filesAndPatches = yield* outcomes([
             SqlClient.SqlClient.use(
               (sql) => sql`
-            INSERT INTO projects (id, organisation_id, name, subnet, created_at, updated_at)
+            INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
             VALUES (${project}, ${org}, 'game', '10.42.9.0/24', 0, 0)
           `,
             ),
             SqlClient.SqlClient.use(
               (sql) => sql`
-            INSERT INTO units
+            INSERT INTO unit
               (id, project_id, name, kind, bridge_ip, limits_json, wanted_state, created_at, updated_at)
             VALUES (${unit}, ${project}, 'paper', 'game', '10.42.9.2', '{}', 'stopped', 0, 0)
           `,
             ),
             SqlClient.SqlClient.use(
               (sql) => sql`
-            INSERT INTO managed_files
+            INSERT INTO managed_file
               (id, unit_id, target, kind, content, created_at, updated_at)
             VALUES (${managedFile}, ${unit}, '/data/ops.json', 'text', '[]', 0, 0)
           `,
             ),
             SqlClient.SqlClient.use(
               (sql) => sql`
-            INSERT INTO key_patches
+            INSERT INTO key_patch
               (unit_id, target, format, entries_json, created_at, updated_at)
             VALUES (${unit}, '/data/server.properties', 'properties', '{}', 0, 0)
           `,
             ),
             SqlClient.SqlClient.use(
               (sql) => sql`
-            UPDATE key_patches SET target = '/data/ops.json'
+            UPDATE key_patch SET target = '/data/ops.json'
             WHERE unit_id = ${unit} AND target = '/data/server.properties'
           `,
             ),
             SqlClient.SqlClient.use(
               (sql) => sql`
-            UPDATE managed_files SET target = '/data/server.properties' WHERE id = ${managedFile}
+            UPDATE managed_file SET target = '/data/server.properties' WHERE id = ${managedFile}
           `,
             ),
           ]);

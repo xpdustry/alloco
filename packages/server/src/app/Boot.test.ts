@@ -48,9 +48,9 @@ import {
 const stepsOf = (unit: Ids.UnitId, kind: string) =>
   Effect.map(
     TestAccess.select`
-      SELECT s.tag FROM operation_steps s JOIN operations o ON o.id = s.operation_id
+      SELECT s.tag FROM operation_step s JOIN operation o ON o.id = s.operation_id
       WHERE o.id = (
-        SELECT id FROM operations
+        SELECT id FROM operation
         WHERE kind = ${kind} AND scope = ${`unit:${unit}`}
         ORDER BY created_at DESC LIMIT 1
       )
@@ -205,10 +205,10 @@ layer(TestStore.platform, { buildPerTest: true })("app assembly", (it) => {
           .pipe(Effect.flatMap((read) => jsonText(read.json)));
         assert.include(variables, "RCON_PASSWORD");
         const stored =
-          yield* TestAccess.select`SELECT input_json FROM operations UNION ALL SELECT checkpoint_json FROM operation_steps`;
+          yield* TestAccess.select`SELECT input_json FROM operation UNION ALL SELECT checkpoint_json FROM operation_step`;
         const kept = yield* jsonText(stored);
         assert.notInclude(kept, "hunter2");
-        const sealed = yield* TestAccess.select`SELECT secret_version_id FROM variables`;
+        const sealed = yield* TestAccess.select`SELECT secret_version_id FROM variable`;
         assert.isTrue(Arr.some(sealed, ([id]) => isSecretVersionId(id)));
 
         const unit = yield* unitNamed(node, "paper");
@@ -237,7 +237,7 @@ layer(TestStore.platform, { buildPerTest: true })("app assembly", (it) => {
         yield* commits.commit(
           SqlClient.SqlClient.use((sql) =>
             Effect.as(
-              sql`UPDATE volumes SET backup_policy_id = ${policy.id} WHERE id = ${node.volume.id}`,
+              sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${node.volume.id}`,
               { result: undefined },
             ),
           ),
@@ -246,7 +246,7 @@ layer(TestStore.platform, { buildPerTest: true })("app assembly", (it) => {
         const operationRunner = yield* OperationRunner;
         const readDb = yield* ReadDb;
         const settled = Effect.flatMap(
-          readDb.read(SqlClient.SqlClient.use((sql) => sql`SELECT id FROM operations`.values)),
+          readDb.read(SqlClient.SqlClient.use((sql) => sql`SELECT id FROM operation`.values)),
           (operations) =>
             Effect.forEach(
               Arr.filter(

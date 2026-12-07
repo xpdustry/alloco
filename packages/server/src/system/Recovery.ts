@@ -93,24 +93,24 @@ export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (opti
         Effect.gen(function* () {
           const sql = writeDb.sql;
           const [person] = yield* sql`
-            SELECT id, disabled_at FROM persons
+            SELECT id, disabled_at FROM person
             WHERE username = ${options.username} AND deactivated_at IS NULL
           `.pipe(Effect.flatMap(decodePeople));
           if (person === undefined) {
             return yield* refuse(`no account is named ${options.username}`);
           }
           yield* sql`
-            UPDATE persons
+            UPDATE person
             SET password_hash = ${passwordHash}, disabled_at = NULL,
               revision = revision + 1, updated_at = ${now}
             WHERE id = ${person.id}
           `;
           const revoked = yield* sql`
-            UPDATE sessions SET revoked_at = ${now}, user_agent = NULL, ip = NULL
+            UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
             WHERE person_id = ${person.id} AND revoked_at IS NULL
             RETURNING id
           `;
-          yield* sql`DELETE FROM session_allowances WHERE person_id = ${person.id}`;
+          yield* sql`DELETE FROM session_allowance WHERE person_id = ${person.id}`;
           yield* appendNodeHistory({
             actor: { kind: "system", reason: "recover" },
             verb: "person.passwordReset",

@@ -101,48 +101,48 @@ const TextRow = Schema.Struct({ text: Schema.String });
 
 const specNames = SqlClient.SqlClient.use((sql) =>
   sql`
-    SELECT image_digest AS name FROM effective_specs
-    UNION SELECT image_ref FROM effective_specs
+    SELECT image_digest AS name FROM effective_spec
+    UNION SELECT image_ref FROM effective_spec
   `.pipe(Rows.all(NameRow)),
 );
 
 const liveSpecNames = SqlClient.SqlClient.use((sql) =>
   sql`
-    SELECT s.image_digest AS name FROM effective_specs s
-    JOIN units u ON u.deleted_at IS NULL AND s.id IN (u.desired_spec_id, u.applied_spec_id)
-    UNION SELECT s.image_ref FROM effective_specs s
-    JOIN units u ON u.deleted_at IS NULL AND s.id IN (u.desired_spec_id, u.applied_spec_id)
+    SELECT s.image_digest AS name FROM effective_spec s
+    JOIN unit u ON u.deleted_at IS NULL AND s.id IN (u.desired_spec_id, u.applied_spec_id)
+    UNION SELECT s.image_ref FROM effective_spec s
+    JOIN unit u ON u.deleted_at IS NULL AND s.id IN (u.desired_spec_id, u.applied_spec_id)
   `.pipe(Rows.all(NameRow)),
 );
 
 const allRevisions = SqlClient.SqlClient.use((sql) =>
-  sql`SELECT id, yaml FROM recipe_revisions`.pipe(Rows.all(RevisionRow)),
+  sql`SELECT id, yaml FROM recipe_revision`.pipe(Rows.all(RevisionRow)),
 );
 
 const revisionsInUse = SqlClient.SqlClient.use((sql) =>
   sql`
-    SELECT r.id, r.yaml FROM recipe_revisions r
+    SELECT r.id, r.yaml FROM recipe_revision r
     WHERE r.id IN (
-      SELECT s.recipe_revision_id FROM effective_specs s
-      JOIN units u ON u.deleted_at IS NULL AND s.id IN (u.desired_spec_id, u.applied_spec_id)
+      SELECT s.recipe_revision_id FROM effective_spec s
+      JOIN unit u ON u.deleted_at IS NULL AND s.id IN (u.desired_spec_id, u.applied_spec_id)
     ) OR r.id IN (
-      SELECT (SELECT n.id FROM recipe_revisions n WHERE n.recipe_id = c.id
+      SELECT (SELECT n.id FROM recipe_revision n WHERE n.recipe_id = c.id
         ORDER BY n.number DESC LIMIT 1)
-      FROM recipes c WHERE c.deleted_at IS NULL
+      FROM recipe c WHERE c.deleted_at IS NULL
     )
   `.pipe(Rows.all(RevisionRow)),
 );
 
 const pendingTexts = SqlClient.SqlClient.use((sql) =>
   sql`
-    SELECT input_json AS text FROM operations WHERE finished_at IS NULL
-    UNION ALL SELECT s.checkpoint_json FROM operation_steps s
-      JOIN operations o ON o.id = s.operation_id WHERE o.finished_at IS NULL
+    SELECT input_json AS text FROM operation WHERE finished_at IS NULL
+    UNION ALL SELECT s.checkpoint_json FROM operation_step s
+      JOIN operation o ON o.id = s.operation_id WHERE o.finished_at IS NULL
   `.pipe(Rows.all(TextRow)),
 );
 
 const buildImages = SqlClient.SqlClient.use((sql) =>
-  sql`SELECT image_id AS name FROM builds WHERE image_id IS NOT NULL`.pipe(Rows.all(NameRow)),
+  sql`SELECT image_id AS name FROM build WHERE image_id IS NOT NULL`.pipe(Rows.all(NameRow)),
 );
 
 const make = Effect.fn("ImageCollector.make")(function* (options: Options) {

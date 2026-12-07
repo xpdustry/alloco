@@ -123,7 +123,7 @@ export const project = Effect.fn("TestAccess.project")(function* (org: Ids.OrgId
   yield* write(
     SqlClient.SqlClient.use(
       (sql) => sql`
-      INSERT INTO projects (id, organisation_id, name, subnet, created_at, updated_at)
+      INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
       VALUES (${id}, ${org}, ${name}, ${`subnet of ${id}`}, 0, 0)
     `,
     ),
@@ -136,7 +136,7 @@ export const unit = Effect.fn("TestAccess.unit")(function* (owner: Ids.ProjectId
   yield* write(
     SqlClient.SqlClient.use(
       (sql) => sql`
-      INSERT INTO units
+      INSERT INTO unit
         (id, project_id, name, kind, bridge_ip, limits_json, wanted_state, created_at, updated_at)
       VALUES (${id}, ${owner}, ${name}, 'game', ${`address of ${id}`}, '{}', 'stopped', 0, 0)
     `,
@@ -155,14 +155,14 @@ export const volume = Effect.fn("TestAccess.volume")(function* (
     SqlClient.SqlClient.use((sql) =>
       Effect.andThen(
         sql`
-        INSERT INTO volumes
+        INSERT INTO volume
           (id, project_id, name, cap_bytes, owner_uid, owner_gid, created_at, updated_at)
         VALUES (${id}, ${owner}, ${name}, 0, 1000, 1000, 0, 0)
       `,
         Effect.forEach(
           mounters,
           (mounter) => sql`
-          INSERT INTO mounts (unit_id, volume_id, target) VALUES (${mounter}, ${id}, '/data')
+          INSERT INTO mount (unit_id, volume_id, target) VALUES (${mounter}, ${id}, '/data')
         `,
           { concurrency: 1, discard: true },
         ),

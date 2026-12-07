@@ -166,7 +166,7 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
 
   const ofVolume = (sql: SqlClient.SqlClient, column: string, where: string) =>
     sql`(
-      SELECT ${sql.literal(column)} FROM backups b
+      SELECT ${sql.literal(column)} FROM backup b
       WHERE b.volume_id = v.id AND b.kind = 'scheduled' AND ${sql.literal(where)}
       ORDER BY b.seq DESC LIMIT 1
     )`;
@@ -181,14 +181,14 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
         ${ofVolume(sql, "b.created_at", "b.state = 'done'")} AS done_at,
         (
           -- The scheduler is the only system actor that submits backups.
-          SELECT max(coalesce(o.finished_at, o.created_at)) FROM operations o
+          SELECT max(coalesce(o.finished_at, o.created_at)) FROM operation o
           WHERE o.kind = 'volume.backup' AND o.state = 'failed' AND o.actor = 'system'
             AND o.volume_id = v.id
         ) AS failed_at
-      FROM volumes v
-      JOIN projects j ON j.id = v.project_id AND j.deleted_at IS NULL
-      JOIN backup_policies p ON p.id = v.backup_policy_id AND p.deleted_at IS NULL
-      JOIN volume_allocations a ON a.volume_id = v.id AND a.released_at IS NULL
+      FROM volume v
+      JOIN project j ON j.id = v.project_id AND j.deleted_at IS NULL
+      JOIN backup_policy p ON p.id = v.backup_policy_id AND p.deleted_at IS NULL
+      JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
       WHERE v.deleted_at IS NULL AND v.backup_policy_id IS NOT NULL
         AND json_extract(a.preparation_json, '$.engineVolume') IS NOT NULL
       ORDER BY v.id
@@ -229,7 +229,7 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`
-          INSERT INTO health_findings (id, check_json) VALUES (${HEALTH_FINDING}, ${json})
+          INSERT INTO health_finding (id, check_json) VALUES (${HEALTH_FINDING}, ${json})
           ON CONFLICT (id) DO UPDATE SET check_json = excluded.check_json
         `;
         return {

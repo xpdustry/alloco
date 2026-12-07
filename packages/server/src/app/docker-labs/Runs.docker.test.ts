@@ -54,7 +54,7 @@ const runsOf = (unitId: Ids.UnitId) =>
     readDb.read(
       SqlClient.SqlClient.use(
         (sql) =>
-          sql`SELECT generation, exited_at IS NULL, cause, 0 FROM runs WHERE unit_id = ${unitId} ORDER BY generation`
+          sql`SELECT generation, exited_at IS NULL, cause, 0 FROM run WHERE unit_id = ${unitId} ORDER BY generation`
             .values,
       ),
     ),
@@ -73,8 +73,7 @@ const runsAre = Effect.fn("runsAre")(function* (
 const historyVerbs = Effect.fn("historyVerbs")(function* (unitId: Ids.UnitId, verb: string) {
   const rows = yield* (yield* ReadDb).read(
     SqlClient.SqlClient.use(
-      (sql) =>
-        sql`SELECT 1 FROM history_entries WHERE unit_id = ${unitId} AND verb = ${verb}`.values,
+      (sql) => sql`SELECT 1 FROM history_entry WHERE unit_id = ${unitId} AND verb = ${verb}`.values,
     ),
   );
   return rows.length;
@@ -161,7 +160,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: run ownership", (
               const rows = yield* (yield* ReadDb).read(
                 SqlClient.SqlClient.use(
                   (sql) =>
-                    sql`SELECT verb FROM history_entries WHERE unit_id = ${manualStop.unitId} AND verb = 'unit.stopped.drift'`
+                    sql`SELECT verb FROM history_entry WHERE unit_id = ${manualStop.unitId} AND verb = 'unit.stopped.drift'`
                       .values,
                 ),
               );

@@ -199,7 +199,7 @@ layer(TestStore.platform, { excludeTestServices: true })(
             yield* commits.commit(
               SqlClient.SqlClient.use((sql) =>
                 Effect.as(
-                  sql`UPDATE volumes SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
+                  sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
                   { result: undefined },
                 ),
               ),
@@ -245,7 +245,7 @@ layer(TestStore.platform, { excludeTestServices: true })(
             });
             const checkpoints = yield* (yield* ReadDb).read(
               SqlClient.SqlClient.use(
-                (sql) => sql`SELECT checkpoint_json FROM operation_steps`.values,
+                (sql) => sql`SELECT checkpoint_json FROM operation_step`.values,
               ),
             );
             assert.notInclude(Arr.join(Arr.map(checkpoints, String), "\n"), "lab-secret-123");
