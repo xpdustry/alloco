@@ -72,6 +72,9 @@ db.close();`;
 
 const BOOT = "node --import /lab/version.mjs packages/server/src/app/Boot.ts";
 
+/** Shorter than the 15 s production default; these tests verify settle watching, not its duration. */
+const SETTLE_SECONDS = 2;
+
 /**
  * `alloco-lab/v<minor>`, running the bound checkout; v3 migrates, then exits without serving, and
  * v4 serves with an engine socket that is not there: alive, never ready.
@@ -196,9 +199,9 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
       const containers = yield* SelfContainers;
       const { socket } = yield* Lab.settings;
       const worker = yield* Lab.workerImage;
-      const v1 = yield* buildNode(1);
-      const v2 = yield* buildNode(2);
-      const v3 = yield* buildNode(3);
+      const [v1, v2, v3] = yield* Effect.all([buildNode(1), buildNode(2), buildNode(3)], {
+        concurrency: "unbounded",
+      });
       const data = yield* Lab.scratch("update-");
       const checkout = path.resolve(import.meta.dirname, "../../../../..");
       const binds = [`${data}:/data`, `${socket}:/var/run/docker.sock`, `${checkout}:/app:ro`];
@@ -240,6 +243,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         target: { image: v2, version: "0.0.2", digest: v2, builderImage: worker },
         settingsFile,
         deadlineSeconds: 60,
+        settleSeconds: SETTLE_SECONDS,
         container: NAME,
       });
       assert.strictEqual(done.stage, "done");
@@ -327,10 +331,10 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         const containers = yield* SelfContainers;
         const { socket } = yield* Lab.settings;
         const worker = yield* Lab.workerImage;
-        const v1 = yield* buildNode(1);
-        const v2 = yield* buildNode(2);
-        const v3 = yield* buildNode(3);
-        const v4 = yield* buildNode(4);
+        const [v1, v2, v3, v4] = yield* Effect.all(
+          [buildNode(1), buildNode(2), buildNode(3), buildNode(4)],
+          { concurrency: "unbounded" },
+        );
         const data = yield* Lab.scratch("fire-");
         const checkout = path.resolve(import.meta.dirname, "../../../../..");
         const label = { [FIRE.key]: FIRE.value };
@@ -355,7 +359,12 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         });
         yield* Effect.addFinalizer(() => Effect.ignore(Lab.removeLabelled(FIRE_LABEL)));
         const ready = (version: string) => readyAt(FIRE_PORT, FIRE_NAME, version);
-        const update = (updateId: string, image: string, version: string, settleSeconds = 5) =>
+        const update = (
+          updateId: string,
+          image: string,
+          version: string,
+          settleSeconds = SETTLE_SECONDS,
+        ) =>
           Updater.run({
             dataDir: data,
             updateId,
@@ -454,7 +463,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
           dataDir: data,
           settingsFile,
           deadlineSeconds: 30,
-          settleSeconds: 5,
+          settleSeconds: SETTLE_SECONDS,
           container: FIRE_NAME,
         });
         assert.strictEqual(finished.stage, "done", finished.failure ?? "");
