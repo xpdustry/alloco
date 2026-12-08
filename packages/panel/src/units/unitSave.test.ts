@@ -194,6 +194,39 @@ describe("rebase", () => {
     });
   });
 
+  it("keeps the process settings the person changed and takes the others from now", () => {
+    const process = {
+      image: "nextcloud:31",
+      buildId: null,
+      imageDigest: "sha256:1",
+      user: null,
+      runsAs: { uid: 33, gid: 33 },
+      entrypoint: null,
+      cmd: null,
+      workingDir: null,
+      console: false,
+      stopGraceSeconds: null,
+      tmpfs: [],
+      capAdd: [],
+      shmSizeBytes: null,
+    };
+    const config = (over: Partial<typeof process>) => ({
+      process: { ...process, ...over },
+      pinnedRecipeRevisionId: null,
+      mounts: [],
+      pendingRestart: false,
+    });
+    const before = server({ config: config({}) });
+    const now = server({ config: config({ image: "nextcloud:32" }), revision: 4 });
+    const edit = { process: { ...process, capAdd: ["CHOWN" as const], shmSizeBytes: 1 << 28 } };
+    expect(rebase(edit, before, now)).toEqual({
+      edit: {
+        process: { ...process, image: "nextcloud:32", capAdd: ["CHOWN"], shmSizeBytes: 1 << 28 },
+      },
+      both: [],
+    });
+  });
+
   it("shows the rebased edit over the server now", () => {
     const now = server({ name: "survival", revision: 4 });
     const seeded = seedOf(now, { limits: { cpuMillis: 2000, memoryMiB: 1024, pidsLimit: 512 } });

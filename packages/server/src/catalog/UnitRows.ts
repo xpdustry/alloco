@@ -27,6 +27,8 @@ const SavedProcess = Schema.Struct({
     sizeBytes: Schema.Int,
     mode: Schema.optionalKey(Schema.Int),
   }).pipe(Schema.Array, Schema.optionalKey),
+  capAdd: Catalog.UnitCapability.pipe(Schema.Array, Schema.optionalKey),
+  shmSizeBytes: Schema.optionalKey(Schema.Int),
 });
 
 const UnitRow = Schema.Struct({
@@ -134,6 +136,8 @@ const processView = (spec: ProcessSpec) => ({
         ? FileMode.tmpfsToOctal(entry.mode)
         : "1777",
   })),
+  capAdd: spec.capAdd ?? [],
+  shmSizeBytes: spec.shmSizeBytes ?? null,
 });
 
 export const sameProcess = (a: ProcessSpec, b: ProcessSpec) =>

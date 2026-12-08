@@ -1,19 +1,18 @@
 import type { Schemas } from "../api/client.ts";
 import { ceilingIn, freeIn } from "../org/budget.ts";
 import { Button } from "../ui/Button.tsx";
-import { Checkbox, Field, Input, Textarea } from "../ui/Field.tsx";
+import { Checkbox, Field, Input } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ResourceSlider } from "../ui/ResourceSlider.tsx";
 import { MEMORY_STOPS, stopsAround } from "../ui/sliderStops.ts";
-import { ARGS_HINT } from "../units/ChangeDialogs.tsx";
+import { ProcessAdvanced, TextArgs } from "../units/ProcessFields.tsx";
 import { RecipeValueInput } from "../variables/RecipeValueInput.tsx";
-import { Advanced } from "./Advanced.tsx";
 import { buildLabel } from "./buildView.ts";
 import { kindOf, quick, recipeValueProblem, type Draft } from "./newServerDraft.ts";
 import { checkLabelOf, type RecipeVariable } from "./recipeFacts.ts";
-import { DEFAULT_OWNER, ownerOf } from "./volumeCap.ts";
 
 export type Change = <K extends keyof Draft>(key: K, value: Draft[K]) => void;
+export type Patch = (patch: Partial<Draft>) => void;
 
 function Required() {
   return <span className="text-destructive"> *</span>;
@@ -111,106 +110,16 @@ function RecipeValues({
   );
 }
 
-function TextArgs({
-  label,
-  value,
-  onChange,
-  hint = ARGS_HINT,
-}: {
-  readonly label: string;
-  readonly value: string;
-  readonly onChange: (value: string) => void;
-  readonly hint?: string;
-}) {
-  return (
-    <Field label={label} className="sm:col-span-3" hint={hint}>
-      {(id, describedBy) => (
-        <Textarea
-          id={id}
-          rows={3}
-          spellCheck={false}
-          className="font-mono"
-          aria-describedby={describedBy}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-        />
-      )}
-    </Field>
-  );
-}
-
-const advancedSummary = (draft: Draft) => {
-  const parts = [
-    draft.user.trim() === "" ? "image default user" : `UID ${draft.user}`,
-    ...(draft.entrypoint.trim() === "" ? [] : ["entrypoint"]),
-    ...(draft.workingDir.trim() === "" ? [] : [draft.workingDir.trim()]),
-    ...(draft.console ? ["console"] : []),
-  ];
-  return parts.join(", ");
-};
-
-function ProcessAdvanced({ draft, set }: { readonly draft: Draft; readonly set: Change }) {
-  const invalid = draft.user.trim() !== "" && ownerOf(draft.user) === null;
-  return (
-    <Advanced className="sm:col-span-3" summary={advancedSummary(draft)}>
-      <TextArgs
-        label="Entrypoint"
-        value={draft.entrypoint}
-        onChange={(value) => set("entrypoint", value)}
-      />
-      <Field label="Working directory" className="sm:col-span-2">
-        {(id) => (
-          <Input
-            id={id}
-            className="font-mono"
-            placeholder="Image default"
-            value={draft.workingDir}
-            onChange={(event) => set("workingDir", event.target.value)}
-          />
-        )}
-      </Field>
-      <Field
-        label="Run as UID / GID"
-        error={invalid ? "Enter a whole number (0 or higher)." : null}
-        hint={`Leave blank to use the image's default user, or ${DEFAULT_OWNER}:${DEFAULT_OWNER} if none is set or it defaults to root.`}
-      >
-        {(id, hint) => (
-          <Input
-            id={id}
-            type="number"
-            min="0"
-            placeholder="Auto (from image)"
-            aria-describedby={hint}
-            aria-invalid={invalid || undefined}
-            value={draft.user}
-            onChange={(event) => set("user", event.target.value)}
-          />
-        )}
-      </Field>
-      <TextArgs
-        label="Writable scratch paths"
-        hint="One path per line. The root filesystem is read-only; /tmp, /run, and /var/tmp are writable by default."
-        value={draft.tmpfs}
-        onChange={(value) => set("tmpfs", value)}
-      />
-      <Checkbox
-        className="sm:col-span-3"
-        label="Attach interactive console (accepts commands from the panel)"
-        checked={draft.console}
-        onCheckedChange={(console) => set("console", console)}
-      />
-    </Advanced>
-  );
-}
-
 function Process({
   draft,
   build,
   set,
+  patch,
 }: {
   readonly draft: Draft;
   readonly build: Schemas["Build"] | undefined;
   readonly set: Change;
+  readonly patch: Patch;
 }) {
   return (
     <>
@@ -240,7 +149,7 @@ function Process({
         </Field>
       )}
       <TextArgs label="Command" value={draft.command} onChange={(value) => set("command", value)} />
-      <ProcessAdvanced draft={draft} set={set} />
+      <ProcessAdvanced text={draft} patch={patch} />
     </>
   );
 }
@@ -279,6 +188,7 @@ export function CustomizeLink({ onCustomize }: { readonly onCustomize: () => voi
 export function BasicsStep({
   draft,
   set,
+  patch,
   usage,
   recipeVariables,
   build,
@@ -286,6 +196,7 @@ export function BasicsStep({
 }: {
   readonly draft: Draft;
   readonly set: Change;
+  readonly patch: Patch;
   readonly usage: Schemas["OrganisationUsage"] | undefined;
   readonly recipeVariables: ReadonlyArray<RecipeVariable>;
   readonly build: Schemas["Build"] | undefined;
@@ -307,7 +218,7 @@ export function BasicsStep({
       {game ? (
         <RecipeValues variables={recipeVariables} draft={draft} set={set} />
       ) : (
-        <Process draft={draft} build={build} set={set} />
+        <Process draft={draft} build={build} set={set} patch={patch} />
       )}
       {quick(draft) ? <Memory usage={usage} draft={draft} set={set} /> : null}
       <Checkbox

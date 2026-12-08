@@ -29286,6 +29286,24 @@
             "items": {
               "$ref": "#/components/schemas/UnitTmpfs"
             }
+          },
+          "capAdd": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnitCapability"
+            }
+          },
+          "shmSizeBytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -29299,10 +29317,23 @@
           "workingDir",
           "console",
           "stopGraceSeconds",
-          "tmpfs"
+          "tmpfs",
+          "capAdd",
+          "shmSizeBytes"
         ],
         "additionalProperties": false,
-        "description": "What the unit runs, as last saved: `image` as given (a build's own image for `buildId`), `imageDigest` what it was pinned to. `user` is `null` when the image's `USER` applies; `runsAs` is who it runs as. `null` lists keep the image's own. Sent back as `ProcessInput`, it changes nothing."
+        "description": "What the unit runs, as last saved: `image` as given (a build's own image for `buildId`), `imageDigest` what it was pinned to. `user` is `null` when the image's `USER` applies; `runsAs` is who it runs as. `null` lists keep the image's own. `shmSizeBytes` is `null` when `/dev/shm` takes its default size. Sent back as `ProcessInput`, it changes nothing."
+      },
+      "UnitCapability": {
+        "type": "string",
+        "enum": [
+          "NET_BIND_SERVICE",
+          "CHOWN",
+          "SETUID",
+          "SETGID",
+          "DAC_OVERRIDE",
+          "FOWNER"
+        ]
       },
       "UnitTmpfs": {
         "type": "object",
@@ -29657,6 +29688,26 @@
               "$ref": "#/components/schemas/ProcessTmpfs"
             },
             "maxItems": 16
+          },
+          "capAdd": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnitCapability"
+            },
+            "description": "Capabilities added back over the dropped default set, for images whose entrypoint chowns its data and drops to its own user (`CHOWN`, `SETUID`, `SETGID`, often `DAC_OVERRIDE` and `FOWNER`) or binds a port below 1024 in host networking. Left out, none."
+          },
+          "shmSizeBytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1048576,
+                "maximum": 1125899906842624
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Size of `/dev/shm` in bytes, at most the server's memory limit: the container's memory is charged for what it holds. Left out or `null`, a quarter of the memory limit, and at least 64 MiB."
           }
         },
         "additionalProperties": false

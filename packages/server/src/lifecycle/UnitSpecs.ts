@@ -133,8 +133,13 @@ const checkImage = Effect.fn("UnitSpecs.checkImage")(function* (
   }
 });
 
+/** Capabilities in their canonical order, once each, so a reordered list pins nothing again. */
+const capabilitiesOf = (asked: ReadonlyArray<Catalog.UnitCapability>) =>
+  Arr.filter(Catalog.UNIT_CAPABILITIES, (capability) => asked.includes(capability));
+
 export const askedSpec = (process: Catalog.ProcessInput): AskedSpec => {
-  const { user, entrypoint, cmd, workingDir, stopGraceSeconds, tmpfs } = process;
+  const { user, entrypoint, cmd, workingDir, stopGraceSeconds, tmpfs, capAdd, shmSizeBytes } =
+    process;
   return {
     image:
       process.buildId === undefined || process.buildId === null
@@ -147,8 +152,27 @@ export const askedSpec = (process: Catalog.ProcessInput): AskedSpec => {
     ...(process.console === undefined ? {} : { console: process.console }),
     ...(tmpfs === undefined || tmpfs.length === 0 ? {} : { tmpfs: tmpfsOf(tmpfs) }),
     ...(stopGraceSeconds === undefined || stopGraceSeconds === null ? {} : { stopGraceSeconds }),
+    ...(capAdd === undefined || capAdd.length === 0 ? {} : { capAdd: capabilitiesOf(capAdd) }),
+    ...(shmSizeBytes === undefined || shmSizeBytes === null ? {} : { shmSizeBytes }),
   };
 };
+
+/**
+ * Refuses a `/dev/shm` larger than the memory limit: it is a tmpfs charged to the container's
+ * memory cgroup, and swap is off, so filling it past the limit would OOM-kill the server where a
+ * smaller one fails a write with ENOSPC.
+ */
+export const fitsMemory = (
+  spec: { readonly shmSizeBytes?: number | undefined } | null | undefined,
+  limits: Catalog.UnitLimits,
+) =>
+  spec?.shmSizeBytes === undefined || spec.shmSizeBytes <= limits.memoryMiB * MiB
+    ? Effect.void
+    : Effect.fail(
+        invalid(
+          `/dev/shm (${Math.ceil(spec.shmSizeBytes / MiB)} MiB) is larger than the memory limit (${limits.memoryMiB} MiB): shrink it or raise the limit.`,
+        ),
+      );
 
 export const specOfProcess = Effect.fn("UnitSpecs.specOfProcess")(function* (
   project: Ids.ProjectId,
@@ -421,14 +445,10 @@ export const declaredShareGroup = (declared: ReadonlyArray<RecipeVolume>, target
 
 const decodeUnitSpec = Schema.decodeUnknownEffect(AskedSpec);
 
-/** Validates `spec` against `ContainerSpec.UnitSpec` at save time so invalid capabilities fail early. */
+/** Validates `spec` against `ContainerSpec.UnitSpec` at save time so an unstartable one fails early. */
 export const startable = (spec: AskedSpec) =>
   decodeUnitSpec(spec).pipe(
-    Effect.mapError((issue) =>
-      invalid(
-        `The process cannot start: ${issue.message}. Capabilities allowed: ${Arr.join(ContainerSpec.ALLOWED_CAPABILITIES, ", ")}.`,
-      ),
-    ),
+    Effect.mapError((issue) => invalid(`The process cannot start: ${issue.message}.`)),
   );
 
 export const recipeOf = (revision: Ids.RecipeRevisionId) =>

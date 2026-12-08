@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { sessionDrafts } from "../drafts/sessionDraft.ts";
+import { LOCAL_DRAFT } from "./destinationDraft.ts";
 import { parseDraft, policyFamily } from "./policyDraft.ts";
 
 describe("policy drafts", () => {
@@ -36,6 +37,26 @@ describe("policy drafts", () => {
     expect(parseDraft({ target: "new", name: "x", tiers: { daily: -1 } })).toBeNull();
     expect(parseDraft({ target: "new", name: "x", tiers: { daily: 1.5 } })).toBeNull();
     expect(parseDraft({ target: 1, name: "x", tiers: {} })).toBeNull();
+  });
+
+  it("restores the destination typed, falling back to the node's own past junk", () => {
+    const destination = {
+      kind: "s3",
+      integrationId: "int_1",
+      bucket: "backups",
+      region: "auto",
+      prefix: "alloco/",
+      addressing: "virtual",
+    } as const;
+    expect(parseDraft({ target: "new", name: "x", tiers: {}, destination })).toEqual({
+      target: "new",
+      name: "x",
+      tiers: {},
+      destination,
+    });
+    expect(
+      parseDraft({ target: "new", name: "x", tiers: {}, destination: { kind: "ftp", bucket: 1 } }),
+    ).toMatchObject({ destination: LOCAL_DRAFT });
   });
 
   it("has no draft where there is no storage", () => {

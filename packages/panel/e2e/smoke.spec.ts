@@ -1542,3 +1542,172 @@ test("shows the records to add by hand for a game port's domain without an integ
     await server.remove();
   }
 });
+
+test("adds a Git integration that builds fetch private repositories with", async ({
+  page,
+  request,
+}) => {
+  const node = await other(request);
+  const name = `Repos ${Date.now().toString(36)}`;
+  try {
+    await signIn(page);
+    await page.goto(`/o/${node.org}/integrations`);
+    await page.getByRole("button", { name: "Add integration", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Add integration" });
+    await dialog.getByLabel("Type", { exact: true }).click();
+    await page.getByRole("option", { name: "Git", exact: true }).click();
+    await dialog.getByLabel("Name", { exact: true }).fill(name);
+    await dialog.getByLabel("Address", { exact: true }).fill("https://github.com/acme");
+    await dialog.getByLabel("Access token", { exact: true }).fill("ghp_smoke");
+    await dialog.getByRole("button", { name: "Add integration", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    const item = page.getByRole("listitem").filter({ hasText: name });
+    await expect(item).toContainText("Git");
+    await expect(item).toContainText("https://github.com/acme");
+    await expect(item).toContainText("Token stored");
+  } finally {
+    await page.goto("about:blank");
+    const listed = await node.call<{ integrations: Array<{ id: string; name: string }> }>(
+      "GET",
+      `/v1/orgs/${node.org}/integrations`,
+    );
+    for (const made of listed.integrations.filter((each) => each.name === name)) {
+      await dropIntegration(node, made.id);
+    }
+  }
+});
+
+test("keeps a new backup policy's backups in an S3 bucket", async ({ page, request }) => {
+  const node = await other(request);
+  const stamp = Date.now().toString(36);
+  const store = await node.call<{ id: string }>("POST", `/v1/orgs/${node.org}/integrations`, {
+    name: `Offsite ${stamp}`,
+    kind: "s3",
+    address: "https://s3.eu-west-1.amazonaws.com",
+    accessKeyId: "AKIASMOKE",
+    credential: "smoke-secret",
+  });
+  const policy = `offsite-${stamp}`;
+  try {
+    await signIn(page);
+    await page.goto(`/o/${node.org}/settings`);
+    await page.getByRole("button", { name: "New policy", exact: true }).click();
+    const create = page.getByRole("button", { name: "Create policy", exact: true });
+    const form = page.locator("form").filter({ has: create });
+    await form.getByLabel("Name", { exact: true }).fill(policy);
+    await form.getByLabel("Destination", { exact: true }).click();
+    await page
+      .getByRole("option", { name: `S3: Offsite ${stamp} (https://s3.eu-west-1.amazonaws.com)` })
+      .click();
+    await expect(create).toBeDisabled();
+    await form.getByLabel("Bucket", { exact: true }).fill("alloco-backups");
+    await form.getByLabel("Prefix", { exact: true }).fill(`${stamp}/`);
+    await create.click();
+    const row = page.getByRole("button", { name: new RegExp(policy, "u") });
+    await expect(row).toContainText("S3: alloco-backups");
+    const saved = await node.call<{
+      policies: Array<{ name: string; destination: Record<string, unknown> }>;
+    }>("GET", `/v1/orgs/${node.org}/backup-policies`);
+    expect(saved.policies.find((each) => each.name === policy)?.destination).toEqual({
+      kind: "s3",
+      integrationId: store.id,
+      bucket: "alloco-backups",
+      region: "us-east-1",
+      prefix: `${stamp}/`,
+      addressing: "path",
+    });
+  } finally {
+    await page.goto("about:blank");
+    const listed = await node.call<{ policies: Array<{ id: string; name: string }> }>(
+      "GET",
+      `/v1/orgs/${node.org}/backup-policies`,
+    );
+    for (const made of listed.policies.filter((each) => each.name === policy)) {
+      await node.call("DELETE", `/v1/backup-policies/${made.id}`);
+    }
+    await dropIntegration(node, store.id);
+  }
+});
+
+interface Process {
+  readonly image: string;
+  readonly capAdd: ReadonlyArray<string>;
+  readonly shmSizeBytes: number | null;
+  readonly cmd: ReadonlyArray<string> | null;
+}
+
+/** Edits `unit`'s process in its Settings tab: a command, /dev/shm and three capabilities. */
+const editProcess = async (page: Page, org: string, unit: string) => {
+  await page.goto(`/o/${org}/servers/${unit}/settings`);
+  await page.getByRole("button", { name: "Edit", exact: true }).nth(1).click();
+  const dialog = page.getByRole("dialog", { name: "Edit process" });
+  const advanced = dialog.getByRole("button", { name: /^Advanced/u });
+  // A process set past its image's defaults opens folded out already.
+  if ((await advanced.getAttribute("aria-expanded")) !== "true") await advanced.click();
+  await dialog.getByLabel("Command", { exact: true }).fill("serve\n--quiet");
+  await dialog.getByLabel("Shared memory (/dev/shm, MiB)", { exact: true }).fill("4096");
+  await expect(dialog.getByText(/at most the memory limit/u)).toBeVisible();
+  await dialog.getByLabel("Shared memory (/dev/shm, MiB)", { exact: true }).fill("256");
+  for (const capability of ["CHOWN", "SETUID", "SETGID"]) {
+    await dialog.getByRole("checkbox", { name: new RegExp(`^${capability}`, "u") }).click();
+  }
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog).toBeHidden({ timeout: 20_000 });
+  const card = page.getByRole("main");
+  await expect(card.getByText("CHOWN SETUID SETGID")).toBeVisible();
+  await expect(card.getByText("256 MiB")).toBeVisible();
+};
+
+test("edits an app's whole process, and a custom game's, after creating them", async ({
+  page,
+  request,
+}) => {
+  const node = await other(request);
+  const units = await node.call<{ units: Array<{ id: string; name: string }> }>(
+    "GET",
+    `/v1/projects/${node.project}/units`,
+  );
+  const map = units.units.find((unit) => unit.name === "map")?.id ?? "";
+  const read = (unit: string) =>
+    node.call<{ unit: { revision: number; config: { process: Process } } }>(
+      "GET",
+      `/v1/units/${unit}`,
+    );
+  const before = (await read(map)).unit.config.process;
+  const game = await node.call<{ unit: { id: string }; operationId: string | null }>(
+    "POST",
+    `/v1/projects/${node.project}/units`,
+    {
+      name: `custom-${Date.now().toString(36)}`,
+      kind: "game",
+      process: { image: before.image, user: { uid: 1000, gid: 1000 }, cmd: ["serve"] },
+    },
+  );
+  if (game.operationId !== null) await node.wait(game.operationId);
+  try {
+    await signIn(page);
+    for (const unit of [map, game.unit.id]) {
+      await editProcess(page, node.org, unit);
+      const after = (await read(unit)).unit.config.process;
+      expect(after).toMatchObject({
+        image: before.image,
+        cmd: ["serve", "--quiet"],
+        capAdd: ["CHOWN", "SETUID", "SETGID"],
+        shmSizeBytes: 256 * 1024 * 1024,
+      });
+    }
+  } finally {
+    await page.goto("about:blank").catch(() => undefined);
+    const now = await read(map);
+    const restored = await node.call<{ operationId: string | null }>("PATCH", `/v1/units/${map}`, {
+      revision: now.unit.revision,
+      process: before,
+    });
+    if (restored.operationId !== null) await node.wait(restored.operationId);
+    const deleting = await node.call<{ operationId: string }>(
+      "DELETE",
+      `/v1/units/${game.unit.id}`,
+    );
+    await node.wait(deleting.operationId);
+  }
+});

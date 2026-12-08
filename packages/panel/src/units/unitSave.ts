@@ -62,6 +62,13 @@ const FIELD_WORDS: Readonly<Record<string, string>> = {
   "process.image": "image",
   "process.buildId": "image",
   "process.cmd": "command",
+  "process.entrypoint": "entrypoint",
+  "process.workingDir": "working directory",
+  "process.user": "user",
+  "process.tmpfs": "scratch paths",
+  "process.console": "console",
+  "process.capAdd": "capabilities",
+  "process.shmSizeBytes": "shared memory",
   mounts: "volumes",
   startsAfter: "start order",
 };
@@ -76,21 +83,34 @@ export const rebase = (edit: Edit, before: Unit, now: Unit) => {
   };
   const was = before.config;
   const is = now.config;
+  const take = <V>(field: string, mine: V | undefined, base: V, theirs: V): V =>
+    mine === undefined ? theirs : pick(field, mine, base, theirs);
   const process = (mine: Schemas["ProcessInput"]): Schemas["ProcessInput"] => {
     const base = was?.process ?? null;
     const theirs = is?.process ?? null;
     if (base === null || theirs === null) return mine;
     return {
       ...theirs,
-      ...(mine.image === undefined
-        ? {}
-        : { image: pick("process.image", mine.image, base.image, theirs.image) }),
-      ...(mine.buildId === undefined
-        ? {}
-        : { buildId: pick("process.buildId", mine.buildId, base.buildId, theirs.buildId) }),
-      ...(mine.cmd === undefined
-        ? {}
-        : { cmd: pick("process.cmd", mine.cmd, base.cmd, theirs.cmd) }),
+      image: take("process.image", mine.image, base.image, theirs.image),
+      buildId: take("process.buildId", mine.buildId, base.buildId, theirs.buildId),
+      cmd: take("process.cmd", mine.cmd, base.cmd, theirs.cmd),
+      entrypoint: take("process.entrypoint", mine.entrypoint, base.entrypoint, theirs.entrypoint),
+      workingDir: take("process.workingDir", mine.workingDir, base.workingDir, theirs.workingDir),
+      user: take("process.user", mine.user, base.user, theirs.user),
+      tmpfs: take<NonNullable<Schemas["ProcessInput"]["tmpfs"]>>(
+        "process.tmpfs",
+        mine.tmpfs,
+        base.tmpfs,
+        theirs.tmpfs,
+      ),
+      console: take("process.console", mine.console, base.console, theirs.console),
+      capAdd: take("process.capAdd", mine.capAdd, base.capAdd, theirs.capAdd),
+      shmSizeBytes: take(
+        "process.shmSizeBytes",
+        mine.shmSizeBytes,
+        base.shmSizeBytes,
+        theirs.shmSizeBytes,
+      ),
     };
   };
   const rebased: Edit = {
@@ -173,6 +193,13 @@ export const seedOf = (now: Unit, edit: Edit): Unit => ({
       : { ...now.config, process: processSeed(now.config.process, edit.process) },
 });
 
+/** A scratch path a seed names takes the node's defaults until saved. */
+const tmpfsSeed = (entry: Schemas["ProcessTmpfs"]): Schemas["UnitTmpfs"] => ({
+  path: entry.path,
+  sizeMiB: entry.sizeMiB ?? 64,
+  mode: entry.mode ?? "1777",
+});
+
 const processSeed = (
   process: Schemas["UnitProcess"],
   edit: Schemas["ProcessInput"],
@@ -181,4 +208,11 @@ const processSeed = (
   ...(edit.image === undefined ? {} : { image: edit.image }),
   ...(edit.buildId === undefined ? {} : { buildId: edit.buildId }),
   ...(edit.cmd === undefined ? {} : { cmd: edit.cmd }),
+  ...(edit.entrypoint === undefined ? {} : { entrypoint: edit.entrypoint }),
+  ...(edit.workingDir === undefined ? {} : { workingDir: edit.workingDir }),
+  ...(edit.user === undefined ? {} : { user: edit.user }),
+  ...(edit.tmpfs === undefined ? {} : { tmpfs: edit.tmpfs.map(tmpfsSeed) }),
+  ...(edit.console === undefined ? {} : { console: edit.console }),
+  ...(edit.capAdd === undefined ? {} : { capAdd: edit.capAdd }),
+  ...(edit.shmSizeBytes === undefined ? {} : { shmSizeBytes: edit.shmSizeBytes }),
 });

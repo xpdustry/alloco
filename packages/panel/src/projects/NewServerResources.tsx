@@ -17,6 +17,7 @@ import {
   addedMount,
   newVolumeNames,
   ownerWarning,
+  shmFitProblem,
   type Draft,
   type MountDraft,
   type MountMode,
@@ -335,6 +336,7 @@ export function ResourcesStep({
         <LimitSliders
           usage={usage}
           draft={draft}
+          memoryError={shmFitProblem(draft)}
           onChange={(limits) => change((previous) => ({ ...previous, ...limits }))}
         />
       </section>

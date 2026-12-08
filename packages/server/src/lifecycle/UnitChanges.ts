@@ -61,6 +61,7 @@ import {
   runningRecipe,
   specOfProcess,
   specOfRecipe,
+  fitsMemory,
   startable,
   unitVariables,
 } from "./UnitSpecs.ts";
@@ -351,7 +352,10 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
       input.process === undefined
         ? undefined
         : yield* readDb.read(specOfProcess(project, input.process));
-    if (asked !== undefined) yield* startable(asked);
+    if (asked !== undefined) {
+      yield* startable(asked);
+      yield* fitsMemory(asked, input.limits ?? Catalog.DEFAULT_LIMITS);
+    }
     const spec: AskedSpec | undefined = recipe !== undefined ? specOfRecipe(recipe) : asked;
     if (input.start === true && spec === undefined) {
       return yield* invalid("A server starts once it names its process or recipe revision.");

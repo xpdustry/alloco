@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { useOrgUsageIfReadable } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
@@ -6,19 +6,13 @@ import { limitsDraftOf, limitsOf } from "../org/budget.ts";
 import { LimitSliders } from "../org/LimitSliders.tsx";
 import { processesProblem } from "../projects/limits.ts";
 import { Dialog } from "../ui/Dialog.tsx";
-import { Checkbox, Field, Input, Textarea } from "../ui/Field.tsx";
+import { Checkbox, Field, Input } from "../ui/Field.tsx";
+import { customized, ProcessAdvanced, TextArgs } from "./ProcessFields.tsx";
+import { processDraftOf, processEditProblem, processInput, shmProblem } from "./processText.ts";
 import { choicesFor, outsideLabel, sameOrder, toggled, type OrderedServer } from "./startOrder.ts";
 import { SaveFooter, SaveNotice, useSeeded, useUnitSave, type UnitSave } from "./UnitSave.tsx";
 
 type Unit = Schemas["Unit"];
-
-/** Splits arguments by newline so spaces and quotes stay intact; arguments containing newlines survive only if untouched. */
-export const argsOf = (text: string) => {
-  const kept = text.replace(/\n+$/u, "");
-  return kept === "" ? [] : kept.split("\n");
-};
-
-export const ARGS_HINT = "One argument per line. Leave blank to use the image default.";
 
 type Edit = Omit<Schemas["UnitUpdate"], "revision">;
 
@@ -90,8 +84,12 @@ export function LimitsDialog({
   const save = useUnitSave(unit, { restarts: false, onDone: onClose });
   const [draft, setDraft] = useSeeded(save, (basis) => limitsDraft(basis.limits));
   const limits = exactLimits(save.basis.limits, draft);
+  const shm = shmProblem(save.basis.config?.process?.shmSizeBytes, limits.memoryMiB);
   const valid =
-    limits.cpuMillis > 0 && limits.memoryMiB > 0 && processesProblem(draft.processes) === null;
+    limits.cpuMillis > 0 &&
+    limits.memoryMiB > 0 &&
+    shm === null &&
+    processesProblem(draft.processes) === null;
   const held = usage?.holds.find((hold) => hold.unitId === unit.id);
   return (
     <EditDialog
@@ -107,32 +105,12 @@ export function LimitsDialog({
         usage={usage}
         own={held}
         draft={draft}
+        memoryError={shm}
         onChange={setDraft}
       />
     </EditDialog>
   );
 }
-
-const commandOf = (process: Schemas["UnitProcess"]) => (process.cmd ?? []).join("\n");
-
-const cmdOf = (process: Schemas["UnitProcess"], command: string) => {
-  if (command === commandOf(process)) return process.cmd;
-  const args = argsOf(command);
-  return args.length === 0 ? null : args;
-};
-
-export const processInput = (
-  process: Schemas["UnitProcess"],
-  image: string,
-  command: string,
-): Schemas["ProcessInput"] => {
-  const named = image.trim();
-  return {
-    ...process,
-    ...(named === process.image ? {} : { image: named, buildId: null }),
-    cmd: cmdOf(process, command),
-  };
-};
 
 export function ProcessDialog({
   unit,
@@ -145,18 +123,18 @@ export function ProcessDialog({
 }) {
   const save = useUnitSave(unit, { restarts: true, onDone: onClose });
   const shown = save.basis.config?.process ?? process;
-  const [typed, setTyped] = useSeeded(save, (basis) => {
-    const seeded = basis.config?.process ?? process;
-    return { image: seeded.image, command: commandOf(seeded) };
-  });
-  const { image, command } = typed;
-  const input = processInput(shown, image, command);
+  const [draft, setDraft] = useSeeded(save, (basis) =>
+    processDraftOf(basis.config?.process ?? process),
+  );
+  const [opened] = useState(() => customized(draft));
+  const problem = processEditProblem(shown, draft, save.basis.limits.memoryMiB);
+  const input = processInput(shown, draft);
   return (
     <EditDialog
       save={save}
-      title="Edit image and command"
+      title="Edit process"
       description={`Applies when ${unit.name} next starts or restarts.`}
-      valid={input.image !== ""}
+      valid={input.image !== "" && problem === null}
       edit={() => ({ process: input })}
       onClose={onClose}
     >
@@ -165,24 +143,26 @@ export function ProcessDialog({
           <Input
             id={id}
             className="font-mono"
-            value={image}
-            onChange={(event) => setTyped({ ...typed, image: event.target.value })}
+            value={draft.image}
+            onChange={(event) => setDraft({ ...draft, image: event.target.value })}
           />
         )}
       </Field>
-      <Field label="Command" className="sm:col-span-3" hint={ARGS_HINT}>
-        {(id, hint) => (
-          <Textarea
-            id={id}
-            rows={4}
-            spellCheck={false}
-            className="font-mono"
-            value={command}
-            aria-describedby={hint}
-            onChange={(event) => setTyped({ ...typed, command: event.target.value })}
-          />
-        )}
-      </Field>
+      <TextArgs
+        label="Command"
+        value={draft.command}
+        onChange={(command) => setDraft({ ...draft, command })}
+      />
+      <ProcessAdvanced
+        text={draft}
+        defaultOpen={opened}
+        patch={(patch) => setDraft({ ...draft, ...patch })}
+      />
+      {problem === null ? null : (
+        <p role="alert" className="text-xs text-destructive sm:col-span-3">
+          {problem}
+        </p>
+      )}
     </EditDialog>
   );
 }

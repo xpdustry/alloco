@@ -7,14 +7,16 @@ import { Icon } from "../ui/Icons.tsx";
 export function Advanced({
   summary,
   className,
+  defaultOpen = false,
   children,
 }: {
   readonly summary: string;
   readonly className?: string | undefined;
+  readonly defaultOpen?: boolean;
   readonly children: ReactNode;
 }) {
   return (
-    <Collapsible.Root className={cn("flex flex-col gap-3", className)}>
+    <Collapsible.Root defaultOpen={defaultOpen} className={cn("flex flex-col gap-3", className)}>
       <Collapsible.Trigger className="group flex w-fit items-center gap-2 rounded-md text-left text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring">
         <Icon
           name="chevronRight"

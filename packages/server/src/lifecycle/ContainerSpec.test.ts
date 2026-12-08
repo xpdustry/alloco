@@ -1,4 +1,4 @@
-import { Ids } from "@alloco/contract";
+import { Catalog, Ids } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Redacted from "effect/Redacted";
@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 
 import * as Environment from "#catalog/Environment.ts";
 
-import { ALLOWED_CAPABILITIES, UnitSpec, envValueOf, openEnv } from "./ContainerSpec.ts";
+import { UnitSpec, envValueOf, openEnv } from "./ContainerSpec.ts";
 
 const decode = Schema.decodeUnknownExit(UnitSpec);
 
@@ -36,7 +36,7 @@ describe("lifecycle/ContainerSpec.UnitSpec", () => {
       user: { uid: 1000, gid: 1000 },
       capAdd,
     });
-    assert.isTrue(decode(withCaps([...ALLOWED_CAPABILITIES]))._tag === "Success");
+    assert.isTrue(decode(withCaps([...Catalog.UNIT_CAPABILITIES]))._tag === "Success");
     assert.isTrue(decode(withCaps([]))._tag === "Success");
     const dangerous = [
       "SYS_ADMIN",

@@ -40,6 +40,7 @@ import {
   recipeOf,
   recordedProcess,
   refuseMisfit,
+  fitsMemory,
   sealAll,
   specOfProcess,
   specOfRecipe,
@@ -206,6 +207,7 @@ export const planEdit = Effect.fn("UnitEdits.planEdit")(function* (
   const process = asked === null ? null : yield* specOfProcess(located.unit.projectId, asked);
   if (process !== null) yield* startable(process);
   const wanted = moved && toRecipe !== undefined ? specOfRecipe(toRecipe) : process;
+  yield* fitsMemory(wanted ?? before, input.limits ?? located.unit.limits);
   const edited = yield* editedMounts(located, input);
   if (moved && toRecipe !== undefined) {
     yield* requireRecipeMounts(toRecipe.volumes, edited?.wanted ?? (yield* mountsOf(unitId)));

@@ -1012,7 +1012,7 @@ export const runsOf = (scene: Pick<TestNode.Node, "send" | "cookie">, unitId: Id
   );
 
 /** The id of the unit's server container. */
-const serverOf = Effect.fn("Lab.serverOf")(function* (unitId: Ids.UnitId) {
+export const serverOf = Effect.fn("Lab.serverOf")(function* (unitId: Ids.UnitId) {
   const engine = yield* Engine.Engine;
   const [server] = yield* engine.listContainers({ [Label.unit]: unitId, [Label.kind]: "server" });
   if (server === undefined) return yield* Effect.die(`the unit ${unitId} has no server container`);

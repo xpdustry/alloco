@@ -10,6 +10,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import { builtImage } from "./Builds.ts";
 import { Cursor, OperationState, UnitState } from "./Events.ts";
 import * as Ids from "./Ids.ts";
+import { UNIT_CAPABILITIES } from "./pure/Capabilities.ts";
 import * as VariableValues from "./pure/VariableValues.ts";
 import { ContainerGid, ContainerUid } from "./Runtime.ts";
 import { Name, Port, Revision } from "./Scalars.ts";
@@ -86,6 +87,18 @@ export const UnitTmpfs = Schema.Struct({
 });
 export type UnitTmpfs = typeof UnitTmpfs.Type;
 
+export { UNIT_CAPABILITIES };
+
+export const UnitCapability = Schema.Literals(UNIT_CAPABILITIES).annotate({
+  identifier: "UnitCapability",
+});
+export type UnitCapability = typeof UnitCapability.Type;
+
+const MiB = 1024 * 1024;
+
+/** `/dev/shm` bounds: at least 1 MiB, at most the largest memory limit a unit may have. */
+export const SHM_BOUNDS = { min: MiB, max: LIMIT_BOUNDS.memoryMiB.max * MiB } as const;
+
 const ProcessUser = Schema.Struct({ uid: ContainerUid, gid: ContainerGid });
 const ResolvedUser = Schema.Struct({ uid: Schema.Int, gid: Schema.Int });
 
@@ -101,10 +114,12 @@ export const UnitProcess = Schema.Struct({
   console: Schema.Boolean,
   stopGraceSeconds: Schema.NullOr(Schema.Int),
   tmpfs: Schema.Array(UnitTmpfs),
+  capAdd: Schema.Array(UnitCapability),
+  shmSizeBytes: Schema.NullOr(Schema.Int),
 }).annotate({
   identifier: "UnitProcess",
   description:
-    "What the unit runs, as last saved: `image` as given (a build's own image for `buildId`), `imageDigest` what it was pinned to. `user` is `null` when the image's `USER` applies; `runsAs` is who it runs as. `null` lists keep the image's own. Sent back as `ProcessInput`, it changes nothing.",
+    "What the unit runs, as last saved: `image` as given (a build's own image for `buildId`), `imageDigest` what it was pinned to. `user` is `null` when the image's `USER` applies; `runsAs` is who it runs as. `null` lists keep the image's own. `shmSizeBytes` is `null` when `/dev/shm` takes its default size. Sent back as `ProcessInput`, it changes nothing.",
 });
 export type UnitProcess = typeof UnitProcess.Type;
 
@@ -420,6 +435,18 @@ export const ProcessInput = Schema.Struct({
     Schema.optionalKey,
   ),
   tmpfs: ProcessTmpfs.pipe(Schema.Array, Schema.check(Schema.isMaxLength(16)), Schema.optionalKey),
+  capAdd: UnitCapability.pipe(Schema.Array, Schema.optionalKey).annotate({
+    description:
+      "Capabilities added back over the dropped default set, for images whose entrypoint chowns its data and drops to its own user (`CHOWN`, `SETUID`, `SETGID`, often `DAC_OVERRIDE` and `FOWNER`) or binds a port below 1024 in host networking. Left out, none.",
+  }),
+  shmSizeBytes: Schema.Int.check(
+    Schema.isBetween({ minimum: SHM_BOUNDS.min, maximum: SHM_BOUNDS.max }),
+  )
+    .pipe(Schema.NullOr, Schema.optionalKey)
+    .annotate({
+      description:
+        "Size of `/dev/shm` in bytes, at most the server's memory limit: the container's memory is charged for what it holds. Left out or `null`, a quarter of the memory limit, and at least 64 MiB.",
+    }),
 })
   .check(
     Schema.makeFilter((process) => {
