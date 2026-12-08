@@ -109,7 +109,12 @@ export const GatewayContainer = Schema.Struct({
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   /** Last time alloco restarted the gateway because its admin socket stopped responding. */
   lastRestart: Schema.NullOr(GatewayRestart),
-}).annotate({ identifier: "GatewayContainer" });
+  restartsHeldSince: Schema.NullOr(Schema.DateTimeUtcFromString),
+}).annotate({
+  identifier: "GatewayContainer",
+  description:
+    "`restartsHeldSince`: when alloco stopped restarting a gateway whose admin socket kept answering nothing through three restarts in a row. It keeps serving its last configuration, but route changes wait. Cleared once the socket answers again or on `POST /v1/node/gateway/reconcile`; `null` while alloco still restarts it.",
+});
 export type GatewayContainer = typeof GatewayContainer.Type;
 
 export const SystemStatus = Schema.Struct({

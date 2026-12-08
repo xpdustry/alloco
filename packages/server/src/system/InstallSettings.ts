@@ -2,6 +2,8 @@ import * as NodeNet from "node:net";
 
 import { Ownership } from "@alloco/contract";
 
+import * as GatewayLimits from "#gateway/Limits.ts";
+
 import type * as UpdateRecord from "./UpdateRecord.ts";
 
 export const DEFAULT_ROOT = "/srv/alloco";
@@ -26,6 +28,8 @@ export interface Values {
   readonly nodeAddresses: string;
   readonly usernsOffset: string | undefined;
   readonly logDir: string | undefined;
+  readonly gatewayCpuMillis: string | undefined;
+  readonly gatewayMemoryMib: string | undefined;
 }
 
 const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -108,7 +112,20 @@ export const problemsOf = (values: Values): ReadonlyArray<string> => [
   ...(values.usernsOffset === undefined || isUsernsOffset(values.usernsOffset)
     ? []
     : [`--userns-offset is not a subordinate id whose range fits 32 bits: ${values.usernsOffset}`]),
+  ...limitProblems("--gateway-cpu-millis", GATEWAY_LIMITS.cpuMillis, values.gatewayCpuMillis),
+  ...limitProblems("--gateway-memory-mib", GATEWAY_LIMITS.memoryMib, values.gatewayMemoryMib),
 ];
+
+/** The gateway limits `alloco install` takes, with the bounds boot enforces. */
+export const GATEWAY_LIMITS = {
+  cpuMillis: GatewayLimits.CPU_MILLIS,
+  memoryMib: GatewayLimits.MEMORY_MIB,
+} as const;
+
+const limitProblems = (flag: string, limit: GatewayLimits.Limit, value: string | undefined) =>
+  value === undefined || GatewayLimits.allows(limit, value)
+    ? []
+    : [`${flag} is not a whole number from ${limit.minimum} to ${limit.maximum}: ${value}`];
 
 export const isUsernsOffset = (text: string) =>
   /^\d+$/u.test(text) && Ownership.isUsernsOffset(Number(text));
@@ -165,6 +182,8 @@ export interface Node {
   readonly origins: string;
   readonly s3LoopbackOrigins: string;
   readonly usernsOffset: string | undefined;
+  readonly gatewayCpuMillis: string | undefined;
+  readonly gatewayMemoryMib: string | undefined;
 }
 
 export const launchSettingsOf = (node: Node): UpdateRecord.LaunchSettings => {
@@ -185,6 +204,8 @@ export const launchSettingsOf = (node: Node): UpdateRecord.LaunchSettings => {
     ALLOCO_ORIGINS: node.origins,
     ALLOCO_S3_LOOPBACK_ORIGINS: node.s3LoopbackOrigins,
     ALLOCO_USERNS_OFFSET: node.usernsOffset,
+    [GATEWAY_LIMITS.cpuMillis.variable]: node.gatewayCpuMillis,
+    [GATEWAY_LIMITS.memoryMib.variable]: node.gatewayMemoryMib,
   };
   return {
     name: node.name,

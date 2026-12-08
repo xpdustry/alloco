@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState } from "react";
 
 import { type Capability, deniedBecause } from "../api/capabilities.ts";
 import { portsQuery } from "../api/catalog.ts";
@@ -17,7 +17,7 @@ import { Card, CardHeader } from "../ui/Card.tsx";
 import { Table, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { Checkbox, Field, Select } from "../ui/Field.tsx";
+import { Field, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -38,6 +38,7 @@ import {
   settle,
 } from "./dns.ts";
 import {
+  CheckOption,
   choicesFor,
   type Cloudflare,
   HostnameField,
@@ -62,36 +63,6 @@ import {
 type Unit = Schemas["Unit"];
 type Domain = Schemas["Domain"];
 type UnitPort = Schemas["UnitPort"];
-
-function Option({
-  label,
-  checked,
-  disabled = false,
-  onChange,
-  children,
-}: {
-  readonly label: string;
-  readonly checked: boolean;
-  readonly disabled?: boolean;
-  readonly onChange: (checked: boolean) => void;
-  readonly children: ReactNode;
-}) {
-  const noteId = useId();
-  return (
-    <div className="flex flex-col gap-1">
-      <Checkbox
-        label={label}
-        checked={checked}
-        disabled={disabled}
-        aria-describedby={noteId}
-        onCheckedChange={(next) => onChange(next)}
-      />
-      <p id={noteId} className="pl-6 text-xs text-muted-foreground">
-        {children}
-      </p>
-    </div>
-  );
-}
 
 const BLANK: DomainDraft = {
   integration: "",
@@ -144,7 +115,7 @@ function DomainSettings({
       )}
       {draft.integration === "" ? null : (
         <>
-          <Option
+          <CheckOption
             label="Create the DNS records for me"
             checked={draft.provisionDns}
             onChange={(provisionDns) => onChange({ ...draft, provisionDns })}
@@ -152,29 +123,29 @@ function DomainSettings({
             alloco adds the A, AAAA and verification records at Cloudflare, keeps them pointed at
             this node, and deletes them when the domain goes. It never touches records it did not
             create.
-          </Option>
+          </CheckOption>
           {draft.provisionDns ? (
             <div className="pl-6">
-              <Option
+              <CheckOption
                 label="Proxy through Cloudflare (orange cloud)"
                 checked={draft.proxied}
                 onChange={(proxied) => onChange({ ...draft, proxied })}
               >
                 Visitors connect to Cloudflare, which forwards them here and hides this node's
                 address.
-              </Option>
+              </CheckOption>
             </div>
           ) : null}
         </>
       )}
-      <Option
+      <CheckOption
         label="Only allow traffic from Cloudflare (origin lock)"
         checked={draft.originLock}
         onChange={(originLock) => onChange({ ...draft, originLock })}
       >
         Refuses visitors who reach this node directly. Turn it on only when the domain is proxied
         through Cloudflare.
-      </Option>
+      </CheckOption>
     </>
   );
 }

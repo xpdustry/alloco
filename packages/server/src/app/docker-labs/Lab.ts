@@ -247,6 +247,8 @@ const Inspected = Schema.Struct({
     CapAdd: Schema.Array(Schema.String).pipe(Schema.NullOr),
     NetworkMode: Schema.String,
     RestartPolicy: Schema.Struct({ Name: Schema.String }),
+    Memory: Schema.Int,
+    CpuQuota: Schema.Int,
   }),
   State: Schema.Struct({ Running: Schema.Boolean }),
 });

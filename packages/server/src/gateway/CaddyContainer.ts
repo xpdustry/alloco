@@ -1,11 +1,13 @@
 /**
  * Managed Caddy gateway container lifecycle: runs in the host network namespace with restart
  * policy `always`, pushes config on every start, heals manual stops/removals, and restarts the
- * container if its admin socket becomes unresponsive. Unmanaged when no image is configured.
+ * container if its admin socket becomes unresponsive, up to `MAX_ADMIN_RESTARTS` times in a row
+ * before leaving it serving. Unmanaged when no image is configured.
  */
 import { FileMode, Ownership, type System } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -17,6 +19,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -37,10 +40,11 @@ import { MiB } from "./BoundedBody.ts";
 import { CaddySync } from "./CaddySync.ts";
 import { GatewayRuntimeFailed } from "./Errors.ts";
 import * as Identity from "./Identity.ts";
+import * as Limits from "./Limits.ts";
 
 interface Shape {
   readonly status: Effect.Effect<System.GatewayContainer>;
-  /** Creates, replaces, or starts the gateway container to match this node's spec. */
+  /** Creates, replaces, or starts the gateway container to match this node's spec; rearms held restarts, restarting a gateway they were held on. The config push that follows is the caller's. */
   readonly ensureRunning: Effect.Effect<System.GatewayContainer, GatewayRuntimeFailed>;
   /** Stops the gateway container and disables automatic healing until `ensureRunning` is called. */
   readonly stop: Effect.Effect<System.GatewayContainer, GatewayRuntimeFailed>;
@@ -64,7 +68,30 @@ export interface Options {
    * elsewhere (the installed node, in its own container); the same paths when undefined.
    */
   readonly sources?: { readonly socketDir: string; readonly logDir: string } | undefined;
+  /** CPU and memory caps for the container; defaults to `DEFAULT_RESOURCES`. */
+  readonly resources?: Resources | undefined;
 }
+
+export interface Resources {
+  readonly cpuMillis: number;
+  readonly memoryBytes: number;
+}
+
+export const DEFAULT_RESOURCES: Resources = {
+  cpuMillis: Limits.CPU_MILLIS.fallback,
+  memoryBytes: Limits.MEMORY_MIB.fallback * MiB,
+};
+
+const bounded = ({ variable, minimum, maximum, fallback }: Limits.Limit) =>
+  Config.schema(Schema.Int.check(Schema.isBetween({ minimum, maximum })), variable).pipe(
+    Config.withDefault(fallback),
+  );
+
+/** Reads `ALLOCO_GATEWAY_CPU_MILLIS` and `ALLOCO_GATEWAY_MEMORY_MIB`, refusing values Caddy cannot run in. */
+export const resourcesConfig: Config.Config<Resources> = Config.all({
+  cpuMillis: bounded(Limits.CPU_MILLIS),
+  memoryMib: bounded(Limits.MEMORY_MIB),
+}).pipe(Config.map(({ cpuMillis, memoryMib }) => ({ cpuMillis, memoryBytes: memoryMib * MiB })));
 
 const GATEWAY = { [Label.kind]: "gateway" } as const;
 const ROOT_UID = Ownership.containerUid(0);
@@ -83,6 +110,7 @@ const unmanaged: System.GatewayContainer = {
   image: null,
   startedAt: null,
   lastRestart: null,
+  restartsHeldSince: null,
 };
 
 const refused = (error: EngineFailure | { readonly _tag: string; readonly message: string }) =>
@@ -108,7 +136,7 @@ export const specOf = (installation: string, options: Options): ContainerCreateS
       XDG_DATA_HOME: "/data",
       XDG_CONFIG_HOME: "/config",
     },
-    resources: { cpuMillis: 1000, memoryBytes: 512 * MiB },
+    resources: options.resources ?? DEFAULT_RESOURCES,
     mounts: [
       { type: "volume", name: volumeNames(installation).data, target: "/data" },
       { type: "volume", name: volumeNames(installation).config, target: "/config" },
@@ -148,6 +176,26 @@ const HEAL_RETRY = Schedule.exponential(Duration.seconds(1)).pipe(
 const RECHECK_EVERY = Duration.seconds(30);
 /** Threshold before restarting a running gateway whose admin socket is unresponsive. */
 const UNRESPONSIVE_AFTER = Duration.minutes(2);
+/** Restarts in a row for one silence; each waits twice as long as the last before it. */
+export const MAX_ADMIN_RESTARTS = 3;
+/**
+ * How long the admin socket must answer every pass before restarts rearm: a Caddy that answers
+ * briefly after each restart, then goes deaf again, would otherwise be restarted forever.
+ */
+const RECOVERED_AFTER = Duration.minutes(15);
+
+interface AdminRestarts {
+  /** Restarts made since the admin socket last answered for `RECOVERED_AFTER`. */
+  readonly inRow: number;
+  /** When alloco stopped restarting after `MAX_ADMIN_RESTARTS`. */
+  readonly heldSince: number | null;
+}
+
+const ARMED: AdminRestarts = { inRow: 0, heldSince: null };
+
+/** Silence to wait out after the `inRow`-th restart before the next one: 2, 4, 8 minutes. */
+const restartWait = (inRow: number) =>
+  Duration.times(UNRESPONSIVE_AFTER, 2 ** Math.max(inRow - 1, 0));
 
 const WATCHED = ["start", "die", "destroy"];
 
@@ -162,6 +210,10 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   const volumes = volumeNames(engine.installation);
   const changing = yield* LockOrder.mutex(LockOrder.Locks.gatewayRuntime);
   const lastRestart = yield* Ref.make<System.GatewayRestart | null>(null);
+  const adminRestarts = yield* Ref.make(ARMED);
+  const heldSince = Effect.map(Ref.get(adminRestarts), ({ heldSince: held }) =>
+    held === null ? null : DateTime.makeUnsafe(held),
+  );
 
   /** Filters gateway containers through `Identity.whose` so foreign installations are never touched. */
   const own = Effect.suspend(() =>
@@ -186,16 +238,18 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
           ? DateTime.makeUnsafe(inspected.state.startedAt)
           : null,
       lastRestart: yield* Ref.get(lastRestart),
+      restartsHeldSince: yield* heldSince,
     };
     return container;
   });
 
   const absent = (state: "missing" | "engine_offline") =>
-    Effect.map(Ref.get(lastRestart), (restart): System.GatewayContainer => ({
+    Effect.zipWith(Ref.get(lastRestart), heldSince, (restart, held): System.GatewayContainer => ({
       state,
       image: options.image,
       startedAt: null,
       lastRestart: restart,
+      restartsHeldSince: held,
     }));
 
   const status: Shape["status"] = current.pipe(
@@ -285,35 +339,87 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
 
   const wanted = yield* Ref.make(false);
 
-  /** Checks `wanted` inside the mutex so a heal queued behind `stop` observes `wanted === false`. */
-  const converge = (onlyIfWanted: boolean) =>
-    changing
-      .withPermit(
-        Effect.gen(function* () {
-          if (onlyIfWanted && !(yield* Ref.get(wanted))) return yield* status;
-          const existing = yield* single;
-          if (existing === undefined) return yield* create;
-          if (existing.labels[Label.spec] !== specLabel) return yield* replace(existing);
-          const state = stateOf(existing);
-          if (state === "running") return yield* describe(existing.id);
-          if (state !== "paused") return yield* startAndPush(existing.id);
-          return yield* engine
-            .unpauseContainer(existing.id)
-            .pipe(
-              Effect.andThen(logger.emit("gateway.container.unpaused", {})),
-              Effect.andThen(caddySync.resync),
-              Effect.andThen(describe(existing.id)),
-            );
-        }),
-      )
+  /** Checks `wanted` under the mutex so a heal queued behind `stop` observes `wanted === false`. */
+  const convergeLocked = Effect.fn("CaddyContainer.convergeLocked")(function* (
+    onlyIfWanted: boolean,
+  ) {
+    if (onlyIfWanted && !(yield* Ref.get(wanted))) return yield* status;
+    const existing = yield* single;
+    if (existing === undefined) return yield* create;
+    if (existing.labels[Label.spec] !== specLabel) return yield* replace(existing);
+    const state = stateOf(existing);
+    if (state === "running") return yield* describe(existing.id);
+    if (state !== "paused") return yield* startAndPush(existing.id);
+    return yield* engine
+      .unpauseContainer(existing.id)
       .pipe(
-        Effect.mapError((error) =>
+        Effect.andThen(logger.emit("gateway.container.unpaused", {})),
+        Effect.andThen(caddySync.resync),
+        Effect.andThen(describe(existing.id)),
+      );
+  });
+
+  const locked = <A, R>(effect: Effect.Effect<A, EngineFailure | GatewayRuntimeFailed, R>) =>
+    changing
+      .withPermit(effect)
+      .pipe(
+        Effect.mapError((error): GatewayRuntimeFailed =>
           error._tag === "GatewayRuntimeFailed" ? error : refused(error),
         ),
       );
 
+  const converge = (onlyIfWanted: boolean) => locked(convergeLocked(onlyIfWanted));
+
+  /**
+   * Stops and starts a gateway whose admin socket went silent at `unreachableSince`, counting the
+   * restart. The config push is the caller's.
+   */
+  const restartSilent = Effect.fn("CaddyContainer.restartSilent")(function* (
+    id: ContainerId,
+    unreachableSince: number,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const since = DateTime.formatIso(DateTime.makeUnsafe(unreachableSince));
+    yield* Ref.set(lastRestart, {
+      at: DateTime.makeUnsafe(now),
+      reason: `its admin socket answered nothing since ${since}`,
+    });
+    const restart = yield* Ref.modify(adminRestarts, (current) => [
+      current.inRow + 1,
+      { inRow: current.inRow + 1, heldSince: null },
+    ]);
+    yield* logger.emit("gateway.admin.unresponsive", { since, restart }, "warn");
+    yield* engine.stopContainer(id, { timeoutSeconds: STOP_SECONDS });
+    yield* ensureDirectories;
+    yield* engine.startContainer(id);
+  });
+
+  /**
+   * Rearms held restarts. A gateway they were held on is restarted before this answers, so the
+   * sync the caller follows with reaches the Caddy that came back, not the silent one going down.
+   */
   const ensureRunning: Shape["ensureRunning"] = Ref.set(wanted, true).pipe(
-    Effect.andThen(converge(false)),
+    Effect.andThen(
+      locked(
+        Effect.gen(function* () {
+          const before = yield* Ref.getAndSet(adminRestarts, ARMED);
+          if (before.heldSince !== null) {
+            const { unreachableSince } = yield* caddySync.status;
+            const found = yield* single;
+            if (
+              unreachableSince !== null &&
+              found !== undefined &&
+              found.labels[Label.spec] === specLabel &&
+              stateOf(found) === "running"
+            ) {
+              yield* restartSilent(found.id, unreachableSince);
+              return yield* describe(found.id);
+            }
+          }
+          return yield* convergeLocked(false);
+        }),
+      ),
+    ),
   );
 
   const stop: Shape["stop"] = changing
@@ -375,35 +481,46 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     );
   });
 
-  /** Restarts a running gateway whose admin socket has been unresponsive for `UNRESPONSIVE_AFTER` (rate-limited to once per interval). */
+  /**
+   * Restarts a running gateway whose admin socket has been unresponsive for `UNRESPONSIVE_AFTER`,
+   * backing off between restarts. After `MAX_ADMIN_RESTARTS` it holds: a gateway that keeps
+   * serving traffic is not cut off forever for a socket a restart does not fix. Decides and
+   * restarts under `changing`, so a Sync gateway's rearm is never overwritten by a stale count.
+   */
   const restartUnresponsive = Effect.gen(function* () {
-    const { unreachableSince } = yield* caddySync.status;
-    if (unreachableSince === null) return;
+    const { unreachableSince, answeringSince } = yield* caddySync.status;
     const now = yield* Clock.currentTimeMillis;
-    const quietFor = Duration.millis(now - unreachableSince);
+    if (unreachableSince === null) {
+      const recovered =
+        answeringSince !== null &&
+        !Duration.isLessThan(Duration.millis(now - answeringSince), RECOVERED_AFTER);
+      if (recovered) yield* Ref.set(adminRestarts, ARMED);
+      return;
+    }
+    const { inRow, heldSince: held } = yield* Ref.get(adminRestarts);
+    if (held !== null) return;
+    if (Duration.isLessThan(Duration.millis(now - unreachableSince), UNRESPONSIVE_AFTER)) return;
     const previous = yield* Ref.get(lastRestart);
-    const restartedRecently =
+    if (
+      inRow > 0 &&
       previous !== null &&
       Duration.isLessThan(
         Duration.millis(now - DateTime.toEpochMillis(previous.at)),
-        UNRESPONSIVE_AFTER,
-      );
-    if (Duration.isLessThan(quietFor, UNRESPONSIVE_AFTER) || restartedRecently) return;
-    yield* changing.withPermit(
-      Effect.gen(function* () {
-        const found = yield* single;
-        if (found === undefined || stateOf(found) !== "running") return;
-        const since = DateTime.formatIso(DateTime.makeUnsafe(unreachableSince));
-        yield* Ref.set(lastRestart, {
-          at: DateTime.makeUnsafe(now),
-          reason: `its admin socket answered nothing since ${since}`,
-        });
-        yield* logger.emit("gateway.admin.unresponsive", { since }, "warn");
-        yield* engine.stopContainer(found.id, { timeoutSeconds: STOP_SECONDS });
-        yield* startAndPush(found.id);
-      }),
-    );
-  });
+        restartWait(inRow),
+      )
+    ) {
+      return;
+    }
+    if (inRow >= MAX_ADMIN_RESTARTS) {
+      yield* Ref.set(adminRestarts, { inRow, heldSince: now });
+      const since = DateTime.formatIso(DateTime.makeUnsafe(unreachableSince));
+      return yield* logger.emit("gateway.admin.restarts_held", { since, restarts: inRow }, "warn");
+    }
+    const found = yield* single;
+    if (found === undefined || stateOf(found) !== "running") return;
+    yield* restartSilent(found.id, unreachableSince);
+    yield* caddySync.resync;
+  }).pipe(changing.withPermit);
 
   const recheck = Effect.gen(function* () {
     if (!(yield* Ref.get(wanted))) return;

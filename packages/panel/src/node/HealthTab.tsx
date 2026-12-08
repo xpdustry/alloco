@@ -1,6 +1,5 @@
 import { Collapsible } from "@base-ui/react/collapsible";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import {
@@ -10,18 +9,16 @@ import {
   observedAt,
   useReconcileGateway,
   useRecheckHealth,
-  useSetPanelHostname,
 } from "../api/node.ts";
 import { systemStatusQuery } from "../api/system.ts";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
-import { Field, Input } from "../ui/Field.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { PanelHostname } from "./PanelHostname.tsx";
 
 type Check = Schemas["NodeHealthCheck"];
 
@@ -186,49 +183,15 @@ const detachedOf = (
 
 const syncOf = (gateway: Schemas["GatewayStatus"], detached: boolean) => {
   if (detached) return { tone: "idle" as const, label: "Not connected" };
+  // A deaf or refusing gateway may still report the last revision it took as current.
+  if (gateway.state === "unreachable") return { tone: "danger" as const, label: "Unreachable" };
+  if (gateway.state === "rejected") return { tone: "danger" as const, label: "Rejected" };
   const behind = gateway.desiredRevision !== gateway.appliedRevision;
   if (!behind) return { tone: "ok" as const, label: "In sync" };
   return gateway.lastError === null
     ? { tone: "busy" as const, label: "Pushing" }
     : { tone: "danger" as const, label: "Push failed" };
 };
-
-function PanelHostname({ current }: { readonly current: string | null }) {
-  const save = useSetPanelHostname();
-  const [hostname, setHostname] = useState(current ?? "");
-  const next = hostname.trim() === "" ? null : hostname.trim().toLowerCase();
-  return (
-    <form
-      className="flex flex-col gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        save.mutate(next);
-      }}
-    >
-      <Field
-        label="Panel hostname"
-        hint="Must not be claimed by a server. Leave blank to serve the panel on loopback only."
-      >
-        {(id, hint) => (
-          <div className="flex gap-2">
-            <Input
-              id={id}
-              className="font-mono"
-              placeholder="panel.example.org"
-              aria-describedby={hint}
-              value={hostname}
-              onChange={(event) => setHostname(event.target.value)}
-            />
-            <Button type="submit" loading={save.isPending} disabled={next === current}>
-              Save
-            </Button>
-          </div>
-        )}
-      </Field>
-      <ProblemBanner error={save.error} />
-    </form>
-  );
-}
 
 function Facts({
   gateway,
@@ -320,7 +283,10 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
       <CardBody className="flex flex-col gap-5">
         <Facts gateway={gateway} detached={detached} />
         {detached ? <Detached /> : <LastError error={gateway.lastError} />}
-        <PanelHostname key={gateway.panelHostname ?? ""} current={gateway.panelHostname} />
+        <PanelHostname
+          key={`${gateway.panelHostname ?? ""} ${gateway.panelDnsIntegrationId ?? ""} ${gateway.panelOriginLock}`}
+          gateway={gateway}
+        />
       </CardBody>
     </Card>
   );

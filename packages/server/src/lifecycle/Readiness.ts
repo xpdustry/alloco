@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { Engine } from "#engine/Engine.ts";
-import { CaddyContainer } from "#gateway/CaddyContainer.ts";
+import { CaddyContainer, MAX_ADMIN_RESTARTS } from "#gateway/CaddyContainer.ts";
 import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as ReadDb from "#store/ReadDb.ts";
@@ -118,25 +118,73 @@ export const gatewayVerdict = (
   };
 };
 
-const gateway = bounded(
-  "gateway",
-  Effect.gen(function* () {
-    const container = yield* Effect.flatMap(
-      CaddyContainer,
-      (caddyContainer) => caddyContainer.status,
-    );
-    const sync = yield* Effect.flatMap(CaddySync, (live) => live.status);
-    return gatewayVerdict(container, sync);
-  }),
-);
+/**
+ * A Node › Health finding while alloco holds off restarting a gateway whose admin socket stays
+ * silent: it keeps serving, so readiness holds, but nothing reaches its routes.
+ */
+export const heldGatewayCheck = (
+  container: System.GatewayContainer,
+  sync: Effect.Success<CaddySync["Service"]["status"]>,
+  observedAt: number,
+): ReadonlyArray<Catalog.NodeHealthCheck> => {
+  if (container.restartsHeldSince === null) return [];
+  const silent =
+    sync.unreachableSince === null
+      ? ""
+      : ` since ${DateTime.formatIso(DateTime.makeUnsafe(sync.unreachableSince))}`;
+  return [
+    {
+      id: "gateway-admin",
+      status: "degraded",
+      title: "Gateway admin socket",
+      found: `The gateway's admin socket has answered nothing${silent}. alloco restarted the gateway ${MAX_ADMIN_RESTARTS} times in a row, then stopped at ${DateTime.formatIso(container.restartsHeldSince)}.`,
+      effect:
+        "The gateway keeps serving its last configuration, but new domains and route changes wait until it answers.",
+      fix: "Check the gateway container's logs (`docker logs` on the container named `alloco.<installation>.gateway`), then select Sync gateway on Node › Health to restart it and try again.",
+      ranAt: DateTime.makeUnsafe(observedAt),
+    },
+  ];
+};
 
-export const check = Effect.all([store, engine, gateway], { concurrency: "unbounded" });
+/** One look at the gateway's container and sync state, `None` past `CHECK_TIMEOUT`. */
+const gatewaySeen = Effect.zip(
+  Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.status),
+  Effect.flatMap(CaddySync, (caddySync) => caddySync.status),
+).pipe(Effect.timeoutOption(CHECK_TIMEOUT));
+
+const gatewayOf = (seen: Effect.Success<typeof gatewaySeen>): ReadinessCheck =>
+  Option.match(seen, {
+    onNone: () => ({
+      name: "gateway",
+      ready: false,
+      detail: `No response within ${Duration.format(CHECK_TIMEOUT)}`,
+    }),
+    onSome: ([container, sync]) => gatewayVerdict(container, sync),
+  });
+
+const looks = Effect.all([store, engine, gatewaySeen], { concurrency: "unbounded" });
+
+export const check = Effect.map(looks, ([seenStore, seenEngine, seen]) => [
+  seenStore,
+  seenEngine,
+  gatewayOf(seen),
+]);
+
+/** Readiness as a Node › Health check, then the gateway findings that do not block it. */
+export const healthChecks = (observedAt: number) =>
+  Effect.map(looks, ([seenStore, seenEngine, seen]) => [
+    asHealthCheck([seenStore, seenEngine, gatewayOf(seen)], observedAt),
+    ...Option.match(seen, {
+      onNone: () => [],
+      onSome: ([container, sync]) => heldGatewayCheck(container, sync, observedAt),
+    }),
+  ]);
 
 export const isReady = (checks: ReadonlyArray<ReadinessCheck>) =>
   checks.every((entry) => entry.ready);
 
 /** Formats live readiness as a Node Health check (evaluated on read, never cached in SQLite). */
-export const asHealthCheck = (
+const asHealthCheck = (
   checks: ReadonlyArray<ReadinessCheck>,
   observedAt: number,
 ): Catalog.NodeHealthCheck => {

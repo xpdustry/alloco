@@ -1,3 +1,4 @@
+import { Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
@@ -11,6 +12,10 @@ const Cloudflare = Schema.Struct({ ranges: Schema.Array(Schema.String), fetchedA
 export interface Settings {
   /** Reserved panel hostname; tenants cannot claim it. */
   readonly panelHostname: string | null;
+  /** Cloudflare integration issuing the panel's certificate over DNS-01; `null` for HTTP-01. */
+  readonly panelDnsIntegrationId: Ids.IntegrationId | null;
+  /** Refuses panel requests from outside Cloudflare's edge. */
+  readonly panelOriginLock: boolean;
   /** Cached Cloudflare edge CIDRs persisted across offline restarts. */
   readonly cloudflare: typeof Cloudflare.Type | null;
 }
@@ -18,10 +23,17 @@ export interface Settings {
 /** Fields are optional on disk because other zones share `settings_json` and older rows predate some keys. */
 const Stored = Schema.Struct({
   panelHostname: Schema.String.pipe(Schema.NullOr, Schema.optionalKey),
+  panelDnsIntegrationId: Ids.IntegrationId.pipe(Schema.NullOr, Schema.optionalKey),
+  panelOriginLock: Schema.Boolean.pipe(Schema.optionalKey),
   cloudflare: Cloudflare.pipe(Schema.NullOr, Schema.optionalKey),
 });
 
-const EMPTY: Settings = { panelHostname: null, cloudflare: null };
+const EMPTY: Settings = {
+  panelHostname: null,
+  panelDnsIntegrationId: null,
+  panelOriginLock: false,
+  cloudflare: null,
+};
 
 const SettingsRow = Schema.Struct({
   gateway: Stored.pipe(Schema.fromJsonString, Schema.NullOr),

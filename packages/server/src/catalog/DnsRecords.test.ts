@@ -1045,7 +1045,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
             hostname: "www.example.com",
           });
           yield* name("play.example.com");
-          yield* domains.setPanelHostname(scene.admin, "panel.example.com");
+          yield* domains.setPanelHostname(scene.admin, { hostname: "panel.example.com" });
           const refused = yield* Effect.all(
             [
               refusal(name("www.example.com")),
@@ -1057,7 +1057,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
                   hostname: "play.example.com",
                 }),
               ),
-              refusal(domains.setPanelHostname(scene.admin, "play.example.com")),
+              refusal(domains.setPanelHostname(scene.admin, { hostname: "play.example.com" })),
             ],
             { concurrency: 1 },
           );

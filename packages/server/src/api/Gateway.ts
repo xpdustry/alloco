@@ -39,6 +39,8 @@ export const statusOf = (
   failures: status.failures,
   unreachableSince: at(status.unreachableSince),
   panelHostname: settings.panelHostname,
+  panelDnsIntegrationId: settings.panelDnsIntegrationId,
+  panelOriginLock: settings.panelOriginLock,
 });
 
 const updateOf = ({ credential, ...rest }: Gateway.IntegrationUpdate) =>
@@ -170,7 +172,7 @@ export const layer = HttpApiBuilder.group(
         asCaller((principal) =>
           settled(
             Effect.flatMap(
-              domains.setPanelHostname(principal, payload.hostname, approved(headers)),
+              domains.setPanelHostname(principal, payload, approved(headers)),
               withStatus(principal),
             ),
           ),

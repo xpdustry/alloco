@@ -22,6 +22,7 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
 import { CloudflareDns } from "#gateway/CloudflareDns.ts";
 import { RouteSignal } from "#gateway/RouteSignal.ts";
+import * as GatewaySettings from "#gateway/Settings.ts";
 import { NotFound, Conflict, Invalid } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
@@ -335,9 +336,11 @@ const checkAttached = Effect.fn("Integrations.checkAttached")(function* (
       detail: `The zone cannot change while alloco keeps ${records} DNS ${records === 1 ? "record" : "records"} in it. Turn off DNS provisioning on its domains, and release or move its TCP and UDP ports' domains, first.`,
     });
   }
-  const attached = yield* sql`
+  const claimed = yield* sql`
     SELECT hostname FROM domain_claim WHERE dns_integration_id = ${id}
   `.pipe(Rows.all(HostnameRow));
+  const panel = yield* panelUsing(id);
+  const attached = panel === null ? claimed : [...claimed, { hostname: panel }];
   const outside = Arr.findFirst(
     attached,
     (row) => !Hostnames.within(Str.replace(/^\*\./u, "")(row.hostname), zone),
@@ -349,6 +352,12 @@ const checkAttached = Effect.fn("Integrations.checkAttached")(function* (
     });
   }
 });
+
+/** The panel hostname when its certificate issues through `id`, else `null`. */
+const panelUsing = (id: Ids.IntegrationId) =>
+  Effect.map(GatewaySettings.read, ({ settings }) =>
+    settings.panelDnsIntegrationId === id ? settings.panelHostname : null,
+  );
 
 const refuseTakenName = (org: Ids.OrgId, name: string, except: Ids.IntegrationId | null) =>
   SqlClient.SqlClient.use((sql) =>
@@ -451,13 +460,19 @@ const make = Effect.gen(function* () {
       const accessKeyId = yield* checkAccessKeyId(current.kind, input.accessKeyId);
       yield* sql`UPDATE integration SET access_key_id = ${accessKeyId} WHERE id = ${current.id}`;
     }
-    if (input.credential === undefined) return rendered && address !== current.address;
-    const credential = yield* checkCredential(input.credential);
-    const sealed = yield* seal(org, current.id, credential);
-    yield* sql`
-      UPDATE integration SET credential_secret_version_id = ${sealed} WHERE id = ${current.id}
-    `;
-    return rendered;
+    if (input.credential !== undefined) {
+      const credential = yield* checkCredential(input.credential);
+      const sealed = yield* seal(org, current.id, credential);
+      yield* sql`
+        UPDATE integration SET credential_secret_version_id = ${sealed} WHERE id = ${current.id}
+      `;
+    }
+    const touched = rendered && (input.credential !== undefined || address !== current.address);
+    // `integration_gateway_update` only sees tenant domains; the panel's lives in settings_json.
+    if (touched && (yield* panelUsing(current.id)) !== null) {
+      yield* sql`UPDATE installation SET gateway_revision = gateway_revision + 1`;
+    }
+    return touched;
   });
 
   const list: Shape["list"] = (principal, org) =>
@@ -599,7 +614,9 @@ const make = Effect.gen(function* () {
         const records = yield* Rows.count(
           sql`SELECT count(*) AS count FROM dns_record WHERE integration_id = ${id}`,
         );
+        const panel = yield* panelUsing(id);
         const users = [
+          ...(panel === null ? [] : [`the panel's certificate for ${panel} issues through it`]),
           ...uses(domains, "domain issues", "domains issue", "through it"),
           ...uses(
             direct,

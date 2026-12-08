@@ -21,7 +21,7 @@ import { Domains } from "#catalog/Domains.ts";
 import { asHttp } from "#catalog/TestCatalog.ts";
 import { Engine } from "#engine/Engine.ts";
 import { Label } from "#engine/Labels.ts";
-import { CaddyContainer } from "#gateway/CaddyContainer.ts";
+import { CaddyContainer, DEFAULT_RESOURCES } from "#gateway/CaddyContainer.ts";
 import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
 import { GatewayCertificates } from "#gateway/Certificates.ts";
 import { NodeProbe } from "#lifecycle/NodeProbe.ts";
@@ -279,6 +279,8 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway",
         assert.deepStrictEqual(inspected.HostConfig.CapAdd, ["NET_BIND_SERVICE"]);
         assert.strictEqual(inspected.HostConfig.NetworkMode, "host");
         assert.strictEqual(inspected.HostConfig.RestartPolicy.Name, "always");
+        assert.strictEqual(inspected.HostConfig.Memory, DEFAULT_RESOURCES.memoryBytes);
+        assert.strictEqual(inspected.HostConfig.CpuQuota, DEFAULT_RESOURCES.cpuMillis * 100);
         assert.deepStrictEqual(inspected.Config.Cmd, ["caddy", "run", "--resume"]);
         assert.include(inspected.Config.Env, `CADDY_ADMIN=unix/${dirs.adminSocket}`);
 
@@ -304,7 +306,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway",
 
         yield* Lab.panelStandIn;
         const domains = yield* Domains;
-        yield* domains.setPanelHostname(scene.admin, PANEL);
+        yield* domains.setPanelHostname(scene.admin, { hostname: PANEL });
         yield* converged;
         yield* answers(PANEL);
         const panel = yield* Lab.httpsGet(PANEL, FORGED);
@@ -346,8 +348,18 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway",
         assert.include(logged, `https://${PANEL}/invite?code=REDACTED`);
         assert.include(logged, '"Location":["/x?b=2&Token=REDACTED&a=1"]');
         assert.include(logged, `"uri":"${payload}"`);
+        // A log shipper running as its own user reads the directory and the log.
+        const logStats = yield* Effect.flatMap(FileSystem.FileSystem, (fs) =>
+          Effect.all([fs.stat(dirs.logDir), fs.stat(`${dirs.logDir}/access.log`)], {
+            concurrency: 1,
+          }),
+        );
+        assert.deepStrictEqual(
+          logStats.map((stat) => stat.mode & 0o777),
+          [0o755, 0o644],
+        );
 
-        yield* domains.setPanelHostname(scene.admin, null);
+        yield* domains.setPanelHostname(scene.admin, { hostname: null });
         yield* converged;
         yield* caddyContainer.stop;
         yield* Lab.noLockOrderViolations;
@@ -365,7 +377,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway",
           const target = yield* httpUnit(scene, "http");
           yield* served(scene, target, TENANT);
           yield* Lab.panelStandIn;
-          yield* (yield* Domains).setPanelHostname(scene.admin, PANEL);
+          yield* (yield* Domains).setPanelHostname(scene.admin, { hostname: PANEL });
           yield* (yield* CaddyContainer).ensureRunning;
           yield* converged;
           yield* answers(TENANT);
@@ -437,7 +449,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway",
           yield* fs.remove(dirs.overlayFile);
           const removed = yield* caddySync.resync;
           assert.strictEqual(removed.overlay.state, "none", overlaid(removed));
-          yield* (yield* Domains).setPanelHostname(scene.admin, null);
+          yield* (yield* Domains).setPanelHostname(scene.admin, { hostname: null });
           yield* converged;
           yield* (yield* CaddyContainer).stop;
         }),
@@ -516,7 +528,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway",
           const target = yield* httpUnit(scene, "http");
           yield* Lab.panelServer;
           const domains = yield* Domains;
-          yield* domains.setPanelHostname(scene.admin, PANEL);
+          yield* domains.setPanelHostname(scene.admin, { hostname: PANEL });
           const caddyContainer = yield* CaddyContainer;
           yield* caddyContainer.ensureRunning;
           yield* converged;
@@ -553,7 +565,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway",
           assert.isUndefined(events.ended());
           assert.isUndefined(opened.closed());
 
-          yield* domains.setPanelHostname(scene.admin, null);
+          yield* domains.setPanelHostname(scene.admin, { hostname: null });
           yield* converged;
           yield* caddyContainer.stop;
           yield* Lab.noLockOrderViolations;

@@ -42,6 +42,9 @@ export interface Desired {
     readonly port: number;
     /** Per-boot shared secret Caddy attaches to panel requests so alloco trusts `X-Alloco-Client-Ip`. */
     readonly proxyToken?: Redacted.Redacted<string> | undefined;
+    /** Cloudflare token issuing the panel's certificate over DNS-01, as for a domain. */
+    readonly dnsToken?: Redacted.Redacted<string> | null | undefined;
+    readonly originLock?: boolean | undefined;
   };
   /** Cloudflare edge CIDRs (IPv4 and IPv6); empty if never fetched. */
   readonly cloudflare: ReadonlyArray<string>;
@@ -253,11 +256,11 @@ const proxyTo = (
   },
 });
 
-/** Fails closed (403) when Cloudflare CIDRs are empty so origin-locked domains never open up. */
-const originLock = (domain: DomainRoute, cloudflare: ReadonlyArray<string>): Json => ({
+/** Fails closed (403) when Cloudflare CIDRs are empty so origin-locked hosts never open up. */
+const originLock = (hostname: string, cloudflare: ReadonlyArray<string>): Json => ({
   match: [
     {
-      host: [domain.hostname],
+      host: [hostname],
       ...(cloudflare.length === 0 ? {} : { not: [{ remote_ip: { ranges: cloudflare } }] }),
     },
   ],
@@ -274,11 +277,11 @@ const tenantRoutes = (desired: Desired, domain: DomainRoute): ReadonlyArray<Json
     ],
     terminal: true,
   };
-  return domain.originLock ? [originLock(domain, desired.cloudflare), route] : [route];
+  return domain.originLock ? [originLock(domain.hostname, desired.cloudflare), route] : [route];
 };
 
-const dnsPolicy = (domain: DomainRoute, token: Redacted.Redacted<string>): Json => ({
-  subjects: [domain.hostname],
+const dnsPolicy = (hostname: string, token: Redacted.Redacted<string>): Json => ({
+  subjects: [hostname],
   issuers: [
     {
       module: "acme",
@@ -324,15 +327,21 @@ export const render = (desired: Desired): Rendered => {
     panel.hostname === null
       ? []
       : [
+          ...(panel.originLock === true ? [originLock(panel.hostname, cloudflare)] : []),
           {
             match: [{ host: [panel.hostname] }],
             handle: [proxyTo(`127.0.0.1:${panel.port}`, panelHeaders)],
             terminal: true,
           },
         ];
-  const policies = Arr.flatMap(served, (domain) =>
-    domain.dnsToken === null ? [] : [dnsPolicy(domain, domain.dnsToken)],
-  );
+  const policies = [
+    ...(panel.hostname === null || panel.dnsToken === null || panel.dnsToken === undefined
+      ? []
+      : [dnsPolicy(panel.hostname, panel.dnsToken)]),
+    ...Arr.flatMap(served, (domain) =>
+      domain.dnsToken === null ? [] : [dnsPolicy(domain.hostname, domain.dnsToken)],
+    ),
+  ];
   const apps: Json = {
     http: {
       servers: {

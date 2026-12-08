@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
+import { useId, type ReactNode } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { integrationsQuery } from "../api/orgAdmin.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
-import { Field, Input, Select } from "../ui/Field.tsx";
+import { Checkbox, Field, Input, Select } from "../ui/Field.tsx";
 import { cloudflareOf, inZone } from "./dns.ts";
 
 type Integration = Schemas["Integration"];
@@ -87,7 +88,7 @@ export function IntegrationPicker({
   readonly value: string;
   /** What picking none means; leave out where an integration is required. */
   readonly none?: string;
-  readonly hint: string;
+  readonly hint: ReactNode;
   readonly error?: string | null;
   readonly onChange: (value: string) => void;
 }) {
@@ -136,5 +137,36 @@ export function HostnameField({
         />
       )}
     </Field>
+  );
+}
+
+/** A checkbox with a note under it saying what turning it on does. */
+export function CheckOption({
+  label,
+  checked,
+  disabled = false,
+  onChange,
+  children,
+}: {
+  readonly label: string;
+  readonly checked: boolean;
+  readonly disabled?: boolean;
+  readonly onChange: (checked: boolean) => void;
+  readonly children: ReactNode;
+}) {
+  const noteId = useId();
+  return (
+    <div className="flex flex-col gap-1">
+      <Checkbox
+        label={label}
+        checked={checked}
+        disabled={disabled}
+        aria-describedby={noteId}
+        onCheckedChange={(next) => onChange(next)}
+      />
+      <p id={noteId} className="pl-6 text-xs text-muted-foreground">
+        {children}
+      </p>
+    </div>
   );
 }

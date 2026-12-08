@@ -1,11 +1,14 @@
 /**
  * The managed gateway comes back serving alloco's config from what a VM snapshot or a stuck Caddy
  * leaves behind, with nobody asking: a paused container is unpaused, and one whose admin socket
- * has answered nothing for two minutes is restarted, said so on Node › System.
+ * has answered nothing for two minutes is restarted, said so on Node › System. Three restarts that
+ * do not bring the socket back and alloco leaves the serving gateway be until someone asks.
  */
 import { assert, layer } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -14,6 +17,7 @@ import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
+import * as GatewayConfig from "#gateway/Config.ts";
 import { FakeCaddyControl } from "#gateway/FakeCaddy.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -45,7 +49,7 @@ const managed = Effect.fn("GatewayRecoveryTest.managed")(function* <A, E, R>(
         gateway: {
           image: GATEWAY_IMAGE,
           adminSocket: `${dir}/gateway/admin.sock`,
-          logDir: `${dir}/logs`,
+          logDir: `${dir}/gateway-logs`,
         },
       }),
     ),
@@ -67,6 +71,27 @@ const driverUntil = (done: (status: Effect.Success<CaddySync["Service"]["status"
       Effect.repeat({ times: 200, until: done }),
     ),
   );
+
+/** Restart times seen on the gateway's status, and a way to let `count` minutes go by watching them. */
+const watchRestarts = Effect.gen(function* () {
+  const caddyContainer = yield* CaddyContainer;
+  const restartedAt = yield* Ref.make<ReadonlyArray<number>>([]);
+  const look = Effect.flatMap(caddyContainer.status, ({ lastRestart }) =>
+    Ref.update(restartedAt, (all) => {
+      const at = lastRestart === null ? null : DateTime.toEpochMillis(lastRestart.at);
+      return at === null || all.includes(at) ? all : [...all, at];
+    }),
+  );
+  const minutes = (count: number) =>
+    Effect.repeat(
+      TestClock.adjust("10 seconds").pipe(
+        Effect.andThen(Effect.repeat(Effect.yieldNow, { times: 50 })),
+        Effect.andThen(look),
+      ),
+      { times: count * 6 - 1 },
+    );
+  return { restarts: Ref.get(restartedAt), minutes };
+});
 
 layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
   it.effect("unpauses a gateway a snapshot left paused, and checks its config again", () =>
@@ -147,5 +172,147 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
           }),
         ),
       ),
+  );
+
+  it.effect("stops restarting a gateway three restarts did not bring back, until asked", () =>
+    TestLifecycle.world(() =>
+      managed(
+        Effect.gen(function* () {
+          const caddyContainer = yield* CaddyContainer;
+          const caddy = yield* FakeCaddyControl;
+          // Nothing restarts the fake's Caddy: every restart comes back just as deaf.
+          const { restarts, minutes } = yield* watchRestarts;
+          yield* caddy.setUnresponsive(true);
+          yield* minutes(30);
+          const [first = 0, second = 0, third = 0, ...more] = yield* restarts;
+          assert.isEmpty(more);
+          assert.isAbove(first, 0);
+          assert.isAtLeast(second - first, 2 * 60_000, "waits the silence out again");
+          assert.isAtLeast(third - second, 4 * 60_000, "then twice that");
+          const held = yield* caddyContainer.status;
+          assert.strictEqual(held.state, "running", "left serving");
+          assert.isNotNull(held.restartsHeldSince);
+          const caddySync = yield* CaddySync;
+          const silent = yield* caddySync.status;
+          assert.strictEqual(stateOf(silent), "unreachable");
+
+          // Sync gateway rearms it and has restarted it by the time it answers.
+          const asked = yield* Clock.currentTimeMillis;
+          const rearmed = yield* caddyContainer.ensureRunning;
+          assert.isNull(rearmed.restartsHeldSince);
+          const restarted = yield* caddyContainer.status;
+          assert.strictEqual(
+            restarted.lastRestart === null
+              ? null
+              : DateTime.toEpochMillis(restarted.lastRestart.at),
+            asked,
+          );
+
+          // Once its socket has answered for a while, a later silence gets three fresh restarts.
+          yield* caddy.restart;
+          yield* minutes(1);
+          const once = yield* restarts;
+          assert.lengthOf(once, 4);
+          const synced = yield* driverUntil((status) => stateOf(status) === "synced");
+          assert.strictEqual(stateOf(synced), "synced");
+          yield* minutes(15);
+          yield* caddy.setUnresponsive(true);
+          yield* minutes(30);
+          const fresh = yield* restarts;
+          assert.lengthOf(fresh, 7);
+          const heldAgain = yield* caddyContainer.status;
+          assert.isNotNull(heldAgain.restartsHeldSince);
+        }),
+      ),
+    ),
+  );
+
+  it.effect(
+    "holds after three restarts when every restart answers for a minute, then goes deaf",
+    () =>
+      TestLifecycle.world(() =>
+        managed(
+          Effect.gen(function* () {
+            const caddyContainer = yield* CaddyContainer;
+            const caddy = yield* FakeCaddyControl;
+            const engine = yield* Engine;
+            const { restarts, minutes } = yield* watchRestarts;
+            // Each start brings a Caddy whose socket answers, until it stops a minute later.
+            const starts = yield* engine.events({
+              type: ["container"],
+              event: ["start"],
+              labels: { [Label.kind]: "gateway" },
+            });
+            yield* Effect.forkScoped(
+              Stream.runForEach(starts, () =>
+                caddy.restart.pipe(
+                  Effect.andThen(Effect.sleep("1 minute")),
+                  Effect.andThen(caddy.setUnresponsive(true)),
+                  Effect.forkScoped,
+                ),
+              ),
+            );
+            yield* caddy.setUnresponsive(true);
+            yield* minutes(60);
+            const restarted = yield* restarts;
+            assert.lengthOf(restarted, 3);
+            const held = yield* caddyContainer.status;
+            assert.isNotNull(held.restartsHeldSince);
+          }),
+        ),
+      ),
+  );
+
+  it.effect("leaves a gateway that refused its config alone after one read went unanswered", () =>
+    TestLifecycle.world(() =>
+      managed(
+        Effect.gen(function* () {
+          const caddy = yield* FakeCaddyControl;
+          const caddySync = yield* CaddySync;
+          const { restarts, minutes } = yield* watchRestarts;
+          // Caddy refuses the config that would put its drifted one back.
+          yield* caddy.rejectWhen(() => "unknown module");
+          yield* caddy.tamper(GatewayConfig.canonical({ apps: {} }));
+          yield* minutes(1);
+          const refused = yield* caddySync.status;
+          assert.strictEqual(stateOf(refused), "rejected");
+          // One pass goes unanswered, then the socket answers again.
+          yield* caddy.setUnresponsive(true);
+          yield* minutes(1);
+          const silent = yield* caddySync.status;
+          assert.strictEqual(stateOf(silent), "unreachable");
+          yield* caddy.setUnresponsive(false);
+          yield* minutes(10);
+          const restarted = yield* restarts;
+          assert.lengthOf(restarted, 0);
+          const answering = yield* caddySync.status;
+          assert.strictEqual(stateOf(answering), "rejected");
+          assert.deepStrictEqual(answering.lastError, refused.lastError);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("restarts a gateway whose socket reads but never takes a config, three times", () =>
+    TestLifecycle.world(() =>
+      managed(
+        Effect.gen(function* () {
+          const caddyContainer = yield* CaddyContainer;
+          const caddy = yield* FakeCaddyControl;
+          const caddySync = yield* CaddySync;
+          const { restarts, minutes } = yield* watchRestarts;
+          // Its config drifts, and every load to put it back hangs while reads answer.
+          yield* caddy.setDeafToLoads(true);
+          yield* caddy.tamper(GatewayConfig.canonical({ apps: {} }));
+          yield* minutes(60);
+          const restarted = yield* restarts;
+          assert.lengthOf(restarted, 3);
+          const held = yield* caddyContainer.status;
+          assert.isNotNull(held.restartsHeldSince);
+          const deaf = yield* caddySync.status;
+          assert.strictEqual(stateOf(deaf), "unreachable");
+        }),
+      ),
+    ),
   );
 });

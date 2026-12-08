@@ -168,12 +168,16 @@ interface Shape {
   readonly checkWaiting: Effect.Effect<number, StoreFailure | CommitFailure>;
   /** Checks all `active` claims and returns how many carry a `dnsWarning`. */
   readonly checkServed: Effect.Effect<number, StoreFailure | CommitFailure>;
-  /** Node admin only. Reserves the panel hostname; fails with `Conflict` if a verified claim overlaps it. */
+  /**
+   * Node admin only. Reserves the panel hostname, with the DNS integration and origin lock asked
+   * (omitted ones are kept, all cleared with the hostname); fails with `Conflict` if a verified
+   * claim overlaps it.
+   */
   readonly setPanelHostname: (
     principal: Principal,
-    hostname: string | null,
+    input: Gateway.PanelHostname,
     options?: RunOptions,
-  ) => Effect.Effect<number, RunFailure<Conflict | Invalid>>;
+  ) => Effect.Effect<number, RunFailure<Conflict | Invalid | NotFound>>;
   readonly panelHostname: Effect.Effect<string | null>;
 }
 
@@ -227,6 +231,21 @@ type DomainRow = typeof DomainRow.Type;
 const ClaimIdRow = Schema.Struct({ id: Ids.DomainClaimId });
 const OwnRow = Schema.Struct({ own: Schema.Literals([0, 1]) });
 const HostnameRow = Schema.Struct({ hostname: Schema.String });
+const OwnerRow = Schema.Struct({ organisation_id: Ids.OrgId });
+
+/** Requires `id` to be some organisation's Cloudflare integration whose zone holds the panel's `hostname`. */
+const requirePanelIntegration = Effect.fn("Domains.requirePanelIntegration")(function* (
+  id: Ids.IntegrationId,
+  hostname: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const owner = yield* sql`SELECT organisation_id FROM integration WHERE id = ${id}`.pipe(
+    Rows.oneOption(OwnerRow),
+  );
+  if (owner._tag === "None") return yield* invalid(hostname, "No integration has this ID.");
+  yield* requireDnsIntegration(owner.value.organisation_id, id, hostname);
+});
+
 const PanelOverlapRow = Schema.Struct({
   id: Ids.DomainClaimId,
   unit_id: Ids.UnitId,
@@ -1114,14 +1133,31 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
       principal,
       "node.settings.update",
       {},
-      { panelHostname: input },
+      {
+        panelHostname: input.hostname,
+        dnsIntegrationId: input.dnsIntegrationId,
+        originLock: input.originLock,
+      },
       Effect.fn("Domains.setPanelHostname")(function* () {
-        const reserved = input === null ? null : yield* panelHostnameOf(input);
+        const reserved = input.hostname === null ? null : yield* panelHostnameOf(input.hostname);
         const hostname = reserved?.hostname ?? null;
         const { settings } = yield* GatewaySettings.read;
+        const asked =
+          input.dnsIntegrationId === undefined
+            ? settings.panelDnsIntegrationId
+            : input.dnsIntegrationId;
+        const integration = hostname === null ? null : asked;
+        if (hostname !== null && integration !== null) {
+          yield* requirePanelIntegration(integration, hostname);
+        }
         const now = yield* Clock.currentTimeMillis;
         const revision = yield* GatewaySettings.write(
-          { ...settings, panelHostname: hostname },
+          {
+            ...settings,
+            panelHostname: hostname,
+            panelDnsIntegrationId: integration,
+            panelOriginLock: hostname !== null && (input.originLock ?? settings.panelOriginLock),
+          },
           now,
         );
         return {

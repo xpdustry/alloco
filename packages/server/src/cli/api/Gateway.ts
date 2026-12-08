@@ -52,7 +52,7 @@ const domainId = Args.argument("domain", Ids.DomainClaimId, "Domain ID (dom_...)
 
 const originLock = Flag.Boolean("origin-lock").pipe(
   Flag.withDescription(
-    "Restrict an HTTP domain to Cloudflare's edge (--origin-lock) or allow direct traffic (--no-origin-lock)",
+    "Restrict an HTTP domain or the panel to Cloudflare's edge (--origin-lock) or allow direct traffic (--no-origin-lock)",
   ),
 );
 
@@ -122,18 +122,22 @@ const domainClaim = Command.make(
   ),
 );
 
+/** `--dns <int_...|none>`, left as it is when omitted. */
+const dnsOrNone = (description: string) =>
+  Flag.String("dns").pipe(
+    Flag.withMetavar("INTEGRATION"),
+    Flag.withDescription(description),
+    Flag.mapEffect(Args.orNone(Ids.IntegrationId)),
+    Flag.optional,
+  );
+
 const domainUpdate = Command.make(
   "update",
   {
     unit: Args.unit,
     domain: domainId,
-    dns: Flag.String("dns").pipe(
-      Flag.withMetavar("INTEGRATION"),
-      Flag.withDescription(
-        "Cloudflare integration (int_...) issuing by DNS-01 or keeping a TCP or UDP port's records, or none for HTTP-01",
-      ),
-      Flag.mapEffect(Args.orNone(Ids.IntegrationId)),
-      Flag.optional,
+    dns: dnsOrNone(
+      "Cloudflare integration (int_...) issuing by DNS-01 or keeping a TCP or UDP port's records, or none for HTTP-01",
     ),
     originLock: originLock.pipe(Flag.optional),
     provisionDns,
@@ -199,6 +203,8 @@ const showGateway = Render.answer(Gateway.GatewayStatus, (status) =>
       status.lastError === null ? "-" : `${status.lastError.tag}: ${status.lastError.detail}`,
     ],
     ["panel hostname", Render.orDash(status.panelHostname)],
+    ["panel dns", Render.orDash(status.panelDnsIntegrationId)],
+    ["panel origin lock", status.panelOriginLock ? "on" : "off"],
   ]),
 );
 
@@ -219,15 +225,26 @@ const gatewayPanelHostname = Command.make(
       ),
       Argument.mapEffect(Args.orNone(Gateway.PanelHostname.fields.hostname.members[0])),
     ),
+    dns: dnsOrNone(
+      "Any organisation's Cloudflare integration (int_...) issuing the panel's certificate by DNS-01, or none for HTTP-01",
+    ),
+    originLock: originLock.pipe(Flag.optional),
     approval: Calls.approval,
   },
-  ({ hostname, approval }) =>
+  ({ hostname, dns, originLock: lock, approval }) =>
     Calls.send(approval, (api, headers) =>
-      api.gateway.setPanelHostname({ headers, payload: { hostname } }),
+      api.gateway.setPanelHostname({
+        headers,
+        payload: {
+          hostname,
+          ...Args.some("dnsIntegrationId", dns),
+          ...Args.some("originLock", lock),
+        },
+      }),
     ).pipe(Effect.flatMap(showGateway)),
 ).pipe(
   Command.withDescription(
-    "Set the hostname the panel is served at; no unit may claim it (node admin)",
+    "Set the hostname the panel is served at, and how its certificate is issued; no unit may claim it (node admin)",
   ),
 );
 
