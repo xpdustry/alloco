@@ -113,19 +113,15 @@ const stillOpen = (operation: Ids.OperationId) =>
     ),
   );
 
-/** Returns true if the owning operation has ended, or the object has no owner and is not running (e.g. leftover probe). */
-const orphaned = (labels: Readonly<Record<string, string>>, running: boolean) => {
+/** Builder containers without an operation label belong to the BuildKit probe, which removes its own leftovers after reading logs. */
+const orphaned = (labels: Readonly<Record<string, string>>) => {
   const operation = labels[Label.operation];
-  if (operation === undefined || !isOperationId(operation)) return Effect.succeed(!running);
+  if (operation === undefined || !isOperationId(operation)) return Effect.succeed(false);
   return Effect.map(stillOpen(operation), (stillRuns) => !stillRuns);
 };
 
 const orphans = (containers: ReadonlyArray<ContainerSummary>) =>
-  Effect.filter(
-    containers,
-    (container) => orphaned(container.labels, container.state === "running"),
-    { concurrency: 1 },
-  );
+  Effect.filter(containers, (container) => orphaned(container.labels), { concurrency: 1 });
 
 export const containersOf = (engine: EngineShape) =>
   engine.listContainers({ [Label.kind]: "builder" });

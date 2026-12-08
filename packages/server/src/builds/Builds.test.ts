@@ -23,7 +23,7 @@ import { Engine } from "#engine/Engine.ts";
 import { EngineConflict, EngineError, EngineOffline } from "#engine/Errors.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import type { CreateBody } from "#engine/Hardening.ts";
-import { Label } from "#engine/Labels.ts";
+import { Label, objectName } from "#engine/Labels.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
@@ -1390,6 +1390,30 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         hanging(started),
       );
     }),
+  );
+
+  it.effect("leaves the BuildKit probe's exited container to the probe reading it", () =>
+    world(() =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        // The probe's builder has exited and its logs are not read yet when a sweep comes by.
+        const probe = yield* engine.createContainer({
+          name: objectName(engine.installation, "builder-probe"),
+          kind: "builder",
+          image: FakeBuildKit.FAKE_BUILDER_IMAGE,
+          user: BUILDER_USER,
+          resources: { cpuMillis: 500, memoryBytes: 256 * 1024 * 1024, pidsLimit: 64 },
+          network: { mode: "none" },
+        });
+        yield* sweep;
+        const kept = yield* BuildObjects.containersOf(engine);
+        assert.deepStrictEqual(
+          Arr.map(kept, (container) => container.id),
+          [probe],
+        );
+        yield* engine.removeContainer(probe, { force: true });
+      }),
+    ),
   );
 
   it.effect("discards a failed build's scratch and image by itself", () =>
