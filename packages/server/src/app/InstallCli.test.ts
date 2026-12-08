@@ -372,6 +372,8 @@ describe("alloco install", () => {
           [["--origins", "https://panel.example,ftp://x"], "'ftp://x' is not an http"],
           [["--s3-loopback-origins", "127.0.0.1:9000"], "--s3-loopback-origins"],
           [["--node-addresses", "203.0.113.7,example.com"], "'example.com' is not an IPv4"],
+          [["--address-pool", "10.42.0.0/24"], "--address-pool: '10.42.0.0/24' is not an IPv4 /16"],
+          [["--address-pool", "100.64.0.0/16"], "is not private"],
           [["--userns-offset", "-1"], "--userns-offset is not a subordinate id"],
           [["--userns-offset", "4294901760"], "whose range fits 32 bits"],
           [["--log-dir", "var/log"], "--log-dir must be an absolute path"],
@@ -450,6 +452,8 @@ describe("alloco install", () => {
         });
         const unmapped = yield* w.alloco(["--image", IMAGE, "--dry-run"]);
         assert.include(unmapped.err, "Docker runs with userns-remap: set ALLOCO_USERNS_OFFSET");
+        // No host file to bind: Docker would make the missing source a directory.
+        assert.notInclude((yield* decodeLaunch(unmapped.out)).binds.join(" "), "/etc/subuid");
         yield* fs.writeFileString(
           w.at("/etc/subuid"),
           "ada:100000:65536\ndockremap:231072:65536\n",
@@ -457,6 +461,8 @@ describe("alloco install", () => {
         const mapped = yield* w.alloco(["--image", IMAGE, "--dry-run"]);
         const launch = yield* decodeLaunch(mapped.out);
         assert.strictEqual(launch.env["ALLOCO_USERNS_OFFSET"], "231072");
+        // Node › Health reads the host's ranges, not the node image's own /etc/subuid.
+        assert.include(launch.binds, "/etc/subuid:/host/etc/subuid:ro");
         const given = yield* w.alloco(["--image", IMAGE, "--dry-run", "--userns-offset", "5"]);
         assert.strictEqual((yield* decodeLaunch(given.out)).env["ALLOCO_USERNS_OFFSET"], "5");
         const sized = yield* w.alloco([
@@ -771,6 +777,8 @@ describe("alloco install", () => {
           IMAGE,
           "--origins",
           "https://panel.example",
+          "--address-pool",
+          "172.20.0.0/16",
           "--reconfigure",
         ]);
         expect(reconfigured, 0);
@@ -780,6 +788,7 @@ describe("alloco install", () => {
         yield* w.hasMode(`${ROOT}/data/launch.json.previous`, 0o600);
         const launch = yield* w.launch;
         assert.strictEqual(launch.env["ALLOCO_ORIGINS"], "https://panel.example");
+        assert.strictEqual(launch.env["ALLOCO_ADDRESS_POOL"], "172.20.0.0/16");
         const remade = w.control.byName("alloco");
         assert.deepInclude(remade, { imageId: newer, running: true });
         assert.strictEqual(remade?.env["ALLOCO_ORIGINS"], "https://panel.example");

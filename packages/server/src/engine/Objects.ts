@@ -22,7 +22,6 @@ export interface EngineInfo {
   readonly cgroupVersion: string;
   readonly securityOptions: ReadonlyArray<string>;
   readonly loggingDriver: string;
-  readonly defaultAddressPools: ReadonlyArray<{ readonly base: string; readonly size: number }>;
   readonly ncpu: number;
   readonly memTotalBytes: number;
   /**

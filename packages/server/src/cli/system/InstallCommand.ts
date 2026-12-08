@@ -54,9 +54,15 @@ const flags = {
   origins: listFromEnv("origins", "Panel origins besides loopback", "ALLOCO_ORIGINS"),
   s3LoopbackOrigins: listFromEnv(
     "s3-loopback-origins",
-    "Loopback S3 origins backups may reach",
+    "S3 origins on loopback or a Docker bridge that backups may reach",
     "ALLOCO_S3_LOOPBACK_ORIGINS",
   ),
+  addressPool: fromEnv(
+    "address-pool",
+    "CIDR",
+    "Private IPv4 /16 new projects' networks come from (default: 10.42.0.0/16)",
+    "ALLOCO_ADDRESS_POOL",
+  ).pipe(Flag.map(Option.getOrElse(() => ""))),
   usernsOffset: fromEnv(
     "userns-offset",
     "N",

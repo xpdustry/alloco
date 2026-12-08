@@ -312,7 +312,6 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     if (soft.length > 0) yield* reconciler.stopForDiskLimit(unitId, soft);
   });
 
-  const cgroupPaths = new Map<string, string>();
   const missingCgroups = new Set<string>();
 
   const cgroupOf = Effect.fn("MetricsLoop.cgroupOf")(function* (
@@ -320,23 +319,13 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     run: UnitRun,
     driver: string,
   ) {
-    const known = cgroupPaths.get(run.containerId);
-    const path =
-      known ??
-      (yield* ContainerSpec.resolveCgroupPath(
-        { engine, host },
-        cgroupRoot,
-        driver,
-        run.containerId,
-      ));
-    cgroupPaths.set(run.containerId, path);
+    const path = ContainerSpec.cgroupPathOf(cgroupRoot, driver, run.containerId);
     return yield* host.readCgroupMetrics(path).pipe(
       Effect.tap(() => Effect.sync(() => missingCgroups.delete(run.containerId))),
       Effect.asSome,
       Effect.catchTags({
         CgroupNotFound: () =>
           Effect.gen(function* () {
-            cgroupPaths.delete(run.containerId);
             if (!missingCgroups.has(run.containerId)) {
               missingCgroups.add(run.containerId);
               yield* logger.emit("unit.cgroup.missing", { unitId: unit.unitId, path }, "warn");
@@ -348,9 +337,6 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
   });
 
   const forgetGone = (running: ReadonlySet<string>) => {
-    for (const containerId of cgroupPaths.keys()) {
-      if (!running.has(containerId)) cgroupPaths.delete(containerId);
-    }
     for (const containerId of missingCgroups) {
       if (!running.has(containerId)) missingCgroups.delete(containerId);
     }

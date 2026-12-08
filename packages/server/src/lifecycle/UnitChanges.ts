@@ -136,9 +136,6 @@ const checkOnly = <E, R>(
     sql.withTransaction(Effect.andThen(effect, Effect.fail(CheckedOnly.make()))),
   ).pipe(Effect.catchIf(isCheckedOnly, () => Effect.void));
 
-/** Host ports in use, for requests that publish no port and so need no read. */
-const NOTHING_HELD: HostPorts.InUse = { tcp: new Set(), udp: new Set() };
-
 const requestKey = (kind: string, unitId: Ids.UnitId, request: unknown) =>
   Crypto.sha256Hex(canonicalJson([kind, unitId, request]));
 
@@ -455,7 +452,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     process: Effect.Success<ReturnType<typeof createdProcess>>,
     mounts: ReadonlyArray<AskedMount>,
     ports: ReadonlyArray<Catalog.PortCreate>,
-    inUse: HostPorts.InUse,
+    inUse: HostPorts.InUse | undefined,
     operationId: Ids.OperationId | null,
   ) {
     const now = yield* Clock.currentTimeMillis;
@@ -533,7 +530,8 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
         protocol: port.protocol,
       }));
     const publishes = Arr.some(ports, (port) => (port.hostPort ?? null) !== null);
-    const inUse = publishes ? yield* hostPorts.inUse : NOTHING_HELD;
+    // Only a server started at once must find its ports free now; a stopped one is checked at start.
+    const inUse = publishes && input.start === true ? yield* hostPorts.inUse : undefined;
     const game = input.kind === "game";
     const writable = Arr.map(
       Arr.filter(mounts, (mount) => !mount.readOnly),

@@ -24,6 +24,7 @@ import { NotFound, Conflict, type StoreFailure } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 
+import * as AddressPool from "./AddressPool.ts";
 import { ProjectNetworks } from "./ProjectNetworks.ts";
 import { endScope } from "./Scopes.ts";
 
@@ -37,7 +38,10 @@ interface Shape {
     principal: Principal,
     project: Ids.ProjectId,
   ) => Effect.Effect<Seen<Catalog.Project>, ReadFailure<Forbidden | NotFound>>;
-  /** Allocates the first `/24` subnet free in SQLite, unfenced by Caddy, and unused by Docker bridges. */
+  /**
+   * Allocates the first `/24` of the address pool free in SQLite, unfenced by Caddy, and unused by
+   * Docker bridges.
+   */
   readonly create: (
     principal: Principal,
     org: Ids.OrgId,
@@ -60,25 +64,7 @@ interface Shape {
 
 export class Projects extends Context.Service<Projects, Shape>()("alloco/catalog/Projects") {}
 
-/** Allocates `10.42.<1..254>.0/24` (0 and 255 reserved). */
-const POOL_PREFIX = "10.42";
-const FIRST_SLOT = 1;
-const LAST_SLOT = 254;
-
-const subnetOf = (slot: number) => `${POOL_PREFIX}.${slot}.0/24`;
-const POOL_SUBNET = /^10\.42\.(?<slot>\d{1,3})\.0\/24$/u;
-
 export const networkOf = (subnet: string) => Str.replace(/\.0\/24$/u, "")(subnet);
-
-/**
- * Derives the companion ULA IPv6 `/64` (`fd0a:42:0:<slot>::/64`) from a project's IPv4 `/24`.
- * Project bridges are node-local; published ports use Docker DNAT and outbound traffic masquerades.
- */
-export const ipv6NetworkOf = (subnet: string) =>
-  Option.map(Option.fromNullishOr(POOL_SUBNET.exec(subnet)?.groups?.["slot"]), (slot) => {
-    const prefix = `fd0a:42:0:${Number(slot).toString(16)}`;
-    return { subnet: `${prefix}::/64`, gateway: `${prefix}::1` };
-  });
 
 const ProjectRow = Schema.Struct({
   id: Ids.ProjectId,
@@ -137,12 +123,13 @@ export const waitingOnGateway = (count: number) =>
 
 type Held = Option.Option<ReadonlySet<string>>;
 
-const freeSlot = Effect.fn("Projects.freeSlot")(function* (held: Held) {
+const freeSlot = Effect.fn("Projects.freeSlot")(function* (pool: AddressPool.Pool, held: Held) {
   const sql = yield* SqlClient.SqlClient;
   const live = yield* sql`SELECT subnet FROM project WHERE deleted_at IS NULL`.pipe(
     Rows.all(SubnetRow),
   );
-  const fencedRows = yield* fencedAddresses(null);
+  const subnetOf = (slot: number) => AddressPool.subnetOf(pool, slot);
+  const fencedRows = yield* fencedAddresses(AddressPool.networkOf(pool));
   const fenced = new Set(Arr.map(fencedRows, slotOf));
   // If Docker is offline, conservatively treat all deleted projects' subnets as still bridged.
   const bridged = Option.isSome(held)
@@ -154,9 +141,10 @@ const freeSlot = Effect.fn("Projects.freeSlot")(function* (held: Held) {
   const taken = new Set(Arr.map(live, (row) => row.subnet));
   const free = (n: number) =>
     !taken.has(subnetOf(n)) && !fenced.has(n) && !bridged.has(subnetOf(n));
-  const slot = Arr.findFirst(Arr.range(FIRST_SLOT, LAST_SLOT), free);
+  const slots = Arr.range(AddressPool.FIRST_SLOT, AddressPool.LAST_SLOT);
+  const slot = Arr.findFirst(slots, free);
   if (slot._tag === "None") {
-    const others = Arr.filter(Arr.range(FIRST_SLOT, LAST_SLOT), (n) => !taken.has(subnetOf(n)));
+    const others = Arr.filter(slots, (n) => !taken.has(subnetOf(n)));
     const docker = Arr.filter(others, (n) => !fenced.has(n) && bridged.has(subnetOf(n))).length;
     const unread = Option.isNone(held) && docker > 0;
     return yield* Conflict.make({
@@ -196,6 +184,7 @@ const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
   const readDb = yield* ReadDb;
   const networks = yield* ProjectNetworks;
+  const pool = yield* AddressPool.AddressPool;
 
   /** Removes idle bridges belonging to deleted projects and returns the remaining bridged subnets. */
   const bridgedSubnets: Effect.Effect<Held, StoreFailure> = Effect.gen(function* () {
@@ -254,8 +243,8 @@ const make = Effect.gen(function* () {
           yield* refuseTakenName(target, input.name, null);
           const id = yield* Ids.make("prj");
           const now = yield* Clock.currentTimeMillis;
-          const slot = yield* freeSlot(held);
-          const subnet = subnetOf(slot);
+          const slot = yield* freeSlot(pool, held);
+          const subnet = AddressPool.subnetOf(pool, slot);
           yield* sql`
           INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
           VALUES (${id}, ${target}, ${input.name}, ${subnet}, ${now}, ${now})

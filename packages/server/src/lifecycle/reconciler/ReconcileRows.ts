@@ -79,6 +79,17 @@ export const readUnit = (unitId: Ids.UnitId) =>
     ),
   );
 
+const PublishedRow = Schema.Struct({ host_port: Schema.Int, protocol: Catalog.Protocol });
+
+/** The host ports `unitId` publishes. */
+export const publishedPorts = (unitId: Ids.UnitId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT c.host_port, c.protocol FROM port_claim c JOIN unit_port p ON p.id = c.port_id
+      WHERE p.unit_id = ${unitId} ORDER BY c.host_port, c.protocol
+    `.pipe(Rows.all(PublishedRow)),
+  );
+
 const PassRow = Schema.Struct({
   wanted_state: Catalog.WantedState,
   observed_state: Schema.NullOr(Events.UnitState),

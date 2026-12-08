@@ -367,7 +367,6 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       cgroupVersion: "2",
       securityOptions: yield* Ref.get(securityOptions),
       loggingDriver: "json-file",
-      defaultAddressPools: [],
       ncpu: hostCapacity.ncpu,
       memTotalBytes: hostCapacity.memTotalBytes,
       daemonStartedAt: yield* Ref.get(daemonStartedAt),

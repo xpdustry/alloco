@@ -246,7 +246,7 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
       const held = yield* readDb.read(quotaOf(owner));
       if (Option.isSome(held)) yield* removeThenRelease(owner, relPath);
       yield* host.ensureVolumeDir(dir, builder);
-      return yield* uncapped(dir, "the seccomp guard is not in place");
+      return yield* uncapped(dir, "hard project quotas are off");
     }
     const projectId = yield* commits.commit(Effect.map(allocate(owner), (result) => ({ result })));
     const caps = { bytesCap: diskBytes, inodesCap: inodeCapOf(diskBytes) };

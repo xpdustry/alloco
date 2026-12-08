@@ -30,7 +30,7 @@ import { inodeCapOf } from "#host/ProjectQuota.ts";
 import { QuotaGuard } from "#host/QuotaGuard.ts";
 import { OperationBusy } from "#ops/Errors.ts";
 import * as Locks from "#ops/Locks.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
+import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import { type StoreFailure, NotFound, Conflict, Invalid } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
@@ -140,10 +140,13 @@ interface Shape {
     },
     options?: RunOptions,
   ) => Effect.Effect<VolumeRecord, RunFailure<NotFound | Conflict>>;
-  /** Reconciles any volume whose committed cap has not yet been applied to the kernel quota. */
+  /**
+   * Reconciles any volume whose committed cap has not yet been applied to the kernel quota. A
+   * volume whose kernel call fails is logged once per errno and retried on the next call.
+   */
   readonly reconcilePendingQuotas: Effect.Effect<
     ReadonlyArray<Ids.VolumeId>,
-    VolumeQuota.QuotaFailure
+    StoreFailure | CommitFailure
   >;
   /**
    * Tombstones the volume and removes its engine volume, host directory, and allocation. Fails if

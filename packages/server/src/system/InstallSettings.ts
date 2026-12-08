@@ -1,8 +1,11 @@
 import * as NodeNet from "node:net";
 
 import { Ownership } from "@alloco/contract";
+import * as Result from "effect/Result";
 
+import * as AddressPool from "#catalog/AddressPool.ts";
 import * as GatewayLimits from "#gateway/Limits.ts";
+import { HOST_SUBORDINATE_IDS } from "#host/NodeInspection.ts";
 
 import type * as UpdateRecord from "./UpdateRecord.ts";
 
@@ -26,6 +29,8 @@ export interface Values {
   readonly origins: string;
   readonly s3LoopbackOrigins: string;
   readonly nodeAddresses: string;
+  /** `ALLOCO_ADDRESS_POOL`, or `""` for the node's default. */
+  readonly addressPool: string;
   readonly usernsOffset: string | undefined;
   readonly logDir: string | undefined;
   readonly gatewayCpuMillis: string | undefined;
@@ -109,6 +114,12 @@ export const problemsOf = (values: Values): ReadonlyArray<string> => [
     isNodeAddress,
     "an IPv4 or IPv6 address",
   ),
+  ...(values.addressPool === ""
+    ? []
+    : Result.match(AddressPool.parse(values.addressPool), {
+        onFailure: (reason) => [`--address-pool: ${reason}`],
+        onSuccess: () => [],
+      })),
   ...(values.usernsOffset === undefined || isUsernsOffset(values.usernsOffset)
     ? []
     : [`--userns-offset is not a subordinate id whose range fits 32 bits: ${values.usernsOffset}`]),
@@ -181,9 +192,12 @@ export interface Node {
   readonly nodeAddresses: string;
   readonly origins: string;
   readonly s3LoopbackOrigins: string;
+  readonly addressPool: string;
   readonly usernsOffset: string | undefined;
   readonly gatewayCpuMillis: string | undefined;
   readonly gatewayMemoryMib: string | undefined;
+  /** Which of the host's `/etc/subuid` and `/etc/subgid` exist, for Node › Health to read. */
+  readonly subordinateIds: { readonly uid: boolean; readonly gid: boolean };
 }
 
 export const launchSettingsOf = (node: Node): UpdateRecord.LaunchSettings => {
@@ -203,6 +217,7 @@ export const launchSettingsOf = (node: Node): UpdateRecord.LaunchSettings => {
     ALLOCO_NODE_ADDRESSES: node.nodeAddresses,
     ALLOCO_ORIGINS: node.origins,
     ALLOCO_S3_LOOPBACK_ORIGINS: node.s3LoopbackOrigins,
+    ALLOCO_ADDRESS_POOL: node.addressPool,
     ALLOCO_USERNS_OFFSET: node.usernsOffset,
     [GATEWAY_LIMITS.cpuMillis.variable]: node.gatewayCpuMillis,
     [GATEWAY_LIMITS.memoryMib.variable]: node.gatewayMemoryMib,
@@ -222,8 +237,12 @@ export const launchSettingsOf = (node: Node): UpdateRecord.LaunchSettings => {
       `${layout.runDir}:${RUN_MOUNT}`,
       `${layout.logDir}:${LOG_MOUNT}`,
       `/sys/fs/cgroup:${CGROUP_ROOT}:ro`,
-      // Mount the socket's parent directory so recreating the Docker socket does not pin the container to a stale inode.
+      // dockerd on unix:// unlinks and recreates its socket at every start (only systemd's fd:// keeps
+      // it): binding the parent directory, not the socket file, reaches a restarted daemon again.
       `${dirname(node.dockerSocket)}:${DOCKER_SOCKET_MOUNT}:ro`,
+      // Only files that exist: Docker would make a missing bind source a directory.
+      ...(node.subordinateIds.uid ? [`/etc/subuid:${HOST_SUBORDINATE_IDS.uid}:ro`] : []),
+      ...(node.subordinateIds.gid ? [`/etc/subgid:${HOST_SUBORDINATE_IDS.gid}:ro`] : []),
     ],
     networkMode: "host",
     usernsMode: "host",

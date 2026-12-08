@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { holdPower } from "../units/PowerControls.tsx";
 import { AlreadySending, dropListed, useAction } from "./client.ts";
-import { createQueryClient } from "./queryClient.ts";
+import { ProblemError } from "./problem.ts";
+import { createQueryClient, errorToast } from "./queryClient.ts";
 
 declare global {
   // React reads this global to know it runs under a test.
@@ -184,5 +185,44 @@ describe("useAction", () => {
       ).resolves.toBe("ok");
     });
     await probe.unmount();
+  });
+});
+
+describe("errorToast", () => {
+  it("names the server's reason when asked, above the reference", () => {
+    const held = "Port 25565/tcp is in use by a process outside alloco.";
+    const error = new ProblemError(
+      { type: "https://alloco.dev/problems/conflict", code: "port_unavailable", detail: held },
+      409,
+      "req_1",
+    );
+    expect(errorToast(error, true)).toEqual([
+      "That public port is unavailable.",
+      `${held}\nReference req_1`,
+    ]);
+    // Other changes keep the title and reference alone.
+    expect(errorToast(error, false)).toEqual([
+      "That public port is unavailable.",
+      "Reference req_1",
+    ]);
+    expect(errorToast(new Error("offline"), true)).toEqual(["offline", undefined]);
+  });
+
+  it("words what the node lacks rather than quoting the server, and quotes no proxy's page", () => {
+    const short = new ProblemError(
+      {
+        type: "https://alloco.dev/problems/conflict",
+        code: "budget_exceeded",
+        detail: "memory: requested 2147483648, available 1073741824",
+        capacity: [{ resource: "memory", requested: 2 ** 31, available: 2 ** 30, limit: 2 ** 32 }],
+      },
+      409,
+    );
+    const [title, description] = errorToast(short, true);
+    expect(title).toBe(short.title);
+    expect(description).toBeDefined();
+    expect(description).not.toContain("2147483648");
+    const proxied = new ProblemError("<html><h1>502 Bad Gateway</h1></html>", 502, "req_2");
+    expect(errorToast(proxied, true)).toEqual([proxied.title, "Reference req_2"]);
   });
 });

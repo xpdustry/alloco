@@ -3,8 +3,10 @@ import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as EffectLogger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as References from "effect/References";
 import { SqlClient, type SqlError } from "effect/sql";
 import * as Str from "effect/String";
 
@@ -1235,6 +1237,73 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           );
         }),
       ),
+  );
+
+  it.effect("keeps sweeping caps past a volume whose kernel call fails, logging it once", () =>
+    onNode(({ admin, project }) =>
+      Effect.gen(function* () {
+        const volumes = yield* Volumes.Volumes;
+        const host = yield* FakeHostControl;
+        const commits = yield* CommitCoordinator;
+        const made = yield* Effect.forEach(
+          ["first", "middle", "last"],
+          (name) => createVolume(admin, project, name),
+          { concurrency: 1 },
+        );
+        yield* Effect.forEach(made, (volume) => prepare(admin, volume), { concurrency: 1 });
+        // Volume IDs are UUIDv7: the sweep takes them in the order they were made.
+        const prepared = yield* Effect.forEach(made, (volume) => fetch(volume.id), {
+          concurrency: 1,
+        });
+        const ids = Arr.map(prepared, (volume) => volume.id);
+        const dirs = Arr.map(prepared, directoryOf);
+        const middle = ids.slice(1, 2);
+        const [, middleDir = ""] = dirs;
+        // Caps committed while the kernel call never ran, as after a crash.
+        yield* commits.commit(
+          SqlClient.SqlClient.use((sql) =>
+            Effect.as(sql`UPDATE volume SET cap_bytes = ${96 * MiB}, revision = revision + 1`, {
+              result: undefined,
+            }),
+          ),
+        );
+        yield* host.failQuota(middleDir, "EPERM");
+        const lines: Array<{ readonly message: unknown; readonly annotations: unknown }> = [];
+        const capture = EffectLogger.make(({ message, fiber }) => {
+          lines.push({ message, annotations: fiber.getRef(References.CurrentLogAnnotations) });
+        });
+        const sweep = volumes.reconcilePendingQuotas.pipe(
+          Effect.provideService(EffectLogger.CurrentLoggers, new Set([capture])),
+        );
+        const kernelCaps = Effect.forEach(
+          dirs,
+          (dir) => Effect.map(host.quotaOf(dir), (quota) => quota?.bytesCap),
+          { concurrency: 1 },
+        );
+
+        const swept = yield* sweep;
+        assert.deepStrictEqual(swept, ids);
+        const partly = yield* kernelCaps;
+        assert.deepStrictEqual(partly, [96 * MiB, 64 * MiB, 96 * MiB]);
+        const retried = yield* sweep;
+        assert.deepStrictEqual(retried, middle);
+        const failed = Arr.filter(lines, (line) =>
+          Arr.isArray(line.message)
+            ? line.message.includes("volume.quota.failed")
+            : line.message === "volume.quota.failed",
+        );
+        assert.lengthOf(failed, 1, "a lasting failure logs once");
+        assert.deepInclude(failed[0]?.annotations, { volumeId: middle[0], errno: "EPERM" });
+
+        yield* host.failQuota(middleDir, undefined);
+        const repaired = yield* sweep;
+        assert.deepStrictEqual(repaired, middle);
+        const caps = yield* kernelCaps;
+        assert.deepStrictEqual(caps, [96 * MiB, 96 * MiB, 96 * MiB]);
+        const settled = yield* sweep;
+        assert.deepStrictEqual(settled, []);
+      }),
+    ),
   );
 
   it.effect(

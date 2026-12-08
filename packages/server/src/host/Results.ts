@@ -17,7 +17,7 @@ import type {
 } from "./Errors.ts";
 import type { ProjectAttr, QuotaUsage } from "./Native.ts";
 import type { HostGid, HostUid } from "./Ownership.ts";
-import type { SubordinateRange } from "./Proc.ts";
+import type { Route, SubordinateRange } from "./Proc.ts";
 import type { Measured, Visit } from "./Walks.ts";
 
 export type { ProjectAttr, QuotaUsage };
@@ -54,6 +54,8 @@ export interface NodeProbe {
     readonly uid: ReadonlyArray<SubordinateRange>;
     readonly gid: ReadonlyArray<SubordinateRange>;
   };
+  /** The host's IPv4 routes, Docker bridges' included. */
+  readonly routes: ReadonlyArray<Route>;
 }
 
 export interface DiskUsage extends Measured {

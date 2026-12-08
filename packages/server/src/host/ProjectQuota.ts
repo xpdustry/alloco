@@ -22,8 +22,12 @@ export const lowestFree = (taken: Iterable<number>, first: number) => {
   return next;
 };
 
-// Errnos indicating missing quota support (EPERM, ESRCH, EACCES, EINVAL, ENOTTY, ENOSYS, EOPNOTSUPP).
-const UNAVAILABLE_ERRNOS = new Set([1, 3, 13, 22, 25, 38, 95]);
+/**
+ * Errnos meaning the filesystem or kernel has no project quotas at all (ENOTTY, ENOSYS, EOPNOTSUPP).
+ * EPERM, EACCES, EINVAL and ESRCH mean quotas exist but this call was refused: they stay errors
+ * rather than quietly turning a volume's hard limit soft.
+ */
+const UNAVAILABLE_ERRNOS = new Set([25, 38, 95]);
 
 const quotaFailure = (dir: string, operation: string, failed: Native.Failed) =>
   UNAVAILABLE_ERRNOS.has(failed.errno)

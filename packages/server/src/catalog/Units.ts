@@ -129,9 +129,11 @@ const QUIET_STATES: ReadonlyArray<Catalog.Unit["observedState"]> = [
   "halted",
 ];
 
+const isQuiet = (located: Located) =>
+  !located.unconfirmed && QUIET_STATES.includes(located.unit.observedState);
+
 const refuseLiveHostPort = (located: Located, port: Catalog.UnitPort) =>
-  port.hostPort !== null &&
-  (located.unconfirmed || !QUIET_STATES.includes(located.unit.observedState))
+  port.hostPort !== null && !isQuiet(located)
     ? Effect.fail(
         Conflict.make({
           code: "port_live",
@@ -509,7 +511,11 @@ export const updateRecord = Effect.fn("Units.updateRecord")(function* (
 
 export interface PortContext {
   readonly nodePorts: ReadonlyArray<number>;
-  readonly inUse: HostPorts.InUse;
+  /**
+   * Ports processes outside alloco hold, given unless the server is stopped: a stopped server may
+   * stage a port something else still holds, and its start checks it again.
+   */
+  readonly inUse?: HostPorts.InUse | undefined;
 }
 
 const claimHostPort = Effect.fn("Units.claimHostPort")(function* (
@@ -539,7 +545,7 @@ const claimHostPort = Effect.fn("Units.claimHostPort")(function* (
   if (claimed.length > 0) {
     return yield* unavailable(`${port} is published by another server. Choose another port.`);
   }
-  if (HostPorts.holds(context.inUse, protocol, hostPort)) {
+  if (context.inUse !== undefined && HostPorts.holds(context.inUse, protocol, hostPort)) {
     return yield* unavailable(
       `${port} is in use by a process outside alloco. Choose another port.`,
     );
@@ -603,6 +609,11 @@ const make = Effect.gen(function* () {
   const routeSignal = yield* RouteSignal;
   const nodePorts = yield* NodePorts;
   const hostPorts = yield* HostPorts.HostPorts;
+  /** A running server's next (crash) restart must find the port free, so only a quiet one stages. */
+  const portContext = (located: Located, inUse: HostPorts.InUse): PortContext => ({
+    nodePorts,
+    inUse: isQuiet(located) ? undefined : inUse,
+  });
 
   const wakeGatewayIf = (released: number) => (released > 0 ? [routeSignal.wake] : []);
 
@@ -711,7 +722,7 @@ const make = Effect.gen(function* () {
           const target = yield* unitIn(proof.targets.scope);
           const located = yield* fetchUnit(target);
           yield* Locks.assertUnlocked([Locks.unitLock(located.unit.id)]);
-          const id = yield* insertPort(located, input, { nodePorts, inUse });
+          const id = yield* insertPort(located, input, portContext(located, inUse));
           const now = yield* Clock.currentTimeMillis;
           return {
             result: yield* portOf(located.unit.id, id),
@@ -756,10 +767,12 @@ const make = Effect.gen(function* () {
                 `.pipe(Rows.all(ReleasedRow))
               : [];
           if (input.hostPort !== null) {
-            yield* claimHostPort(located.organisationId, input.hostPort, found.protocol, {
-              nodePorts,
-              inUse,
-            });
+            yield* claimHostPort(
+              located.organisationId,
+              input.hostPort,
+              found.protocol,
+              portContext(located, inUse),
+            );
             yield* sql`
             INSERT INTO port_claim (host_port, protocol, port_id, created_at)
             VALUES (${input.hostPort}, ${found.protocol}, ${found.id}, ${now})

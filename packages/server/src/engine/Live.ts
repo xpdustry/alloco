@@ -458,10 +458,6 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
       cgroupVersion: raw.CgroupVersion ?? "",
       securityOptions,
       loggingDriver: raw.LoggingDriver ?? "",
-      defaultAddressPools: Arr.map(raw.DefaultAddressPools ?? [], (pool) => ({
-        base: pool.Base,
-        size: pool.Size,
-      })),
       ncpu: Math.max(0, Math.trunc(raw.NCPU ?? 0)),
       memTotalBytes: Math.max(0, Math.trunc(raw.MemTotal ?? 0)),
       daemonStartedAt: bridge,

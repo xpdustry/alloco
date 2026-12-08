@@ -1285,7 +1285,7 @@ layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer), { buildPerTest: true
         }),
     );
 
-    it.effect("reports quotas unavailable where the filesystem or caller has none", () =>
+    it.effect("refuses quota calls where the filesystem or caller has none", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const host = yield* liveHost();
@@ -1301,7 +1301,10 @@ layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer), { buildPerTest: true
         // Only a root caller on an ext4 `prjquota` or XFS `pquota` mount gets past this.
         if (probe.projectQuota.supported && Exit.isSuccess(result)) return;
         const refused = yield* Effect.flip(host.getVolumeQuotaUsage(dir, 4242));
-        assert.strictEqual(refused._tag, "QuotaUnavailable");
+        // A filesystem without quotactl (tmpfs, overlayfs) answers ENOSYS: unavailable. One with
+        // quotas switched off answers root ESRCH and anyone else EPERM, which stay errors.
+        if (refused._tag === "QuotaError") assert.include(["EPERM", "ESRCH"], refused.errno);
+        else assert.strictEqual(refused._tag, "QuotaUnavailable");
         assert.isTrue(Exit.isFailure(result));
         const stillThere = yield* fs.exists(dir);
         assert.isTrue(stillThere);
@@ -1328,8 +1331,21 @@ layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer), { buildPerTest: true
           `${mountLine(1, "/", "ext4", "rw")}\n${mountLine(2, volumes, "ext4", "rw,prjquota")}\n`,
         );
         yield* write("proc/net/tcp", TCP);
-        yield* write("etc/subuid", "# remapped\ndockremap:165536:65536\nbroken:line\n");
+        // The container's own files, which the host's bound ones win over.
+        yield* write("etc/subuid", "node:100000:65536\n");
         yield* write("etc/subgid", "dockremap:165536:65536\n");
+        yield* write("host/etc/subuid", "# remapped\ndockremap:165536:65536\nbroken:line\n");
+        yield* write(
+          "proc/net/route",
+          [
+            "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT",
+            "eth0\t00000000\t0100A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0",
+            "eth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0",
+            "docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0",
+            "wg0\t0000000A\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0",
+            "down0\t00002A0A\t00000000\t0000\t0\t0\t0\t0000FFFF\t0\t0\t0",
+          ].join("\n"),
+        );
 
         const host = yield* liveHost(root);
         const probe = yield* host.probeNode({ volumesDir: volumes });
@@ -1348,7 +1364,52 @@ layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer), { buildPerTest: true
           uid: [{ name: "dockremap", start: 165_536, count: 65_536 }],
           gid: [{ name: "dockremap", start: 165_536, count: 65_536 }],
         });
+        assert.deepStrictEqual(probe.routes, [
+          { device: "eth0", destination: "0.0.0.0/0" },
+          { device: "eth0", destination: "192.168.1.0/24" },
+          { device: "docker0", destination: "172.17.0.0/16" },
+          { device: "wg0", destination: "10.0.0.0/8" },
+        ]);
         assert.isAbove(probe.storageHeadroom.totalBytes, 0);
+      }),
+    );
+
+    it.effect("says no LSM is enabled without blaming an empty list it could not read", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* tempDir;
+        const volumes = yield* tempDir;
+        const path = yield* Path.Path;
+        const write = (file: string, content: string) =>
+          Effect.andThen(
+            fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true }),
+            fs.writeFileString(path.join(root, file), content),
+          );
+        yield* write("proc/sys/kernel/osrelease", "6.12.116\n");
+        const host = yield* liveHost(root);
+        const unmounted = yield* host.probeNode({ volumesDir: volumes });
+        assert.deepStrictEqual(unmounted.lsm, {
+          kind: "none",
+          detail: "neither AppArmor nor SELinux is enabled",
+        });
+        yield* write("sys/kernel/security/lsm", "lockdown,capability,landlock,yama");
+        const listed = yield* host.probeNode({ volumesDir: volumes });
+        assert.strictEqual(
+          listed.lsm.detail,
+          "neither AppArmor nor SELinux is enabled (active: lockdown,capability,landlock,yama)",
+        );
+      }),
+    );
+
+    it.effect("reads this host's own IPv4 routes", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const text = yield* fs.readFileString("/proc/net/route");
+        const lines = text.trim().split("\n").length - 1;
+        assert.isAtMost(Proc.ipv4Routes(text).length, lines);
+        for (const route of Proc.ipv4Routes(text)) {
+          assert.match(route.destination, /^\d+\.\d+\.\d+\.\d+\/\d+$/u);
+        }
       }),
     );
   },

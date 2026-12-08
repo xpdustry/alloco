@@ -11,6 +11,7 @@ const VALUES: InstallSettings.Values = {
   origins: "",
   s3LoopbackOrigins: "",
   nodeAddresses: "",
+  addressPool: "",
   usernsOffset: undefined,
   logDir: undefined,
   gatewayCpuMillis: undefined,
@@ -97,6 +98,7 @@ describe("install settings", () => {
         origins: "https://ok.example,ftp://x",
         s3LoopbackOrigins: "",
         nodeAddresses: "203.0.113.7,,example.com",
+        addressPool: "10.42.0.0/24",
         usernsOffset: "1e5",
         logDir: "/srv/../etc",
         gatewayCpuMillis: "1.5",
@@ -110,6 +112,7 @@ describe("install settings", () => {
         "--origins: 'ftp://x' is not an http:// or https:// origin",
         "--node-addresses: '' is not an IPv4 or IPv6 address",
         "--node-addresses: 'example.com' is not an IPv4 or IPv6 address",
+        "--address-pool: '10.42.0.0/24' is not an IPv4 /16 such as 10.42.0.0/16",
         "--userns-offset is not a subordinate id whose range fits 32 bits: 1e5",
         "--gateway-cpu-millis is not a whole number from 100 to 64000: 1.5",
         "--gateway-memory-mib is not a whole number from 128 to 65536: 65537",
@@ -148,9 +151,11 @@ describe("install settings", () => {
       nodeAddresses: "",
       origins: "",
       s3LoopbackOrigins: "",
+      addressPool: "",
       usernsOffset: undefined,
       gatewayCpuMillis: undefined,
       gatewayMemoryMib: undefined,
+      subordinateIds: { uid: true, gid: false },
     });
     assert.deepStrictEqual(Object.keys(launch.env).toSorted(), [
       "ALLOCO_BACKUPS_DIR",
@@ -171,6 +176,9 @@ describe("install settings", () => {
     assert.include(launch.binds, "/opt/alloco node/logs:/var/log/alloco");
     assert.strictEqual(launch.env["ALLOCO_GATEWAY_SOCKET_DIR"], "/opt/alloco node/run/gateway");
     assert.strictEqual(launch.env["ALLOCO_GATEWAY_LOG_DIR"], "/opt/alloco node/logs/gateway");
+    // The host's remap ranges, for Node › Health: only the files the host has.
+    assert.include(launch.binds, "/etc/subuid:/host/etc/subuid:ro");
+    assert.notInclude(launch.binds.join(" "), "/etc/subgid");
     assert.isFalse(InstallSettings.holdsControl(launch));
     assert.isTrue(
       InstallSettings.holdsControl({ ...launch, env: { ALLOCO_ORIGINS: "https://a\nb" } }),

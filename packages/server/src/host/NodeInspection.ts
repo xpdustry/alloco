@@ -14,6 +14,12 @@ import type { HostShape, Lsm, NodeProbe } from "./Results.ts";
 const HTTP_PORT = 80;
 const HTTPS_PORT = 443;
 
+/**
+ * Where `alloco install` binds the host's `/etc/subuid` and `/etc/subgid`: the node container's own
+ * files say nothing of the host's remap ranges.
+ */
+export const HOST_SUBORDINATE_IDS = { uid: "/host/etc/subuid", gid: "/host/etc/subgid" } as const;
+
 export const make = (fs: FileSystem.FileSystem, path: Path.Path, root: string) => {
   const host = (...segments: ReadonlyArray<string>) => path.join(root, ...segments);
 
@@ -49,19 +55,28 @@ export const make = (fs: FileSystem.FileSystem, path: Path.Path, root: string) =
   );
 
   const probeLsm = Effect.gen(function* () {
-    const listed = yield* readText(host("sys/kernel/security/lsm"));
+    // securityfs is seldom mounted inside a container: no list says nothing of what the host runs.
+    const listed = yield* readOptional(host("sys/kernel/security/lsm"));
     const apparmor = yield* readText(host("sys/module/apparmor/parameters/enabled"));
     const selinux = yield* readOptional(host("sys/fs/selinux/enforce"));
     const kind: Lsm =
       Str.trim(apparmor) === "Y" ? "apparmor" : Option.isSome(selinux) ? "selinux" : "none";
+    const modules = Str.trim(Option.getOrElse(listed, () => ""));
     const detail =
       kind === "apparmor"
         ? "AppArmor enabled"
         : kind === "selinux"
           ? `SELinux ${Str.trim(Option.getOrElse(selinux, () => "")) === "1" ? "enforcing" : "permissive"}`
-          : `no LSM enforcing (${Str.trim(listed) === "" ? "none listed" : Str.trim(listed)})`;
+          : Option.isNone(listed)
+            ? "neither AppArmor nor SELinux is enabled"
+            : `neither AppArmor nor SELinux is enabled (active: ${modules === "" ? "none" : modules})`;
     return { kind, detail };
   });
+
+  const readSubordinateIds = (bound: string, own: string) =>
+    readOptional(host(bound)).pipe(
+      Effect.flatMap(Option.match({ onNone: () => readText(host(own)), onSome: Effect.succeed })),
+    );
 
   const probeQuota = Effect.fn("Host.probeQuota")(function* (volumesDir: string, release: string) {
     const real = yield* fs.realPath(volumesDir).pipe(Effect.orElseSucceed(() => volumesDir));
@@ -121,8 +136,9 @@ export const make = (fs: FileSystem.FileSystem, path: Path.Path, root: string) =
       onNone: () => [],
       onSome: CgroupParse.controllers,
     });
-    const subuid = yield* readText(host("etc/subuid"));
-    const subgid = yield* readText(host("etc/subgid"));
+    const subuid = yield* readSubordinateIds(HOST_SUBORDINATE_IDS.uid, "etc/subuid");
+    const subgid = yield* readSubordinateIds(HOST_SUBORDINATE_IDS.gid, "etc/subgid");
+    const routes = yield* readText(host("proc/net/route"));
     const tcp = yield* readText(host("proc/net/tcp"));
     const tcp6 = yield* readText(host("proc/net/tcp6"));
     const listening = new Set([...Proc.listeningPorts(tcp), ...Proc.listeningPorts(tcp6)]);
@@ -154,6 +170,7 @@ export const make = (fs: FileSystem.FileSystem, path: Path.Path, root: string) =
         uid: Proc.subordinateRanges(subuid),
         gid: Proc.subordinateRanges(subgid),
       },
+      routes: Proc.ipv4Routes(routes),
     } satisfies NodeProbe;
   });
 

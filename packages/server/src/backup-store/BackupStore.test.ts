@@ -812,6 +812,63 @@ describe("S3Reach", () => {
     assert.include(reach.refusal(new URL("http://[::1]:9000")), "ALLOCO_S3_LOOPBACK_ORIGINS");
   });
 
+  it("walls off project networks, old and new, and leaves the LAN open", () => {
+    const networks = ["10.43.0.0/16", "fd0a:42:1::/48", "10.42.7.0/24", "fd0a:42:0:7::/64"];
+    const reach = S3Reach.make(["http://10.43.1.9:9000"], networks);
+    const refused = (url: string) => reach.refusal(new URL(url));
+    for (const url of [
+      "http://10.43.1.2:9000",
+      "http://10.43.1.1",
+      "http://[fd0a:42:1:1::2]:9000",
+      "http://10.42.7.3:9000",
+      "http://[::ffff:10.42.7.3]:9000",
+      "http://[fd0a:42:0:7::3]",
+    ]) {
+      assert.include(refused(url), "on a project network of this node", url);
+    }
+    for (const url of [
+      "http://10.43.1.9:9000",
+      "http://10.42.8.3:9000",
+      "http://192.168.1.20:9000",
+      "http://172.17.0.2:9000",
+      "https://s3.example.com",
+    ]) {
+      assert.isUndefined(refused(url), url);
+    }
+  });
+
+  it("walls off the host's Docker bridges as they are at each check, and leaves the LAN open", () => {
+    const bridges = ["172.17.0.0/16"];
+    const reach = S3Reach.make(["http://172.20.0.5:9000"], [], () => bridges);
+    const refused = (url: string) => reach.refusal(new URL(url));
+    for (const url of [
+      "http://172.17.0.2:9000",
+      "http://172.17.0.1",
+      "http://[::ffff:172.17.0.2]:9000",
+      "http://[::ffff:ac11:2]:9000",
+    ]) {
+      assert.include(refused(url), "on a Docker bridge of this host", url);
+    }
+    for (const url of [
+      "http://192.168.1.20:9000",
+      "http://203.0.113.7:9000",
+      "http://10.0.0.5:9000",
+      "https://s3.example.com",
+      "http://172.20.0.9:9000",
+    ]) {
+      assert.isUndefined(refused(url), url);
+    }
+    // A bridge made after boot is walled at the next check; its exact allowed origin stays open.
+    bridges.push("172.20.0.0/16");
+    assert.include(refused("http://172.20.0.9:9000"), "on a Docker bridge of this host");
+    assert.include(refused("http://172.20.0.5:9001"), "on a Docker bridge of this host");
+    assert.isUndefined(refused("http://172.20.0.5:9000"));
+    // Routes it cannot read rule out no address, but a name waits for its lookup.
+    const blind = S3Reach.make([], [], () => undefined);
+    assert.include(blind.refusal(new URL("http://192.168.1.20:9000")), "routes could not be read");
+    assert.isUndefined(blind.refusal(new URL("https://s3.example.com")));
+  });
+
   it.effect(
     "refuses a loopback endpoint before sending anything, unless its origin is allowed",
     () =>

@@ -7,12 +7,19 @@ const lines = (text: string) => Arr.filter(Str.split(text, "\n"), Str.isNonEmpty
 
 const TCP_LISTEN = "0A";
 
-const localPorts = (text: string, keep: (state: string) => boolean): ReadonlySet<number> =>
+const portOf = (address: string | undefined) =>
+  address === undefined ? Option.none() : Arr.last(Str.split(address, ":"));
+
+const localPorts = (
+  text: string,
+  keep: (state: string, remotePort: string) => boolean,
+): ReadonlySet<number> =>
   new Set(
     Arr.flatMap(Arr.drop(lines(text), 1), (line) => {
-      const [, local, , state] = Arr.filter(Str.split(Str.trim(line), " "), Str.isNonEmpty);
-      const port = local === undefined ? undefined : Arr.last(Str.split(local, ":"));
-      return state !== undefined && keep(state) && port !== undefined && Option.isSome(port)
+      const [, local, remote, state] = Arr.filter(Str.split(Str.trim(line), " "), Str.isNonEmpty);
+      const port = portOf(local);
+      const remotePort = Option.getOrElse(portOf(remote), () => "");
+      return state !== undefined && keep(state, remotePort) && Option.isSome(port)
         ? [Number.parseInt(port.value, 16)]
         : [];
     }).filter((port) => port > 0),
@@ -21,7 +28,12 @@ const localPorts = (text: string, keep: (state: string) => boolean): ReadonlySet
 export const listeningPorts = (text: string): ReadonlySet<number> =>
   localPorts(text, (state) => state === TCP_LISTEN);
 
-export const boundUdpPorts = (text: string): ReadonlySet<number> => localPorts(text, () => true);
+/**
+ * Ports of unconnected UDP sockets in `/proc/net/udp{,6}`. A connected socket (a remote port other
+ * than 0) is an outbound flow, such as a DNS lookup, holding an ephemeral port for moments.
+ */
+export const boundUdpPorts = (text: string): ReadonlySet<number> =>
+  localPorts(text, (_state, remotePort) => remotePort === "0000");
 
 const fieldsOf = (line: string) => Arr.filter(Str.split(Str.trim(line), " "), Str.isNonEmpty);
 
@@ -58,6 +70,57 @@ export const hasIpv6DefaultRoute = (text: string): boolean =>
       device !== "lo" &&
       (Number.parseInt(flags ?? "0", 16) & REJECT_ROUTE) === 0
     );
+  });
+
+export interface Route {
+  readonly device: string;
+  /** `address/prefix`. */
+  readonly destination: string;
+}
+
+const RTF_UP = 0x1;
+
+/** `/proc/net/route` prints addresses and masks as little-endian hex words. */
+const ipv4OfHex = (hex: string) => {
+  const word = Number.parseInt(hex, 16);
+  return [0, 8, 16, 24].map((shift) => (word >>> shift) & 0xff);
+};
+
+const prefixOf = (mask: ReadonlyArray<number>) =>
+  mask.reduce((bits, octet) => bits + octet.toString(2).replaceAll("0", "").length, 0);
+
+/** Parses `/proc/net/route` into the IPv4 routes that are up. */
+export const ipv4Routes = (text: string): ReadonlyArray<Route> =>
+  Arr.filterMap(Arr.drop(lines(text), 1), (line) => {
+    const [device, destination, , flags, , , , mask] = Str.trim(line).split(/\s+/u);
+    if (device === undefined || destination === undefined || mask === undefined) {
+      return Result.failVoid;
+    }
+    if (!/^[0-9A-Fa-f]{8}$/u.test(destination) || !/^[0-9A-Fa-f]{8}$/u.test(mask)) {
+      return Result.failVoid;
+    }
+    if ((Number.parseInt(flags ?? "0", 16) & RTF_UP) === 0) return Result.failVoid;
+    const address = Arr.join(Arr.map(ipv4OfHex(destination), String), ".");
+    return Result.succeed({ device, destination: `${address}/${prefixOf(ipv4OfHex(mask))}` });
+  });
+
+/**
+ * Parses `/proc/net/ipv6_route` into the IPv6 routes that are up. It has no header; each line is
+ * the destination as 32 hex digits, its prefix length in hex, then source, next hop, metric,
+ * counters, flags and the device.
+ */
+export const ipv6Routes = (text: string): ReadonlyArray<Route> =>
+  Arr.filterMap(lines(text), (line) => {
+    const [destination, prefix, , , , , , , flags, device] = Str.trim(line).split(/\s+/u);
+    if (destination === undefined || prefix === undefined || device === undefined) {
+      return Result.failVoid;
+    }
+    if (!/^[0-9A-Fa-f]{32}$/u.test(destination) || !/^[0-9A-Fa-f]{2}$/u.test(prefix)) {
+      return Result.failVoid;
+    }
+    if ((Number.parseInt(flags ?? "0", 16) & RTF_UP) === 0) return Result.failVoid;
+    const address = Arr.join(destination.toLowerCase().match(/.{4}/gu) ?? [], ":");
+    return Result.succeed({ device, destination: `${address}/${Number.parseInt(prefix, 16)}` });
   });
 
 export const kernelAtLeast = (release: string, major: number, minor: number): boolean => {

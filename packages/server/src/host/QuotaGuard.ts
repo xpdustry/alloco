@@ -1,9 +1,11 @@
 /**
- * Gates hard kernel project quotas on `NodeProbe`'s seccomp guard verdict.
+ * Gates hard kernel project quotas on `NodeProbe`'s verdict: the volumes filesystem has project
+ * quotas and the seccomp guard passed.
  *
- * A degraded seccomp guard forces soft limits even on a quota-capable filesystem. Before the first
- * probe completes, the state is `pending` (treated as disallowed); volume preparation waits on
- * `firstVerdict` so it does not permanently record `soft` prematurely.
+ * A failed seccomp guard forces soft limits even on a quota-capable filesystem; a probe that did not
+ * answer keeps the last verdict. Before the first verdict, the state is `pending` (treated as
+ * disallowed); volume preparation waits on `firstVerdict` so it does not permanently record `soft`
+ * prematurely.
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -17,6 +19,8 @@ type Verdict = "pending" | "allowed" | "denied";
 interface Shape {
   /** True only after a probe passes and until a probe fails. */
   readonly hardQuotasAllowed: Effect.Effect<boolean>;
+  /** The latest verdict without probing; `None` while no probe has answered. */
+  readonly verdict: Effect.Effect<Option.Option<boolean>>;
   /** Returns the latest verdict, running the registered probe first if none has run; `None` if unavailable. */
   readonly firstVerdict: Effect.Effect<Option.Option<boolean>>;
   readonly settle: (allowed: boolean) => Effect.Effect<void>;
@@ -43,6 +47,7 @@ const make = Effect.gen(function* () {
   );
   return QuotaGuard.of({
     hardQuotasAllowed: Effect.map(Ref.get(verdict), (found) => found === "allowed"),
+    verdict: answered,
     firstVerdict: Effect.gen(function* () {
       const found = yield* answered;
       if (Option.isSome(found)) return found;

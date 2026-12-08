@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 
+import * as HostPorts from "#catalog/HostPorts.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import { Engine } from "#engine/Engine.ts";
 import { EngineNotFound, EngineOffline } from "#engine/Errors.ts";
@@ -100,6 +101,8 @@ const ranSince = (before: ContainerInspect, after: ContainerInspect) =>
   after.state.startedAt !== before.state.startedAt &&
   EngineTime.nanos(after.state.startedAt) !== null;
 
+const PORT_LIST = new Intl.ListFormat("en", { type: "conjunction" });
+
 export const make = Effect.fn("StartUnit.make")(function* (options: Options = {}) {
   const readDb = yield* ReadDb;
   const engine = yield* Engine;
@@ -111,8 +114,36 @@ export const make = Effect.fn("StartUnit.make")(function* (options: Options = {}
   const keyPatches = yield* KeyPatches;
   const consoles = yield* ConsoleBroker;
   const volumes = yield* Volumes;
+  const hostPorts = yield* HostPorts.HostPorts;
   const container = yield* StartContainer.make(options.usernsRemapOffset ?? 0);
   const cgroupRoot = options.cgroupRoot ?? "/sys/fs/cgroup";
+
+  /**
+   * Refuses a start whose published ports a process outside alloco holds. Catalog edits let a
+   * stopped server stage such a port; only its own running container may hold one at start.
+   */
+  const refuseHeldPorts = Effect.fn("StartUnit.refuseHeldPorts")(function* (unitId: Ids.UnitId) {
+    const published = yield* readDb.read(ReconcileRows.publishedPorts(unitId));
+    if (published.length === 0) return;
+    const inUse = yield* hostPorts.inUse;
+    const held = Arr.filter(published, (port) =>
+      HostPorts.holds(inUse, port.protocol, port.host_port),
+    );
+    if (held.length === 0) return;
+    const unit = yield* readDb.read(ReconcileRows.readUnit(unitId));
+    const own = Option.getOrNull(Option.map(unit, (row) => row.facts.appliedContainerId));
+    const recorded = yield* container
+      .inspectRecorded(own)
+      .pipe(Effect.orElseSucceed(() => Option.none<ContainerInspect>()));
+    const running = Option.exists(recorded, (found) => found.state.running);
+    if (running) return;
+    const named = PORT_LIST.format(Arr.map(held, (port) => `${port.host_port}/${port.protocol}`));
+    const subject = held.length === 1 ? `Port ${named} is` : `Ports ${named} are`;
+    return yield* Conflict.make({
+      code: "port_unavailable",
+      detail: `${subject} in use by a process outside alloco. Stop it, or publish the server on another port, then start it.`,
+    });
+  });
 
   const preflight = Effect.fn("StartUnit.preflight")(function* (unitId: Ids.UnitId) {
     const capabilities = yield* probe.capabilities;
@@ -142,6 +173,7 @@ export const make = Effect.fn("StartUnit.make")(function* (options: Options = {}
         QuotaError: quotaFailed,
       }),
     );
+    yield* refuseHeldPorts(unitId);
     const soft = Arr.filter(over, (usage) => usage.source === "walk");
     if (soft.length > 0) {
       return yield* DiskLimitExceeded.make({
@@ -244,12 +276,7 @@ export const make = Effect.fn("StartUnit.make")(function* (options: Options = {}
     const capabilities = yield* probe.capabilities;
     if (Option.isNone(capabilities)) return null;
     const driver = capabilities.value.cgroupDriver;
-    const path = yield* ContainerSpec.resolveCgroupPath(
-      { engine, host },
-      cgroupRoot,
-      driver,
-      containerId,
-    );
+    const path = ContainerSpec.cgroupPathOf(cgroupRoot, driver, containerId);
     return yield* host.readCgroupMetrics(path).pipe(
       Effect.map((metrics) => metrics.memory.events?.oomKill ?? null),
       Effect.catchTags({

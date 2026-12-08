@@ -174,7 +174,7 @@ const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   port_live: "Stop the server before changing or unpublishing a live public port.",
   port_range_in_use: "This port range is still in use by one or more servers.",
   port_range_overlap: "This port range overlaps with another organisation's range.",
-  port_unavailable: "That public port is not available in this organisation's port ranges.",
+  port_unavailable: "That public port is unavailable.",
   project_not_empty: "Remove all servers, volumes and backups before deleting this project.",
   recipe_in_use: "This recipe is still used by one or more servers.",
   recipe_not_allowed:

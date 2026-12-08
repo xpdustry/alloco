@@ -25,6 +25,8 @@ declare module "@tanstack/react-query" {
       readonly success?: string;
       /** Suppresses error toasts when the screen handles the error inline. */
       readonly inline?: boolean | ((error: unknown) => boolean);
+      /** Adds the server's `detail` to the error toast, for refusals the title alone cannot name. */
+      readonly detail?: boolean;
     };
   }
 }
@@ -129,6 +131,7 @@ export const useAction = <V = void, D = unknown>(
     readonly invalidates?: (variables: V, data: D) => ReadonlyArray<QueryKey>;
     readonly success?: string;
     readonly inline?: boolean | ((error: unknown) => boolean);
+    readonly detail?: boolean;
     readonly after?: (data: D, variables: V) => void | Promise<void>;
     /**
      * Runs after success and before invalidations, even if the caller unmounts. Used by deletions
@@ -145,6 +148,7 @@ export const useAction = <V = void, D = unknown>(
     meta: {
       ...(options.success === undefined ? {} : { success: options.success }),
       ...(options.inline === undefined ? {} : { inline: options.inline }),
+      ...(options.detail === undefined ? {} : { detail: options.detail }),
     },
     onMutate: (variables) => {
       const id = options.deletes?.(variables);

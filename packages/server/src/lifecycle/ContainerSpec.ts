@@ -14,16 +14,13 @@ import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import * as Environment from "#catalog/Environment.ts";
-import type { Engine } from "#engine/Engine.ts";
 import { Label, objectName } from "#engine/Labels.ts";
 import {
   type ContainerCreateSpec,
-  ContainerId,
   type EnvValue,
   type Mount,
   type PortBinding,
 } from "#engine/Objects.ts";
-import type { Host } from "#host/Host.ts";
 import { isPrepared } from "#storage/VolumeProvisioner.ts";
 import { Conflict } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
@@ -335,41 +332,11 @@ export const build = (
   };
 };
 
+/**
+ * Where Docker puts a container's cgroup under its driver's default parent. The node runs in a PID
+ * namespace of its own, so a container's host PID says nothing it could read in `/proc`.
+ */
 export const cgroupPathOf = (root: string, driver: string, containerId: string) =>
   driver === "systemd"
     ? `${root}/system.slice/docker-${containerId}.scope`
     : `${root}/docker/${containerId}`;
-
-/**
- * Parses `/proc/<pid>/cgroup` for a container's cgroup v2 path under `root`. Requires the path
- * to contain `containerId` because alloco's own PID namespace may see an unrelated process at that PID.
- */
-export const cgroupFromProc = (root: string, text: string, containerId: string) =>
-  Option.flatMap(Arr.findFirst(Str.split(text, "\n"), Str.startsWith("0::")), (line) => {
-    const path = Str.trim(line.slice(3));
-    return Str.includes(containerId)(path) ? Option.some(`${root}${path}`) : Option.none();
-  });
-
-const PROC_CGROUP_MAX_BYTES = 64 * 1024;
-const decoder = new TextDecoder();
-
-export const resolveCgroupPath = Effect.fn("ContainerSpec.resolveCgroupPath")(function* (
-  services: { readonly engine: Engine["Service"]; readonly host: Host["Service"] },
-  root: string,
-  driver: string,
-  containerId: string,
-) {
-  const fallback = cgroupPathOf(root, driver, containerId);
-  const inspected = yield* Effect.option(
-    services.engine.inspectContainer(ContainerId.make(containerId)),
-  );
-  const pid = Option.match(inspected, { onNone: () => 0, onSome: (found) => found.state.pid });
-  if (pid <= 0) return fallback;
-  const read = yield* services.host
-    .readFile("/proc", `${pid}/cgroup`, { maxBytes: PROC_CGROUP_MAX_BYTES })
-    .pipe(Effect.orElseSucceed(() => Option.none()));
-  return Option.getOrElse(
-    Option.flatMap(read, (file) => cgroupFromProc(root, decoder.decode(file.content), containerId)),
-    () => fallback,
-  );
-});

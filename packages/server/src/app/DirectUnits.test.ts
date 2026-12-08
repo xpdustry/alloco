@@ -15,6 +15,7 @@ import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import * as FakeHelpers from "#lifecycle/FakeHelpers.ts";
+import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -96,6 +97,59 @@ const liveCpu = Effect.gen(function* () {
 });
 
 layer(TestStore.platform, { buildPerTest: true })("direct unit changes", (it) => {
+  it.effect(
+    "stages a stopped server on a port the host still holds, and starts it once freed",
+    () =>
+      booted(
+        Effect.gen(function* () {
+          const node = yield* setUp();
+          const host = yield* FakeHostControl;
+          yield* (yield* Organisations).addPortRange(node.admin, node.org, {
+            fromPort: 32000,
+            toPort: 32010,
+          });
+          // The server being replaced still runs outside alloco on its three ports.
+          const held = [
+            ["udp", 32000],
+            ["tcp", 32001],
+            ["tcp", 32002],
+          ] as const;
+          const holdAll = (holds: boolean) =>
+            Effect.forEach(held, ([protocol, port]) => host.holdPort(protocol, port, holds), {
+              concurrency: 1,
+              discard: true,
+            });
+          yield* holdAll(true);
+          const ports = Arr.map(held, ([protocol, hostPort], index) => ({
+            containerPort: 6567 + index,
+            protocol,
+            hostPort,
+          }));
+          const refusedNow = yield* create(node, app("live", { ports, start: true }));
+          assert.strictEqual(refusedNow.status, 409);
+          const staged = yield* made(node, app("staged", { ports }));
+          const start = node.send(`/v1/units/${staged.id}/actions/start`, {
+            method: "POST",
+            cookie: node.cookie,
+          });
+          const refused = yield* start;
+          assert.strictEqual(refused.status, 409);
+          assert.include(
+            Formatter.format(refused.json),
+            "Ports 32000/udp, 32001/tcp, and 32002/tcp are in use by a process outside alloco",
+          );
+          yield* holdAll(false);
+          const started = yield* start;
+          assert.strictEqual(started.status, 200, Formatter.format(started.json));
+          yield* TestLifecycle.started(staged.id);
+          // Its own running container now holds the port, as Docker's proxy would: not a refusal.
+          yield* holdAll(true);
+          const again = yield* start;
+          assert.strictEqual(again.status, 200, Formatter.format(again.json));
+        }),
+      ),
+  );
+
   it.effect("commits a create whole or not at all, whichever check refuses it (PG-03)", () =>
     booted(
       Effect.gen(function* () {

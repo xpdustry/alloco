@@ -55,6 +55,8 @@ import {
   storageHeadroom,
   organisationBudgets,
   parseSeccompGuardOutput,
+  projectQuotas,
+  seccomp,
   SECCOMP_GUARD_OK_LINE,
 } from "./NodeProbe.ts";
 import { NOT_ENOUGH_BUDGET } from "./reconciler/Causes.ts";
@@ -103,29 +105,6 @@ import { specOfRecipe } from "./UnitSpecs.ts";
 import * as VolumeMounters from "./VolumeMounters.ts";
 
 layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics", (it) => {
-  it.effect("reads a container's cgroup where its process says it is, when alloco can see it", () =>
-    onNode((scene) =>
-      Effect.gen(function* () {
-        const paper = yield* server(scene, "paper");
-        yield* startNow(paper.id);
-        const container = yield* containerOf(paper.id);
-        const host = yield* FakeHostControl;
-        const own = `/machine.slice/docker-${container}.scope`;
-        yield* host.addDirectory("/proc");
-        yield* host.addDirectory("/proc/4242");
-        yield* host.addFile("/proc/4242/cgroup", new TextEncoder().encode(`0::${own}\n`));
-        yield* host.setCgroup(`${CGROUP}${own}`, FakeHost.freshCgroup);
-        const before = (yield* scene.logged).length;
-        yield* (yield* MetricsLoop).tickOnce;
-        yield* check(scene.logged, (actual) =>
-          assert.notInclude(actual.slice(before), "unit.cgroup.missing"),
-        );
-        const fallback = ContainerSpec.cgroupPathOf(CGROUP, "cgroupfs", container);
-        assert.notStrictEqual(fallback, `${CGROUP}${own}`);
-      }),
-    ),
-  );
-
   it.effect("reports engine objects the database does not know, and leaves them in place", () =>
     onNode((scene) =>
       Effect.gen(function* () {
@@ -236,6 +215,13 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
               fsType: "btrfs",
               detail: "btrfs at /srv/alloco/volumes is not mounted with project quotas",
             },
+            // A VPN routes all of 10/8; the project's own bridge is no clash.
+            routes: [
+              { device: "eth0", destination: "0.0.0.0/0" },
+              { device: "wg0", destination: "10.0.0.0/8" },
+              { device: "br-0123456789ab", destination: "10.42.1.0/24" },
+              { device: "docker0", destination: "172.17.0.0/16" },
+            ],
           });
           yield* (yield* FakeBuildKit.FakeBuildKitControl).setProbe({
             usable: false,
@@ -271,6 +257,11 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
             Arr.map(Arr.take(report.checks, 3), (check) => check.status),
             ["degraded", "degraded", "degraded"],
           );
+          const pool = Arr.findFirst(report.checks, (check) => check.id === "address-pool");
+          assert.strictEqual(
+            Option.getOrUndefined(pool)?.found,
+            "10.42.0.0/16 overlaps 10.0.0.0/8 on wg0",
+          );
           const stored = yield* cell(
             TestAccess.select`SELECT health_checks_json FROM installation`,
           );
@@ -283,6 +274,63 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         }),
       ),
   );
+
+  it.effect("passes a stock systemd engine on a host whose networks leave the pool alone", () =>
+    onNode(() =>
+      Effect.gen(function* () {
+        yield* (yield* FakeEngineControl).setCgroupDriver("systemd");
+        const report = yield* (yield* NodeProbe).runSystem;
+        const byId = Record.fromEntries(
+          Arr.map(report.checks, (check) => [check.id, check] as const),
+        );
+        assert.deepInclude(byId["cgroup-driver"], { status: "pass", found: "systemd", fix: null });
+        assert.deepInclude(byId["address-pool"], {
+          status: "pass",
+          found: "10.42.0.0/16, which no other network on this host uses",
+        });
+      }),
+    ),
+  );
+
+  it("words Seccomp and Project quotas for a probe that has not answered yet", () => {
+    const silent = parseSeccompGuardOutput(137, "");
+    const xfs = { projectQuota: { supported: true, fsType: "xfs", detail: "xfs with pquota" } };
+    const ext4 = {
+      projectQuota: { supported: false, fsType: "ext4", detail: "ext4 without prjquota" },
+    };
+    // A quota filesystem before any answer: new volumes fail preparation, they do not go soft.
+    const unanswered = seccomp(silent, Option.none(), true);
+    assert.deepInclude(unanswered, {
+      status: "degraded",
+      effect: "Preparing a new volume or a Git build's disk fails until the probe answers.",
+    });
+    assert.match(unanswered.found, /did not answer: .*; no earlier probe answered$/u);
+    assert.deepInclude(projectQuotas(xfs, Option.none()), {
+      status: "degraded",
+      found: "xfs with pquota (waiting on the seccomp guard)",
+      effect: "Preparing a new volume or a Git build's disk fails until the seccomp guard answers.",
+    });
+    // A kept verdict is one a probe gave.
+    assert.include(
+      seccomp(silent, Option.some(true), true).found,
+      "kept the last verdict: hard quotas on",
+    );
+    assert.include(
+      projectQuotas(xfs, Option.some(false)).effect,
+      "Disk limits fall back to soft limits",
+    );
+    // No project quotas: quotas are off because of the filesystem, not a verdict the probe gave.
+    const unsupported = seccomp(silent, Option.some(false), false);
+    assert.notInclude(unsupported.found, "kept the last verdict");
+    assert.include(
+      unsupported.found,
+      "hard quotas are off: the volumes filesystem has no project quotas",
+    );
+    assert.include(
+      projectQuotas(ext4, Option.some(false)).effect,
+      "Disk limits fall back to soft limits",
+    );
+  });
 
   it("rates a full filesystem degraded, a low one reported, a roomy one passing", () => {
     const of = (availableBytes: number) =>
@@ -542,9 +590,13 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     () =>
       onNode((scene) =>
         Effect.gen(function* () {
-          assert.isTrue(parseSeccompGuardOutput(0, `${SECCOMP_GUARD_OK_LINE}\n`).passed);
-          assert.isFalse(parseSeccompGuardOutput(1, `${SECCOMP_GUARD_OK_LINE}\n`).passed);
-          assert.isFalse(parseSeccompGuardOutput(0, "no marker").passed);
+          const outcome = (exitCode: number, logs: string) =>
+            parseSeccompGuardOutput(exitCode, logs).outcome;
+          assert.strictEqual(outcome(0, `${SECCOMP_GUARD_OK_LINE}\n`), "passed");
+          // Nothing judged: the last verdict stays.
+          assert.strictEqual(outcome(1, `${SECCOMP_GUARD_OK_LINE}\n`), "inconclusive");
+          assert.strictEqual(outcome(0, "no marker"), "inconclusive");
+          assert.strictEqual(outcome(137, ""), "inconclusive");
           for (const bad of [
             SECCOMP_GUARD_OK_LINE.replace("fionread=ok", "fionread=1"),
             SECCOMP_GUARD_OK_LINE.replace("fsgetxattr=ok", "fsgetxattr=1"),
@@ -556,7 +608,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
             SECCOMP_GUARD_OK_LINE.replace("nnp=1", "nnp=0"),
             SECCOMP_GUARD_OK_LINE.replace("seccomp=2", "seccomp=0"),
           ]) {
-            assert.isFalse(parseSeccompGuardOutput(0, `${bad}\n`).passed, bad);
+            assert.strictEqual(outcome(0, `${bad}\n`), "failed", bad);
+            assert.strictEqual(outcome(1, `${bad}\n`), "failed", bad);
           }
 
           const engineControl = yield* FakeEngineControl;
@@ -632,8 +685,72 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           const recoveredAllowed = yield* quotaGuard.hardQuotasAllowed;
           assert.isTrue(Option.getOrUndefined(recoveredCaps)?.projectQuotas);
           assert.isTrue(recoveredAllowed);
+
+          // A volumes filesystem without project quotas turns them off whatever seccomp says.
+          const host = yield* FakeHostControl;
+          yield* host.setProbe({
+            projectQuota: { supported: false, fsType: "ext4", detail: "ext4 without prjquota" },
+          });
+          const unsupported = yield* probe.runSystem;
+          const unsupportedById = Record.fromEntries(
+            Arr.map(unsupported.checks, (check) => [check.id, check] as const),
+          );
+          assert.strictEqual(unsupportedById["seccomp"]?.status, "pass");
+          assert.strictEqual(unsupportedById["project-quotas"]?.status, "degraded");
+          const unsupportedAllowed = yield* quotaGuard.hardQuotasAllowed;
+          const unsupportedQuota = yield* prepared("soft-without-prjquota");
+          assert.isFalse(unsupportedAllowed);
+          assert.strictEqual(unsupportedQuota, "soft");
         }),
       ),
+  );
+
+  it.effect("applies a cap the kernel refused on the next light pass", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const volumes = yield* Volumes.Volumes;
+        const operationRunner = yield* OperationRunner;
+        const host = yield* FakeHostControl;
+        const watcher = yield* EngineWatcher;
+        yield* watcher.onEngineBack;
+        const created = yield* volumes.create(scene.admin, scene.project.id, {
+          name: "world",
+          capBytes: 64 * MiB,
+          ownerUid: Ownership.containerUid(1000),
+          ownerGid: Ownership.containerGid(1000),
+        });
+        const opId = yield* operationRunner.submit(
+          scene.admin,
+          "volume.create",
+          { project: scene.project.id },
+          {
+            kind: "volume.prepare",
+            scope: `project:${scene.project.id}`,
+            steps: [
+              {
+                tag: VolumeProvisioner.PREPARATION_STEPS.allocate,
+                input: { volumeId: created.id, workerImage: "alloco/alloco:1" },
+              },
+            ],
+            locks: [],
+            input: { volumeId: created.id },
+          },
+        );
+        assert.strictEqual((yield* operationRunner.awaitOperation(opId)).state, "done");
+        const read = yield* volumes.get(scene.admin, created.id);
+        const dir = read.value.allocation?.directory ?? "";
+        assert.strictEqual(read.value.allocation?.preparation.quota, "hard");
+
+        yield* host.failQuota(dir, "EIO");
+        const raise = { capBytes: 96 * MiB, revision: read.value.revision };
+        yield* Effect.flip(volumes.updateCap(scene.admin, created.id, raise));
+        yield* host.failQuota(dir, undefined);
+        assert.strictEqual((yield* host.quotaOf(dir))?.bytesCap, 64 * MiB);
+
+        yield* watcher.reconcile;
+        assert.strictEqual((yield* host.quotaOf(dir))?.bytesCap, 96 * MiB);
+      }),
+    ),
   );
 
   it.effect("checks alloco's userns offset against the engine's remap and /etc/subuid", () =>

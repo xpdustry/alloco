@@ -44,6 +44,7 @@ export interface InstallOptions {
   readonly nodeAddresses: string;
   readonly origins: string;
   readonly s3LoopbackOrigins: string;
+  readonly addressPool: string;
   readonly usernsOffset: string | undefined;
   readonly gatewayCpuMillis: string | undefined;
   readonly gatewayMemoryMib: string | undefined;
@@ -157,6 +158,12 @@ const usernsOffsetOf = Effect.fn("Installer.usernsOffsetOf")(function* (
     return undefined;
   }
   return found;
+});
+
+const subordinateIdsOf = Effect.fn("Installer.subordinateIdsOf")(function* (run: Run) {
+  const fs = yield* FileSystem.FileSystem;
+  const exists = (path: string) => fs.exists(run.at(path)).pipe(Effect.orElseSucceed(() => false));
+  return { uid: yield* exists("/etc/subuid"), gid: yield* exists("/etc/subgid") };
 });
 
 /** Refuses to proceed while an update is in progress or `update.json` is unreadable. */
@@ -583,6 +590,7 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
   if (run.dryRun) yield* say("dry run: every step is only shown");
   const info = yield* checkHost(run);
   const usernsOffset = yield* usernsOffsetOf(run, info?.securityOptions ?? []);
+  const subordinateIds = yield* subordinateIdsOf(run);
   const found = yield* existingNode(run);
   const dataDirs = yield* dataDirsOf(run, found);
   yield* lockUpdates(run, dataDirs);
@@ -602,6 +610,7 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
     builderImage,
     gatewayImage,
     usernsOffset,
+    subordinateIds,
   });
   if (InstallSettings.holdsControl(launch)) return yield* refuse("control character in a setting");
   const text = yield* encodeLaunch(launch);
