@@ -838,7 +838,48 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
     );
   });
 
-  it.effect("trusts the kernel, not a build's own words, about running out of disk", () =>
+  it.effect("reports a build refused space whose snapshot BuildKit unlinked, and starts cold", () =>
+    Effect.forEach(
+      [
+        "#6 1.647 dd: error writing '/fill': No space left on device\n#6 1.650 dd-exit=1\n",
+        "#6 0.912 cp: cannot create regular file '/out': Disk quota exceeded\n",
+      ],
+      (refusal) =>
+        world(
+          ({ admin, org }) =>
+            Effect.gen(function* () {
+              const host = yield* FakeHostControl;
+              const project = yield* TestAccess.project(org, "web");
+              const ended = yield* buildOnce(admin, project);
+              assert.strictEqual(ended.build.state, "failed");
+              // The kernel counts what BuildKit kept, not the step's snapshot it already unlinked.
+              assert.include(ended.build.error ?? "", "The build ran out of its 20 GiB disk.");
+              const entry = yield* host.entry(cacheOf(project));
+              assert.isUndefined(entry, "the next build starts cold");
+              const kept = yield* quotaIdOf(project);
+              assert.isAtLeast(
+                kept ?? 0,
+                BuildDisks.FIRST_QUOTA_PROJECT,
+                "the project keeps its id",
+              );
+              const left = yield* leftovers;
+              assert.deepStrictEqual(left, CLEAN);
+            }),
+          // Far more output than the error's tail: the refusal is anywhere in it.
+          exits(
+            isBuild,
+            1,
+            `${refusal}${Arr.join(
+              Arr.makeBy(20, (i) => `#7 0.${i} noise ${i}`),
+              "\n",
+            )}\n#6 ERROR: process did not complete successfully: exit code: 1\n`,
+          ),
+        ),
+      { concurrency: 1, discard: true },
+    ),
+  );
+
+  it.effect("keeps the cache of a build that failed with room to spare warm", () =>
     world(
       ({ admin, org }) =>
         Effect.gen(function* () {
@@ -853,7 +894,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           const left = yield* leftovers;
           assert.deepStrictEqual(left, CLEAN);
         }),
-      exits(isBuild, 1, "#6 1.647 dd: error writing '/big': No space left on device\n"),
+      exits(isBuild, 1, "#6 1.647 make: *** [all] Error 2\n#6 ERROR: exit code: 2\n"),
     ),
   );
 

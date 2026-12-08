@@ -450,9 +450,9 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   });
 
   /**
-   * The kernel refuses writes at a cap with ENOSPC, so a failed build it holds at a cap ran out of
-   * disk; a cache left at its cap would fail the next build too. A builder that was killed never
-   * trimmed its cache, and one that failed with a full disk did not either.
+   * Checks whether a failed build hit a disk cap via kernel usage or, if BuildKit already unlinked
+   * the failed step's snapshot, via `sawOutOfSpace`. Drops a full cache so the next build starts
+   * cold; otherwise trims (killed builders never ran their exit trap).
    */
   const endOf = Effect.fn("BuildSteps.endOf")(function* (
     row: BuildRows.Row,
@@ -460,10 +460,21 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     outcome: Exclude<BuildOutcome, { readonly status: "ok" }>,
   ) {
     const failedItself = outcome.status === "failed" && !(yield* wasCancelled(row.id));
-    const cache = failedItself ? yield* disks.cacheFull(row.project_id) : undefined;
-    yield* disks.trimCache(row.project_id, job.limits.diskBytes);
-    if (!failedItself) return outcome;
-    const limit = cache ?? (yield* disks.scratchFull(row.id));
+    if (!failedItself) {
+      yield* disks.trimCache(row.project_id, job.limits.diskBytes);
+      return outcome;
+    }
+    const cacheHit = yield* disks.cacheFull(row.project_id);
+    const scratchHit = cacheHit === undefined ? yield* disks.scratchFull(row.id) : undefined;
+    const unlinked =
+      cacheHit === undefined && scratchHit === undefined && outcome.sawOutOfSpace === true
+        ? ("bytes" as const)
+        : undefined;
+    const cache = cacheHit ?? unlinked;
+    yield* cache === undefined
+      ? disks.trimCache(row.project_id, job.limits.diskBytes)
+      : disks.dropCache(row.project_id);
+    const limit = cache ?? scratchHit;
     return limit === undefined
       ? outcome
       : ({ status: "disk_full", limit, logs: outcome.logs } satisfies BuildEnd);

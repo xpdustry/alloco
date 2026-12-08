@@ -61,7 +61,8 @@ const BASE_ENV = { HOME: "/tmp", TMPDIR: "/tmp" } as const;
  * soon as its one command ends, before BuildKit's background GC would run, so the cache is pruned
  * explicitly: first so the build starts with headroom, then on any exit down to what is kept
  * between builds. A build that failed with its cache at the cap skips that trim: the node reads
- * the kernel's count to report it out of disk and empties that cache itself. `statfs` reports a
+ * the kernel's count (or, once BuildKit unlinked the failed step, the refusal in its output) to
+ * report it out of disk and empties that cache itself. `statfs` reports a
  * directory with an inherited project quota by that quota (XFS, ext4). `buildctl prune
  * --keep-storage` counts in MB (10^6 bytes). A killed builder (timeout, cancel) runs no trap.
  */
@@ -120,6 +121,8 @@ export type BuildOutcome =
   | {
       readonly status: "failed" | "timed_out" | "vanished";
       readonly logs: string;
+      /** True if any build output line reported ENOSPC or EDQUOT. */
+      readonly sawOutOfSpace?: boolean;
     };
 
 export interface Probe {
@@ -153,6 +156,11 @@ const ResultLine = Schema.Struct({
   metadata: Schema.Struct({ "containerimage.digest": Digest }),
 });
 const decodeResult = Schema.decodeUnknownOption(Schema.fromJsonString(ResultLine));
+
+/** Kernel ENOSPC/EDQUOT messages. BuildKit unlinks a failed step's snapshot before exit, so statfs may see the cache nearly empty. */
+const OUT_OF_SPACE = /\b(?:no space left on device|disk quota exceeded)\b/iu;
+
+const saysOutOfSpace = (line: string) => OUT_OF_SPACE.test(line);
 
 const linesOf = (text: string) =>
   Arr.filter(Arr.map(Str.split(text, "\n"), Str.trim), Str.isNonEmpty);
@@ -224,7 +232,10 @@ export const buildRequest = (job: BuildJob, image: string): Steps.StepWorkerRequ
 
 type Ran = Result.Result<{ readonly logs: string }, Steps.RunWorkerFailure>;
 
-const outcomeOf = (ran: Ran): Effect.Effect<BuildOutcome, BuildRunFailure> => {
+const outcomeOf = (
+  ran: Ran,
+  sawOutOfSpace: boolean,
+): Effect.Effect<BuildOutcome, BuildRunFailure> => {
   if (Result.isSuccess(ran)) {
     const logs = ran.success.logs;
     return Effect.succeed(
@@ -242,9 +253,8 @@ const outcomeOf = (ran: Ran): Effect.Effect<BuildOutcome, BuildRunFailure> => {
     );
   }
   const error = ran.failure;
-  // Whether the build ran out of disk is the kernel's to say (`BuildDisks`), not its logs'.
   if (error._tag === "WorkerFailed" || error._tag === "WorkerDiskCapReached")
-    return Effect.succeed({ status: "failed", logs: error.logs });
+    return Effect.succeed({ status: "failed", logs: error.logs, sawOutOfSpace });
   if (error._tag === "WorkerTimedOut")
     return Effect.succeed({ status: "timed_out", logs: error.logs });
   if (error._tag === "WorkerVanished") return Effect.succeed({ status: "vanished", logs: "" });
@@ -291,6 +301,14 @@ export const runOn =
   ): Effect.Effect<BuildOutcome, BuildRunFailure> =>
     Effect.gen(function* () {
       const delivered: Array<string> = [];
+      let sawOutOfSpace = false;
+      const told = (lines: ReadonlyArray<string>) =>
+        Effect.andThen(
+          Effect.sync(() => {
+            sawOutOfSpace ||= Arr.some(lines, saysOutOfSpace);
+          }),
+          onLine(lines),
+        );
       const remember = (lines: ReadonlyArray<string>) =>
         Effect.sync(() => {
           delivered.push(...lines);
@@ -299,14 +317,14 @@ export const runOn =
           }
         });
       const onLines = (lines: ReadonlyArray<string>) =>
-        lines.length === 0 ? Effect.void : Effect.andThen(remember(lines), onLine(lines));
+        lines.length === 0 ? Effect.void : Effect.andThen(remember(lines), told(lines));
       const follower = yield* Effect.forkChild(
         follow(engine, context, onLines).pipe(Effect.ignore),
       );
       const ran = yield* context.runWorker(buildRequest(job, image)).pipe(Effect.result);
       yield* Fiber.interrupt(follower);
-      yield* onLine(missed(ran.pipe(logsOf, framed), delivered));
-      return yield* outcomeOf(ran);
+      yield* told(missed(ran.pipe(logsOf, framed), delivered));
+      return yield* outcomeOf(ran, sawOutOfSpace);
     });
 
 export interface Options {
