@@ -24,6 +24,7 @@ import { ADMIN } from "#access/TestAccess.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import { Label } from "#engine/Labels.ts";
 
+import { buildCheckoutImage, CHECKOUT_IMAGES, checkoutRoot } from "./CheckoutImages.ts";
 import * as Lab from "./Lab.ts";
 
 export const NAME = "alloco-lab-install";
@@ -34,7 +35,6 @@ const REGISTRY = "alloco-lab-registry";
 const REGISTRY_AT = "127.0.0.1:5123";
 const SOCKET_MOUNT = "/host/docker-sock";
 export const PROJECT = "install";
-const GATEWAY_TAG = "alloco-lab/alloco-gateway:checkout";
 /** Host paths outside the root an install once wrote and must not: refused if any already exists. */
 export const OUTSIDE_ROOT = ["/run/alloco", "/var/log/alloco", "/etc/tmpfiles.d/alloco.conf"];
 
@@ -202,21 +202,12 @@ const uninstall = Effect.fn("Installed.uninstall")(function* (data: string) {
 
 /** The checkout's gateway image: given by `ALLOCO_LAB_GATEWAY_IMAGE` or built lazily here. */
 const gatewayImageOf = Effect.fn("Installed.gatewayImageOf")(function* (checkout: string) {
-  const given = yield* Config.option(Config.NonEmptyString("ALLOCO_LAB_GATEWAY_IMAGE"));
+  const image = CHECKOUT_IMAGES.gateway;
+  const given = yield* Config.option(Config.NonEmptyString(image.variable));
   if (Option.isSome(given)) return given.value;
-  const path = yield* Path.Path;
-  yield* Lab.docker([
-    "build",
-    "--quiet",
-    "--file",
-    path.join(checkout, "docker", "gateway.Dockerfile"),
-    "--build-arg",
-    `ALLOCO_VERSION=${VERSION}`,
-    "--tag",
-    GATEWAY_TAG,
-    checkout,
-  ]);
-  return GATEWAY_TAG;
+  const { socket } = yield* Lab.settings;
+  yield* buildCheckoutImage(image, checkout, `unix://${socket}`).pipe(Effect.orDie);
+  return image.tag;
 });
 
 const make = Effect.gen(function* () {
@@ -230,7 +221,7 @@ const make = Effect.gen(function* () {
       `refusing to run InstallDrill on a host with existing alloco paths: ${Arr.join(existing, ", ")}`,
     );
   }
-  const checkout = path.resolve(import.meta.dirname, "../../../../..");
+  const checkout = yield* checkoutRoot;
   const { workerImage } = yield* Lab.settings;
   const gatewayImage = yield* gatewayImageOf(checkout);
 

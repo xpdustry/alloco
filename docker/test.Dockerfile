@@ -1,23 +1,16 @@
 # syntax=docker/dockerfile:1.14@sha256:4c68376a702446fc3c79af22de146a148bc3367e73c25a5803d453b6b3f722fb
 #
-# `pnpm test:integration`'s image, run privileged with its own Docker 29 daemon so the root,
-# docker and canary suites get an engine and ports of their own wherever Docker runs. The checkout
-# arrives as a tar stream on stdin, never a bind mount, so nothing lands in the host's working tree.
-#
-# glibc, not musl: `host/Native.ts` and the contained worker `dlopen` `libc.so.6` through
-# `node:ffi`, and `@effect/tsgo` bundles only glibc builds of `tsrs` and `oxlint`.
+# Privileged container image for `pnpm test:integration` (own Docker 29 daemon and ports 80/443).
+# glibc (not musl): `host/Native.ts` and the contained worker `dlopen` `libc.so.6` via `node:ffi`,
+# and `@effect/tsgo` bundles glibc binaries for `tsrs` and `oxlint`.
 
 ARG NODE_IMAGE=node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
 FROM ${NODE_IMAGE}
 ARG PNPM_VERSION=12.5.1
 ARG DOCKER_VERSION=29
 
-# - Docker CE and buildx: the labs' engine, and `docker build` of alloco's images.
-# - `xfsprogs`, `e2fsprogs` (`chattr`), `acl`, `util-linux`, `mount`: the root rows' quotas,
-#   loop mounts, immutable files and ACLs.
-# - `iproute2`, `iptables`: dockerd's bridge networking.
-# - `git`: Git builds' sources.
-# - `zstd`: `tar` reading a backup's `.tar.zst`, as an operator would.
+# xfsprogs/e2fsprogs/acl/util-linux/mount: root-test quotas, loop mounts, chattr and ACLs.
+# iproute2/iptables: dockerd bridge networking; zstd: tar reading .tar.zst backups.
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl gnupg; \
@@ -71,10 +64,22 @@ EOF
 
 COPY --chmod=0755 <<'EOF' /usr/local/bin/alloco-integration
 #!/bin/bash
-# alloco-integration [--root] [--docker] [--canary] [-- FILTER...]: unpacks the checkout from
-# stdin into /cache/work, installs it, then runs each named suite in order. Filters go to
-# `pnpm test:docker` and `pnpm test:canary`.
+# alloco-integration --prepare: unpacks stdin checkout into /cache/work and installs with /cache/pnpm-store.
+# alloco-integration [--root] [--docker] [--canary] [-- ARG...]: runs suites against read-only
+# /cache/work and prints final `alloco-telemetry {...}` JSON line.
 set -euo pipefail
+say() { echo "alloco-integration: $*"; }
+
+if [[ ${1:-} == --prepare ]]; then
+  rm -rf /cache/work
+  mkdir -p /cache/work /cache/pnpm-store
+  tar -x --no-same-owner -C /cache/work
+  cd /cache/work
+  CI=true pnpm install --frozen-lockfile --store-dir /cache/pnpm-store
+  node packages/panel/genApi.ts
+  exit 0
+fi
+
 suites=()
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -86,35 +91,63 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-[[ ${#suites[@]} -gt 0 ]] || { echo "alloco-integration: name --root, --docker, --canary or several" >&2; exit 2; }
+[[ ${#suites[@]} -gt 0 ]] || { echo "alloco-integration: name --prepare, --root, --docker, --canary or several" >&2; exit 2; }
+engine=0
+[[ " ${suites[*]} " == *" docker "* || " ${suites[*]} " == *" canary "* ]] && engine=1
 
-# cgroup v2: leave the root cgroup so dockerd can hand its controllers down, as docker:dind does.
-if [[ -f /sys/fs/cgroup/cgroup.controllers ]]; then
-  mkdir -p /sys/fs/cgroup/init
-  xargs -rn1 </sys/fs/cgroup/cgroup.procs >/sys/fs/cgroup/init/cgroup.procs || true
-  sed -e 's/ / +/g' -e 's/^/+/' </sys/fs/cgroup/cgroup.controllers >/sys/fs/cgroup/cgroup.subtree_control
+# cgroup v2: move processes out of the root cgroup so dockerd can enable subtree controllers.
+cgroup=/sys/fs/cgroup
+if [[ $engine == 1 && -f $cgroup/cgroup.controllers ]]; then
+  mkdir -p $cgroup/init
+  xargs -rn1 <$cgroup/cgroup.procs >$cgroup/init/cgroup.procs || true
+  sed -e 's/ / +/g' -e 's/^/+/' <$cgroup/cgroup.controllers >$cgroup/cgroup.subtree_control
 fi
-# A privileged container's /dev is a snapshot from start: loop devices the kernel adds later for
-# the XFS images would be missing.
+# Privileged containers get a static /dev snapshot at start; pre-create loop nodes for XFS images.
 for i in $(seq 0 63); do [[ -e /dev/loop$i ]] || mknod -m 0660 "/dev/loop$i" b 7 "$i"; done
-lab-dockerd start
+if [[ $engine == 1 ]]; then
+  lab-dockerd start
+  # Load /prebuilt/images.tar unless the cached engine already loaded this exact manifest and tags.
+  loaded=/var/lib/docker/.alloco-prebuilt
+  if [[ -f /prebuilt/images.tar ]]; then
+    have=1
+    cmp -s /prebuilt/manifest.txt "$loaded" || have=0
+    while [[ $have == 1 ]] && read -r tag _; do
+      docker image inspect "$tag" >/dev/null 2>&1 || have=0
+    done </prebuilt/manifest.txt
+    if [[ $have == 1 ]]; then
+      say "prebuilt images already loaded"
+    else
+      say "loading prebuilt images"
+      rm -f "$loaded"
+      docker load --quiet --input /prebuilt/images.tar >/dev/null
+      cp /prebuilt/manifest.txt "$loaded"
+    fi
+  fi
+fi
+setup=$SECONDS
 
-rm -rf /cache/work
-mkdir -p /cache/work /cache/pnpm-store
-tar -x --no-same-owner -C /cache/work
+# /cache/work is mounted read-only: keep Vitest from writing caches or .vite-temp into it.
+readonly=(--configLoader native --no-cache --no-fsModuleCache)
 cd /cache/work
-CI=true pnpm install --frozen-lockfile --store-dir /cache/pnpm-store
-
 status=0
 for suite in "${suites[@]}"; do
+  say "running test:$suite"
   case $suite in
     root) pnpm test:root || status=$? ;;
-    docker) pnpm test:docker "$@" || status=$? ;;
-    canary) pnpm test:canary "$@" || status=$? ;;
+    docker) pnpm test:docker "${readonly[@]}" "$@" || status=$? ;;
+    canary) pnpm test:canary "${readonly[@]}" "$@" || status=$? ;;
   esac
 done
-# A clean stop keeps the cached data root consistent for the next run.
-lab-dockerd stop || true
+# Clean shutdown keeps the cached /var/lib/docker volume consistent across runs.
+[[ $engine == 0 ]] || lab-dockerd stop || true
+
+# Report cgroup peak memory, CPU time, and volume usage (-x stays on each filesystem).
+peak=null cpu=null
+[[ -r $cgroup/memory.peak ]] && peak=$(( $(<$cgroup/memory.peak) / 1048576 ))
+[[ -r $cgroup/cpu.stat ]] && cpu=$(awk '$1 == "user_usec" || $1 == "system_usec" { t += $2 } END { printf "%.1f", t / 1e6 }' $cgroup/cpu.stat)
+used() { local mib; mib=$(du -smx "$1" 2>/dev/null | cut -f1); echo "${mib:-null}"; }
+printf 'alloco-telemetry {"wallSeconds":%d,"setupSeconds":%d,"cpuSeconds":%s,"memoryPeakMiB":%s,"dockerMiB":%s,"srvMiB":%s,"tmpMiB":%s}\n' \
+  "$SECONDS" "$setup" "$cpu" "$peak" "$(used /var/lib/docker)" "$(used /srv)" "$(used /tmp)"
 exit "$status"
 EOF
 

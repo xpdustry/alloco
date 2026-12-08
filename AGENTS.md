@@ -44,11 +44,13 @@ Single-node PaaS for game servers and web apps on Docker. Node 26, Effect 4.
 - `pnpm test:canary`: `recipes/*.yaml` against their real upstreams (PaperMC, GitHub releases),
   as `pnpm test:docker` runs: install, readiness line, console, backup through `lifecycle.save`,
   restore, clean stop. `*.canary.test.ts`, weekly in CI (`canary.yaml`), never on a PR.
-- `pnpm test:integration [--root|--docker|--canary|--all] [--clean|--no-cache] [-- FILTER...]`:
-  the named suites (`--all` and the default: root and docker; docker alone with filters) anywhere
-  Docker runs, in a privileged container with its own dockerd (`docker/test.Dockerfile`). The
-  checkout goes in as a tar stream, never a bind mount; the inner engine's data and pnpm's store
-  stay cached in `alloco-test-dind-*` volumes.
+- `pnpm test:integration [--root|--docker|--canary|--all] [--jobs N] [--clean|--no-cache] [-- FILTER...]`:
+  runs the named suites (default: root + docker; docker alone with filters) in privileged
+  `docker/test.Dockerfile` containers (`Dind.ts` / `DindPlan.ts`). Streams the checkout as a tar
+  archive (never a bind mount) into a shared read-only volume, runs `SHARED` lab files in `pool`
+  (`--jobs`, default up to 6) and exclusive files across `x1`/`x2` (with `--root`/`--canary`
+  alongside), prebuilds/pulls shared images once on the host, and caches pnpm/engine data in
+  `alloco-test-dind-*` volumes.
 - `pnpm fuzz:archives`: the archive fuzzer and directory-swap race at full size (`pnpm test:deep`
   runs a few hundred seeded cases).
 
