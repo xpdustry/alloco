@@ -31,28 +31,25 @@ Single-node PaaS for game servers and web apps on Docker. Node 26, Effect 4.
   it is missing or stale, ahead of every script that reads it.
 - `pnpm build:panel`, `pnpm serve:fake` (fake node + panel, login `admin` / `alloco-fake-admin`),
   `pnpm --filter @alloco/server serve`.
+- `pnpm test`: fast unit tests (`node` + `dom` projects; runs inside `pnpm check`).
+- `pnpm test:deep`: exhaustive crash sweeps, property tests, model checks, and seeded archive
+  fuzzing (`deep` project; run in CI, and locally when changing store, ops, lifecycle crash paths,
+  or worker archives).
+- `pnpm test:root [--host] [--clean|--no-cache]`: `root`-tagged unit tests (XFS quotas, loop
+  mounts, `chattr`, ACLs), failing unless `vitest.config.ts`'s `ROOT_ROWS` all ran. Runs in a
+  privileged `docker/test.Dockerfile` container without `dockerd`; pass `--host` as root on CI/VMs.
 - `pnpm test:e2e`: Playwright smoke suite (`packages/panel/e2e/smoke.spec.ts`, desktop + phone).
-- `pnpm test:deep`: exhaustive crash sweeps, property tests, model checks, and archive fuzzing
-  (the `deep` Vitest project; run in CI, and locally when changing store, ops, lifecycle crash
-  paths, or worker archives).
-- `pnpm test:root`: the whole unit suite as root, failing unless exactly the `root`-tagged rows
-  listed in `vitest.config.ts` ran. Needs `xfsprogs`; run it on a throwaway VM or CI.
-- `pnpm test:docker`: the live Docker labs, as root with Docker 29 (they bind 80/443), including
-  `InstallDrill.docker.test.ts`: `install.sh` from a manifest, restore-db, a dockerd restart. To
-  drive `Wake.docker.test.ts`'s VM reboot pair on a throwaway VM: run with `ALLOCO_LAB_WAKE_PHASE=1`
-  and `ALLOCO_LAB_WAKE_DIR=/srv/alloco-wake`, reboot the VM, then run with `ALLOCO_LAB_WAKE_PHASE=2`.
-- `pnpm test:canary`: `recipes/*.yaml` against their real upstreams (PaperMC, GitHub releases),
-  as `pnpm test:docker` runs: install, readiness line, console, backup through `lifecycle.save`,
-  restore, clean stop. `*.canary.test.ts`, weekly in CI (`canary.yaml`), never on a PR.
-- `pnpm test:integration [--root|--docker|--canary|--all] [--jobs N] [--clean|--no-cache] [-- FILTER...]`:
-  runs the named suites (default: root + docker; docker alone with filters) in privileged
-  `docker/test.Dockerfile` containers (`Dind.ts` / `DindPlan.ts`). Streams the checkout as a tar
-  archive (never a bind mount) into a shared read-only volume, runs `SHARED` lab files in `pool`
-  (`--jobs`, default up to 6) and exclusive files across `x1`/`x2` (with `--root`/`--canary`
-  alongside), prebuilds/pulls shared images once on the host, and caches pnpm/engine data in
-  `alloco-test-dind-*` volumes.
-- `pnpm fuzz:archives`: the archive fuzzer and directory-swap race at full size (`pnpm test:deep`
-  runs a few hundred seeded cases).
+- `pnpm test:docker [--host] [--jobs N] [--clean|--no-cache] [-- FILTER...]`: live Docker labs
+  (`*.docker.test.ts`, including `InstallDrill.docker.test.ts`) in parallel DinD containers
+  (`Dind.ts` / `DindPlan.ts`). Streams the checkout as a tar archive (never a bind mount) into a
+  shared read-only volume, runs `SHARED` files in `pool` (`--jobs`, default up to 6) and exclusive
+  files across `x1`/`x2`, and caches pnpm/engine data in `alloco-test-dind-*` volumes. Pass
+  `--host` on a throwaway root VM for `Wake.docker.test.ts`'s reboot pair (`ALLOCO_LAB_WAKE_PHASE=1`
+  - `ALLOCO_LAB_WAKE_DIR=/srv/alloco-wake`, reboot, then `ALLOCO_LAB_WAKE_PHASE=2`).
+- `pnpm test:recipes [--host] [--clean|--no-cache] [-- FILTER...]`: shipped `recipes/*.yaml`
+  against live upstreams (`*.recipes.test.ts`) in a DinD container; weekly in CI (`recipes.yaml`),
+  never on PRs.
+- `pnpm fuzz:archives`: full-size archive fuzzer and directory-swap race.
 
 ## Repo conventions
 

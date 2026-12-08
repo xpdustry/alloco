@@ -9,9 +9,11 @@
     "packages/server/src/cli/*/main.ts",
     // The contained worker, run by node in alloco's image.
     "packages/server/src/worker/contained/Main.ts",
-    // `pnpm test:integration`, and `pnpm test:docker`'s global setup.
+    // Container runner for `pnpm test:root`, `pnpm test:docker` and `pnpm test:recipes`, plus global setup.
     "packages/server/src/app/docker-labs/Dind.ts",
     "packages/server/src/app/docker-labs/CheckoutImages.ts",
+    "vitest.docker.config.ts",
+    "vitest.recipes.config.ts",
   ],
   "framework": [
     {

@@ -4,34 +4,48 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
-export const USAGE = `pnpm test:integration [--root] [--docker] [--canary] [--all] [--jobs N] [--clean] [--no-cache] [-- FILTER...]
+const SUITES = ["root", "docker", "recipes"] as const;
+export type Suite = (typeof SUITES)[number];
 
-  --root        pnpm test:root: the unit suite as root, every root row
-  --docker      pnpm test:docker: the real-Docker labs, FILTERs picking their files
-  --canary      pnpm test:canary: the shipped recipes against their upstreams, FILTERs picking files
-  --all         --root and --docker (the default; --docker alone when FILTERs are given)
-  -j, --jobs N  lab files run at once in the engine they share, those that need an engine to
-                themselves in two more, --root and --canary in containers of their own beside
-                them (default: one per CPU, at most 6; 1 runs every suite in one engine, one
-                after the other)
-  --clean       remove the cached engine data and pnpm stores first
+const isSuite = (value: string | undefined): value is Suite =>
+  value === "root" || value === "docker" || value === "recipes";
+
+export const usage = (suite: Suite) =>
+  suite === "root"
+    ? `pnpm test:root [--host] [--clean] [--no-cache]
+
+  runs the root-only unit tests (tagged \`root\`) in a privileged root container with xfsprogs
+  --host        run directly on this host (requires root + xfsprogs, e.g. CI or a root VM)
+  --clean       remove the cached container volumes first
+  --no-cache    use a throwaway pnpm volume for this run, leaving the cache as it is`
+    : suite === "recipes"
+      ? `pnpm test:recipes [--host] [--clean] [--no-cache] [-- FILTER...]
+
+  runs the shipped recipes against their real upstreams in a DinD container
+  --host        run directly on this host (requires root + Docker 29)
+  --clean       remove the cached container volumes first
+  --no-cache    use throwaway volumes for this run, leaving the cache as it is`
+      : `pnpm test:docker [--host] [--jobs N] [--clean] [--no-cache] [-- FILTER...]
+
+  runs the real-Docker labs in parallel DinD containers (FILTERs pick lab files)
+  --host        run directly on this host (requires root + Docker 29, e.g. Wake VM reboot drill)
+  -j, --jobs N  lab files run at once in the engine they share, with exclusive files split across
+                two engines of their own (default: one per CPU, at most 6; 1 runs all serially in
+                one engine)
+  --clean       remove the cached container volumes first
   --no-cache    use throwaway volumes for this run, leaving the cache as it is`;
 
-const SUITES = ["root", "docker", "canary"] as const;
-export type Suite = (typeof SUITES)[number];
-/** Default suites (canary hits live upstreams, so it only runs when explicitly requested). */
-const DEFAULT_SUITES: ReadonlyArray<Suite> = ["root", "docker"];
-
 export interface Options {
-  readonly suites: ReadonlyArray<Suite>;
+  readonly suite: Suite;
   readonly filters: ReadonlyArray<string>;
   readonly jobs: number | undefined;
+  readonly host: boolean;
   readonly clean: boolean;
   readonly throwaway: boolean;
   readonly help: boolean;
 }
 
-const FLAGS = ["--root", "--docker", "--canary", "--all", "--clean", "--no-cache", "-h", "--help"];
+const FLAGS = ["--host", "--clean", "--no-cache", "-h", "--help"];
 const JOBS = ["-j", "--jobs"];
 
 interface Split {
@@ -66,22 +80,6 @@ const split = (args: ReadonlyArray<string>): Split | string => {
   return { flags, filters, jobs };
 };
 
-const suitesOf = (
-  flags: ReadonlyArray<string>,
-  filters: ReadonlyArray<string>,
-): ReadonlyArray<Suite> | string => {
-  const all = flags.includes("--all");
-  const named = Arr.filter(
-    SUITES,
-    (suite) => (all && DEFAULT_SUITES.includes(suite)) || flags.includes(`--${suite}`),
-  );
-  if (named.includes("root") && filters.length > 0) {
-    return "filters pick lab files, and test:root runs every root row: drop --root and --all";
-  }
-  if (named.length > 0) return named;
-  return filters.length > 0 ? ["docker"] : DEFAULT_SUITES;
-};
-
 const jobsOf = (given: ReadonlyArray<string>): number | undefined | string => {
   const last = given.at(-1);
   if (last === undefined) return undefined;
@@ -92,23 +90,55 @@ const jobsOf = (given: ReadonlyArray<string>): number | undefined | string => {
 };
 
 export const parse = (args: ReadonlyArray<string>): Options | string => {
-  const parts = split(args);
+  const [suite, ...rest] = args;
+  if (!isSuite(suite)) return `expected suite (${Arr.join(SUITES, " | ")})`;
+  const parts = split(rest);
   if (typeof parts === "string") return parts;
   const { flags, filters } = parts;
   const unknown = Arr.findFirst(flags, (flag) => !FLAGS.includes(flag));
   if (Option.isSome(unknown)) return `unknown flag ${unknown.value}`;
-  const suites = suitesOf(flags, filters);
-  if (typeof suites === "string") return suites;
   const jobs = jobsOf(parts.jobs);
   if (typeof jobs === "string") return jobs;
-  return {
-    suites,
-    filters,
-    jobs,
-    clean: flags.includes("--clean"),
-    throwaway: flags.includes("--no-cache"),
-    help: flags.some((flag) => flag === "-h" || flag === "--help"),
-  };
+  const host = flags.includes("--host");
+  const clean = flags.includes("--clean");
+  const throwaway = flags.includes("--no-cache");
+  const help = flags.some((flag) => flag === "-h" || flag === "--help");
+  if (!help) {
+    if (suite === "root" && filters.length > 0) {
+      return "test:root always runs every root-tagged test and does not take filters";
+    }
+    if (suite !== "docker" && jobs !== undefined) {
+      return `--jobs only applies to test:docker`;
+    }
+    if (host && (jobs !== undefined || clean || throwaway)) {
+      return "--host runs directly on this host and cannot be combined with --jobs, --clean or --no-cache";
+    }
+  }
+  return { suite, filters, jobs, host, clean, throwaway, help };
+};
+
+export const vitestArgs = (suite: Suite, filters: ReadonlyArray<string>): ReadonlyArray<string> => {
+  switch (suite) {
+    case "root":
+      return [
+        "vitest",
+        "run",
+        "--mode",
+        "root",
+        "--project=node",
+        "--tagsFilter",
+        "root",
+        // Keep root runs from writing root-owned cache or `.vite-temp` files into `node_modules/`.
+        "--configLoader",
+        "native",
+        "--no-cache",
+        "--no-fsModuleCache",
+      ];
+    case "docker":
+      return ["vitest", "run", "--config", "vitest.docker.config.ts", ...filters];
+    case "recipes":
+      return ["vitest", "run", "--config", "vitest.recipes.config.ts", ...filters];
+  }
 };
 
 export const LABS_DIR = "packages/server/src/app/docker-labs";
@@ -144,13 +174,13 @@ const nameOf = (file: string) => Str.split(file, "/").at(-1)?.replace(LAB_SUFFIX
 export const weightOf = (file: string) => WEIGHTS[nameOf(file)] ?? UNLISTED_WEIGHT;
 
 // Matches Vitest's case-insensitive substring file filtering.
+const matchesFilter = (file: string, filter: string) =>
+  file.toLowerCase().includes(filter.replace(/^\.\//u, "").toLowerCase());
+
 const picked = (files: ReadonlyArray<string>, filters: ReadonlyArray<string>) =>
   filters.length === 0
     ? files
-    : Arr.filter(files, (file) => {
-        const lower = file.toLowerCase();
-        return Arr.some(filters, (filter) => lower.includes(filter.toLowerCase()));
-      });
+    : Arr.filter(files, (file) => Arr.some(filters, (filter) => matchesFilter(file, filter)));
 
 const isPassthroughFilter = (filter: string) => filter.startsWith("-") || filter.includes(":");
 
@@ -197,9 +227,9 @@ const SHARED = new Set([
 const EXCLUSIVE_ENGINES = 2;
 
 export interface Job {
-  /** Container/engine suffix: `""` for serial runs, else `pool`, `x1`…, `root`, `canary`. */
+  /** Container/engine suffix: `root`, `recipes`, `pool`, or `x1`…. */
   readonly id: string;
-  readonly suites: ReadonlyArray<Suite>;
+  readonly suite: Suite;
   /** Vitest options and filters passed after `--`. */
   readonly filters: ReadonlyArray<string>;
   readonly files: number;
@@ -212,25 +242,38 @@ const weighed = (files: ReadonlyArray<string>) =>
   Arr.reduce(files, 0, (sum, file) => sum + weightOf(file));
 
 /**
- * Plans container jobs for `options`: runs `SHARED` lab files concurrently in `pool`, LPT-packs
- * exclusive files across `x1`/`x2`, and runs `root`/`canary` in separate containers unless
- * `--jobs 1` or passthrough/unmatched filters keep everything in one engine.
+ * Plans container jobs for `options`: `root` and `recipes` run in one container; `docker` runs
+ * `SHARED` files concurrently in `pool` and LPT-packs exclusive files across `x1`/`x2` unless
+ * `--jobs 1`, a single file, or passthrough/unmatched filters keep everything in `pool`.
  */
 export const plan = (
   options: Options,
   labFiles: ReadonlyArray<string>,
   parallelism: number,
 ): ReadonlyArray<Job> => {
-  const docker = options.suites.includes("docker");
-  const files = docker ? picked(labFiles, options.filters) : [];
-  const splittable = files.length > 0 && !Arr.some(options.filters, isPassthroughFilter);
-  const jobs = options.jobs ?? defaultJobs(parallelism);
-  const engines = splittable ? Math.min(files.length, 1 + EXCLUSIVE_ENGINES) : 1;
-  if (jobs === 1 || engines + options.suites.length - 1 <= 1) {
+  if (options.suite !== "docker") {
     return [
       {
-        id: "",
-        suites: options.suites,
+        id: options.suite,
+        suite: options.suite,
+        filters: options.suite === "recipes" ? options.filters : [],
+        files: 0,
+        weight: 0,
+      },
+    ];
+  }
+  const files = picked(labFiles, options.filters);
+  const allMatched = Arr.every(options.filters, (filter) =>
+    Arr.some(labFiles, (file) => matchesFilter(file, filter)),
+  );
+  const splittable =
+    files.length > 0 && allMatched && !Arr.some(options.filters, isPassthroughFilter);
+  const jobs = options.jobs ?? defaultJobs(parallelism);
+  if (jobs === 1 || !splittable || files.length <= 1) {
+    return [
+      {
+        id: "pool",
+        suite: "docker",
         filters: options.filters,
         files: files.length,
         weight: weighed(files),
@@ -240,55 +283,32 @@ export const plan = (
   const shared = Arr.filter(files, (file) => SHARED.has(nameOf(file)));
   const exclusive = Arr.filter(files, (file) => !SHARED.has(nameOf(file)));
   const workers = Math.min(jobs, shared.length);
-  const labs: ReadonlyArray<Job> = !docker
-    ? []
-    : !splittable
-      ? [
+  return [
+    ...(shared.length === 0
+      ? []
+      : [
           {
             id: "pool",
-            suites: ["docker"],
-            filters: options.filters,
-            files: files.length,
-            weight: weighed(files),
-          },
-        ]
-      : [
-          ...(shared.length === 0
-            ? []
-            : [
-                {
-                  id: "pool",
-                  suites: ["docker"],
-                  filters: [
-                    ...(workers > 1 ? ["--fileParallelism", `--maxWorkers=${workers}`] : []),
-                    ...shared,
-                  ],
-                  files: shared.length,
-                  weight: weighed(shared),
-                } satisfies Job,
-              ]),
-          ...Arr.map(pack(exclusive, EXCLUSIVE_ENGINES), (bin, i) => ({
-            id: `x${i + 1}`,
-            suites: ["docker"] as const,
-            filters: bin.files,
-            files: bin.files.length,
-            weight: bin.weight,
-          })),
-        ];
-  const others = Arr.map(
-    Arr.filter(options.suites, (suite) => suite !== "docker"),
-    (suite): Job => ({
-      id: suite,
-      suites: [suite],
-      filters: suite === "canary" ? options.filters : [],
-      files: 0,
-      weight: 0,
-    }),
-  );
-  return [...others, ...labs];
+            suite: "docker",
+            filters: [
+              ...(workers > 1 ? ["--fileParallelism", `--maxWorkers=${workers}`] : []),
+              ...shared,
+            ],
+            files: shared.length,
+            weight: weighed(shared),
+          } satisfies Job,
+        ]),
+    ...Arr.map(pack(exclusive, EXCLUSIVE_ENGINES), (bin, i) => ({
+      id: `x${i + 1}`,
+      suite: "docker" as const,
+      filters: bin.files,
+      files: bin.files.length,
+      weight: bin.weight,
+    })),
+  ];
 };
 
-/** Line prefix emitted by `alloco-integration` with container telemetry JSON. */
+/** Line prefix emitted by `alloco-test` with container telemetry JSON. */
 const TELEMETRY_PREFIX = "alloco-telemetry ";
 
 const Telemetry = Schema.Struct({
@@ -348,11 +368,11 @@ export const privilegedOf = (lines: ReadonlyArray<string>) =>
     ),
   );
 
-const LAB_RESULT = /^\s*([✓×↓])\s.*?([\w-]+\.(?:docker|canary)\.test\.ts)(.*)$/u;
+const LAB_RESULT = /^\s*([✓×↓])\s.*?([\w-]+\.(?:docker|recipes)\.test\.ts)(.*)$/u;
 
 export const progressOf = (line: string) => {
   const text = plain(line);
-  if (text.startsWith("alloco-integration:")) return text;
+  if (text.startsWith("alloco-test:")) return text;
   const found = LAB_RESULT.exec(text);
   return found === null ? undefined : `${found[1]} ${found[2]}${found[3]}`;
 };
@@ -397,7 +417,7 @@ const testsCell = (counts: Counts | undefined) =>
 export const table = (ended: ReadonlyArray<Ended>) => {
   const header = [
     "job",
-    "suites",
+    "suite",
     "files",
     "status",
     "wall",
@@ -410,8 +430,8 @@ export const table = (ended: ReadonlyArray<Ended>) => {
     "/tmp",
   ];
   const rows = Arr.map(ended, ({ job, code, ms, counts, telemetry }) => [
-    job.id === "" ? "-" : job.id,
-    Arr.join(job.suites, "+"),
+    job.id,
+    job.suite,
     job.files === 0 ? "-" : String(job.files),
     code === 0 ? "ok" : `exit ${code}`,
     seconds(ms),

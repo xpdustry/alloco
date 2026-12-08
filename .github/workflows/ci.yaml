@@ -53,7 +53,7 @@ jobs:
       - name: Build panel
         run: pnpm build:panel
 
-  # The unit suite as root: real loop-mounted XFS quotas, immutable files and other users' files.
+  # The root-only unit tests: real loop-mounted XFS quotas, immutable files and other users' files.
   root:
     name: Root
     runs-on: ubuntu-latest
@@ -89,7 +89,7 @@ jobs:
 
       # sudo resets PATH: keep setup-node's node and pnpm on it.
       - name: Test as root
-        run: sudo env "PATH=$PATH" pnpm test:root
+        run: sudo env "PATH=$PATH" pnpm test:root --host
 
   smoke:
     name: Smoke
@@ -177,7 +177,7 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
-  # The real-Docker labs in their own engine (pnpm test:integration), too slow for every PR.
+  # Live Docker labs (too slow for every PR).
   docker:
     name: Docker labs
     if: github.event_name != 'pull_request'
@@ -209,7 +209,7 @@ jobs:
           [ -n "$version" ]
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      # Reuse the Image job's GHA cache (read-only) and load into the runner daemon for test:integration.
+      # Reuse the Image job's GHA cache (read-only) and load into the runner daemon for test:docker.
       - name: Build alloco image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -233,4 +233,4 @@ jobs:
         env:
           ALLOCO_LAB_WORKER_IMAGE: alloco-lab/alloco:checkout
           ALLOCO_LAB_GATEWAY_IMAGE: alloco-lab/alloco-gateway:checkout
-        run: pnpm test:integration --docker --jobs 4
+        run: pnpm test:docker --jobs 4

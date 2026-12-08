@@ -1,8 +1,8 @@
 /**
- * Entrypoint for `pnpm test:integration`: runs `test:root`, `test:docker`, and `test:canary` in
- * privileged `docker/test.Dockerfile` containers. Streams the checkout as a tar archive (never a
- * bind mount) into a shared read-only workspace volume; prebuilds/pulls shared images once on the
- * host and loads them into each lab engine.
+ * Entrypoint for `pnpm test:root`, `pnpm test:docker` and `pnpm test:recipes`.
+ * Runs suites inside privileged `docker/test.Dockerfile` containers (or directly via `--host`).
+ * Streams the checkout as a tar archive (never a bind mount) into a shared read-only workspace
+ * volume; prebuilds/pulls shared images once on the host and loads them into each lab engine.
  */
 import * as NodeOS from "node:os";
 
@@ -35,31 +35,32 @@ import {
   type Ended,
   type Job,
   LAB_SUFFIX,
-  LABS_DIR,
   type Options,
   parse,
   plan,
   privilegedOf,
   progressOf,
   seconds,
+  type Suite,
   table,
   telemetryOf,
-  USAGE,
+  usage,
+  vitestArgs,
 } from "./DindPlan.ts";
 
 const IMAGE = "alloco-test-dind";
 const PREFIX = "alloco-test-dind";
-const PREBUILT = `${PREFIX}-images`;
 const PREBUILT_AT = "/prebuilt";
+const prebuiltOf = (suite: Suite) => `${PREFIX}-images-${suite}`;
 
 const bytes = (text: string) => Stream.make(new TextEncoder().encode(text));
 const quiet = { stdout: "ignore", stderr: "inherit" } as const;
 const silent = { stdout: "ignore", stderr: "ignore" } as const;
 
-const nameOf = (job: Job) => (job.id === "" ? PREFIX : `${PREFIX}-${job.id}`);
-const engineOf = (job: Job) => `${PREFIX}-docker${job.id === "" ? "" : `-${job.id}`}`;
-const PNPM = `${PREFIX}-pnpm`;
-const PNPM_THROWAWAY = `${PREFIX}-pnpm-run`;
+const nameOf = (job: Job) => `${PREFIX}-${job.id}`;
+const engineOf = (job: Job) => `${PREFIX}-docker-${job.id}`;
+const workspaceOf = (suite: Suite, throwaway: boolean) =>
+  `${PREFIX}-pnpm-${suite}${throwaway ? "-run" : ""}`;
 
 const docker = (
   args: ReadonlyArray<string>,
@@ -76,7 +77,10 @@ const removeCache = Effect.gen(function* () {
   const listed = yield* spawner.lines(
     ChildProcess.make("docker", ["volume", "ls", "--quiet", "--filter", `name=^${PREFIX}-`]),
   );
-  const volumes = Arr.filter(listed, (volume) => volume !== PREBUILT && Str.isNonEmpty(volume));
+  const volumes = Arr.filter(
+    listed,
+    (volume) => !volume.startsWith(`${PREFIX}-images`) && Str.isNonEmpty(volume),
+  );
   if (volumes.length === 0) return;
   yield* Console.log(`removing ${Arr.join(volumes, ", ")}`);
   yield* docker(["volume", "rm", "--force", ...volumes]);
@@ -164,9 +168,10 @@ const checkoutImage = Effect.fn("Dind.checkoutImage")(function* (
   return { variable: image.variable, tag: image.tag };
 });
 
-/** Builds/pulls shared images once on the host and saves them with a `tag id` manifest for `alloco-integration`. */
-const prebuild = Effect.fn("Dind.prebuild")(function* (checkout: string) {
+/** Builds/pulls shared images once on the host and saves them with a `tag id` manifest for `alloco-test`. */
+const prebuild = Effect.fn("Dind.prebuild")(function* (suite: Suite, checkout: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const volume = prebuiltOf(suite);
   const labImages = Arr.map(LAB_IMAGES, (image) => ({
     tag: labImageTag(image.name, image.dockerfile),
     dockerfile: image.dockerfile,
@@ -204,9 +209,9 @@ const prebuild = Effect.fn("Dind.prebuild")(function* (checkout: string) {
     Arr.map(tags, (tag, i) => `${tag} ${ids[i] ?? ""}`),
     "\n",
   );
-  yield* docker(["volume", "rm", "--force", PREBUILT], silent);
+  yield* docker(["volume", "rm", "--force", volume], silent);
   yield* Effect.addFinalizer(() =>
-    Effect.ignore(docker(["volume", "rm", "--force", PREBUILT], silent)),
+    Effect.ignore(docker(["volume", "rm", "--force", volume], silent)),
   );
   const code = yield* Effect.scoped(
     Effect.gen(function* () {
@@ -222,7 +227,7 @@ const prebuild = Effect.fn("Dind.prebuild")(function* (checkout: string) {
             "--init",
             "--interactive",
             "--volume",
-            `${PREBUILT}:${PREBUILT_AT}`,
+            `${volume}:${PREBUILT_AT}`,
             "--env",
             `ALLOCO_PREBUILT=${manifest}`,
             "--entrypoint",
@@ -240,8 +245,8 @@ const prebuild = Effect.fn("Dind.prebuild")(function* (checkout: string) {
       return saveCode !== 0 ? saveCode : storeCode;
     }),
   );
-  yield* succeeded(PREBUILT)(code);
-  return Arr.map(checkoutImages, (image) => `${image.variable}=${image.tag}`);
+  yield* succeeded(volume)(code);
+  return { volume, env: Arr.map(checkoutImages, (image) => `${image.variable}=${image.tag}`) };
 });
 
 const checkoutFiles = Effect.fn("Dind.checkoutFiles")(function* (checkout: string) {
@@ -259,9 +264,11 @@ const checkoutFiles = Effect.fn("Dind.checkoutFiles")(function* (checkout: strin
   );
 });
 
-const checkoutTar = Effect.fn("Dind.checkoutTar")(function* (checkout: string) {
+const checkoutTar = Effect.fn("Dind.checkoutTar")(function* (
+  checkout: string,
+  files: ReadonlyArray<string>,
+) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const files = yield* checkoutFiles(checkout);
   const tar = ChildProcess.make("tar", ["-c", "-f", "-", "--null", "-T", "-"], {
     cwd: checkout,
     // macOS tar would add an AppleDouble `._` file per extended attribute.
@@ -275,25 +282,26 @@ const checkoutTar = Effect.fn("Dind.checkoutTar")(function* (checkout: string) {
   );
 });
 
-const labFiles = Effect.fn("Dind.labFiles")(function* (checkout: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const names = yield* fs.readDirectory(path.join(checkout, LABS_DIR));
-  return Arr.map(Arr.sort(Arr.filter(names, Str.endsWith(LAB_SUFFIX)), Str.Order), (name) =>
-    path.join(LABS_DIR, name),
+// Matches vitest.docker.config.ts's include pattern.
+const labFilesOf = (files: ReadonlyArray<string>) =>
+  Arr.sort(
+    Arr.filter(
+      files,
+      (file) => file.startsWith("packages/server/src/") && file.endsWith(LAB_SUFFIX),
+    ),
+    Str.Order,
   );
-});
 
 interface Run {
   readonly options: Options;
   readonly workspace: string;
-  readonly prebuilt: ReadonlyArray<string> | undefined;
+  readonly prebuilt: { readonly volume: string; readonly env: ReadonlyArray<string> } | undefined;
   /** Single-container run: stream raw output instead of prefixed progress lines. */
   readonly alone: boolean;
 }
 
 const argsOf = (job: Job, run: Run) => {
-  const engine = Arr.some(job.suites, (suite) => suite !== "root");
+  const engine = job.suite !== "root";
   const dataRoot = run.options.throwaway ? "/var/lib/docker" : `${engineOf(job)}:/var/lib/docker`;
   const loads = engine && run.prebuilt !== undefined;
   // `/tmp` and `/srv` off the container's overlay root: `chattr`, ACLs and bind sources need a
@@ -303,9 +311,9 @@ const argsOf = (job: Job, run: Run) => {
     ...(engine ? [dataRoot] : []),
     "/tmp",
     "/srv",
-    ...(loads ? [`${PREBUILT}:${PREBUILT_AT}:ro`] : []),
+    ...(loads && run.prebuilt !== undefined ? [`${run.prebuilt.volume}:${PREBUILT_AT}:ro`] : []),
   ];
-  const env = loads ? (run.prebuilt ?? []) : [];
+  const env = loads && run.prebuilt !== undefined ? run.prebuilt.env : [];
   return [
     "run",
     "--rm",
@@ -319,7 +327,7 @@ const argsOf = (job: Job, run: Run) => {
     ...Arr.flatMap(volumes, (volume) => ["--volume", volume]),
     ...Arr.flatMap(env, (pair) => ["--env", pair]),
     IMAGE,
-    ...Arr.map(job.suites, (suite) => `--${suite}`),
+    job.suite,
     "--",
     ...job.filters,
   ];
@@ -327,7 +335,7 @@ const argsOf = (job: Job, run: Run) => {
 
 const runJob = Effect.fn("Dind.runJob")(function* (job: Job, run: Run) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const label = job.id === "" ? "" : `[${job.id}] `;
+  const label = `[${job.id}] `;
   const lines: Array<string> = [];
   const say = (line: string) => {
     lines.push(line);
@@ -359,9 +367,13 @@ const runJob = Effect.fn("Dind.runJob")(function* (job: Job, run: Run) {
   return { ended, lines };
 });
 
-const prepare = Effect.fn("Dind.prepare")(function* (workspace: string, tarball: Uint8Array) {
+const prepare = Effect.fn("Dind.prepare")(function* (
+  suite: Suite,
+  workspace: string,
+  tarball: Uint8Array,
+) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const name = `${PREFIX}-prepare`;
+  const name = `${PREFIX}-prepare-${suite}`;
   yield* docker(["rm", "--force", "--volumes", name], silent);
   const lines: Array<string> = [];
   const code = yield* Effect.scoped(
@@ -397,36 +409,39 @@ const prepare = Effect.fn("Dind.prepare")(function* (workspace: string, tarball:
 });
 
 const describe = (job: Job) =>
-  `${job.id === "" ? "one engine" : job.id}: ${Arr.join(job.suites, " then ")}${
-    job.files > 0 ? `, ${job.files} lab files (~${job.weight}s)` : ""
-  }`;
+  `${job.id}: ${job.suite}${job.files > 0 ? `, ${job.files} lab files (~${job.weight}s)` : ""}`;
 
-const main = Effect.gen(function* () {
-  const options = parse(process.argv.slice(2));
-  if (typeof options === "string") {
-    yield* Console.error(`${options}\n\n${USAGE}`);
-    return 2;
-  }
-  if (options.help) {
-    yield* Console.log(USAGE);
-    return 0;
-  }
+const runHost = Effect.fn("Dind.runHost")(function* (options: Options, checkout: string) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  return yield* spawner.exitCode(
+    ChildProcess.make("pnpm", ["exec", ...vitestArgs(options.suite, options.filters)], {
+      cwd: checkout,
+      stdout: "inherit",
+      stderr: "inherit",
+    }),
+  );
+});
+
+const runContainers = Effect.fn("Dind.runContainers")(function* (
+  options: Options,
+  checkout: string,
+) {
   if (!(yield* engineAnswers)) {
-    yield* Console.error("Docker is not reachable: test:integration runs privileged containers");
+    yield* Console.error(
+      `Docker is not reachable: test:${options.suite} runs in a container (pass --host to run directly)`,
+    );
     return 1;
   }
   const began = yield* Clock.currentTimeMillis;
-  const checkout = yield* checkoutRoot;
-  const labs = yield* labFiles(checkout);
+  const files = yield* checkoutFiles(checkout);
+  const labs = options.suite === "docker" ? labFilesOf(files) : [];
   const jobs = plan(options, labs, NodeOS.availableParallelism());
   if (options.clean) yield* removeCache;
   const built = yield* buildImage(checkout);
   if (built !== 0) return built;
-  const prebuilt = Arr.some(options.suites, (suite) => suite !== "root")
-    ? yield* prebuild(checkout)
-    : undefined;
+  const prebuilt = options.suite !== "root" ? yield* prebuild(options.suite, checkout) : undefined;
   const imaged = yield* Clock.currentTimeMillis;
-  const workspace = options.throwaway ? PNPM_THROWAWAY : PNPM;
+  const workspace = workspaceOf(options.suite, options.throwaway);
   if (options.throwaway) {
     yield* docker(["volume", "rm", "--force", workspace], silent);
     yield* Effect.addFinalizer(() =>
@@ -434,12 +449,13 @@ const main = Effect.gen(function* () {
     );
   }
   yield* Console.log(`images ready in ${seconds(imaged - began)}; installing the checkout once`);
-  const tarball = yield* checkoutTar(checkout);
-  const prepared = yield* prepare(workspace, tarball);
+  const tarball = yield* checkoutTar(checkout, files);
+  const prepared = yield* prepare(options.suite, workspace, tarball);
   if (prepared !== 0) return prepared;
   const ready = yield* Clock.currentTimeMillis;
+  const noun = options.suite === "root" ? "container" : jobs.length === 1 ? "engine" : "engines";
   yield* Console.log(
-    `installed in ${seconds(ready - imaged)}; running ${jobs.length} engine${jobs.length === 1 ? "" : "s"}:\n${Arr.join(
+    `installed in ${seconds(ready - imaged)}; running ${jobs.length} ${noun}:\n${Arr.join(
       Arr.map(jobs, (job) => `  ${describe(job)}`),
       "\n",
     )}`,
@@ -456,8 +472,7 @@ const main = Effect.gen(function* () {
       );
     }
   }
-  const root = Arr.findFirst(results, ({ ended }) => ended.job.suites.includes("root"));
-  const rows = root._tag === "Some" ? privilegedOf(root.value.lines) : undefined;
+  const rows = options.suite === "root" ? privilegedOf(results[0]?.lines ?? []) : undefined;
   const total = (yield* Clock.currentTimeMillis) - began;
   yield* Console.log(
     `\n${table(Arr.map(results, ({ ended }) => ended))}\n${
@@ -467,6 +482,22 @@ const main = Effect.gen(function* () {
   return Arr.findFirst(failed, () => true).pipe((first) =>
     first._tag === "Some" ? first.value.ended.code : 0,
   );
+});
+
+const main = Effect.gen(function* () {
+  const argv = process.argv.slice(2);
+  const options = parse(argv);
+  if (typeof options === "string") {
+    const suite = argv[0] === "root" || argv[0] === "recipes" ? argv[0] : "docker";
+    yield* Console.error(`${options}\n\n${usage(suite)}`);
+    return 2;
+  }
+  if (options.help) {
+    yield* Console.log(usage(options.suite));
+    return 0;
+  }
+  const checkout = yield* checkoutRoot;
+  return options.host ? yield* runHost(options, checkout) : yield* runContainers(options, checkout);
 });
 
 NodeRuntime.runMain(

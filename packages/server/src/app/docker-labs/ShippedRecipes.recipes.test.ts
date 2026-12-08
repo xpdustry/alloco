@@ -1,9 +1,6 @@
 /**
- * The shipped recipes against the internet as it is today: `recipes/*.yaml` seeded as a node
- * seeds them on boot, each made into a server over `/v1` that downloads its upstream build, runs
- * until its own readiness line, answers a console command, is backed up (its `lifecycle.save`
- * confirmed before it stops), restored, and stopped cleanly. `pnpm test:canary` runs it, weekly
- * and on demand, never on a PR: an outage at PaperMC or GitHub fails it, not `pnpm test:docker`.
+ * End-to-end check of shipped `recipes/*.yaml` against live upstreams (`pnpm test:recipes`).
+ * Runs weekly and on demand, never on PRs, so upstream outages do not block merges.
  */
 import { Backups, Catalog, type Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
@@ -30,16 +27,15 @@ const GiB = 1024 * 1024 * 1024;
 
 class NotYet extends Schema.TaggedError<NotYet>()("NotYet", { detail: Schema.String }) {}
 
-interface Canary {
+interface RecipeSpec {
   readonly slug: string;
-  /** Required variables only: every default, `MC_VERSION` included, stays the recipe's own. */
+  /** Required variables only so recipe defaults (e.g. `MC_VERSION`) are tested as shipped. */
   readonly values: Readonly<Record<string, string>>;
-  /** A console command and a piece of the line it answers with. */
   readonly command: string;
   readonly answer: string;
 }
 
-const CANARIES: ReadonlyArray<Canary> = [
+const RECIPES: ReadonlyArray<RecipeSpec> = [
   {
     slug: "paper",
     values: { ACCEPT_EULA: "true" },
@@ -54,8 +50,7 @@ const CANARIES: ReadonlyArray<Canary> = [
   },
 ];
 
-/** The recipe as shipped in `recipes/<slug>.yaml`, parsed as the seeder parses it. */
-const shipped = Effect.fn("Canary.shipped")(function* (slug: string) {
+const shipped = Effect.fn("Recipes.shipped")(function* (slug: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const yaml = yield* fs.readFileString(path.join(BuiltinRecipes.DEFAULT_DIR, `${slug}.yaml`));
@@ -66,8 +61,7 @@ const shipped = Effect.fn("Canary.shipped")(function* (slug: string) {
   return parsed.success.recipe;
 });
 
-/** The built-in recipe `slug`'s latest revision, as `GET /v1/recipes` lists it once seeded. */
-const seededRevision = Effect.fn("Canary.seededRevision")(function* (
+const seededRevision = Effect.fn("Recipes.seededRevision")(function* (
   scene: Pick<TestNode.Node, "send" | "cookie">,
   slug: string,
 ) {
@@ -85,15 +79,13 @@ const seededRevision = Effect.fn("Canary.seededRevision")(function* (
   return found.value.latestRevision.id;
 });
 
-/** The newest `seq` of the unit's console: later lines come after it. */
-const consoleMark = Effect.fn("Canary.consoleMark")(function* (unitId: Ids.UnitId) {
+const consoleMark = Effect.fn("Recipes.consoleMark")(function* (unitId: Ids.UnitId) {
   const broker = yield* ConsoleBroker;
   const page = yield* broker.readAfter(unitId, undefined, 1);
   return page.lastSeq;
 });
 
-/** The recipe's own readiness line, after `afterSeq`, within the recipe's own timeout. */
-const ready = Effect.fn("Canary.ready")(function* (
+const ready = Effect.fn("Recipes.ready")(function* (
   unitId: Ids.UnitId,
   recipe: Recipe,
   afterSeq: number,
@@ -103,7 +95,6 @@ const ready = Effect.fn("Canary.ready")(function* (
   assert.isTrue(line._tag === "Some", `${recipe.slug} declares a readiness line`);
 });
 
-/** The unit as the supervisor sees it, `state` by now. */
 const observed = (
   scene: Pick<TestNode.Node, "send" | "cookie">,
   unitId: Ids.UnitId,
@@ -119,11 +110,8 @@ const observed = (
     { within: "2 minutes", every: "1 second" },
   );
 
-/**
- * After `afterSeq`, the console shows the recipe's save command, its done line, then its first stop
- * command: `GracefulStop` writes stop commands only once the save is confirmed.
- */
-const savedThenStopped = Effect.fn("Canary.savedThenStopped")(function* (
+/** Verifies `lifecycle.save`'s command and `doneLine` precede the first stop command. */
+const savedThenStopped = Effect.fn("Recipes.savedThenStopped")(function* (
   unitId: Ids.UnitId,
   recipe: Recipe,
   afterSeq: number,
@@ -157,8 +145,7 @@ const savedThenStopped = Effect.fn("Canary.savedThenStopped")(function* (
   );
 });
 
-/** A backup of the volume over `/v1`, its operation done. */
-const backedUp = Effect.fn("Canary.backedUp")(function* (
+const backedUp = Effect.fn("Recipes.backedUp")(function* (
   scene: Pick<TestNode.Node, "send" | "cookie">,
   volumeId: Ids.VolumeId,
 ) {
@@ -172,7 +159,7 @@ const backedUp = Effect.fn("Canary.backedUp")(function* (
   return yield* TestNode.done(operationId);
 });
 
-const backupOf = Effect.fn("Canary.backupOf")(function* (
+const backupOf = Effect.fn("Recipes.backupOf")(function* (
   scene: Pick<TestNode.Node, "send" | "cookie" | "project">,
   volumeId: Ids.VolumeId,
 ) {
@@ -191,16 +178,15 @@ const backupOf = Effect.fn("Canary.backupOf")(function* (
   return backup.id;
 });
 
-const canary = (spec: Canary) =>
+const runRecipe = (spec: RecipeSpec) =>
   Lab.live(() =>
     Effect.gen(function* () {
       const recipe = yield* shipped(spec.slug);
       yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
-      const scene = yield* TestNode.signedIn(`canary-${spec.slug}`);
+      const scene = yield* TestNode.signedIn(`recipe-${spec.slug}`);
       const revision = yield* seededRevision(scene, spec.slug);
       yield* Lab.imageId(recipe.runtime.image);
 
-      // Created, installed from upstream and started: one plan.
       const created = yield* TestNode.created(scene, {
         name: spec.slug,
         kind: "game",
@@ -220,21 +206,19 @@ const canary = (spec: Canary) =>
       assert.isTrue(attached, "the console attached");
       yield* ready(unitId, recipe, 0);
       yield* observed(scene, unitId, "running");
-      yield* Effect.logInfo(`canary: ${spec.slug} ready`);
+      yield* Effect.logInfo(`recipe: ${spec.slug} ready`);
 
       const said = yield* Lab.ask(unitId, spec.command, spec.answer);
       assert.include(said, spec.answer);
 
-      // Backed up: stopped through its save, copied, started again.
       const beforeBackup = yield* consoleMark(unitId);
       yield* backedUp(scene, mount.volumeId);
       yield* savedThenStopped(unitId, recipe, beforeBackup);
       yield* ready(unitId, recipe, beforeBackup);
       yield* observed(scene, unitId, "running");
       const backupId = yield* backupOf(scene, mount.volumeId);
-      yield* Effect.logInfo(`canary: ${spec.slug} backed up`);
+      yield* Effect.logInfo(`recipe: ${spec.slug} backed up`);
 
-      // Restored: its safety backup saved first, then the copy put back and started again.
       const beforeRestore = yield* consoleMark(unitId);
       const restoring = yield* TestNode.restoreOf(scene, backupId);
       yield* TestNode.done(restoring);
@@ -243,9 +227,8 @@ const canary = (spec: Canary) =>
       yield* observed(scene, unitId, "running");
       const again = yield* Lab.ask(unitId, spec.command, spec.answer);
       assert.include(again, spec.answer);
-      yield* Effect.logInfo(`canary: ${spec.slug} restored`);
+      yield* Effect.logInfo(`recipe: ${spec.slug} restored`);
 
-      // Stopped as a person stops it: save, stop commands, exit.
       const beforeStop = yield* consoleMark(unitId);
       yield* TestNode.powered(scene, unitId, "stop");
       yield* observed(scene, unitId, "stopped");
@@ -254,6 +237,9 @@ const canary = (spec: Canary) =>
     }),
   );
 
-layer(TestStore.platform, { excludeTestServices: true })("Canary: shipped recipes", (it) => {
-  it.effect.each(CANARIES)("$slug installs, starts, answers, backs up, restores and stops", canary);
+layer(TestStore.platform, { excludeTestServices: true })("Shipped recipes", (it) => {
+  it.effect.each(RECIPES)(
+    "$slug installs, starts, answers, backs up, restores and stops",
+    runRecipe,
+  );
 });
