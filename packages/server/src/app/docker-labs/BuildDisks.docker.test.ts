@@ -116,16 +116,17 @@ RUN git config --global --add safe.directory '*' \\
 
 /**
  * A RUN step that tries to leave its quota project (busybox `chattr` exits 0 whatever the kernel
- * says, so `lsattr` reports where the file ended up), then writes past the cap.
+ * says, so `lsattr` reports where the file ended up), then allocates extents past the cap without
+ * dirtying gigabytes of buffered page cache that can OOM-kill the builder container.
  */
 const FULL_DOCKERFILE = `FROM alpine:3.21
 RUN touch /mine; chattr -p 7 /mine; chattr -P /; echo "project=$(lsattr -p /mine | cut -d ' ' -f 1)"
-RUN dd if=/dev/zero of=/fill bs=1M count=3072; echo "dd-exit=$?"; exit 1
+RUN i=0; while [ "$i" -lt 48 ]; do fallocate -l 67108864 "/fill.$i" || break; i=$((i+1)); done; echo "filled=$i"; exit 1
 `;
 
 /** A layer that grows the cache past what is kept between builds, slowly enough to watch. */
 const BLOAT_DOCKERFILE = `FROM alpine:3.21
-RUN dd if=/dev/zero of=/blob bs=1M count=640 && sleep 3
+RUN fallocate -l 671088640 /blob && sleep 3
 `;
 
 const git = (dir: string, args: ReadonlyArray<string>) =>
