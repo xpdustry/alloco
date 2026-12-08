@@ -1,7 +1,7 @@
 /**
  * The hardening every container alloco makes runs under, as the live engine and kernel apply it:
- * a server, two contained workers (one as uid 1000, one as root with no capability) and the
- * gateway, each read from `docker inspect` and then tried from inside: writing `/`, mounting,
+ * a server, a custom app given back the capabilities a stock image's entrypoint drops privileges
+ * with, two contained workers (one as uid 1000, one as root with no capability) and the gateway, each read from `docker inspect` and then tried from inside: writing `/`, mounting,
  * nesting a user namespace, opening a raw socket, forking past the pids limit, finding the Docker
  * socket.
  */
@@ -24,12 +24,28 @@ import * as TestStore from "#store/TestStore.ts";
 import type { WorkerKind } from "#worker/Specs.ts";
 import { WorkerRunner } from "#worker/WorkerRunner.ts";
 
+import * as TestNode from "../TestNode.ts";
 import * as Lab from "./Lab.ts";
 
 const LIMITS = { cpuMillis: 500, memoryMiB: 128, pidsLimit: 48 };
 /** `CAP_NET_BIND_SERVICE` alone, as `/proc/<pid>/status` writes a capability set. */
 const NET_BIND_SERVICE_ONLY = "0000000000000400";
 const NO_CAPABILITIES = "0000000000000000";
+/** `CAP_CHOWN`, `CAP_SETGID` and `CAP_SETUID` (bits 0, 6 and 7). */
+const CHOWN_SETUID_SETGID = "00000000000000c1";
+const MiB = 1024 * 1024;
+
+/** What a stock image's entrypoint does as root: chown its data, drop to its user, write there. */
+const DROP_PROBE = `
+const fs = require("node:fs");
+fs.chownSync("/data", 1000, 1000);
+process.setgroups([]);
+process.setgid(1000);
+process.setuid(1000);
+fs.writeFileSync("/data/owned", "mine");
+const shm = fs.statfsSync("/dev/shm");
+console.log(process.getuid() + ":" + process.getgid() + " shm=" + shm.blocks * shm.bsize);
+`;
 
 class NotYet extends Schema.TaggedError<NotYet>()("NotYet", { detail: Schema.String }) {}
 
@@ -48,6 +64,7 @@ const Hardened = Schema.Struct({
     IpcMode: Schema.String,
     UTSMode: Schema.String,
     UsernsMode: Schema.String,
+    ShmSize: Schema.Int,
     Devices: Schema.Unknown.pipe(Schema.Array, Schema.NullOr),
   }),
   Mounts: Schema.Array(Schema.Struct({ Source: Schema.String, Destination: Schema.String })),
@@ -245,6 +262,46 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: container hardeni
         );
         // The server still serves after all of it: nothing it tried took it down.
         yield* Lab.ask(server.unitId, "ping", "pong hardened");
+
+        // A custom app starting as root gets back only the capabilities it asked for, enough to
+        // chown its data and drop to its own user, and the /dev/shm it asked for.
+        // The API takes registry images only, so not the probe the labs build.
+        const { nodeImage } = yield* Lab.settings;
+        yield* Lab.imageId(nodeImage);
+        const dropping = yield* TestNode.created(scene, {
+          name: "dropping",
+          kind: "app",
+          process: {
+            image: nodeImage,
+            user: { uid: 0, gid: 0 },
+            entrypoint: ["sleep"],
+            cmd: ["3600"],
+            stopGraceSeconds: 1,
+            capAdd: ["SETGID", "SETUID", "CHOWN"],
+            shmSizeBytes: 32 * MiB,
+          },
+          limits: LIMITS,
+          mounts: [{ create: { name: "dropping-data", capBytes: 64 * MiB }, target: "/data" }],
+          start: true,
+        });
+        const droppingContainer = yield* Lab.serverOf(dropping.id);
+        const droppingFound = yield* inspectHardened(droppingContainer);
+        const droppingInside = yield* shellProbe(droppingContainer);
+        assertHardened(
+          "custom app",
+          droppingFound,
+          droppingInside,
+          {
+            user: "0:0",
+            capAdd: ["CHOWN", "SETUID", "SETGID"],
+            capEff: CHOWN_SETUID_SETGID,
+            networkMode: networkName(installation, scene.project.id),
+          },
+          confined,
+        );
+        assert.strictEqual(droppingFound.HostConfig.ShmSize, 32 * MiB);
+        const dropped = yield* Lab.docker(["exec", droppingContainer, "node", "-e", DROP_PROBE]);
+        assert.strictEqual(Str.trim(dropped), `1000:1000 shm=${32 * MiB}`);
 
         // Contained workers run offline, read-only, without capabilities.
         const worker = yield* Lab.workerImage;

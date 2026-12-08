@@ -352,6 +352,7 @@ function StepBody({
       <BasicsStep
         draft={draft}
         set={set}
+        patch={(next) => change((previous) => ({ ...previous, ...next }))}
         usage={usage}
         recipeVariables={listOf(facts?.variables)}
         build={build}

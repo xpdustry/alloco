@@ -2,6 +2,7 @@ import { Bytes } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
 import type { BudgetDelta } from "../org/budgetPreview.ts";
+import { capabilitiesIn } from "../units/processText.ts";
 import { presetOf } from "./AppPresets.ts";
 import { kindOf, newVolumeNames, type Draft } from "./newServerDraft.ts";
 import { exposureOf, protocolsOf, type PortDraft } from "./portDraft.ts";
@@ -96,6 +97,11 @@ const processRows = (
         ...optionalRow("Working directory", draft.workingDir.trim()),
         ...optionalRow("Runs as", draft.user.trim() === "" ? "" : `UID ${draft.user.trim()}`),
         ...optionalRow("Scratch paths", argsText(draft.tmpfs).replaceAll(" ", ", ")),
+        ...optionalRow(
+          "Shared memory",
+          draft.shmMiB.trim() === "" ? "" : `${draft.shmMiB.trim()} MiB`,
+        ),
+        ...optionalRow("Added capabilities", capabilitiesIn(draft.capAdd).join(", ")),
         ...(draft.console ? [{ label: "Console", value: "Attached" }] : []),
       ];
 

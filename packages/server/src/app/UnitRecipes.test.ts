@@ -4,7 +4,15 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { answersProblem, as, jsonText, refused, revisionAt, type Sent } from "#api/TestHttp.ts";
+import {
+  answersProblem,
+  as,
+  jsonText,
+  MiB,
+  refused,
+  revisionAt,
+  type Sent,
+} from "#api/TestHttp.ts";
 import { Variables } from "#catalog/Variables.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
@@ -674,6 +682,91 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         assert.strictEqual(
           body?.HostConfig.Tmpfs["/run/nginx"],
           "rw,noexec,nosuid,nodev,size=16777216,mode=755",
+        );
+      }),
+    ),
+  );
+
+  it.effect("passes capabilities and /dev/shm to the container, and keeps /dev/shm in memory", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const process = {
+          image: IMAGE,
+          user: { uid: 0, gid: 0 },
+          capAdd: ["SETGID", "CHOWN", "SETUID", "CHOWN"],
+          shmSizeBytes: 256 * MiB,
+        };
+        const app = yield* created(node, {
+          name: "nextcloud",
+          kind: "app",
+          process,
+          limits: { ...Catalog.DEFAULT_LIMITS, memoryMiB: 512 },
+          start: true,
+        });
+        assert.deepStrictEqual(app.config?.process?.capAdd, ["CHOWN", "SETUID", "SETGID"]);
+        assert.strictEqual(app.config?.process?.shmSizeBytes, 256 * MiB);
+        const control = yield* FakeEngine.FakeEngineControl;
+        const bodyOf = Effect.map(
+          control.created,
+          (bodies) => bodies.findLast((each) => each.body.Labels[Label.unit] === app.id)?.body,
+        );
+        const body = yield* bodyOf;
+        assert.deepStrictEqual(body?.HostConfig.CapAdd, ["CHOWN", "SETUID", "SETGID"]);
+        assert.strictEqual(body?.HostConfig.ShmSize, 256 * MiB);
+
+        const reordered = yield* node.send(`/v1/units/${app.id}`, {
+          method: "PATCH",
+          cookie: node.cookie,
+          json: {
+            revision: app.revision,
+            process: { ...process, capAdd: ["SETUID", "CHOWN", "SETGID"] },
+          },
+        });
+        assert.strictEqual((yield* as(Catalog.UnitChange)(reordered.json)).operationId, null);
+
+        const cleared = yield* edited(node, app.id, {
+          process: { ...process, capAdd: [], shmSizeBytes: null },
+        });
+        assert.deepStrictEqual(cleared.config?.process?.capAdd, []);
+        assert.isNull(cleared.config?.process?.shmSizeBytes);
+        assert.isTrue(cleared.config?.pendingRestart);
+        yield* powered(node, app.id, "restart");
+        const restarted = yield* bodyOf;
+        assert.deepStrictEqual(restarted?.HostConfig.CapAdd, []);
+        assert.strictEqual(restarted?.HostConfig.ShmSize, 128 * MiB, "a quarter of 512 MiB");
+
+        const tooBig = yield* refused(
+          create(node, {
+            name: "too-big",
+            kind: "app",
+            process: { ...process, shmSizeBytes: 2048 * MiB },
+          }),
+          422,
+        );
+        assert.include(tooBig.detail, "memory limit (1024 MiB)");
+        const shrunk = yield* refused(
+          node.send(`/v1/units/${app.id}`, {
+            method: "PATCH",
+            cookie: node.cookie,
+            json: {
+              revision: cleared.revision,
+              process: { ...process, shmSizeBytes: 300 * MiB },
+              limits: { ...Catalog.DEFAULT_LIMITS, memoryMiB: 256 },
+            },
+          }),
+          422,
+        );
+        assert.include(shrunk.detail, "memory limit (256 MiB)");
+        for (const capAdd of [["SYS_ADMIN"], ["NET_ADMIN"], ["DAC_READ_SEARCH"], ["chown"]]) {
+          yield* answersProblem(
+            create(node, { name: "caps", kind: "app", process: { ...process, capAdd } }),
+            400,
+          );
+        }
+        yield* answersProblem(
+          create(node, { name: "shm", kind: "app", process: { ...process, shmSizeBytes: 1024 } }),
+          400,
         );
       }),
     ),

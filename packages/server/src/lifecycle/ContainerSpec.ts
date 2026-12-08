@@ -35,20 +35,6 @@ const PUBLISH_IPV6 = "::";
 const Id = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const TmpfsMode = Schema.Int.pipe(Schema.refine(FileMode.isTmpfsMode));
 
-/**
- * Capabilities a unit may add back over `CapDrop: ALL` (binding low ports and dropping privileges
- * in an entrypoint). Host-reaching capabilities (`SYS_ADMIN`, `NET_ADMIN`, `SYS_PTRACE`, etc.)
- * are rejected at spec decode time.
- */
-export const ALLOWED_CAPABILITIES = [
-  "NET_BIND_SERVICE",
-  "CHOWN",
-  "SETUID",
-  "SETGID",
-  "DAC_OVERRIDE",
-  "FOWNER",
-] as const;
-
 export const UnitSpec = Schema.Struct({
   /** Original image reference resolved to `image_digest`. */
   image: Schema.String,
@@ -56,7 +42,7 @@ export const UnitSpec = Schema.Struct({
   /** True when `user` was resolved from the image rather than explicitly configured. */
   userFromImage: Schema.optionalKey(Schema.Literal(true)),
   groupAdd: Id.pipe(Schema.Array, Schema.optionalKey),
-  capAdd: Schema.Literals(ALLOWED_CAPABILITIES).pipe(Schema.Array, Schema.optionalKey),
+  capAdd: Catalog.UnitCapability.pipe(Schema.Array, Schema.optionalKey),
   entrypoint: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   cmd: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   workingDir: Schema.optionalKey(Schema.String),

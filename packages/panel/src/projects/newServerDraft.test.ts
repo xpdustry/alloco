@@ -7,6 +7,8 @@ import {
   EMPTY,
   createOf,
   ownerWarning,
+  reachableStep,
+  STEPS,
   stepProblem,
   stepsOf,
   storedOf,
@@ -47,8 +49,35 @@ describe("a new server's create request", () => {
       process: { image: "ghcr.io/acme/web:1", user: { uid: 1001, gid: 1001 } },
     });
     expect(createOf({ ...app, user: "-1" }, NO_PORTS)).toBe(
-      "UID must be a whole number (0 or higher).",
+      "Run as a whole UID (0 or higher), or UID:GID.",
     );
+  });
+
+  it("adds back the capabilities ticked and sizes /dev/shm within memory", () => {
+    expect(
+      createOf({ ...app, user: "0", capAdd: ["SETGID", "CHOWN"], shmMiB: "256" }, NO_PORTS),
+    ).toMatchObject({
+      process: { user: { uid: 0, gid: 0 }, capAdd: ["CHOWN", "SETGID"], shmSizeBytes: 256 << 20 },
+    });
+    expect(createOf({ ...app, shmMiB: "2048" }, NO_PORTS)).toBe(
+      "Shared memory (/dev/shm) can be at most the memory limit, 1024 MiB.",
+    );
+  });
+
+  it("checks /dev/shm against the memory picked on Resources, not on Basics", () => {
+    const resources = STEPS.findIndex((step) => step.id === "resources");
+    const large = { ...app, shmMiB: "1536" };
+    expect(stepProblem("basics", large, NO_PORTS)).toBeNull();
+    expect(stepProblem("resources", large, NO_PORTS)).toMatch(
+      /at most the memory limit, 1024 MiB/u,
+    );
+    expect(reachableStep(large, NO_PORTS)).toBe(resources);
+    expect(stepProblem("resources", { ...large, memoryGiB: "2" }, NO_PORTS)).toBeNull();
+
+    const shrunk = { ...app, shmMiB: "512", memoryGiB: "0.25" };
+    expect(stepProblem("basics", shrunk, NO_PORTS)).toBeNull();
+    expect(reachableStep(shrunk, NO_PORTS)).toBe(resources);
+    expect(stepProblem("basics", { ...app, shmMiB: "1.5" }, NO_PORTS)).toMatch(/whole number/u);
   });
 
   it("mounts every volume, new ones with their disk limit, and expands Both into TCP and UDP", () => {
@@ -400,5 +429,11 @@ describe("a stored draft", () => {
         { key: "TOKEN", value: "", secret: true },
       ],
     });
+  });
+
+  it("restores the capabilities it knows and the /dev/shm typed", () => {
+    expect(
+      draftFrom({ ...EMPTY, capAdd: ["SETUID", "SYS_ADMIN", 7, "CHOWN"], shmMiB: "128" }),
+    ).toMatchObject({ capAdd: ["CHOWN", "SETUID"], shmMiB: "128" });
   });
 });

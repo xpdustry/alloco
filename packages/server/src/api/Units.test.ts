@@ -108,6 +108,8 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
             console: true,
             stopGraceSeconds: 30,
             tmpfs: [],
+            capAdd: [],
+            shmSizeBytes: null,
           });
           assert.deepStrictEqual(unit.config?.mounts, [
             { volumeId: volume.id, volumeName: "world", target: "/data", readOnly: false },

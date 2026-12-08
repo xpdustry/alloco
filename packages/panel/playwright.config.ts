@@ -1,7 +1,10 @@
 import { defineConfig, devices } from "@playwright/test";
 
-/** The built panel served by the node over fakes (`pnpm serve:fake`), on loopback only. */
-const PORT = 4180;
+/**
+ * The built panel served by the node over fakes (`pnpm serve:fake`), on loopback only;
+ * `ALLOCO_E2E_PORT` moves it off 4180 where another node already listens there.
+ */
+const PORT = Number(process.env["ALLOCO_E2E_PORT"] ?? 4180);
 
 export default defineConfig({
   testDir: "e2e",

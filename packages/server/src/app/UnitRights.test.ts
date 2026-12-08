@@ -294,55 +294,74 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
       ),
   );
 
-  it.effect("walks a Host through a recipe server's life, and keeps them to recipes", () =>
-    booted(
-      Effect.gen(function* () {
-        const node = yield* setUp();
-        const scope = Access.projectScope(node.project.id);
-        yield* inviteBob(node.send, node.cookie, scope, Access.HOST_ROLE_ID);
-        const bob = yield* signIn(node.send, "bob");
-        const host = { ...node, cookie: bob };
-        const paper = yield* created(host, {
-          name: "paper",
-          kind: "game",
-          recipeRevisionId: node.revision,
-          mounts: [{ create: { name: "paper-world", capBytes: 64 * MiB }, target: "/data" }],
-          start: true,
-        });
-        yield* edited(host, paper.id, { name: "paper-two", process: yield* processOf(paper) });
-        const update = yield* recipeRun(host, paper.id, "update");
-        yield* done(update);
+  it.effect(
+    "walks a Host through a recipe server's life, and keeps them to recipes and their privileges",
+    () =>
+      booted(
+        Effect.gen(function* () {
+          const node = yield* setUp();
+          const scope = Access.projectScope(node.project.id);
+          yield* inviteBob(node.send, node.cookie, scope, Access.HOST_ROLE_ID);
+          const bob = yield* signIn(node.send, "bob");
+          const host = { ...node, cookie: bob };
+          const paper = yield* created(host, {
+            name: "paper",
+            kind: "game",
+            recipeRevisionId: node.revision,
+            mounts: [{ create: { name: "paper-world", capBytes: 64 * MiB }, target: "/data" }],
+            start: true,
+          });
+          yield* edited(host, paper.id, { name: "paper-two", process: yield* processOf(paper) });
+          const update = yield* recipeRun(host, paper.id, "update");
+          yield* done(update);
 
-        const lobby = yield* created(node, { name: "lobby", ...APP });
-        const sameProcess = yield* processOf(lobby);
-        const kept = yield* edited(host, lobby.id, { name: "lobby-two", process: sameProcess });
-        const send = (path: string, method: "POST" | "PATCH" | "DELETE", json?: unknown) =>
-          host.send(path, { method, cookie: host.cookie, ...(json === undefined ? {} : { json }) });
-        const units = `/v1/projects/${node.project.id}/units`;
-        const refusals = yield* Effect.forEach(
-          [
-            send(units, "POST", { name: "raw", ...APP }),
-            send(units, "POST", { name: "raw-game", kind: "game", process: APP.process }),
-            send(`/v1/units/${lobby.id}`, "PATCH", {
-              revision: kept.revision,
-              process: { ...sameProcess, cmd: ["serve", "--other"] },
-            }),
-            send(`/v1/units/${lobby.id}`, "DELETE"),
-          ],
-          (sending) => forbidden(sending),
-          { concurrency: 1 },
-        );
-        assert.deepStrictEqual(
-          Arr.map(refusals, (refusal) => refusal.missing),
-          Arr.map(refusals, () => [
-            { kind: "level", category: "config", level: "full", scope } as const,
-          ]),
-        );
-        const removed = yield* send(`/v1/units/${paper.id}`, "DELETE");
-        const removedBody = yield* answerText(removed.json);
-        assert.strictEqual(removed.status, 202, removedBody);
-      }),
-    ),
+          const lobby = yield* created(node, { name: "lobby", ...APP });
+          const sameProcess = yield* processOf(lobby);
+          const kept = yield* edited(host, lobby.id, { name: "lobby-two", process: sameProcess });
+          const send = (path: string, method: "POST" | "PATCH" | "DELETE", json?: unknown) =>
+            host.send(path, {
+              method,
+              cookie: host.cookie,
+              ...(json === undefined ? {} : { json }),
+            });
+          const units = `/v1/projects/${node.project.id}/units`;
+          const refusals = yield* Effect.forEach(
+            [
+              send(units, "POST", { name: "raw", ...APP }),
+              send(units, "POST", { name: "raw-game", kind: "game", process: APP.process }),
+              send(`/v1/units/${lobby.id}`, "PATCH", {
+                revision: kept.revision,
+                process: { ...sameProcess, cmd: ["serve", "--other"] },
+              }),
+              send(units, "POST", {
+                name: "privileged",
+                kind: "app",
+                process: { ...APP.process, capAdd: ["CHOWN", "SETUID", "SETGID"] },
+              }),
+              send(`/v1/units/${lobby.id}`, "PATCH", {
+                revision: kept.revision,
+                process: { ...sameProcess, capAdd: ["DAC_OVERRIDE"] },
+              }),
+              send(`/v1/units/${lobby.id}`, "PATCH", {
+                revision: kept.revision,
+                process: { ...sameProcess, shmSizeBytes: 256 * MiB },
+              }),
+              send(`/v1/units/${lobby.id}`, "DELETE"),
+            ],
+            (sending) => forbidden(sending),
+            { concurrency: 1 },
+          );
+          assert.deepStrictEqual(
+            Arr.map(refusals, (refusal) => refusal.missing),
+            Arr.map(refusals, () => [
+              { kind: "level", category: "config", level: "full", scope } as const,
+            ]),
+          );
+          const removed = yield* send(`/v1/units/${paper.id}`, "DELETE");
+          const removedBody = yield* answerText(removed.json);
+          assert.strictEqual(removed.status, 202, removedBody);
+        }),
+      ),
   );
 
   it.effect("runs only the recipes an organisation allows, and keeps what already runs", () =>

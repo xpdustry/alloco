@@ -4,7 +4,18 @@ import type { Schemas } from "../api/client.ts";
 import { VARIABLE_KEY } from "../api/variables.ts";
 import { sessionDrafts, type DraftFamily } from "../drafts/sessionDraft.ts";
 import { limitsOf as limitsIn } from "../org/budget.ts";
-import { argsOf } from "../units/ChangeDialogs.tsx";
+import {
+  argsOf,
+  userIn,
+  capabilitiesIn,
+  isCapability,
+  processFieldsOf,
+  processTextProblem,
+  shmBytesIn,
+  shmProblem,
+  type Capability,
+  type ProcessText,
+} from "../units/processText.ts";
 import { presetOf, randomSecret, type AppPreset } from "./AppPresets.ts";
 import { repoLabel } from "./buildView.ts";
 import { processesProblem } from "./limits.ts";
@@ -24,7 +35,7 @@ import {
 } from "./portDraft.ts";
 // Type-only import keeps the YAML parser inside New Server's lazy chunk.
 import { checkLabelOf, type RecipeFacts, type RecipeVariable } from "./recipeFacts.ts";
-import { bytesOf, ownerOf } from "./volumeCap.ts";
+import { bytesOf } from "./volumeCap.ts";
 
 export type Source = "recipe" | "preset" | "image" | "build";
 
@@ -45,19 +56,14 @@ export interface VariableRow {
   readonly secret: boolean;
 }
 
-export interface Draft {
+export interface Draft extends ProcessText {
   readonly source: Source;
   readonly preset: string;
   readonly build: string;
   readonly name: string;
   readonly suggestedName: string;
   readonly image: string;
-  readonly user: string;
-  readonly entrypoint: string;
   readonly command: string;
-  readonly workingDir: string;
-  readonly console: boolean;
-  readonly tmpfs: string;
   readonly recipe: string;
   readonly values: Readonly<Record<string, string>>;
   readonly recipeSecrets: ReadonlyArray<string>;
@@ -86,6 +92,8 @@ export const EMPTY: Draft = {
   workingDir: "",
   console: false,
   tmpfs: "",
+  capAdd: [],
+  shmMiB: "",
   recipe: "",
   values: {},
   recipeSecrets: [],
@@ -250,31 +258,14 @@ export const ownerWarning = (
     ? undefined
     : `This volume is owned by ${volume.ownerUid}:${volume.ownerGid}, while the server runs as ${owner.uid}:${owner.gid}. Mounting it will be rejected.`;
 
-export const userOf = (draft: Draft): Owner | null => {
-  const id = ownerOf(draft.user);
-  return id === null ? null : { uid: id, gid: id };
-};
-
-const linesOf = (text: string) =>
-  text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
+export const userOf = (draft: Draft): Owner | null => userIn(draft.user);
 
 const processOf = (draft: Draft): Schemas["ProcessInput"] => {
-  const user = userOf(draft);
-  const entrypoint = argsOf(draft.entrypoint);
   const cmd = argsOf(draft.command);
-  const workingDir = draft.workingDir.trim();
-  const tmpfs = linesOf(draft.tmpfs);
   return {
     ...(draft.source === "build" ? { buildId: draft.build } : { image: draft.image.trim() }),
-    ...(user === null ? {} : { user }),
-    ...(entrypoint.length === 0 ? {} : { entrypoint }),
     ...(cmd.length === 0 ? {} : { cmd }),
-    ...(workingDir === "" ? {} : { workingDir }),
-    ...(draft.console ? { console: true } : {}),
-    ...(tmpfs.length === 0 ? {} : { tmpfs: tmpfs.map((path) => ({ path })) }),
+    ...processFieldsOf(draft),
   };
 };
 
@@ -365,8 +356,6 @@ const variablesProblem = (rows: ReadonlyArray<VariableRow>) => {
 const firstFailure = (checks: ReadonlyArray<readonly [failed: boolean, reason: string]>) =>
   checks.find(([failed]) => failed)?.[1] ?? null;
 
-const isAbsolute = (path: string) => path.startsWith("/");
-
 const sourceProblem = (draft: Draft, context: DraftContext) =>
   firstFailure([
     [context.recipesOnly === true && draft.source !== "recipe", "Select a recipe."],
@@ -405,18 +394,13 @@ const recipeValuesProblem = (draft: Draft, context: DraftContext) => {
 const processProblem = (draft: Draft) =>
   kindOf(draft) === "game"
     ? null
-    : firstFailure([
+    : (firstFailure([
         [draft.source !== "build" && draft.image.trim() === "", "Enter a container image."],
-        [
-          draft.user.trim() !== "" && ownerOf(draft.user) === null,
-          "UID must be a whole number (0 or higher).",
-        ],
-        [
-          draft.workingDir.trim() !== "" && !isAbsolute(draft.workingDir.trim()),
-          "Working directory must start with /.",
-        ],
-        [!linesOf(draft.tmpfs).every(isAbsolute), "Each scratch path must start with /."],
-      ]);
+      ]) ?? processTextProblem(draft));
+
+/** Why the `/dev/shm` typed on Basics does not fit the memory picked on Resources. */
+export const shmFitProblem = (draft: Draft) =>
+  kindOf(draft) === "game" ? null : shmProblem(shmBytesIn(draft.shmMiB), limitsOf(draft).memoryMiB);
 
 const basicsProblem = (draft: Draft, context: DraftContext) =>
   firstFailure([[draft.name.trim() === "", "Enter a server name."]]) ??
@@ -432,6 +416,7 @@ const resourcesProblem = (draft: Draft) => {
         "CPU and memory limits must be greater than zero.",
       ],
     ]) ??
+    shmFitProblem(draft) ??
     processesProblem(draft.processes) ??
     mountsProblem(draft.mounts, draft.name)
   );
@@ -595,6 +580,9 @@ const variableFrom = (value: unknown): ReadonlyArray<VariableRow> =>
 const textsFrom = (value: unknown): ReadonlyArray<string> =>
   typeof value === "string" ? [value] : [];
 
+const capabilityFrom = (value: unknown): ReadonlyArray<Capability> =>
+  isCapability(value) ? [value] : [];
+
 const listFrom = <T>(value: unknown, each: (item: unknown) => ReadonlyArray<T>) =>
   Array.isArray(value) ? value.flatMap(each) : [];
 
@@ -622,6 +610,7 @@ const TEXT_KEYS = [
   "command",
   "workingDir",
   "tmpfs",
+  "shmMiB",
   "recipe",
   "cores",
   "memoryGiB",
@@ -636,6 +625,7 @@ export const draftFrom = (value: unknown): Draft => {
     ...texts,
     source: oneOf(value["source"], SOURCES, EMPTY.source),
     console: flagOf(value["console"], EMPTY.console),
+    capAdd: capabilitiesIn(listFrom(value["capAdd"], capabilityFrom)),
     customize: flagOf(value["customize"], EMPTY.customize),
     values: valuesFrom(value["values"]),
     recipeSecrets: listFrom(value["recipeSecrets"], textsFrom),

@@ -46,7 +46,7 @@ const KIND_LABELS: Readonly<Record<Kind, string>> = {
   s3: "S3 storage",
 };
 
-const CREATABLE: ReadonlyArray<Kind> = ["cloudflare", "s3"];
+const CREATABLE: ReadonlyArray<Kind> = ["cloudflare", "git", "s3"];
 
 interface KindCopy {
   readonly description: string;
@@ -92,7 +92,7 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
     secret: {
       label: "Access token",
       create:
-        "A read-only access token for these repositories. Stored encrypted on the node and never shown again.",
+        "A read-only access token for these repositories, or username:token where the host needs a username (GitLab: oauth2:token). Stored encrypted on the node and never shown again.",
     },
     sealed: "Token stored",
     missing: "Missing token. Builds cannot fetch private repositories.",
@@ -122,6 +122,12 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
   },
 };
 
+const PLACEHOLDERS: Readonly<Record<Kind, string>> = {
+  cloudflare: "Main zone",
+  git: "Company repositories",
+  s3: "Backups",
+};
+
 const KEEP_SECRET = "Leave blank to keep the current stored secret.";
 
 function IntegrationFields({
@@ -142,7 +148,7 @@ function IntegrationFields({
             id={id}
             autoFocus
             maxLength={MAX_NAME}
-            placeholder={draft.kind === "s3" ? "Backups" : "Main zone"}
+            placeholder={PLACEHOLDERS[draft.kind]}
             value={draft.name}
             onChange={(event) => onChange({ ...draft, name: event.target.value })}
           />
@@ -415,7 +421,7 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
         title="Integrations"
         count={integrations.data?.integrations.length}
         stack
-        description="Connect external providers for DNS-01 TLS certificates (Cloudflare) and remote volume backups (S3-compatible storage). Credentials are stored encrypted and never displayed again."
+        description="Connect external providers for DNS-01 TLS certificates (Cloudflare), private Git repositories for builds, and remote volume backups (S3-compatible storage). Credentials are stored encrypted and never displayed again."
         actions={
           <GatedButton
             gate={gate}
@@ -433,7 +439,8 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
           list.length === 0 ? (
             <EmptyState icon="globe" title="No integrations yet">
               Standard domains can still use HTTP certificates, while wildcard domains require
-              Cloudflare DNS. Backups remain local until you add S3 storage.
+              Cloudflare DNS. Builds fetch only public repositories until you add Git, and backups
+              remain local until you add S3 storage.
             </EmptyState>
           ) : (
             <ul className="divide-y divide-border/60">

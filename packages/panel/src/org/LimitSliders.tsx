@@ -18,12 +18,15 @@ export function LimitSliders({
   own,
   draft,
   onChange,
+  memoryError,
   className,
 }: {
   readonly usage: Usage | undefined;
   readonly own?: { readonly cpuMillis: number; readonly memoryMiB: number } | undefined;
   readonly draft: ServerLimitsDraft;
   readonly onChange: (draft: ServerLimitsDraft) => void;
+  /** What keeps the memory picked from fitting the rest of the server, shown under its slider. */
+  readonly memoryError?: string | null | undefined;
   readonly className?: string | undefined;
 }) {
   return (
@@ -42,6 +45,7 @@ export function LimitSliders({
         stops={stopsAround(MEMORY_STOPS, ceilingIn(usage, "memoryMiB"), draft.memoryGiB)}
         available={freeIn(usage, "memoryMiB", own === undefined ? 0 : own.memoryMiB * Bytes.MiB)}
         value={draft.memoryGiB}
+        error={memoryError}
         onChange={(memoryGiB) => onChange({ ...draft, memoryGiB })}
       />
       <ResourceSlider

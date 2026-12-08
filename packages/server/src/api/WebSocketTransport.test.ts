@@ -4,16 +4,37 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Ws from "ws";
 
-import { MAX_INBOUND_BYTES, MAX_PENDING_BYTES, serverOptions } from "./WebSocketTransport.ts";
+import {
+  MAX_INBOUND_BYTES,
+  MAX_PENDING_BYTES,
+  serverOptions,
+  serverOptionsWith,
+} from "./WebSocketTransport.ts";
 
 /** A `ws` server with the node's limits on a loopback port, closed when the test ends. */
-const server = Effect.acquireRelease(
-  Effect.callback<Ws.WebSocketServer>((resume) => {
-    const wss = new Ws.WebSocketServer({ host: "127.0.0.1", port: 0, ...serverOptions });
-    wss.once("listening", () => resume(Effect.succeed(wss)));
-  }),
-  (wss) => Effect.callback<void>((resume) => wss.close(() => resume(Effect.void))),
-);
+const serverWith = (options: typeof serverOptions) =>
+  Effect.acquireRelease(
+    Effect.callback<Ws.WebSocketServer>((resume) => {
+      const wss = new Ws.WebSocketServer({ host: "127.0.0.1", port: 0, ...options });
+      wss.once("listening", () => resume(Effect.succeed(wss)));
+    }),
+    (wss) => Effect.callback<void>((resume) => wss.close(() => resume(Effect.void))),
+  );
+
+const server = serverWith(serverOptions);
+
+const PING_MS = 40;
+
+/** Opens a raw upgrade on `port` that never reads, so it never answers a ping either. */
+const deafPeer = (port: number) => {
+  const peer = NodeNet.connect({ host: "127.0.0.1", port });
+  peer.write(
+    "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+  );
+  peer.pause();
+  return peer;
+};
 
 const portOf = (wss: Ws.WebSocketServer) => {
   const address = wss.address();
@@ -87,4 +108,47 @@ describe("websocket transport", () => {
       }),
     ),
   );
+
+  it.live("pings an idle peer on every interval, and keeps it while it answers", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const wss = yield* serverWith(serverOptionsWith({ pingIntervalMs: PING_MS }));
+        const client = new Ws.WebSocket(`ws://127.0.0.1:${portOf(wss)}`);
+        yield* Effect.addFinalizer(() => Effect.sync(() => client.terminate()));
+        const pinged = yield* Effect.callback<number>((resume) => {
+          let pings = 0;
+          client.on("ping", () => {
+            pings += 1;
+            if (pings === 4) resume(Effect.succeed(pings));
+          });
+        });
+        assert.strictEqual(pinged, 4);
+        assert.strictEqual(client.readyState, Ws.WebSocket.OPEN, "an answering peer stays");
+      }),
+    ),
+  );
+
+  it.live("terminates a peer that misses a pong window", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const wss = yield* serverWith(serverOptionsWith({ pingIntervalMs: PING_MS }));
+        const opened = Effect.callback<Ws.WebSocket>((resume) => {
+          wss.once("connection", (ws) => resume(Effect.succeed(ws)));
+        });
+        const peer = deafPeer(portOf(wss));
+        yield* Effect.addFinalizer(() => Effect.sync(() => peer.destroy()));
+        const ws = yield* opened;
+        const code = yield* Effect.callback<number>((resume) => {
+          ws.once("close", (closed: number) => resume(Effect.succeed(closed)));
+        });
+        assert.strictEqual(code, 1006, "terminated, with no close frame");
+      }),
+    ),
+  );
+
+  it("refuses a ping interval that is not positive", () => {
+    for (const pingIntervalMs of [0, -1, Number.NaN]) {
+      assert.throws(() => serverOptionsWith({ pingIntervalMs }), RangeError);
+    }
+  });
 });

@@ -93,7 +93,8 @@ function Process({
   readonly process: Schemas["UnitProcess"];
   readonly onEdit: () => void;
 }) {
-  // A server without a recipe runs what its editor names: changing it also needs `unit.custom`.
+  // A server without a recipe, app or game, runs what its editor names: changing it also needs
+  // `unit.custom`. A recipe's server runs its recipe's process.
   const write = allOf([
     useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } }),
     useCapability({ action: "unit.custom", targets: { project: unit.projectId } }),
@@ -104,7 +105,7 @@ function Process({
         title={<Titled icon={SquareTerminal}>Process</Titled>}
         description="Container image and startup configuration."
         actions={
-          unit.kind === "app" ? (
+          unit.recipeId === null ? (
             <GatedButton gate={write} size="sm" onClick={onEdit}>
               <Icon name="edit" />
               Edit
@@ -131,6 +132,20 @@ function Process({
           </Detail>
           <Detail label="Working directory" mono>
             {process.workingDir ?? "Image default"}
+          </Detail>
+          <Detail label="Shared memory" mono>
+            {process.shmSizeBytes === null ? (
+              <span className="text-muted-foreground">Default</span>
+            ) : (
+              Bytes.format(process.shmSizeBytes)
+            )}
+          </Detail>
+          <Detail label="Added capabilities" mono>
+            {process.capAdd.length === 0 ? (
+              <span className="text-muted-foreground">None</span>
+            ) : (
+              process.capAdd.join(" ")
+            )}
           </Detail>
         </dl>
       </CardBody>

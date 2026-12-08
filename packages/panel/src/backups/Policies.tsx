@@ -23,6 +23,15 @@ import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import {
+  type DestinationDraft,
+  destinationDraftOf,
+  destinationIn,
+  destinationProblem,
+  LOCAL_DRAFT,
+  sameDestination,
+} from "./destinationDraft.ts";
+import { DestinationFields } from "./DestinationFields.tsx";
 import { Glyph, keptTiers, LadderEditor, summaryOf, tierLines, type Tiers } from "./Ladder.tsx";
 import { policyDrafts } from "./policyDraft.ts";
 
@@ -32,8 +41,6 @@ type Destination = Schemas["BackupDestination"];
 export const destinationOf = (destination: Destination) =>
   destination.kind === "local" ? "This node" : `S3: ${destination.bucket}`;
 
-const LOCAL: Destination = { kind: "local" };
-
 const NEW = "new";
 
 const NEW_TIERS: Tiers = { daily: 7 };
@@ -41,6 +48,14 @@ const NEW_TIERS: Tiers = { daily: 7 };
 interface Draft {
   readonly name: string;
   readonly tiers: Tiers;
+  readonly destination: DestinationDraft;
+}
+
+/** What a policy is saved with. */
+interface Saved {
+  readonly name: string;
+  readonly tiers: Tiers;
+  readonly destination: Destination;
 }
 
 const sameTiers = (a: Tiers, b: Tiers) => JSON.stringify(a) === JSON.stringify(b);
@@ -71,7 +86,9 @@ function Facts({
 }
 
 const changedFrom = (initial: Draft, draft: Draft) =>
-  draft.name.trim() !== initial.name || !sameTiers(draft.tiers, initial.tiers);
+  draft.name.trim() !== initial.name ||
+  !sameTiers(draft.tiers, initial.tiers) ||
+  !sameDestination(draft.destination, initial.destination);
 
 function StaleDraft({
   stale,
@@ -141,7 +158,13 @@ const useStoredDraft = (org: string, target: string, initial: Draft, policy: Pol
     return found?.target === target ? found : null;
   });
   const [draft, setDraft] = useState<Draft>(() =>
-    stored === null ? initial : { name: stored.name, tiers: stored.tiers },
+    stored === null
+      ? initial
+      : {
+          name: stored.name,
+          tiers: stored.tiers,
+          destination: stored.destination ?? initial.destination,
+        },
   );
   const pinned = usePinnedOrNone(policy);
   const [restored, setRestored] = useState(() => stored?.revision ?? null);
@@ -169,7 +192,6 @@ function Editor({
   target,
   initial,
   policy,
-  destination,
   others,
   isNew,
   canEdit,
@@ -182,12 +204,11 @@ function Editor({
   readonly target: string;
   readonly initial: Draft;
   readonly policy: Policy | null;
-  readonly destination: Destination;
   readonly others: ReadonlyArray<Policy>;
   readonly isNew: boolean;
   readonly canEdit: boolean;
   readonly save: { readonly isPending: boolean; readonly error: unknown };
-  readonly onSave: (draft: Draft, revision: SeenRevision | null) => void;
+  readonly onSave: (saved: Saved, revision: SeenRevision | null) => void;
   readonly onCancel: () => void;
   readonly onDelete: () => void;
 }) {
@@ -199,8 +220,9 @@ function Editor({
   );
   const problem = nameProblem(draft.name, others);
   const stale = policy !== null && base !== policy.revision;
+  const destination = destinationIn(draft.destination);
   const ready = readyToSave({
-    problem,
+    problem: problem ?? destinationProblem(draft.destination),
     changed: isNew || changedFrom(initial, draft),
     ladderValid,
     stale,
@@ -210,7 +232,9 @@ function Editor({
       className="flex flex-col gap-4 px-4 pt-1 pb-4"
       onSubmit={(event) => {
         event.preventDefault();
-        if (ready) onSave({ ...draft, name: draft.name.trim() }, base);
+        if (ready && destination !== null) {
+          onSave({ name: draft.name.trim(), tiers: draft.tiers, destination }, base);
+        }
       }}
     >
       <StaleDraft stale={stale} onRestart={restart} />
@@ -238,8 +262,19 @@ function Editor({
         onChange={(tiers) => edit({ ...draft, tiers })}
         onValidChange={setLadderValid}
       />
-      <div className="flex flex-wrap gap-x-8 gap-y-4 border-t border-border pt-4">
-        <Facts label="Destination">{destinationOf(destination)}</Facts>
+      <div className="border-t border-border pt-4">
+        {canEdit ? (
+          <DestinationFields
+            org={org}
+            draft={draft.destination}
+            initial={initial.destination}
+            onChange={(next) => edit({ ...draft, destination: next })}
+          />
+        ) : (
+          <Facts label="Destination">
+            {policy === null ? "This node" : destinationOf(policy.destination)}
+          </Facts>
+        )}
       </div>
       <ProblemBanner error={save.error} />
       {canEdit ? (
@@ -270,14 +305,13 @@ function NewPolicy({
       <Editor
         org={org}
         target={NEW}
-        initial={{ name: "", tiers: NEW_TIERS }}
+        initial={{ name: "", tiers: NEW_TIERS, destination: LOCAL_DRAFT }}
         policy={null}
-        destination={LOCAL}
         others={others}
         isNew
         canEdit
         save={create}
-        onSave={(draft) => create.mutate({ ...draft, destination: LOCAL }, { onSuccess: onClose })}
+        onSave={(saved) => create.mutate(saved, { onSuccess: onClose })}
         onCancel={onClose}
         onDelete={onClose}
       />
@@ -301,21 +335,29 @@ function PolicyEditor({
   readonly onDelete: () => void;
 }) {
   const update = useUpdateBackupPolicy();
+  const initial: Draft = {
+    name: policy.name,
+    tiers: keptTiers(policy.tiers),
+    destination: destinationDraftOf(policy.destination),
+  };
   return (
     <Editor
       org={org}
       target={policy.id}
-      initial={{ name: policy.name, tiers: keptTiers(policy.tiers) }}
+      initial={initial}
       policy={policy}
-      destination={policy.destination}
       others={others}
       isNew={false}
       canEdit={canEdit}
       save={update}
-      onSave={({ name, tiers }, revision) => {
+      onSave={({ name, tiers, destination }, revision) => {
+        const moved = !sameDestination(destinationDraftOf(destination), initial.destination);
         if (revision !== null) {
           update.mutate(
-            { policy: policy.id, update: { name, tiers, revision } },
+            {
+              policy: policy.id,
+              update: { name, tiers, revision, ...(moved ? { destination } : {}) },
+            },
             { onSuccess: onClose },
           );
         }
@@ -348,12 +390,12 @@ function Summary({ policy }: { readonly policy: Policy }) {
             <span className="sr-only">{tierLines(policy.tiers).join(". ")}</span>
           </span>
         </Tooltip>
-        <span className="flex items-center gap-1.5">
+        <span className="flex min-w-0 items-center gap-1.5">
           <Icon
             name={policy.destination.kind === "local" ? "server" : "globe"}
-            className="size-3.5"
+            className="size-3.5 shrink-0"
           />
-          {destinationOf(policy.destination)}
+          <span className="min-w-0 wrap-anywhere">{destinationOf(policy.destination)}</span>
         </span>
       </div>
     </div>
