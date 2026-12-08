@@ -48,11 +48,19 @@ const privilegedRows = (rootRun: boolean): Reporter => ({
     const tally = (tag: string) => {
       const tagged = rows.filter((row) => row.tags.includes(tag));
       const ran = tagged.filter((row) => row.result().state !== "skipped");
-      return { ran, line: `${ran.length}/${tagged.length} ${tag}` };
+      return { tagged, ran, line: `${ran.length}/${tagged.length} ${tag}` };
     };
     const root = tally("root");
     const unprivileged = tally("unprivileged");
     process.stdout.write(`\n Privileged rows: ${root.line}, ${unprivileged.line} ran\n`);
+    const stray = root.tagged.filter((row) => row.module.project.name !== "node");
+    if (stray.length > 0) {
+      const listed = stray
+        .map((row) => `   ${row.module.relativeModuleId} (${row.module.project.name})\n`)
+        .join("");
+      process.stderr.write(` root-tagged tests must live in the node project\n${listed}`);
+      process.exitCode = 1;
+    }
     if (!rootRun) return;
     const ran = new Map<string, number>();
     for (const row of root.ran) {
@@ -75,7 +83,7 @@ export default defineConfig(({ mode }) => {
   const rootRun = mode === "root";
   if (rootRun && !asRoot) {
     throw new Error(
-      "test:root runs the root-only rows: run it as root on a throwaway VM, or through `pnpm test:integration --root`",
+      "test:root --host requires root: run `pnpm test:root` (uses a root container) or run with sudo",
     );
   }
   return {
@@ -115,12 +123,12 @@ export default defineConfig(({ mode }) => {
               "packages/panel/src/**/*.test.ts",
               "packages/server/src/**/*.test.ts",
             ],
-            // Docker and canary rows need a real engine and root, under `pnpm test:docker` and
-            // `pnpm test:canary`; dom and deep rows have projects of their own.
+            // Docker and recipe rows need a real engine and root, under `pnpm test:docker` and
+            // `pnpm test:recipes`; dom and deep rows have projects of their own.
             exclude: [
               ...configDefaults.exclude,
               "**/*.docker.test.ts",
-              "**/*.canary.test.ts",
+              "**/*.recipes.test.ts",
               "**/*.dom.test.{ts,tsx}",
               ...DEEP_PATTERNS,
             ],

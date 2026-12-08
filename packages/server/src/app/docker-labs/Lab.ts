@@ -1,7 +1,7 @@
 /**
  * The real-Docker qualification suite's fixture: the production assembly over the live engine,
- * host, Caddy and worker runner, driven over `/v1` in-process. `pnpm test:docker` runs it as root
- * with Docker 29, on a throwaway VM or in `pnpm test:integration`'s container: the labs start
+ * host, Caddy and worker runner, driven over `/v1` in-process. `pnpm test:docker` runs it in
+ * parallel DinD containers (`--host` runs directly as root with Docker 29 on a VM): the labs start
  * containers, bind 80/443 on the host network and chown volumes to uid 1000. The engine shares
  * this process's filesystem, so binds name the paths the labs see. Every image is pinned by id
  * before anything runs from it. `pnpm check` never runs them: `vitest.config.ts` leaves

@@ -1,6 +1,7 @@
 /**
- * Vitest global setup for Docker labs and shared image definitions used by `Dind.ts`, `Lab.ts`,
- * and `Installed.ts`. Builds `alloco` from this checkout unless `ALLOCO_LAB_WORKER_IMAGE` is set.
+ * Vitest global setup for `test:docker` and `test:recipes`, plus shared image definitions used by
+ * `Dind.ts`, `Lab.ts`, and `Installed.ts`. Builds `alloco` from this checkout unless
+ * `ALLOCO_LAB_WORKER_IMAGE` is set.
  */
 import { BUILDER_IMAGE, VERSION } from "@alloco/contract";
 import * as NodeServices from "@effect/platform-node/NodeServices";

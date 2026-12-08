@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.14@sha256:4c68376a702446fc3c79af22de146a148bc3367e73c25a5803d453b6b3f722fb
 #
-# Privileged container image for `pnpm test:integration` (own Docker 29 daemon and ports 80/443).
+# Privileged container image for `pnpm test:root`, `pnpm test:docker` and `pnpm test:recipes`.
 # glibc (not musl): `host/Native.ts` and the contained worker `dlopen` `libc.so.6` via `node:ffi`,
 # and `@effect/tsgo` bundles glibc binaries for `tsrs` and `oxlint`.
 
@@ -62,13 +62,13 @@ case ${1:-} in
 esac
 EOF
 
-COPY --chmod=0755 <<'EOF' /usr/local/bin/alloco-integration
+COPY --chmod=0755 <<'EOF' /usr/local/bin/alloco-test
 #!/bin/bash
-# alloco-integration --prepare: unpacks stdin checkout into /cache/work and installs with /cache/pnpm-store.
-# alloco-integration [--root] [--docker] [--canary] [-- ARG...]: runs suites against read-only
-# /cache/work and prints final `alloco-telemetry {...}` JSON line.
+# alloco-test --prepare: unpacks stdin checkout into /cache/work and installs with /cache/pnpm-store.
+# alloco-test <root|docker|recipes> [-- ARG...]: runs suite against read-only /cache/work and
+# prints final `alloco-telemetry {...}` JSON line.
 set -euo pipefail
-say() { echo "alloco-integration: $*"; }
+say() { echo "alloco-test: $*"; }
 
 if [[ ${1:-} == --prepare ]]; then
   rm -rf /cache/work
@@ -80,20 +80,14 @@ if [[ ${1:-} == --prepare ]]; then
   exit 0
 fi
 
-suites=()
-while [[ $# -gt 0 ]]; do
-  case $1 in
-    --root) suites+=(root) ;;
-    --docker) suites+=(docker) ;;
-    --canary) suites+=(canary) ;;
-    --) shift && break ;;
-    *) echo "alloco-integration: unknown argument $1" >&2; exit 2 ;;
-  esac
-  shift
-done
-[[ ${#suites[@]} -gt 0 ]] || { echo "alloco-integration: name --prepare, --root, --docker, --canary or several" >&2; exit 2; }
+suite=${1:-}
+case $suite in
+  root|docker|recipes) shift ;;
+  *) echo "alloco-test: expected --prepare, root, docker, or recipes" >&2; exit 2 ;;
+esac
+[[ ${1:-} != -- ]] || shift
 engine=0
-[[ " ${suites[*]} " == *" docker "* || " ${suites[*]} " == *" canary "* ]] && engine=1
+[[ $suite == docker || $suite == recipes ]] && engine=1
 
 # cgroup v2: move processes out of the root cgroup so dockerd can enable subtree controllers.
 cgroup=/sys/fs/cgroup
@@ -130,14 +124,12 @@ setup=$SECONDS
 readonly=(--configLoader native --no-cache --no-fsModuleCache)
 cd /cache/work
 status=0
-for suite in "${suites[@]}"; do
-  say "running test:$suite"
-  case $suite in
-    root) pnpm test:root || status=$? ;;
-    docker) pnpm test:docker "${readonly[@]}" "$@" || status=$? ;;
-    canary) pnpm test:canary "${readonly[@]}" "$@" || status=$? ;;
-  esac
-done
+say "running test:$suite"
+case $suite in
+  root) pnpm exec vitest run --mode root --project=node --tagsFilter root "${readonly[@]}" || status=$? ;;
+  docker) pnpm exec vitest run --config vitest.docker.config.ts "${readonly[@]}" "$@" || status=$? ;;
+  recipes) pnpm exec vitest run --config vitest.recipes.config.ts "${readonly[@]}" "$@" || status=$? ;;
+esac
 # Clean shutdown keeps the cached /var/lib/docker volume consistent across runs.
 [[ $engine == 0 ]] || lab-dockerd stop || true
 
@@ -152,4 +144,4 @@ exit "$status"
 EOF
 
 ENV ALLOCO_LAB_DOCKERD_CONTROL=/usr/local/bin/lab-dockerd
-ENTRYPOINT ["alloco-integration"]
+ENTRYPOINT ["alloco-test"]
