@@ -1,6 +1,8 @@
 import { Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
@@ -51,16 +53,54 @@ const quotaPending = (state: QuotaState) =>
   (state.preparation_json.appliedCapBytes !== state.cap_bytes ||
     state.preparation_json.appliedCapRevision !== state.revision);
 
+/** Where `installation.settings_json` keeps the lowest project ID new volumes may take. */
+const FLOOR_PATH = "$.volumes.firstQuotaProject";
+const FloorRow = Schema.Struct({ first: Schema.NullOr(Schema.Int) });
+
 export const nextQuotaProject = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const floor = yield* sql`
+    SELECT json_extract(settings_json, ${FLOOR_PATH}) AS first FROM installation
+  `.pipe(Rows.all(FloorRow));
   const taken = yield* sql`
     SELECT quota_project_id FROM volume_allocation
     WHERE released_at IS NULL AND quota_project_id IS NOT NULL ORDER BY quota_project_id
   `.pipe(Rows.all(QuotaIdRow));
   return lowestFree(
     taken.map((row) => row.quota_project_id),
-    FIRST_QUOTA_PROJECT,
+    Math.max(FIRST_QUOTA_PROJECT, floor[0]?.first ?? 0),
   );
+});
+
+/** Keeps every project ID below `first` from new volumes; never lowers an earlier floor. */
+export const reserveQuotaProjectsBelow = (first: number) =>
+  SqlClient.SqlClient.use(
+    (sql) => sql`
+      UPDATE installation SET settings_json = json_set(settings_json, ${FLOOR_PATH},
+        max(coalesce(json_extract(settings_json, ${FLOOR_PATH}), 0), ${first}))
+    `,
+  );
+
+/**
+ * Reads the project ID of every directory in `volumesDir`, whether the store knows it or not:
+ * none when the filesystem keeps no project IDs.
+ */
+export const quotaProjectsIn = Effect.fn("VolumeQuota.quotaProjectsIn")(function* (
+  volumesDir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const host = yield* Host;
+  const ids: Array<number> = [];
+  for (const name of yield* fs.readDirectory(volumesDir)) {
+    const dir = `${volumesDir}/${name}`;
+    if ((yield* fs.stat(dir)).type !== "Directory") continue;
+    const attr = yield* host
+      .getVolumeProject(dir)
+      .pipe(Effect.asSome, Effect.catchTags({ QuotaUnavailable: () => Effect.succeedNone }));
+    if (Option.isNone(attr)) return [];
+    if (attr.value.projectId !== 0) ids.push(attr.value.projectId);
+  }
+  return ids;
 });
 
 export const make = Effect.gen(function* () {

@@ -180,19 +180,28 @@ jobs:
             > manifest.json
           cat manifest.json
 
+      # The released install.sh carries this release's image and manifest, so it reads no JSON.
+      - name: Stamp install.sh
+        env:
+          ALLOCO: ${{ steps.names.outputs.alloco }}@${{ steps.alloco.outputs.digest }}
+        run: |
+          mkdir release
+          install/stamp.sh manifest.json "$ALLOCO" > release/install.sh
+          bash -n release/install.sh
+          grep -F "release_image='$ALLOCO' " release/install.sh
+
       # The released install.sh dry-runs the released image's own installer on it, as users will.
       - name: Validate manifest.json with the installer
         env:
           ALLOCO: ${{ steps.names.outputs.alloco }}@${{ steps.alloco.outputs.digest }}
         run: |
-          bash -n install/install.sh
           for image in $(jq -r '.images[]' manifest.json); do
             [[ $image == *@sha256:* ]] || { echo "::error::$image is not pinned by digest"; exit 1; }
             docker buildx imagetools inspect "$image" >/dev/null
           done
           [[ $(jq -r .images.alloco manifest.json) == "$ALLOCO" ]]
-          launch=$(install/install.sh --manifest=manifest.json --root=/srv/custom-alloco --dry-run \
-            2>install.log) || { cat install.log; exit 1; }
+          launch=$(bash release/install.sh --root=/srv/custom-alloco --dry-run 2>install.log) ||
+            { cat install.log; exit 1; }
           cat install.log
           jq -e --slurpfile manifest manifest.json '
             .env.ALLOCO_GATEWAY_IMAGE == $manifest[0].images.gateway
@@ -225,4 +234,4 @@ jobs:
             --title "$TAG" \
             --generate-notes \
             "${extra[@]}" \
-            manifest.json install/install.sh
+            manifest.json release/install.sh

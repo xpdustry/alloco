@@ -33,13 +33,14 @@ interface Shape {
   readonly seed: (
     container: Omit<
       FakeSelfContainer,
-      "id" | "imageId" | "restartCount" | "restarting" | "binds"
+      "id" | "imageId" | "restartCount" | "restarting" | "binds" | "mounts"
     > & {
       readonly id: string;
       readonly imageId?: string;
       readonly restartCount?: number;
       readonly restarting?: boolean;
       readonly binds?: ReadonlyArray<string>;
+      readonly mounts?: SelfContainer["mounts"];
     },
   ) => void;
   readonly addImage: (ref: string, image: FakeImage) => void;
@@ -135,6 +136,7 @@ const make = Effect.sync(() => {
         },
         env: spec.env,
         binds: spec.binds,
+        mounts: spec.mounts ?? [],
         networkMode: spec.networkMode,
         capAdd: spec.capAdd,
         usernsMode: spec.usernsMode,
@@ -281,6 +283,7 @@ const make = Effect.sync(() => {
         restartCount: container.restartCount ?? 0,
         restarting: container.restarting ?? false,
         binds: container.binds ?? [],
+        mounts: container.mounts ?? [],
       });
     },
     addImage: (ref, image) => {

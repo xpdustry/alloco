@@ -7,8 +7,8 @@ import * as Effect from "effect/Effect";
 
 const REPO = new URL("../../../../", import.meta.url).pathname;
 const INSTALLER = `${REPO}install/install.sh`;
-const DEFAULT_MANIFEST =
-  "https://github.com/xpdustry/alloco/releases/latest/download/manifest.json";
+const STAMP = `${REPO}install/stamp.sh`;
+const MANIFEST_URL = "https://example.com/release/manifest.json";
 const read = (path: string) => NodeFS.readFileSync(`${REPO}${path}`, "utf8");
 
 const scratch = NodeFS.mkdtempSync(`${NodeOS.tmpdir()}/alloco-shim-`);
@@ -118,9 +118,10 @@ const shim = (
   env: Record<string, string> = {},
   prepare?: (dir: string) => void,
   hidden?: ReadonlyArray<string>,
+  installer: string = INSTALLER,
 ): Shim => {
   const { dir, rooted, env: runEnv } = prepareRun(args, env, prepare, hidden);
-  const result = NodeChildProcess.spawnSync("bash", [INSTALLER, ...rooted], {
+  const result = NodeChildProcess.spawnSync("bash", [installer, ...rooted], {
     encoding: "utf8",
     cwd: dir,
     env: runEnv,
@@ -192,53 +193,130 @@ describe("install.sh", () => {
     assert.deepStrictEqual(help.calls, []);
   });
 
-  it("installs the latest release by default, its manifest downloaded and bound read-only", () => {
-    const result = shim(["--node-addresses", "203.0.113.7"], { MANIFEST_BODY: PRETTY });
+  /** `install/stamp.sh` run as the release workflow runs it: the stamped copy, or its refusal. */
+  const stamped = (manifest: string, image: string) => {
+    runs += 1;
+    const dir = `${scratch}/stamp-${runs}`;
+    NodeFS.mkdirSync(dir);
+    NodeFS.writeFileSync(`${dir}/manifest.json`, manifest);
+    const result = NodeChildProcess.spawnSync("bash", [STAMP, `${dir}/manifest.json`, image], {
+      encoding: "utf8",
+    });
+    NodeFS.writeFileSync(`${dir}/install.sh`, result.stdout);
+    return { ...result, installer: `${dir}/install.sh` };
+  };
+
+  it("installs its own release once stamped, reading no JSON and downloading nothing", () => {
+    const image = `registry.example/alloco@sha256:${"a".repeat(64)}`;
+    const release = stamped(PRETTY, image);
+    assert.strictEqual(release.status, 0, release.stderr);
+    const parsed = NodeChildProcess.spawnSync("bash", ["-n", release.installer]);
+    assert.strictEqual(parsed.status, 0);
+    const host = ["jq", "python3", "node", "curl"];
+    const result = shim(
+      ["--node-addresses", "203.0.113.7"],
+      {},
+      undefined,
+      host,
+      release.installer,
+    );
     assert.strictEqual(result.status, 0, result.stderr);
     assert.strictEqual(result.stdout, '{"name":"alloco"}\n');
-    const image = `registry.example/alloco@sha256:${"a".repeat(64)}`;
-    const download = bindsOf(result.run)
+    assert.isFalse(result.calls.some((call) => call.startsWith("curl")));
+    assert.include(result.calls, `docker image inspect ${image}`);
+    assert.strictEqual(result.run[result.run.indexOf("install") - 2], image);
+    const bound = bindsOf(result.run)
       .find((bind) => bind.endsWith(":/manifest.json:ro"))
       ?.split(":")[0];
-    assert.isDefined(download);
-    assert.include(result.calls, `curl -fsSL ${DEFAULT_MANIFEST} -o ${download}`);
-    assert.include(result.calls, `docker image inspect ${image}`);
-    // The download goes once the installer is done with it.
-    assert.isFalse(NodeFS.existsSync(download ?? ""));
-    assert.strictEqual(result.run[result.run.indexOf("install") - 2], image);
+    assert.isDefined(bound);
+    // The stamped manifest is what `alloco install` reads, and goes once it is done with it.
+    assert.isFalse(NodeFS.existsSync(bound ?? ""));
     assert.deepStrictEqual(installArgs(result.run), [
       "--manifest",
       "/manifest.json",
       "--node-addresses",
       "203.0.113.7",
     ]);
+
+    // --image still wins, and then nothing of the release goes in.
+    const other = shim(
+      ["--image", "registry.example/alloco:dev"],
+      {},
+      undefined,
+      host,
+      release.installer,
+    );
+    assert.strictEqual(other.status, 0, other.stderr);
+    assert.include(other.run, "registry.example/alloco:dev");
+    assert.notInclude(other.run, "--manifest");
   });
 
-  it("reads a local manifest, compact or pretty, and lets --image win over it", () => {
-    const compact = `{"version":"0.1.0","images":{"gateway":"g:1","alloco":"registry.example/alloco:0.1.0"}}`;
-    const local = shim(["--manifest", "release/manifest.json", "--dry-run"], {}, (dir) => {
-      NodeFS.mkdirSync(`${dir}/release`);
-      NodeFS.writeFileSync(`${dir}/release/manifest.json`, compact);
-    });
+  it("stamps only a manifest and image it can hold in single quotes, naming each other", () => {
+    const image = `registry.example/alloco@sha256:${"a".repeat(64)}`;
+    for (const [manifest, refused] of [
+      [PRETTY.replace("0.1.0", "it's"), "single quote"],
+      [PRETTY.replace("0.1.0", "0.1.0\u001b"), "control character"],
+      ["", "is empty"],
+      [PRETTY, "not an image reference its manifest names"],
+    ] as const) {
+      const wanted = manifest === PRETTY ? "registry.example/other:1" : image;
+      const result = stamped(manifest, wanted);
+      assert.strictEqual(result.status, 1, manifest);
+      assert.include(result.stderr, refused, manifest);
+    }
+    const release = read(".github/workflows/release.yaml");
+    assert.include(release, 'install/stamp.sh manifest.json "$ALLOCO" > release/install.sh');
+    assert.include(release, "manifest.json release/install.sh");
+    assert.notInclude(release, "install/install.sh");
+  });
+
+  it("needs --image as the repository has it, and --image beside a manifest", () => {
+    const bare = shim(["--node-addresses", "203.0.113.7"]);
+    assert.strictEqual(bare.status, 1);
+    assert.include(bare.stderr, "this install.sh is not a release's: pass --image IMAGE");
+    const manifestOnly = shim(["--manifest", "m.json"], {}, (dir) =>
+      NodeFS.writeFileSync(`${dir}/m.json`, PRETTY),
+    );
+    assert.strictEqual(manifestOnly.status, 1);
+    assert.include(manifestOnly.stderr, "--manifest needs --image too");
+    for (const refused of [bare, manifestOnly]) assert.deepStrictEqual(refused.calls, []);
+  });
+
+  it("binds a local or downloaded manifest beside --image, read-only", () => {
+    const local = shim(
+      [
+        "--image",
+        "registry.example/alloco:dev",
+        "--manifest",
+        "release/manifest.json",
+        "--dry-run",
+      ],
+      {},
+      (dir) => {
+        NodeFS.mkdirSync(`${dir}/release`);
+        NodeFS.writeFileSync(`${dir}/release/manifest.json`, PRETTY);
+      },
+    );
     assert.strictEqual(local.status, 0, local.stderr);
     assert.isFalse(local.calls.some((call) => call.startsWith("curl")));
     assert.include(bindsOf(local.run), `${local.dir}/release/manifest.json:/manifest.json:ro`);
-    assert.include(local.run, "registry.example/alloco:0.1.0");
-    assert.deepStrictEqual(installArgs(local.run), ["--dry-run", "--manifest", "/manifest.json"]);
-
-    const pinned = shim(
-      ["--image", "registry.example/alloco:dev", "--manifest", "m.json"],
-      {},
-      (dir) => NodeFS.writeFileSync(`${dir}/m.json`, PRETTY),
-    );
-    assert.strictEqual(pinned.status, 0, pinned.stderr);
-    assert.include(pinned.run, "registry.example/alloco:dev");
-    assert.deepStrictEqual(installArgs(pinned.run), [
+    assert.deepStrictEqual(installArgs(local.run), [
+      "--dry-run",
       "--manifest",
       "/manifest.json",
       "--image",
       "registry.example/alloco:dev",
     ]);
+
+    const downloaded = shim(["--image", "x:1", "--manifest", MANIFEST_URL], {
+      MANIFEST_BODY: PRETTY,
+    });
+    assert.strictEqual(downloaded.status, 0, downloaded.stderr);
+    const download = bindsOf(downloaded.run)
+      .find((bind) => bind.endsWith(":/manifest.json:ro"))
+      ?.split(":")[0];
+    assert.include(downloaded.calls, `curl -fsSL ${MANIFEST_URL} -o ${download}`);
+    assert.isFalse(NodeFS.existsSync(download ?? ""));
 
     const imageOnly = shim(["--image", "registry.example/alloco:dev"]);
     assert.strictEqual(imageOnly.status, 0, imageOnly.stderr);
@@ -246,121 +324,29 @@ describe("install.sh", () => {
     assert.notInclude(imageOnly.run, "--manifest");
   });
 
-  it("refuses an empty value rather than falling back to the latest release", () => {
+  it("refuses an empty value rather than falling back to a default", () => {
     for (const flag of ["--image", "--manifest", "--root", "--log-dir"]) {
-      const empty = shim([flag, "", "--node-addresses", "203.0.113.7"], { MANIFEST_BODY: PRETTY });
+      const empty = shim([flag, "", "--node-addresses", "203.0.113.7"]);
       assert.strictEqual(empty.status, 1, flag);
       assert.include(empty.stderr, `${flag} takes a value`);
       assert.deepStrictEqual(empty.calls, [], flag);
     }
   });
 
-  it("refuses a manifest it cannot read or that names no alloco image", () => {
-    const missing = shim(["--manifest", "nowhere.json"]);
+  it("refuses a manifest it cannot read or download, and an image no reference can be", () => {
+    const missing = shim(["--image", "x:1", "--manifest", "nowhere.json"]);
     assert.strictEqual(missing.status, 1);
     assert.include(missing.stderr, "cannot read the manifest");
-    const nameless = shim(["--manifest", "m.json"], {}, (dir) =>
-      NodeFS.writeFileSync(`${dir}/m.json`, '{"version": "0.1.0", "images": {"gateway": "g:1"}}'),
-    );
-    assert.strictEqual(nameless.status, 1);
-    assert.include(nameless.stderr, "no image reference in");
-    assert.include(nameless.stderr, "m.json's images.alloco");
-    const offline = shim([], { MANIFEST_BODY: "" }, (dir) => {
+    const offline = shim(["--image", "x:1", "--manifest", MANIFEST_URL], {}, (dir) => {
       NodeFS.unlinkSync(`${dir}/bin/curl`);
       NodeFS.writeFileSync(`${dir}/bin/curl`, "#!/bin/bash\nexit 22\n", { mode: 0o755 });
     });
     assert.strictEqual(offline.status, 1);
-    assert.include(offline.stderr, `cannot download ${DEFAULT_MANIFEST}`);
-    for (const refused of [missing, nameless, offline]) assert.deepStrictEqual(refused.run, []);
-  });
-
-  for (const reader of ["jq", "python3", "node"] as const) {
-    const others = ["jq", "python3", "node"].filter((name) => name !== reader);
-    const usable = reader === "node" || NodeFS.existsSync(`/usr/bin/${reader}`);
-    it.effect.skipIf(!usable)(
-      `reads exactly images.alloco with ${reader}, refusing it unusable`,
-      () =>
-        Effect.gen(function* () {
-          const readManifest = (manifest: string) =>
-            shimEffect(
-              ["--manifest", "m.json"],
-              {},
-              (dir) => NodeFS.writeFileSync(`${dir}/m.json`, manifest),
-              others,
-            );
-          const valid = [
-            '{"metadata": {"alloco": "evil.example/x:1"}, "images": {"alloco": "good.example/x:1"}}',
-            '{"images": {"gateway": "g:1", "alloco"\n  :\n  "good.example/x:1"}}',
-          ];
-          const invalid = [
-            '{"images": {}}',
-            '{"alloco": "evil.example/x:1", "images": {"gateway": "g:1"}}',
-            '{"images": {"alloco": 1}}',
-            '{"images": {"alloco": ["x"]}}',
-            '{"images": "x"}',
-            '["x"]',
-            '{"images": {"alloco": ""}}',
-            '{"images": {"alloco": "good.example/x:1 --privileged"}}',
-            '{"images": {"alloco": "good.example/x:1\\n"}}',
-            '{"images": {"alloco": "good.example/x:1\\t"}}',
-            '{"images": {"alloco": "--privileged"}}',
-            // Bash would drop a NUL from what the reader prints: the reader refuses it first.
-            '{"images": {"alloco": "good.example/x:1\\u0000"}}',
-            '{"images": {"alloco": "good.example/x:1\\u0000--privileged"}}',
-            '{"images": {"alloco": "\\u0000-x:1"}}',
-            '{"images": {"alloco": "good.example/x:1\\u007f"}}',
-            '{"images": {"alloco": "good.example/x:1\\u001b"}}',
-            '{"images": {"alloco": "good.example/x:1\\r"}}',
-            '{"images": {"alloco": "a:1"}} {"images": {"alloco": "b:1"}}',
-            "{not json",
-          ];
-          const [validResults, invalidResults] = yield* Effect.all(
-            [
-              Effect.forEach(
-                valid,
-                (manifest) => Effect.map(readManifest(manifest), (res) => [manifest, res] as const),
-                { concurrency: SHIM_CONCURRENCY },
-              ),
-              Effect.forEach(
-                invalid,
-                (manifest) => Effect.map(readManifest(manifest), (res) => [manifest, res] as const),
-                { concurrency: SHIM_CONCURRENCY },
-              ),
-            ],
-            { concurrency: 2 },
-          );
-          for (const [manifest, found] of validResults) {
-            assert.strictEqual(found.status, 0, found.stderr);
-            assert.include(found.calls, "docker image inspect good.example/x:1", manifest);
-            assert.strictEqual(found.run[found.run.indexOf("install") - 2], "good.example/x:1");
-          }
-          for (const [manifest, refused] of invalidResults) {
-            assert.strictEqual(refused.status, 1, manifest);
-            assert.include(refused.stderr, "no image reference in", manifest);
-            assert.isFalse(
-              refused.calls.some(
-                (call) => call.startsWith("docker image") || call.startsWith("docker pull"),
-              ),
-              manifest,
-            );
-            assert.deepStrictEqual(refused.run, [], manifest);
-          }
-        }),
-    );
-  }
-
-  it("asks for a JSON reader, or --image, when the host has none", () => {
-    const write = (dir: string) => NodeFS.writeFileSync(`${dir}/m.json`, PRETTY);
-    const bare = shim(["--manifest", "m.json"], {}, write, ["jq", "python3", "node"]);
-    assert.strictEqual(bare.status, 1);
-    assert.include(bare.stderr, "needs jq, python3 or node: install one, or pass --image");
-    assert.deepStrictEqual(bare.run, []);
-    const given = shim(["--manifest", "m.json", "--image", "x:1"], {}, write, [
-      "jq",
-      "python3",
-      "node",
-    ]);
-    assert.strictEqual(given.status, 0, given.stderr);
+    assert.include(offline.stderr, `cannot download ${MANIFEST_URL}`);
+    const flag = shim(["--image", "--privileged"]);
+    assert.strictEqual(flag.status, 1);
+    assert.include(flag.stderr, "not an image reference");
+    for (const refused of [missing, offline, flag]) assert.deepStrictEqual(refused.run, []);
   });
 
   it.effect("reads --flag=value as --flag value, and takes --dry-run only alone", () =>
@@ -379,7 +365,7 @@ describe("install.sh", () => {
         "registry.example/alloco:2",
       ]);
 
-      const manifest = shim(["--manifest=m.json", "--dry-run"], {}, (dir) =>
+      const manifest = shim(["--image=x", "--manifest=m.json", "--dry-run"], {}, (dir) =>
         NodeFS.writeFileSync(`${dir}/m.json`, PRETTY),
       );
       assert.strictEqual(manifest.status, 0, manifest.stderr);

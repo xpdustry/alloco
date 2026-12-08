@@ -1,6 +1,7 @@
 /**
  * Implements offline `alloco recover` operations on `/data`.
- * Every mutation holds `store.lock` so it refuses to run alongside a live node.
+ * Every mutation holds `updater.lock` and `store.lock` so it refuses to run alongside an update
+ * or a live node.
  */
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -15,18 +16,23 @@ import { SqlClient } from "effect/sql";
 
 import * as Credentials from "#access/Credentials.ts";
 import { appendNodeHistory } from "#access/Users.ts";
+import * as BuildDisks from "#builds/BuildDisks.ts";
 import { Host } from "#host/Host.ts";
+import * as VolumeQuota from "#storage/VolumeQuota.ts";
 import * as Commit from "#store/Commit.ts";
 import * as CommitHooks from "#store/CommitHooks.ts";
 import * as Failpoints from "#store/Failpoints.ts";
 import * as KeyRing from "#store/KeyRing.ts";
+import * as Offline from "#store/Offline.ts";
 import * as Preflight from "#store/Preflight.ts";
 import * as ReadDb from "#store/ReadDb.ts";
+import * as StoreSchema from "#store/Schema.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 import * as WriteDbLayer from "#store/WriteDb.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
-import { copyDurably } from "./UpdateParts.ts";
+import { OLD_NAME, copyDurably, holdUpdaterLock } from "./UpdateParts.ts";
+import * as UpdateRecord from "./UpdateRecord.ts";
 
 class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRefused", {
   detail: Schema.String,
@@ -40,15 +46,43 @@ const refuse = (detail: string) => RecoveryRefused.make({ detail });
 
 const { ASIDE, DATABASE, KEY_FILE, SIDECARS, STAGED } = Preflight;
 
+/** Holds `updater.lock`, then `store.lock`, in the updater's order: no update or node runs alongside. */
 const exclusively = Effect.fn("Recovery.exclusively")(function* (dataDir: string) {
   const host = yield* Host;
   const path = yield* Path.Path;
+  yield* holdUpdaterLock(dataDir).pipe(
+    Effect.catchTags({
+      LockHeld: () =>
+        refuse(`An update or install is using ${dataDir}/updater.lock. Wait for it to finish.`),
+    }),
+  );
   const lock = path.join(dataDir, "store.lock");
   yield* host.acquireStoreLock(lock).pipe(
     Effect.catchTags({
       LockHeld: () => refuse(`alloco is using ${lock}. Stop it before recovering ${dataDir}.`),
     }),
   );
+});
+
+/**
+ * Refuses while `update.json` records an update not yet settled: its rollback would put the
+ * pre-update database back over the change. Called with `updater.lock` held, so no updater runs.
+ */
+const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(function* (
+  dataDir: string,
+) {
+  const file = `${dataDir}/update.json`;
+  const found = yield* UpdateRecord.read(dataDir).pipe(
+    Effect.catchTags({
+      UpdateRecordUnreadable: (error) => refuse(error.message),
+    }),
+  );
+  if (Option.isSome(found) && !UpdateRecord.isFinal(found.value.stage)) {
+    // Boot and the updater both read a missing update.json as no update: nothing rolls back then.
+    return yield* refuse(
+      `Update ${found.value.updateId} is ${found.value.stage} in ${file}, and finishing it may put the pre-update database back over this. Run \`alloco update run\` to finish it first. If it cannot finish, give the update up by hand: move ${file} aside and run this again. Then leave one node container, the one of the release this command runs from, under the name it was installed with, and remove the update's others (\`docker ps -a --filter name=alloco\`): a leftover ${OLD_NAME} fails the next update. If the one to keep is ${OLD_NAME}, remove the container holding the installed name and \`docker rename ${OLD_NAME} <name>\` before starting it.`,
+    );
+  }
 });
 
 /** Builds an offline store layer with no event publishers attached. */
@@ -84,6 +118,7 @@ export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (opti
   return yield* Effect.scoped(
     Effect.gen(function* () {
       yield* exclusively(options.dataDir);
+      yield* refuseUnsettledUpdate(options.dataDir);
       const context = yield* Layer.build(offlineStore(options.dataDir));
       const credentials = Context.get(context, Credentials.Credentials);
       const writeDb = Context.get(context, WriteDb);
@@ -241,6 +276,77 @@ const swapIn = Effect.fn("Recovery.swapIn")(function* (dataDir: string) {
   });
 });
 
+interface Revoked {
+  readonly sessions: number;
+  readonly tokens: number;
+  readonly invites: number;
+}
+
+/** Revokes every session and API token, and withdraws every pending invite. */
+const revokeCredentials = Effect.fn("Recovery.revokeCredentials")(function* (now: number) {
+  const sql = yield* SqlClient.SqlClient;
+  const sessions = yield* sql`
+    UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
+    WHERE revoked_at IS NULL RETURNING id
+  `;
+  const tokens =
+    yield* sql`UPDATE token SET revoked_at = ${now} WHERE revoked_at IS NULL RETURNING id`;
+  const invites = yield* sql`
+    UPDATE invite SET withdrawn_at = ${now}
+    WHERE used_at IS NULL AND withdrawn_at IS NULL RETURNING id
+  `;
+  const revoked: Revoked = {
+    sessions: sessions.length,
+    tokens: tokens.length,
+    invites: invites.length,
+  };
+  yield* appendNodeHistory({
+    actor: { kind: "system", reason: "recover" },
+    verb: "system.restore.credentialsRevoked",
+    detail: {
+      offline: true,
+      sessions: String(revoked.sessions),
+      tokens: String(revoked.tokens),
+      invites: String(revoked.invites),
+    },
+    at: now,
+  });
+  return revoked;
+});
+
+/**
+ * Readies the vetted copy before it goes live: brought to this build's schema (a backup may predate
+ * migrations the node would run at boot), no new volume takes the project ID of a directory made
+ * after the backup, which the restored store does not know of, every build directory's project ID
+ * is its owner's again, and, when asked, no session, API token or invite it holds signs in again.
+ */
+const prepareStaged = Effect.fn("Recovery.prepareStaged")(function* (
+  staged: string,
+  schemaVersion: number,
+  volumesDir: string,
+  revoke: boolean,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  if (!(yield* fs.exists(volumesDir))) {
+    return yield* refuse(
+      `${volumesDir} is not here: mount the volumes directory (read-only will do) or pass --volumes-dir, so new volumes never share a project ID with one on disk`,
+    );
+  }
+  const onDisk = yield* VolumeQuota.quotaProjectsIn(volumesDir);
+  const first = onDisk.length === 0 ? null : Math.max(...onDisk) + 1;
+  const buildDisks = yield* BuildDisks.quotaProjectsIn(volumesDir);
+  const now = yield* Clock.currentTimeMillis;
+  if (schemaVersion < StoreSchema.LATEST_MIGRATION) yield* Offline.migrate(staged);
+  return yield* Offline.transact(
+    staged,
+    Effect.gen(function* () {
+      if (first !== null) yield* VolumeQuota.reserveQuotaProjectsBelow(first);
+      yield* BuildDisks.adoptQuotaProjects(buildDisks, now);
+      return { firstQuotaProject: first, revoked: revoke ? yield* revokeCredentials(now) : null };
+    }),
+  );
+});
+
 interface Restored {
   readonly backup: string;
   readonly sha256: string;
@@ -253,12 +359,18 @@ interface Restored {
    * ports 80 and 443.
    */
   readonly replaced: string | null;
+  /** The lowest project ID new volumes may take, past every one in the volumes directory. */
+  readonly firstQuotaProject: number | null;
+  /** What `--revoke-credentials` revoked; `null` when not asked, so what the backup knew holds. */
+  readonly revoked: Revoked | null;
 }
 
 export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (options: {
   readonly dataDir: string;
   readonly backupsDir: string;
+  readonly volumesDir: string;
   readonly backup: string;
+  readonly revokeCredentials?: boolean | undefined;
 }) {
   const path = yield* Path.Path;
   const host = yield* Host;
@@ -266,6 +378,7 @@ export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (
   return yield* Effect.scoped(
     Effect.gen(function* () {
       yield* exclusively(dataDir);
+      yield* refuseUnsettledUpdate(dataDir);
       yield* Preflight.settleSwap(dataDir);
       const { file, manifest } = yield* locate(options.backupsDir, options.backup);
       const staged = path.join(dataDir, STAGED);
@@ -292,6 +405,12 @@ export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (
         Option.map(manifest, (found) => found.sha256),
         sha256,
       );
+      const readied = yield* prepareStaged(
+        staged,
+        inspection.schemaVersion,
+        options.volumesDir,
+        options.revokeCredentials === true,
+      );
       const fs = yield* FileSystem.FileSystem;
       const before = yield* Preflight.check({
         dataDir,
@@ -315,6 +434,7 @@ export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (
         previous,
         remaining: after.problems,
         replaced: was !== null && was !== inspection.installationId ? was : null,
+        ...readied,
       };
       return restored;
     }),

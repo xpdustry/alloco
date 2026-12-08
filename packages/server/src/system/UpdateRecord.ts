@@ -63,6 +63,9 @@ export const UpdateRecord = Schema.Struct({
     image: Schema.NonEmptyString,
     version: Schema.NonEmptyString,
     digest: Schema.NonEmptyString,
+    /** The release's gateway and builder images, set in the candidate's `launch.json`. */
+    gatewayImage: Schema.NonEmptyString.pipe(Schema.optionalKey),
+    builderImage: Schema.NonEmptyString.pipe(Schema.optionalKey),
   }),
   imageId: ImageId,
   settingsFile: Schema.NonEmptyString,

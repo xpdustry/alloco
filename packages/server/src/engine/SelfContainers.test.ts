@@ -75,14 +75,39 @@ describe("SelfContainers", () => {
     () =>
       Effect.gen(function* () {
         const { containers, bodies } = yield* engineAnswering(makesContainers);
-        yield* containers.create({ ...SPEC, usernsMode: "host", capAdd: ["SYS_ADMIN"] });
-        yield* containers.create(SPEC);
+        yield* containers.create({
+          ...SPEC,
+          binds: ["/run/alloco:/run/alloco"],
+          mounts: [
+            { source: "/srv/alloco/data", target: "/data", readOnly: false },
+            { source: "/srv/alloco/backups", target: "/srv/alloco/backups", readOnly: true },
+          ],
+          usernsMode: "host",
+          capAdd: ["SYS_ADMIN"],
+        });
+        yield* containers.create({ ...SPEC, mounts: [] });
         const created = yield* decodeHostConfigs(bodies);
         assert.deepStrictEqual(
           created.map((body) => body.HostConfig),
           [
             {
-              Binds: ["/srv/alloco/data:/data"],
+              Binds: ["/run/alloco:/run/alloco"],
+              Mounts: [
+                {
+                  Type: "bind",
+                  Source: "/srv/alloco/data",
+                  Target: "/data",
+                  ReadOnly: false,
+                  BindOptions: { CreateMountpoint: false },
+                },
+                {
+                  Type: "bind",
+                  Source: "/srv/alloco/backups",
+                  Target: "/srv/alloco/backups",
+                  ReadOnly: true,
+                  BindOptions: { CreateMountpoint: false },
+                },
+              ],
               NetworkMode: "host",
               UsernsMode: "host",
               RestartPolicy: { Name: "no" },
@@ -138,7 +163,10 @@ describe("SelfContainers", () => {
                 "Env": ["ALLOCO_PORT=4181", "ALLOCO_ORIGINS=https://a=b", "BARE"],
                 "Labels": {"org.opencontainers.image.title": "alloco"}},
               "State": {"Running": true, "Restarting": true}, "RestartCount": 3,
-              "HostConfig": {"RestartPolicy": {"Name": "always"}, "Binds": ["/srv/alloco/data:/data"]}}`,
+              "HostConfig": {"RestartPolicy": {"Name": "always"}, "Binds": ["/run/alloco:/run/alloco"],
+                "Mounts": [{"Type": "bind", "Source": "/srv/alloco/data", "Target": "/data"},
+                  {"Type": "volume", "Source": "cache", "Target": "/cache"},
+                  {"Type": "bind", "Source": "/srv/b", "Target": "/srv/b", "ReadOnly": true}]}}`,
           ];
         }
         return [
@@ -160,7 +188,11 @@ describe("SelfContainers", () => {
         assert.strictEqual(node.value.image, "registry.example/alloco:1");
         assert.strictEqual(node.value.restartCount, 3);
         assert.isTrue(node.value.restarting);
-        assert.deepStrictEqual(node.value.binds, ["/srv/alloco/data:/data"]);
+        assert.deepStrictEqual(node.value.binds, ["/run/alloco:/run/alloco"]);
+        assert.deepStrictEqual(node.value.mounts, [
+          { source: "/srv/alloco/data", target: "/data", readOnly: false },
+          { source: "/srv/b", target: "/srv/b", readOnly: true },
+        ]);
         assert.deepStrictEqual(node.value.env, {
           ALLOCO_PORT: "4181",
           ALLOCO_ORIGINS: "https://a=b",

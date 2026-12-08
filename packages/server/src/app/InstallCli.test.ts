@@ -47,6 +47,7 @@ const ALLOCO_LABELS = {
 const ROOT = "/srv/alloco";
 
 const decodeLaunch = Schema.decodeUnknownEffect(UpdateRecord.LaunchSettingsJson);
+const encodeLaunch = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
 const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(UpdateRecord.UpdateRecord));
 
 /** An `update.json` at `stage`. */
@@ -289,7 +290,14 @@ describe("alloco install", () => {
           usernsMode: "host",
           networkMode: "host",
           capAdd: ["SYS_ADMIN"],
-          binds: launch.binds,
+          // The durable directories fail closed: an unmounted disk stops the node, never empties it.
+          mounts: [
+            { source: `${ROOT}/data`, target: "/data", readOnly: false },
+            { source: `${ROOT}/volumes`, target: `${ROOT}/volumes`, readOnly: false },
+            { source: `${ROOT}/managed`, target: `${ROOT}/managed`, readOnly: false },
+            { source: `${ROOT}/backups`, target: `${ROOT}/backups`, readOnly: false },
+          ],
+          binds: launch.binds.slice(4),
         });
         assert.deepStrictEqual(node?.env, {
           ...launch.env,
@@ -729,7 +737,11 @@ describe("alloco install", () => {
           const moved = yield* w.alloco(["--image", IMAGE, "--reconfigure"]);
           expect(moved, 0);
           assert.deepStrictEqual(tried, [`${old}:LockHeld`, `${ROOT}/data:LockHeld`]);
-          assert.include(w.control.byName("alloco")?.binds ?? [], `${ROOT}/data:/data`);
+          assert.deepInclude(w.control.byName("alloco")?.mounts ?? [], {
+            source: `${ROOT}/data`,
+            target: "/data",
+            readOnly: false,
+          });
 
           // install.sh binds only the new root: the old one's lock and record are out of reach.
           seed("/srv/elsewhere/data");
@@ -783,6 +795,8 @@ describe("alloco install", () => {
         ]);
         expect(reconfigured, 0);
         assert.include(reconfigured.err, `container alloco: keeping its image ${newer}`);
+        // The commands it closes on run from the image the node runs, not the one --image names.
+        assert.include(reconfigured.out + reconfigured.err, `${newer} alloco recover logs`);
         const previous = yield* fs.readFileString(`${launchFile}.previous`);
         assert.strictEqual(previous, first);
         yield* w.hasMode(`${ROOT}/data/launch.json.previous`, 0o600);
@@ -803,6 +817,139 @@ describe("alloco install", () => {
           "launch.json.previous",
           "updater.lock",
         ]);
+      }),
+    ),
+  );
+
+  it.effect("keeps the env an operator set in launch.json that no installer flag sets", () =>
+    run(
+      Effect.fn(function* (w) {
+        const fs = yield* FileSystem.FileSystem;
+        const first = yield* w.alloco(["--image", IMAGE, "--origins", "https://old.example"]);
+        expect(first, 0);
+        const launchFile = w.at(`${ROOT}/data/launch.json`);
+        const operator = {
+          ALLOCO_NODE_NAME: "eu-1",
+          ALLOCO_LOG_LEVEL: "debug",
+          ALLOCO_OTLP_ENDPOINT: "http://127.0.0.1:4318",
+          ALLOCO_SYSTEM_BACKUPS_KEEP: "30",
+          ALLOCO_GATEWAY_MEMORY_MIB: "2048",
+          TZ: "Europe/Brussels",
+        };
+        const installed = yield* w.launch;
+        const edited = yield* encodeLaunch({
+          ...installed,
+          env: { ...installed.env, ...operator, ALLOCO_ORIGINS: "https://edited.example" },
+        });
+        yield* fs.writeFileString(launchFile, edited);
+
+        // Only what the flags set counts as a difference.
+        const again = yield* w.alloco(["--image", IMAGE, "--origins", "https://edited.example"]);
+        expect(again, 0);
+        assert.include(again.err, "launch.json: unchanged");
+
+        const reconfigured = yield* w.alloco([
+          "--image",
+          IMAGE,
+          "--origins",
+          "https://new.example",
+          "--reconfigure",
+        ]);
+        expect(reconfigured, 0);
+        const launch = yield* w.launch;
+        assert.deepInclude(launch.env, { ...operator, ALLOCO_ORIGINS: "https://new.example" });
+        assert.deepInclude(w.control.byName("alloco")?.env ?? {}, operator);
+      }),
+    ),
+  );
+
+  it.effect("keeps an updated node's gateway and builder when an older manifest reconfigures", () =>
+    run(
+      Effect.fn(function* (w) {
+        const fs = yield* FileSystem.FileSystem;
+        const builder = `registry.example/bk@sha256:${"1".repeat(64)}`;
+        w.control.addRemote(builder, {
+          id: ImageId.make(`sha256:${"f".repeat(64)}`),
+          repoDigests: [],
+        });
+        const file = w.at("/manifest.json");
+        yield* fs.writeFileString(
+          file,
+          `{"version": "0.1.0", "images": {"alloco": "${IMAGE}", "gateway": "${GATEWAY}", "builder": "${builder}"}}`,
+        );
+        const v1 = ["--manifest", file, "--node-addresses", "203.0.113.10"];
+        const installed = yield* w.alloco(v1);
+        expect(installed, 0);
+
+        // An update to v2 moved the node and set its release's images in launch.json.
+        const v2 = {
+          node: ImageId.make(`sha256:${"c".repeat(64)}`),
+          gateway: `registry.example/gateway@sha256:${"2".repeat(64)}`,
+          builder: `registry.example/bk@sha256:${"3".repeat(64)}`,
+        };
+        for (const [ref, id] of [
+          [v2.node, v2.node],
+          [v2.gateway, `sha256:${"4".repeat(64)}`],
+          [v2.builder, `sha256:${"5".repeat(64)}`],
+        ] as const) {
+          w.control.addImage(ref, { id: ImageId.make(id), repoDigests: [], labels: ALLOCO_LABELS });
+        }
+        const node = w.control.byName("alloco");
+        if (node === undefined) return assert.fail("the node was made");
+        w.control.seed({
+          ...node,
+          imageId: v2.node,
+          image: v2.node,
+          env: { ...node.env, ALLOCO_IMAGE: v2.node },
+        });
+        const launch = yield* w.launch;
+        const updated = yield* encodeLaunch({
+          ...launch,
+          env: {
+            ...launch.env,
+            ALLOCO_GATEWAY_IMAGE: v2.gateway,
+            ALLOCO_BUILDER_IMAGE: v2.builder,
+          },
+        });
+        yield* fs.writeFileString(w.at(`${ROOT}/data/launch.json`), updated);
+
+        const kept = yield* w.alloco([
+          ...v1,
+          "--origins",
+          "https://panel.example",
+          "--reconfigure",
+        ]);
+        expect(kept, 0);
+        assert.include(kept.err, "keeping its gateway and builder images where no flag names them");
+        assert.deepInclude((yield* w.launch).env, {
+          ALLOCO_GATEWAY_IMAGE: v2.gateway,
+          ALLOCO_BUILDER_IMAGE: v2.builder,
+          ALLOCO_ORIGINS: "https://panel.example",
+        });
+
+        // A flag still wins over what the node's release set.
+        const given = yield* w.alloco([...v1, "--gateway-image", GATEWAY, "--reconfigure"]);
+        expect(given, 0);
+        assert.deepInclude((yield* w.launch).env, {
+          ALLOCO_GATEWAY_IMAGE: GATEWAY_PINNED,
+          ALLOCO_BUILDER_IMAGE: v2.builder,
+        });
+
+        // Back on the manifest's own image, the manifest's images are the node's release's.
+        const remade = w.control.byName("alloco");
+        if (remade === undefined) return assert.fail("the node was remade");
+        w.control.seed({
+          ...remade,
+          imageId: IMAGE_ID,
+          image: IMAGE_ID,
+          env: { ...remade.env, ALLOCO_IMAGE: IMAGE_ID },
+        });
+        const back = yield* w.alloco([...v1, "--reconfigure"]);
+        expect(back, 0);
+        assert.deepInclude((yield* w.launch).env, {
+          ALLOCO_GATEWAY_IMAGE: GATEWAY_PINNED,
+          ALLOCO_BUILDER_IMAGE: builder,
+        });
       }),
     ),
   );

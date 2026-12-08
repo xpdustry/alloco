@@ -31,7 +31,7 @@ import { Host } from "#host/Host.ts";
 import type { HostGid, HostUid } from "#host/Ownership.ts";
 
 import * as InstallSettings from "./InstallSettings.ts";
-import type { Manifest } from "./Manifest.ts";
+import { imageOf, type Manifest } from "./Manifest.ts";
 import { holdUpdaterLock, lacking, nodeSpec, probeReady } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
@@ -39,6 +39,10 @@ export interface InstallOptions {
   readonly image: string;
   /** Manifest that supplied `image`; its version is verified against the image's OCI version label. */
   readonly manifest: Manifest | undefined;
+  /**
+   * Given on their own (a flag or its env), they win. Otherwise the manifest's, unless
+   * `--reconfigure` keeps a node running another alloco image: then `launch.json`'s, its release's.
+   */
   readonly builderImage: string | undefined;
   readonly gatewayImage: string | undefined;
   readonly nodeAddresses: string;
@@ -296,18 +300,60 @@ const differences = (current: string, wanted: string) => {
   ];
 };
 
-const planLaunch = Effect.fn("Installer.planLaunch")(function* (
-  run: Run,
-  wanted: UpdateRecord.LaunchSettings,
-) {
+interface CurrentLaunch {
+  readonly content: Uint8Array;
+  readonly text: string;
+  readonly settings: Option.Option<UpdateRecord.LaunchSettings>;
+}
+
+const currentLaunch = Effect.fn("Installer.currentLaunch")(function* (run: Run) {
   const host = yield* Host;
-  const file = run.layout.launchFile;
   const found = yield* host.readFile(run.at(run.layout.dataDir), "launch.json", {
     maxBytes: MAX_LAUNCH_BYTES,
   });
+  return Option.map(found, ({ content }): CurrentLaunch => {
+    const text = new TextDecoder().decode(content);
+    return { content, text, settings: decodeLaunch(text) };
+  });
+});
+
+/**
+ * The gateway and builder images to set. A node `--reconfigure` keeps on another alloco image (an
+ * update moved it past the manifest) keeps its release's, which `launch.json` holds.
+ */
+const releaseImages = Effect.fn("Installer.releaseImages")(function* (
+  run: Run,
+  node: Option.Option<SelfContainer>,
+  pinned: string,
+  env: Readonly<Record<string, string>> | undefined,
+) {
+  const keepsOther =
+    run.reconfigure && Option.isSome(node) && node.value.imageId !== (yield* imageIdOf(pinned)).id;
+  if (!keepsOther) {
+    return {
+      gateway: run.gatewayImage ?? imageOf(run.manifest?.images.gateway),
+      builder: run.builderImage ?? imageOf(run.manifest?.images.builder),
+    };
+  }
+  if (run.gatewayImage === undefined || run.builderImage === undefined) {
+    yield* say(
+      `container ${run.name} runs another release than ${pinned}: keeping its gateway and builder images where no flag names them`,
+    );
+  }
+  return {
+    gateway: run.gatewayImage ?? env?.["ALLOCO_GATEWAY_IMAGE"],
+    builder: run.builderImage ?? env?.["ALLOCO_BUILDER_IMAGE"],
+  };
+});
+
+const planLaunch = Effect.fn("Installer.planLaunch")(function* (
+  run: Run,
+  wanted: UpdateRecord.LaunchSettings,
+  found: Option.Option<CurrentLaunch>,
+) {
+  const file = run.layout.launchFile;
   if (Option.isNone(found)) return { write: true, previous: undefined };
-  const text = new TextDecoder().decode(found.value.content);
-  const current = decodeLaunch(text);
+  const { text, settings: current } = found.value;
   if (Option.isSome(current) && NodeUtil.isDeepStrictEqual(current.value, wanted)) {
     yield* say(`${file}: unchanged`);
     return { write: false, previous: undefined };
@@ -381,11 +427,14 @@ const makeDirectory = (run: Run, dir: string, mode: FileMode.FileMode = PRIVATE_
   );
 
 const dataDirOf = (node: Option.Option<SelfContainer>) =>
-  Option.flatMapNullishOr(node, (found) =>
-    found.binds
-      .map((bind) => bind.split(":"))
-      .find(([, target]) => target === "/data")
-      ?.at(0),
+  Option.flatMapNullishOr(
+    node,
+    (found) =>
+      found.mounts.find((mount) => mount.target === "/data")?.source ??
+      found.binds
+        .map((bind) => bind.split(":"))
+        .find(([, target]) => target === "/data")
+        ?.at(0),
   );
 
 /**
@@ -465,6 +514,10 @@ const shownRun = (spec: Omit<SelfSpec, "image">, image: string) =>
     `--name ${spec.name} --restart always --network ${spec.networkMode}`,
     ...(spec.usernsMode === undefined ? [] : [`--userns ${spec.usernsMode}`]),
     ...(spec.capAdd ?? []).map((cap) => `--cap-add ${cap}`),
+    ...(spec.mounts ?? []).map(
+      (mount) =>
+        `--mount ${InstallSettings.shellQuote(`type=bind,source=${mount.source},target=${mount.target}${mount.readOnly ? ",readonly" : ""}`)}`,
+    ),
     ...spec.binds.map((bind) => `--volume ${InstallSettings.shellQuote(bind)}`),
     ...Object.entries(spec.env).map(
       ([key, value]) => `--env ${InstallSettings.shellQuote(`${key}=${value}`)}`,
@@ -599,28 +652,31 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
 
   yield* say("resolving images");
   const pinned = yield* pin(run, run.image);
-  const builderImage =
-    run.builderImage === undefined ? undefined : yield* pin(run, run.builderImage);
-  const gatewayImage =
-    run.gatewayImage === undefined ? undefined : yield* pin(run, run.gatewayImage);
+  const current = yield* currentLaunch(run);
+  const currentEnv = Option.getOrUndefined(Option.flatMap(current, (found) => found.settings))?.env;
+  const release = yield* releaseImages(run, node, pinned, currentEnv);
+  const builderImage = release.builder === undefined ? undefined : yield* pin(run, release.builder);
+  const gatewayImage = release.gateway === undefined ? undefined : yield* pin(run, release.gateway);
   yield* checkVersion(run, pinned);
 
-  const launch = InstallSettings.launchSettingsOf({
-    ...run,
-    builderImage,
-    gatewayImage,
-    usernsOffset,
-    subordinateIds,
-  });
+  const launch = InstallSettings.launchSettingsOf(
+    { ...run, builderImage, gatewayImage, usernsOffset, subordinateIds },
+    currentEnv,
+  );
   if (InstallSettings.holdsControl(launch)) return yield* refuse("control character in a setting");
   const text = yield* encodeLaunch(launch);
-  const plan = yield* planLaunch(run, launch);
+  const plan = yield* planLaunch(run, launch, current);
 
   yield* makeDirectories(run);
   if (plan.write) yield* writeLaunch(run, text, plan.previous);
   const placed = yield* placeNode(run, launch, node, pinned);
   if (placed === undefined) return text;
   yield* awaitReady(run, placed);
-  for (const line of InstallSettings.closingWords(run, run.dockerSocket, pinned)) yield* say(line);
+  // A node already there keeps its image, which an update may have moved past --image.
+  const image = Option.match(node, {
+    onNone: () => pinned,
+    onSome: (found) => found.env["ALLOCO_IMAGE"] ?? found.image,
+  });
+  for (const line of InstallSettings.closingWords(run, run.dockerSocket, image)) yield* say(line);
   return text;
 }, Effect.scoped);

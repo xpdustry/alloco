@@ -10,6 +10,7 @@ import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -148,6 +149,54 @@ const allocate = Effect.fn("BuildDisks.allocate")(function* (owner: string) {
   `;
   return next;
 });
+
+interface Carried {
+  readonly owner: string;
+  readonly projectId: number;
+}
+
+const OWNER = /^(?:bld|prj)_/u;
+
+/**
+ * The quota project id each build directory under `volumesDir` carries, by the owner it is named
+ * after: what `build_quota` has to say, whatever a restored database remembers.
+ */
+export const quotaProjectsIn = Effect.fn("BuildDisks.quotaProjectsIn")(function* (
+  volumesDir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const host = yield* Host;
+  const carried: Array<Carried> = [];
+  for (const parent of [SCRATCH, CACHE]) {
+    const dir = `${volumesDir}/${parent}`;
+    if (!(yield* fs.exists(dir))) continue;
+    const names = yield* fs.readDirectory(dir);
+    for (const owner of Arr.filter(names, (name) => OWNER.test(name))) {
+      const attr = yield* host.getVolumeProject(`${dir}/${owner}`).pipe(Effect.option);
+      if (Option.isSome(attr) && attr.value.projectId >= FIRST_QUOTA_PROJECT) {
+        carried.push({ owner, projectId: attr.value.projectId });
+      }
+    }
+  }
+  return carried;
+});
+
+/** Makes each directory's id its owner's again, taking it from whichever row held it. */
+export const adoptQuotaProjects = (carried: ReadonlyArray<Carried>, now: number) =>
+  SqlClient.SqlClient.use((sql) =>
+    Effect.forEach(
+      carried,
+      ({ owner, projectId }) =>
+        Effect.andThen(
+          sql`DELETE FROM build_quota WHERE owner_id = ${owner} OR quota_project_id = ${projectId}`,
+          sql`
+            INSERT INTO build_quota (owner_id, quota_project_id, created_at)
+            VALUES (${owner}, ${projectId}, ${now})
+          `,
+        ),
+      { concurrency: 1, discard: true },
+    ),
+  );
 
 const release = (owners: ReadonlyArray<string>) =>
   SqlClient.SqlClient.use(

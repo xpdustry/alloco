@@ -236,12 +236,15 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
       const done = yield* Updater.run({
         dataDir: data,
         updateId: "lab-v1-v2",
-        target: { image: v2, version: "0.0.2", digest: v2 },
+        // Only the builder: a gateway image would make these nodes bind 80 and 443.
+        target: { image: v2, version: "0.0.2", digest: v2, builderImage: worker },
         settingsFile,
         deadlineSeconds: 60,
         container: NAME,
       });
       assert.strictEqual(done.stage, "done");
+      const released = yield* fs.readFileString(settingsFile);
+      assert.include(released, `"ALLOCO_BUILDER_IMAGE":"${worker}"`);
       const v2Report = yield* answering("0.0.2");
       assert.strictEqual(v2Report.buildId, v2);
       const swapped = yield* Lab.inspect(NAME);
@@ -259,7 +262,7 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
       const rolledBack = yield* Updater.run({
         dataDir: data,
         updateId: "lab-v2-v3",
-        target: { image: v3, version: "0.0.3", digest: v3 },
+        target: { image: v3, version: "0.0.3", digest: v3, builderImage: v1 },
         settingsFile,
         deadlineSeconds: 10,
         container: NAME,
@@ -273,6 +276,10 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
       const failed = yield* Lab.inspect(FAILED_NAME);
       assert.strictEqual(failed.Image, v3);
       assert.strictEqual(failed.HostConfig.RestartPolicy.Name, "no");
+      assert.include(failed.Config.Env, `ALLOCO_BUILDER_IMAGE=${v1}`);
+      // The rollback put back the launch settings v2 ran with, its builder image too.
+      const putBack = yield* fs.readFileString(settingsFile);
+      assert.strictEqual(putBack, released);
       yield* answering("0.0.2");
       const restored = yield* Lab.inspect(NAME);
       assert.strictEqual(restored.Image, v2);

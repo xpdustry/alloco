@@ -122,22 +122,28 @@ const manifestTarget = Effect.fn("UpdateCommand.manifestTarget")(function* (file
   const manifest = yield* Manifest.read(file).pipe(
     Effect.catchTags({ ManifestUnreadable: (error) => usage(error.message) }),
   );
+  const digestOf = (ref: string) => /@(sha256:[^@]+)$/u.exec(ref)?.[1];
+  const unpinned = (name: string, ref: string) =>
+    usage(`${file} names ${name} image ${ref}, which is not pinned by digest (@sha256:...)`);
   const image = manifest.images.alloco;
-  const digest = /@(sha256:[^@]+)$/u.exec(image)?.[1];
-  if (digest === undefined) {
-    return yield* usage(
-      `${file} names alloco image ${image}, which is not pinned by digest (@sha256:...)`,
-    );
+  const digest = digestOf(image);
+  if (digest === undefined) return yield* unpinned("alloco", image);
+  const gatewayImage = Manifest.imageOf(manifest.images.gateway);
+  const builderImage = Manifest.imageOf(manifest.images.builder);
+  if (gatewayImage !== undefined && digestOf(gatewayImage) === undefined) {
+    return yield* unpinned("gateway", gatewayImage);
   }
-  if (
-    Manifest.imageOf(manifest.images.gateway) !== undefined ||
-    Manifest.imageOf(manifest.images.builder) !== undefined
-  ) {
-    yield* Effect.logWarning(
-      "the manifest's gateway and builder images live in launch.json, which an update keeps; apply them with: install.sh --reconfigure --manifest FILE",
-    );
+  if (builderImage !== undefined && digestOf(builderImage) === undefined) {
+    return yield* unpinned("builder", builderImage);
   }
-  return { image, version: manifest.version, digest };
+  const target: Updater.Target = {
+    image,
+    version: manifest.version,
+    digest,
+    gatewayImage,
+    builderImage,
+  };
+  return target;
 });
 
 export type Platform = (

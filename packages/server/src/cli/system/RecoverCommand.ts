@@ -18,7 +18,7 @@ import * as DoctorNode from "#system/DoctorNode.ts";
 import * as Recovery from "#system/Recovery.ts";
 
 import { OfflineFailed, usage } from "./Failure.ts";
-import { backupsDir, dataDir, valued } from "./Flags.ts";
+import { backupsDir, dataDir, valued, volumesDir } from "./Flags.ts";
 import { fields, type JsonSetting, orDash, print, when } from "./Output.ts";
 
 const lineOf = (text: string) => Str.replace(/\r?\n$/u, "")(text);
@@ -73,7 +73,14 @@ const restoreDb = (json: JsonSetting) =>
     {
       dataDir,
       backupsDir,
+      volumesDir,
       backup: valued("backup", "ID|PATH", "System backup ID or file path to restore"),
+      revokeCredentials: Flag.Boolean("revoke-credentials").pipe(
+        Flag.withDescription(
+          "Revoke every session and API token, and withdraw every pending invite, in the restored database; accounts, passwords and roles stay as the backup has them",
+        ),
+        Flag.withDefault(false),
+      ),
     },
     (args) =>
       Recovery.restoreDatabase(args).pipe(
@@ -84,15 +91,41 @@ const restoreDb = (json: JsonSetting) =>
               ["sha256", done.sha256],
               ["installation", done.installationId],
               ["previous", orDash(done.previous)],
+              [
+                "quota ids",
+                done.firstQuotaProject === null
+                  ? "-"
+                  : `new volumes from ${done.firstQuotaProject}, past every directory in the volumes directory`,
+              ],
+              ...(done.revoked === null
+                ? []
+                : [
+                    [
+                      "revoked",
+                      `${done.revoked.sessions} session(s), ${done.revoked.tokens} API token(s), ${done.revoked.invites} invite(s)`,
+                    ] as const,
+                  ]),
             ]),
             ...done.remaining.flatMap(problemLines),
             ...(done.replaced === null ? [] : problemLines(replacedProblem(done.replaced))),
+            ...(done.revoked === null ? problemLines(credentialsProblem) : []),
+            ...problemLines(accountsProblem),
           ]),
         ),
       ),
   ).pipe(
     Command.withDescription("Verify and restore alloco.db from a system backup while stopped"),
   );
+
+const credentialsProblem = {
+  what: "The restored database signs in every session, API token and invite it knew when the backup was taken, including any revoked since.",
+  fix: "run restore-db again with --revoke-credentials before starting alloco, then sign in again (reset-password if need be)",
+};
+
+const accountsProblem = {
+  what: "The restored database holds every account as it was when the backup was taken, whatever --revoke-credentials did: its password of then, enabled again if disabled or removed since, with the roles, organization memberships and node admin it had.",
+  fix: "before starting alloco, `alloco recover reset-password` every account whose password changed since; once it runs, review Node → People and each organization's members, and disable or demote what changed since",
+};
 
 const replacedProblem = (installation: string) => ({
   what: `Containers from installation ${installation} may still be on this host. Its gateway can block ports 80 and 443.`,

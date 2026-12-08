@@ -177,9 +177,8 @@ const runInstall = Effect.fn("InstallCommand.runInstall")(function* (
     ...args,
     image,
     manifest,
-    gatewayImage,
-    builderImage:
-      Option.getOrUndefined(args.builderImage) ?? Manifest.imageOf(manifest?.images.builder),
+    gatewayImage: Option.getOrUndefined(args.gatewayImage),
+    builderImage: Option.getOrUndefined(args.builderImage),
     usernsOffset: Option.getOrUndefined(args.usernsOffset),
     logDir: Option.getOrUndefined(args.logDir),
     gatewayCpuMillis: Option.getOrUndefined(args.gatewayCpuMillis),

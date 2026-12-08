@@ -417,6 +417,83 @@ describe("Updater", () => {
     );
   });
 
+  describe("sets the release's gateway and builder images in launch.json", () => {
+    const GATEWAY = "ghcr.io/xpdustry/alloco-gateway@sha256:new";
+    const BUILDER = "moby/buildkit@sha256:new";
+    const RELEASE = { ...TARGET, gatewayImage: GATEWAY, builderImage: BUILDER };
+    const withOldImages = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const containers = yield* FakeSelfContainersControl;
+      const { dataDir } = yield* UpdateWorld;
+      const file = `${dataDir}/launch.json`;
+      const launch = yield* fs.readFileString(file);
+      const old = launch.replace(
+        '"ALLOCO_PORT":"4180"',
+        '"ALLOCO_PORT":"4180","ALLOCO_GATEWAY_IMAGE":"gateway@sha256:old","ALLOCO_BUILDER_IMAGE":"buildkit@sha256:old"',
+      );
+      yield* fs.writeFileString(file, old);
+      containers.addImage(GATEWAY, { id: imageId("e"), repoDigests: [GATEWAY] });
+      containers.addRemote(BUILDER, { id: imageId("b"), repoDigests: [BUILDER] });
+      return { file, old };
+    });
+
+    it.effect("for the candidate, pulling one it lacks first", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { file, old } = yield* withOldImages;
+        const record = yield* finishes(runOnce({ target: RELEASE }), "done");
+        assert.deepInclude(record.to, { gatewayImage: GATEWAY, builderImage: BUILDER });
+        const containers = yield* FakeSelfContainersControl;
+        assert.include(containers.calls(), `pull:${BUILDER}`);
+        assert.deepInclude(containers.byName("alloco")?.env ?? {}, {
+          ALLOCO_GATEWAY_IMAGE: GATEWAY,
+          ALLOCO_BUILDER_IMAGE: BUILDER,
+          ALLOCO_PORT: "4180",
+        });
+        const launch = yield* fs.readFileString(file);
+        assert.include(launch, GATEWAY);
+        const { dataDir } = yield* UpdateWorld;
+        const copy = yield* fs.readFileString(`${dataDir}/${UpdateRecord.SETTINGS_COPY}`);
+        assert.strictEqual(copy, old);
+      }).pipe(Effect.provide(world)),
+    );
+
+    it.effect("and a rollback puts the previous ones back", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const node = yield* UpdateWorld;
+        const { file, old } = yield* withOldImages;
+        node.script.newNode = "down";
+        const record = yield* finishes(runOnce({ target: RELEASE }), "rolled_back");
+        yield* restored(record);
+        const containers = yield* FakeSelfContainersControl;
+        assert.strictEqual(containers.byName(FAILED_NAME)?.env["ALLOCO_GATEWAY_IMAGE"], GATEWAY);
+        assert.deepInclude(containers.byName("alloco")?.env ?? {}, {
+          ALLOCO_GATEWAY_IMAGE: "gateway@sha256:old",
+          ALLOCO_BUILDER_IMAGE: "buildkit@sha256:old",
+        });
+        const putBack = yield* fs.readFileString(file);
+        assert.strictEqual(putBack, old);
+      }).pipe(Effect.provide(world)),
+    );
+
+    it.effect("refusing before anything changes when one cannot be pulled", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { file, old } = yield* withOldImages;
+        yield* Effect.flatMap(FakeSelfContainersControl, (containers) =>
+          Effect.sync(() => containers.removeRemote(BUILDER)),
+        );
+        yield* stops(runOnce({ target: RELEASE }), `Cannot pull ${BUILDER}`);
+        const kept = yield* fs.readFileString(file);
+        assert.strictEqual(kept, old);
+        const { dataDir } = yield* UpdateWorld;
+        const recorded = yield* fs.exists(`${dataDir}/update.json`);
+        assert.isFalse(recorded);
+      }).pipe(Effect.provide(world)),
+    );
+  });
+
   it.effect("refuses an image that is not the pinned digest, changing nothing", () =>
     Effect.gen(function* () {
       const containers = yield* FakeSelfContainersControl;

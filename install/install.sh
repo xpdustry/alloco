@@ -5,32 +5,20 @@ set -euo pipefail
 export LC_ALL=C # character classes mean ASCII, whatever the operator's locale
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# A release's copy names its alloco image and holds its manifest.json on this line
+# (install/stamp.sh), so it needs nothing on the host to read JSON; the repository's needs --image.
+release_image='' release_manifest=''
+
 # Absolute, without ., .., empty segments, a trailing slash or a colon (Docker's -v splits on it).
 clean_path() { [[ $1 == /* && $1/ != *//* && $1/ != */./* && $1/ != */../* && $1 != *:* ]]; }
-
-# The manifest's images.alloco, JSON-encoded by whichever reader the host has: an escape or a
-# quote in what it prints marks a character no image reference holds, so one check below suffices.
-manifest_image() {
-  case ${reader##*/} in
-    jq) jq -n '[inputs] | select(length == 1) | .[0] | objects | .images | objects | .alloco | strings' "$1" ;;
-    python3) python3 -I -c 'import json, sys
-m = json.load(open(sys.argv[1], encoding="utf-8"))
-a = m.get("images") if isinstance(m, dict) else None
-a = a.get("alloco") if isinstance(a, dict) else None
-sys.exit(1) if not isinstance(a, str) else print(json.dumps(a))' "$1" ;;
-    node) node -e 'const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-const a = m?.images?.alloco;
-typeof a === "string" ? console.log(JSON.stringify(a)) : process.exit(1)' "$1" ;;
-  esac
-}
 
 image=${ALLOCO_IMAGE:-} manifest=${ALLOCO_MANIFEST:-} root=/srv/alloco log_dir=
 dry_run=0 args=() own=()
 while [[ $# -gt 0 ]]; do
   case $1 in
     -h | --help)
-      printf '%s\n' "Usage: install.sh [--image IMAGE | --manifest FILE|URL] [--root DIR] [--log-dir DIR] [--dry-run] [FLAG...]" \
-        "Runs \`alloco install\` from the alloco image, by default the latest release's." \
+      printf '%s\n' "Usage: install.sh [--image IMAGE [--manifest FILE|URL]] [--root DIR] [--log-dir DIR] [--dry-run] [FLAG...]" \
+        "Runs \`alloco install\` from the alloco image, by default this release's." \
         "Every flag: docker run --rm IMAGE alloco install --help"
       exit 0 ;;
     --image=* | --manifest=* | --root=* | --log-dir=*)
@@ -51,6 +39,12 @@ while [[ $# -gt 0 ]]; do
 done
 # The shim's own flags go first: past a `--`, alloco install would read them as given.
 [[ $dry_run -eq 0 ]] || own+=(--dry-run)
+if [[ -z $image ]]; then
+  [[ -z $manifest ]] || die "--manifest needs --image too: its images.alloco"
+  [[ -n $release_image ]] || die "this install.sh is not a release's: pass --image IMAGE, or run a release's install.sh (https://github.com/xpdustry/alloco/releases/latest/download/install.sh)"
+  image=$release_image manifest=$(mktemp) && trap 'rm -f -- "$manifest"' EXIT
+  printf '%s\n' "$release_manifest" >"$manifest"
+fi
 
 [[ $dry_run -eq 1 || $(id -u) -eq 0 ]] || die "run as root (or try --dry-run)"
 docker info >/dev/null 2>&1 || die "Docker is not installed or its daemon is not reachable"
@@ -61,26 +55,17 @@ for flag in root log-dir; do
 done
 [[ -z $log_dir || ($log_dir/ != "$root"/* && $root/ != "$log_dir"/*) ]] || die "--log-dir must be outside --root: $log_dir"
 
-[[ -n $image || -n $manifest ]] || manifest=https://github.com/xpdustry/alloco/releases/latest/download/manifest.json
 if [[ $manifest == https://* ]]; then
   download=$(mktemp) && trap 'rm -f -- "$download"' EXIT
   curl -fsSL "$manifest" -o "$download" || die "cannot download $manifest"
   manifest=$download
 fi
+# Only to bind it: the manifest is checked inside, against the image it names.
 if [[ -n $manifest ]]; then
   manifest=$(readlink -f -- "$manifest") && [[ -r $manifest ]] || die "cannot read the manifest $manifest"
-  # Only to pull and run it: the full manifest is checked inside, against the image it names.
-  if [[ -z $image ]]; then
-    reader=$(command -v jq || command -v python3 || command -v node) ||
-      die "reading the manifest needs jq, python3 or node: install one, or pass --image"
-    encoded=$(manifest_image "$manifest" 2>/dev/null) || encoded=
-    from=" in $manifest's images.alloco"
-    # Only a reference's own characters, between the quotes a JSON string has.
-    [[ $encoded =~ ^\"([[:alnum:]_.:/@][[:alnum:]_.:/@-]*)\"$ ]] && image=${BASH_REMATCH[1]}
-  fi
 fi
 word='^[^-[:space:][:cntrl:]][^[:space:][:cntrl:]]*$'
-[[ $image =~ $word ]] || die "no image reference${from:-} (one word, not starting with -): '$image'"
+[[ $image =~ $word ]] || die "not an image reference (one word, not starting with -): '$image'"
 docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image" >&2 || die "cannot pull $image"
 
 # Read-only in a dry run; never `/`; the root once made, 0711 so a log shipper reaches only its logs.
