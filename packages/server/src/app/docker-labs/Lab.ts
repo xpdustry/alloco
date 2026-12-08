@@ -28,7 +28,7 @@ import * as NodeHttp from "node:http";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a client reaching Caddy as the internet does: SNI, its test issuer, any Host.
 import * as NodeHttps from "node:https";
 
-import { BUILDER_IMAGE, Catalog, Ids, Runtime } from "@alloco/contract";
+import { Catalog, Ids, Runtime } from "@alloco/contract";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { assert } from "@effect/vitest";
@@ -52,11 +52,11 @@ import { CHEAP_PASSWORD_HASH } from "#access/TestAccess.ts";
 import { as } from "#api/TestHttp.ts";
 import * as WebSocketTransport from "#api/WebSocketTransport.ts";
 import * as BuildKit from "#builds/BuildKit.ts";
+import * as AddressPool from "#catalog/AddressPool.ts";
 import * as DnsCheck from "#catalog/DnsCheck.ts";
 import * as GatewayLayer from "#catalog/GatewayLayer.ts";
 import * as NodeIdentity from "#catalog/NodeIdentity.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
-import * as Crypto from "#crypto/Crypto.ts";
 import * as Engine from "#engine/Engine.ts";
 import * as FakeSelfContainers from "#engine/FakeSelfContainers.ts";
 import { Label } from "#engine/Labels.ts";
@@ -75,6 +75,7 @@ import * as WorkerRunner from "#worker/WorkerRunner.ts";
 
 import * as Assembly from "../Assembly.ts";
 import * as TestNode from "../TestNode.ts";
+import { LAB_DEFAULTS, labImageTag, PROBE_DOCKERFILE, TOOLS_DOCKERFILE } from "./CheckoutImages.ts";
 
 const MiB = 1024 * 1024;
 
@@ -82,9 +83,11 @@ export const settings = Config.all({
   socket: Config.String("DOCKER_SOCKET").pipe(Config.withDefault("/var/run/docker.sock")),
   dir: Config.String("ALLOCO_LAB_DIR").pipe(Config.withDefault("/srv/alloco-lab")),
   toolsImage: Config.option(Config.NonEmptyString("ALLOCO_LAB_TOOLS_IMAGE")),
-  caddyImage: Config.String("ALLOCO_LAB_CADDY_IMAGE").pipe(Config.withDefault("caddy:2-alpine")),
-  nodeImage: Config.String("ALLOCO_LAB_NODE_IMAGE").pipe(Config.withDefault("node:26-slim")),
-  builderImage: Config.String("ALLOCO_LAB_BUILDER_IMAGE").pipe(Config.withDefault(BUILDER_IMAGE)),
+  caddyImage: Config.String("ALLOCO_LAB_CADDY_IMAGE").pipe(Config.withDefault(LAB_DEFAULTS.caddy)),
+  nodeImage: Config.String("ALLOCO_LAB_NODE_IMAGE").pipe(Config.withDefault(LAB_DEFAULTS.node)),
+  builderImage: Config.String("ALLOCO_LAB_BUILDER_IMAGE").pipe(
+    Config.withDefault(LAB_DEFAULTS.builder),
+  ),
   workerImage: Config.NonEmptyString("ALLOCO_LAB_WORKER_IMAGE"),
 });
 
@@ -189,18 +192,13 @@ export const imageId = Effect.fn("Lab.imageId")(function* (ref: string) {
  * the old id named, which a running lab may still hold.
  */
 export const build = Effect.fn("Lab.build")(function* (name: string, dockerfile: string) {
-  const tag = `${name}:${Crypto.sha256Hex(dockerfile).slice(0, 16)}`;
+  const tag = labImageTag(name, dockerfile);
   const found = yield* dockerRun(["image", "inspect", tag, "--format", "{{.Id}}"]);
   if (found.code === 0) return Str.trim(found.output);
   // No build context: everything an image needs is in its Dockerfile.
   yield* docker(["build", "--quiet", "--tag", tag, "-"], dockerfile);
   return yield* imageId(tag);
 });
-
-/** What the labs' own looks run: ACLs, GNU coreutils, git and tar over Alpine. */
-const TOOLS_DOCKERFILE = `FROM alpine:3.21
-RUN apk add --no-cache acl coreutils findutils git tar
-`;
 
 export const toolsImage = Effect.gen(function* () {
   const { toolsImage: given } = yield* settings;
@@ -390,6 +388,12 @@ export interface Overrides {
   readonly workerImage?: string;
 }
 
+/** Gives each Vitest worker a disjoint /16 subnet pool (10.42.0.0/16, 10.43.0.0/16, ...) so parallel labs sharing an engine never collide. */
+const workerPool = Effect.map(
+  Config.Int("VITEST_POOL_ID").pipe(Config.withDefault(1)),
+  (id): AddressPool.Pool => ({ a: AddressPool.DEFAULT.a, b: AddressPool.DEFAULT.b + id - 1 }),
+);
+
 /**
  * The production assembly over the live engine, host and gateway, its background work started,
  * for the length of `test`. Caddy is the managed gateway container, with DNS answered here: every
@@ -401,6 +405,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
   overrides: Overrides = {},
 ) {
   const { socket, caddyImage, builderImage } = yield* settings;
+  const addressPool = yield* workerPool;
   const worker = overrides.workerImage ?? (yield* workerImage);
   const caddy = yield* imageId(caddyImage);
   const root = persisted?.root ?? (yield* scratch("node-"));
@@ -480,6 +485,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
       backupsDir: `${root}/backups`,
       consoleDir: `${root}/console`,
       workerImage: worker,
+      addressPool,
       passwordHash: CHEAP_PASSWORD_HASH,
       gateway: { image: caddy, adminSocket: dirs.adminSocket, logDir: dirs.logDir },
     },
@@ -858,11 +864,6 @@ export const containerLogs = Effect.fn("Lab.containerLogs")(function* (label: st
   };
   return logs;
 });
-
-/** What the probe servers run: Python on Alpine, for sockets, ioctls and allocations. */
-const PROBE_DOCKERFILE = `FROM alpine:3.21
-RUN apk add --no-cache python3
-`;
 
 const probeImage = build("alloco-lab/probe", PROBE_DOCKERFILE);
 

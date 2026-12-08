@@ -23,7 +23,7 @@ import { Engine } from "#engine/Engine.ts";
 import { EngineConflict, EngineError, EngineOffline } from "#engine/Errors.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import type { CreateBody } from "#engine/Hardening.ts";
-import { Label } from "#engine/Labels.ts";
+import { Label, objectName } from "#engine/Labels.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
@@ -838,7 +838,48 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
     );
   });
 
-  it.effect("trusts the kernel, not a build's own words, about running out of disk", () =>
+  it.effect("reports a build refused space whose snapshot BuildKit unlinked, and starts cold", () =>
+    Effect.forEach(
+      [
+        "#6 1.647 dd: error writing '/fill': No space left on device\n#6 1.650 dd-exit=1\n",
+        "#6 0.912 cp: cannot create regular file '/out': Disk quota exceeded\n",
+      ],
+      (refusal) =>
+        world(
+          ({ admin, org }) =>
+            Effect.gen(function* () {
+              const host = yield* FakeHostControl;
+              const project = yield* TestAccess.project(org, "web");
+              const ended = yield* buildOnce(admin, project);
+              assert.strictEqual(ended.build.state, "failed");
+              // The kernel counts what BuildKit kept, not the step's snapshot it already unlinked.
+              assert.include(ended.build.error ?? "", "The build ran out of its 20 GiB disk.");
+              const entry = yield* host.entry(cacheOf(project));
+              assert.isUndefined(entry, "the next build starts cold");
+              const kept = yield* quotaIdOf(project);
+              assert.isAtLeast(
+                kept ?? 0,
+                BuildDisks.FIRST_QUOTA_PROJECT,
+                "the project keeps its id",
+              );
+              const left = yield* leftovers;
+              assert.deepStrictEqual(left, CLEAN);
+            }),
+          // Far more output than the error's tail: the refusal is anywhere in it.
+          exits(
+            isBuild,
+            1,
+            `${refusal}${Arr.join(
+              Arr.makeBy(20, (i) => `#7 0.${i} noise ${i}`),
+              "\n",
+            )}\n#6 ERROR: process did not complete successfully: exit code: 1\n`,
+          ),
+        ),
+      { concurrency: 1, discard: true },
+    ),
+  );
+
+  it.effect("keeps the cache of a build that failed with room to spare warm", () =>
     world(
       ({ admin, org }) =>
         Effect.gen(function* () {
@@ -853,7 +894,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           const left = yield* leftovers;
           assert.deepStrictEqual(left, CLEAN);
         }),
-      exits(isBuild, 1, "#6 1.647 dd: error writing '/big': No space left on device\n"),
+      exits(isBuild, 1, "#6 1.647 make: *** [all] Error 2\n#6 ERROR: exit code: 2\n"),
     ),
   );
 
@@ -1349,6 +1390,30 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         hanging(started),
       );
     }),
+  );
+
+  it.effect("leaves the BuildKit probe's exited container to the probe reading it", () =>
+    world(() =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        // The probe's builder has exited and its logs are not read yet when a sweep comes by.
+        const probe = yield* engine.createContainer({
+          name: objectName(engine.installation, "builder-probe"),
+          kind: "builder",
+          image: FakeBuildKit.FAKE_BUILDER_IMAGE,
+          user: BUILDER_USER,
+          resources: { cpuMillis: 500, memoryBytes: 256 * 1024 * 1024, pidsLimit: 64 },
+          network: { mode: "none" },
+        });
+        yield* sweep;
+        const kept = yield* BuildObjects.containersOf(engine);
+        assert.deepStrictEqual(
+          Arr.map(kept, (container) => container.id),
+          [probe],
+        );
+        yield* engine.removeContainer(probe, { force: true });
+      }),
+    ),
   );
 
   it.effect("discards a failed build's scratch and image by itself", () =>
