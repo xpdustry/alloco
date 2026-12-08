@@ -1,5 +1,6 @@
 /**
- * Linux syscalls via Node 26 `node:ffi` on glibc (`mknodat`, `renameat2`, `pipe2`, `ioctl`).
+ * Linux syscalls via Node 26 `node:ffi` on glibc (`mknodat`, `renameat2`, `pipe2`, `ioctl`,
+ * `syncfs`).
  * Reads `__errno_location()` immediately after each call before any other JS runs.
  */
 import * as NodeFS from "node:fs";
@@ -12,6 +13,7 @@ const SIGNATURES = {
   renameat2: { arguments: ["int32", "string", "int32", "string", "uint32"], return: "int32" },
   pipe2: { arguments: ["buffer", "int32"], return: "int32" },
   ioctl: { arguments: ["int32", "uint64", "buffer"], return: "int32" },
+  syncfs: { arguments: ["int32"], return: "int32" },
   __errno_location: { arguments: [], return: "pointer" },
 } as const;
 
@@ -29,6 +31,8 @@ export interface Libc {
   ) => number;
   readonly pipe: () => readonly [number, number] | number;
   readonly ioctl: (fd: number, request: bigint, arg: Buffer) => string;
+  /** Flushes the filesystem holding `fd`; `0` or the errno. `fd` must not be `O_PATH` (`EBADF`). */
+  readonly syncfs: (fd: number) => number;
 }
 
 let loaded: Libc | undefined;
@@ -51,6 +55,7 @@ export const libc = (): Libc => {
     },
     ioctl: (fd, request, arg) =>
       functions.ioctl(fd, request, arg) === -1 ? String(errno()) : "ok",
+    syncfs: (fd) => (functions.syncfs(fd) === -1 ? errno() : 0),
   };
   return loaded;
 };

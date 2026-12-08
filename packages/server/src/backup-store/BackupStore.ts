@@ -2,8 +2,9 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type * as Option from "effect/Option";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as Str from "effect/String";
 
 import * as TxScope from "#locks/TxScope.ts";
 
@@ -17,7 +18,7 @@ import {
 import {
   BackupCorrupt,
   type BackupDestinationInvalid,
-  type BackupNotFound,
+  BackupNotFound,
   type BackupStoreError,
 } from "./Errors.ts";
 import * as LocalStore from "./LocalStore.ts";
@@ -57,14 +58,24 @@ interface Shape {
     destination: Destination,
     owns: (key: string) => boolean,
   ) => Effect.Effect<ReadonlyArray<string>, Failure>;
-  /** Streams the object back and fails with `BackupCorrupt` if its byte length or SHA-256 differs. */
+  /**
+   * Checks the object `put` wrote is what the destination keeps, failing with `BackupCorrupt`
+   * otherwise. A local archive is read back whole and hashed. An S3 object is not downloaded:
+   * the bucket checked every part against its signed `x-amz-content-sha256` as it arrived, so a
+   * `HEAD` checks the object still has the written length and the `ETag` `put` got back.
+   */
   readonly verify: (
     destination: Destination,
     key: string,
-    expectedSha256: string,
-    expectedBytes: number,
+    written: Written,
   ) => Effect.Effect<void, Failure | BackupNotFound | BackupCorrupt>;
 }
+
+/** Stores quote an ETag or not, and may mark it weak (RFC 9110 §8.8.3); the tag is what is inside. */
+const bareTag = (etag: string) =>
+  Str.trim(etag)
+    .replace(/^W\//u, "")
+    .replace(/^"(.*)"$/u, "$1");
 
 export class BackupStore extends Context.Service<BackupStore, Shape>()(
   "alloco/backup-store/BackupStore",
@@ -153,22 +164,51 @@ const make = Effect.fn("BackupStore.make")(function* (
       ),
     );
 
-  const verify: Shape["verify"] = Effect.fn("BackupStore.verify")(
-    function* (destination, key, expectedSha256, expectedBytes) {
-      const digest = digester();
-      yield* Stream.runForEach(get(destination, key), (chunk) =>
-        Effect.sync(() => digest.update(chunk)),
-      );
-      const read = digest.finish();
-      if (read.bytes !== expectedBytes || read.sha256 !== expectedSha256) {
-        return yield* BackupCorrupt.make({
-          key,
-          expected: `${expectedBytes} bytes, sha256 ${expectedSha256}`,
-          actual: `${read.bytes} bytes, sha256 ${read.sha256}`,
-        });
-      }
-    },
-  );
+  const readBack = Effect.fn("BackupStore.readBack")(function* (
+    destination: Destination,
+    key: string,
+    written: Written,
+  ) {
+    const digest = digester();
+    yield* Stream.runForEach(get(destination, key), (chunk) =>
+      Effect.sync(() => digest.update(chunk)),
+    );
+    const read = digest.finish();
+    if (read.bytes !== written.bytes || read.sha256 !== written.sha256) {
+      return yield* BackupCorrupt.make({
+        key,
+        expected: `${written.bytes} bytes, sha256 ${written.sha256}`,
+        actual: `${read.bytes} bytes, sha256 ${read.sha256}`,
+      });
+    }
+  });
+
+  const headCheck = Effect.fn("BackupStore.headCheck")(function* (
+    destination: Extract<Destination, { readonly kind: "s3" }>,
+    key: string,
+    written: Written,
+  ) {
+    const found = yield* s3.head(destination, key);
+    if (Option.isNone(found)) return yield* BackupNotFound.make({ key });
+    const { bytes, etag } = found.value;
+    const sameTag =
+      written.etag === undefined || etag === undefined || bareTag(etag) === bareTag(written.etag);
+    if (bytes !== written.bytes || !sameTag) {
+      return yield* BackupCorrupt.make({
+        key,
+        expected: `${written.bytes} bytes, ETag ${written.etag ?? "unnamed"}`,
+        actual: `${bytes} bytes, ETag ${etag ?? "unnamed"}`,
+      });
+    }
+  });
+
+  const verify: Shape["verify"] = (destination, key, written) =>
+    Effect.andThen(
+      outside("verify"),
+      destination.kind === "local"
+        ? readBack(destination, key, written)
+        : headCheck(destination, key, written),
+    );
 
   return BackupStore.of({
     put,

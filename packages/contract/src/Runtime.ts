@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 
 import { Actor, Budget, Scope } from "./Access.ts";
 import { ConsoleLine } from "./Console.ts";
+import { Conflict, NotFound, ValidationProblem } from "./Errors.ts";
 import { Cursor, EventScope, OperationState, StepState, UnitState } from "./Events.ts";
 import * as Ids from "./Ids.ts";
 import * as Ownership from "./pure/Ownership.ts";
@@ -278,6 +279,13 @@ export const OperationOutputCursor = Schema.String.check(
 });
 export type OperationOutputCursor = typeof OperationOutputCursor.Type;
 
+export const OperationProblem = Schema.Union([Conflict, ValidationProblem, NotFound]).annotate({
+  identifier: "OperationProblem",
+  description:
+    "Why a failed operation was refused, as the problem the same request answered at once would have been.",
+});
+export type OperationProblem = typeof OperationProblem.Type;
+
 export const Operation = Schema.Struct({
   id: Ids.OperationId,
   kind: Schema.String,
@@ -286,6 +294,7 @@ export const Operation = Schema.Struct({
   state: OperationState,
   scope: EventScope,
   error: Schema.NullOr(Schema.String),
+  problem: Schema.NullOr(OperationProblem),
   steps: Schema.Array(OperationStep),
   outputCursor: Schema.NullOr(OperationOutputCursor),
   createdAt: Schema.DateTimeUtcFromString,
@@ -293,7 +302,7 @@ export const Operation = Schema.Struct({
 }).annotate({
   identifier: "Operation",
   description:
-    "Durable multi-step work; `needs_attention` waits for a person to recover it. `requestId` is the approval it ran under, if any. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any.",
+    "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `requestId` is the approval it ran under, if any. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any.",
 });
 export type Operation = typeof Operation.Type;
 

@@ -798,10 +798,23 @@ layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer), { buildPerTest: true
           .streamFile(dir, "scratch/image.tar", { size: bytes.length })
           .pipe(Stream.runCollect);
         assert.deepStrictEqual(Buffer.concat(streamed), Buffer.from(bytes));
+        assert.isAbove(streamed.length, 2, "read in chunks, never held whole");
         const resized = yield* read("scratch/image.tar", bytes.length - 1);
         assert.include(resized, {
           _tag: "FileUnreadable",
           reason: `holds ${bytes.length} bytes, not ${bytes.length - 1}`,
+        });
+        // Grown since it was measured: only what was measured is sent, when asked.
+        const cut = (size: number) =>
+          host.streamFile(dir, "scratch/image.tar", { size, grown: "cut" }).pipe(Stream.runCollect);
+        const head = yield* cut(100_000);
+        assert.deepStrictEqual(Buffer.concat(head), Buffer.from(bytes.subarray(0, 100_000)));
+        const whole = yield* cut(bytes.length);
+        assert.deepStrictEqual(Buffer.concat(whole), Buffer.from(bytes));
+        const shrank = yield* Effect.flip(cut(bytes.length + 1));
+        assert.include(shrank, {
+          _tag: "FileUnreadable",
+          reason: `holds ${bytes.length} bytes, not ${bytes.length + 1}`,
         });
         const missing = yield* read("scratch/gone.tar", 1);
         assert.include(missing, {

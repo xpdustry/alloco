@@ -10,7 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
 
-import { PollInterval } from "./Builds.ts";
+import { PollInterval } from "./Calls.ts";
 import * as Commands from "./Commands.ts";
 import { EXIT, run } from "./Exit.ts";
 import { capturing, exitCode } from "./TestOutput.ts";

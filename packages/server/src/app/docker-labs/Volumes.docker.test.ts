@@ -12,8 +12,8 @@ import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import { Engine } from "#engine/Engine.ts";
 import { Label } from "#engine/Labels.ts";
 import { Host } from "#host/Host.ts";
-import { Files } from "#storage/Files.ts";
 import { UPLOAD_CHUNK_BYTES } from "#storage/files/UploadChunks.ts";
+import * as TestFiles from "#storage/TestFiles.ts";
 import { Volumes } from "#storage/Volumes.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -91,7 +91,7 @@ layer(TestStore.platform, { excludeTestServices: true })(
             const ring = yield* broker.readAfter(unit.id, 0);
             assert.isTrue(Arr.some(ring.lines, (line) => line.text === "echo:lab-one"));
 
-            const files = yield* Files;
+            const files = yield* TestFiles.settling;
             const admin = scene.admin;
             yield* files.writeFile(admin, unit.id, "/data/a.txt", encode("first real write"));
             const written = yield* files.readFile(admin, unit.id, "/data/a.txt");

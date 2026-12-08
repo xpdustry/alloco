@@ -7,7 +7,6 @@ import { type Access, Errors, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
-import * as Schema from "effect/Schema";
 import type { SqlError } from "effect/sql";
 
 import type * as AccessErrors from "#access/Errors.ts";
@@ -15,6 +14,7 @@ import type * as ConsoleErrors from "#console/Errors.ts";
 import type * as LifecycleErrors from "#lifecycle/Errors.ts";
 import type * as OpsErrors from "#ops/Errors.ts";
 import type * as StorageErrors from "#storage/Errors.ts";
+import { overCap, problemOf as filesProblem } from "#storage/files/Problems.ts";
 import type * as StoreErrors from "#store/Errors.ts";
 import type * as SystemErrors from "#system/Errors.ts";
 
@@ -87,21 +87,6 @@ const conflict = (
 const invalid = (code: Errors.ValidationCode, detail: string) =>
   Errors.ValidationProblem.make({ code, detail });
 
-const isVolumeId = Schema.is(Ids.VolumeId);
-
-const overCap = (
-  volumeId: string,
-  holding: number,
-  cap: number,
-  incoming = 0,
-  resource: "disk" | "inodes" = "disk",
-): Errors.Capacity => ({
-  resource,
-  ...(isVolumeId(volumeId) ? { volumeId } : {}),
-  requested: holding + incoming,
-  available: Math.max(0, cap - holding),
-  limit: cap,
-});
 const forbidden = (detail: string, missing: ReadonlyArray<Access.MissingRight>) =>
   Errors.Forbidden.make({ detail, missing });
 
@@ -144,13 +129,8 @@ const problemOf = (error: Known): Problem | Outage | undefined =>
       Errors.Unavailable.make({ service: "backup_store", detail: failed.detail }),
     UpdaterUnavailable: (failed) =>
       Errors.Unavailable.make({ service: "updater", detail: failed.detail }),
-    FilesNotFound: (missing) => notFound(missing.path),
-    FilesExist: (there) =>
-      Errors.Conflict.make({
-        code: "already_exists",
-        detail: there.message,
-        entries: there.entries,
-      }),
+    FilesNotFound: filesProblem,
+    FilesExist: filesProblem,
     VolumeHasBackups: (kept) =>
       Errors.Conflict.make({
         code: "volume_has_backups",
@@ -204,19 +184,8 @@ const problemOf = (error: Known): Problem | Outage | undefined =>
       ),
     ConsoleWriteFailed: () =>
       conflict("console_write_failed", "The console did not accept the command."),
-    FilesOverDiskLimit: (over) =>
-      conflict("disk_limit_exceeded", over.message, [
-        over.resource === "inodes"
-          ? overCap(
-              over.volumeId,
-              over.inodesUsed ?? 0,
-              over.inodesCap ?? 0,
-              over.incomingInodes ?? 0,
-              "inodes",
-            )
-          : overCap(over.volumeId, over.bytesUsed, over.capBytes, over.incomingBytes, "disk"),
-      ]),
-    UploadRejected: (refused) => conflict("upload_rejected", refused.reason),
+    FilesOverDiskLimit: filesProblem,
+    UploadRejected: filesProblem,
     OperationBusy: (busy) =>
       Errors.Busy.make({
         locks: busy.locks,
@@ -224,8 +193,8 @@ const problemOf = (error: Known): Problem | Outage | undefined =>
       }),
     TemplateError: (bad) => invalid("template_error", bad.detail),
     KeyPatchError: (bad) => invalid("key_patch_error", bad.message),
-    FilesPathRefused: (bad) => invalid("path_refused", `${bad.path}: ${bad.reason}`),
-    FilesHelperFailed: (failed) => invalid("files_command_failed", failed.detail),
+    FilesPathRefused: filesProblem,
+    FilesHelperFailed: filesProblem,
     EngineOffline: engineOffline,
     RootlessEngine: engineOffline,
     BackupStoreError: () => Errors.Unavailable.make({ service: "backup_store" }),

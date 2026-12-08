@@ -238,12 +238,13 @@ export interface HostShape {
   /**
    * Streams a regular file under `root` that holds exactly `size` bytes, opened `O_NOFOLLOW` via
    * pinned handles. Fails with `FileUnreadable` when it is missing, not a regular file, or another
-   * size, before or while it is read.
+   * size, before or while it is read. With `grown: "cut"`, a file that grew since it was measured
+   * (a log still written to) is sent up to `size` instead; one that shrank still fails.
    */
   readonly streamFile: (
     root: string,
     relPath: string,
-    options: { readonly size: number },
+    options: { readonly size: number; readonly grown?: "cut" | undefined },
   ) => Stream.Stream<Uint8Array, SymlinkRefused | HostFsError | FileUnreadable>;
   /** Unlinks one file or empty directory via `unlinkat` on its pinned parent. */
   readonly removePath: (

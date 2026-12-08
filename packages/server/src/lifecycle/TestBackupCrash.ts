@@ -130,11 +130,16 @@ const helperOf = (seen: Seen) =>
       seen.unsafe.push(...outside);
       const fs = yield* FileSystem.FileSystem;
       yield* Effect.orDie(fs.makeDirectory(out.value.Source, { recursive: true }));
-      yield* Effect.orDie(fs.writeFile(`${out.value.Source}/archive.tar`, VOLUME_ARCHIVE));
+      yield* Effect.orDie(fs.writeFile(`${out.value.Source}/archive.tar.zst`, VOLUME_ARCHIVE));
     }
-    if (Option.isSome(mounted("/in"))) {
+    const into = mounted("/in");
+    if (Option.isSome(into)) {
       const outside = yield* serversOutside(["exited"], "restore");
       seen.unsafe.push(...outside);
+      // The worker cannot restore without the archive fetched for it.
+      const host = yield* FakeHost.FakeHostControl;
+      const fetched = yield* host.entry(`${into.value.Source}/restore.archive`);
+      if (fetched === undefined) return { exitCode: 1, logs: "restore.archive: ENOENT" };
       seen.restores += 1;
     }
     return { exitCode: 0, logs: "" };

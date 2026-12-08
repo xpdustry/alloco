@@ -5,7 +5,7 @@ import { useCapability } from "../api/capabilities.ts";
 import { unitQuery, usePower, useUpdateUnit } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { keys } from "../api/keys.ts";
-import { operationQuery } from "../api/operations.ts";
+import { awaitOperation } from "../api/operations.ts";
 import { usePinned } from "../api/seen.ts";
 import { Button } from "../ui/Button.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -60,25 +60,10 @@ export const useUnitSave = (
   const before = usePinned(unit);
   const [seed, setSeed] = useState({ basis: unit, generation: 0 });
   const waitForOperation = async (operationId: string) => {
-    while (mounted.current) {
-      const { operation } = await client.fetchQuery({
-        ...operationQuery(operationId),
-        staleTime: 0,
-        networkMode: "always",
-      });
-      if (operation.state === "done") {
-        await client.invalidateQueries({ queryKey: keys.unit(unit.id) });
-        return;
-      }
-      if (
-        operation.state === "failed" ||
-        operation.state === "cancelled" ||
-        operation.state === "needs_attention"
-      ) {
-        await client.invalidateQueries({ queryKey: keys.unit(unit.id) });
-        throw new Error(operation.error ?? "The change could not be saved.");
-      }
-      await new Promise((resolve) => setTimeout(resolve, 250));
+    try {
+      await awaitOperation(operationId, () => mounted.current);
+    } finally {
+      await client.invalidateQueries({ queryKey: keys.unit(unit.id) });
     }
   };
   const rebaseOnto = async (edit: Edit) => {

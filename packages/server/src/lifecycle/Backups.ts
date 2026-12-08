@@ -100,6 +100,8 @@ interface BackupRecord {
 
 /** A finished backup's archive, streamed from its destination and verified while streaming. */
 interface Archive {
+  /** `tar.zst`, or `tar` for a backup from before backups were compressed. */
+  readonly format: "tar.zst" | "tar";
   readonly sizeBytes: number;
   readonly sha256: string;
   readonly bytes: Stream.Stream<
@@ -717,7 +719,8 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
       Stream.tap((chunk) => Effect.sync(() => digest.update(chunk))),
       Stream.concat(checked),
     );
-    return { sizeBytes, sha256, bytes };
+    const format = row.object_key.endsWith(".tar.zst") ? "tar.zst" : "tar";
+    return { format, sizeBytes, sha256, bytes };
   });
 
   const backup: Shape["backup"] = Effect.fn("Backups.backup")(

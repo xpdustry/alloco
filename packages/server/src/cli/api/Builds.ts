@@ -3,8 +3,6 @@ import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Command, Flag } from "effect/cli";
 import * as Console from "effect/Console";
-import * as Context from "effect/Context";
-import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -15,13 +13,6 @@ import * as Client from "./Client.ts";
 import { CliExit, EXIT, usage } from "./Exit.ts";
 import * as Render from "./Render.ts";
 import * as Settings from "./Settings.ts";
-
-export const PollInterval = Context.Reference<Duration.Input>(
-  "alloco/cli/api/Builds/PollInterval",
-  {
-    defaultValue: () => "1 second",
-  },
-);
 
 const sourceOf = (build: Wire.Build) =>
   `${build.repository}@${build.commit === null ? build.ref : build.commit.slice(0, 7)}`;
@@ -132,7 +123,7 @@ const follow = Effect.fn("Builds.follow")(function* (
   after: Option.Option<number>,
 ) {
   const json = yield* Settings.Json;
-  const interval = yield* PollInterval;
+  const interval = yield* Calls.PollInterval;
   const next = yield* Ref.make(after);
   const epoch = yield* Ref.make(Option.none<string>());
   const page = Effect.gen(function* () {

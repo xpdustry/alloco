@@ -321,9 +321,9 @@ const FilesEdit = Schema.Union([
 });
 
 const filesEdit = Tool.make("alloco_files_edit", {
-  description: `Manage files in a unit's volumes, one \`edit\` per call: mkdir, rename, delete, extract or compress (paths absolute inside the container). Write contents with alloco_files_write. ${APPROVAL}`,
+  description: `Manage files in a unit's volumes, one \`edit\` per call: mkdir, rename, delete, extract or compress (paths absolute inside the container). mkdir answers \`null\` once done; the others run as an operation and return its \`operationId\`: follow it with alloco_operation_get, whose \`problem\` says why a refused one failed (\`already_exists\` with \`entries\`: retry with \`replace\`). Write contents with alloco_files_write. ${APPROVAL}`,
   parameters: approvable({ ...UnitParams, edit: FilesEdit }),
-  success: changed(Schema.Null),
+  success: changed(Schema.NullOr(Backups.OperationAccepted)),
   failure: Refused,
 }).annotateMerge(CHANGES);
 

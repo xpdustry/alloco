@@ -1,5 +1,6 @@
 /**
- * Backs up a volume to plain USTAR/PAX tar and restores from one. Preserves contents, modes,
+ * Backs up a volume to a zstd-compressed USTAR/PAX tar and restores from one, or from a plain tar
+ * as backups before compression were. Preserves contents, modes,
  * numeric owners, symlinks, hard links, and FIFOs (recorded as headers only, never opened); skips
  * sockets, devices, ACLs, and xattrs, and the root entries a backup job leaves out. Validates
  * every backup entry against the restore policy.
@@ -12,12 +13,21 @@ import * as NodeProcess from "node:process";
 import * as TarStream from "tar-stream";
 
 import { Checker, type Entry, type Policy } from "./Check.ts";
-import { bytesOf, readDigesting } from "./Codecs.ts";
+import { bytesOf, compressed, decompressed, readDigesting, sniff } from "./Codecs.ts";
 import type { BackupJob, RestoreJob } from "./Jobs.ts";
+import { libc } from "./Libc.ts";
 import { EXECUTE_ANY, O_PATH, OWNER_ALL, STAGED_FILE, STICKY } from "./Modes.ts";
-import { DiskFull, diskFullOf, type Footprint, reasonOf, Refused, Stopped } from "./Refusals.ts";
+import {
+  DiskFull,
+  diskFullOf,
+  type Footprint,
+  isNoSpace,
+  reasonOf,
+  Refused,
+  Stopped,
+} from "./Refusals.ts";
 import { headerOf, readTar, writeEntry } from "./Tar.ts";
-import { at, fdPath, join, type Owner, Root, walk, Writer } from "./Tree.ts";
+import { at, errnoError, fdPath, join, type Owner, Root, walk, Writer } from "./Tree.ts";
 
 const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK, S_IFMT, S_IFREG, S_IFDIR, S_IFLNK } = NodeFS.constants;
 
@@ -35,7 +45,7 @@ const writeAll = async (
     written += chunk.byteLength;
     if (maxBytes !== null && written > maxBytes) {
       throw new Refused(
-        `The volume exceeded its measured size of ${maxBytes} bytes during backup. Try the backup again.`,
+        `The volume outgrew the ${maxBytes} bytes measured for its backup while it was copied. Try the backup again.`,
       );
     }
     let offset = 0;
@@ -76,7 +86,7 @@ export const backup = async (job: BackupJob) => {
       pack.finalize();
       return skipped;
     })().catch(fail);
-    const writing = writeAll(outFd, bytesOf(pack), job.maxBytes).catch(fail);
+    const writing = writeAll(outFd, compressed(bytesOf(pack), "zstd"), job.maxBytes).catch(fail);
     const [written, walked] = await Promise.allSettled([writing, walking]);
     if (firstError !== undefined) throw firstError;
     if (written.status === "rejected") throw written.reason;
@@ -93,11 +103,22 @@ export const backup = async (job: BackupJob) => {
 
 type Land = (entry: Entry, contents: AsyncIterable<Uint8Array>) => Promise<void>;
 
+/** A backup is a zstd-compressed tar, or a plain one from before backups were compressed. */
+const formatOf = (fd: number) => {
+  const head = Buffer.alloc(8);
+  const format = sniff(head.subarray(0, NodeFS.readSync(fd, head, 0, head.length, 0)));
+  if (format !== "zstd" && format !== "tar") {
+    throw new Refused(`the archive is ${format}, not a backup's tar or zstd-compressed tar`);
+  }
+  return format;
+};
+
 const pass = async (fd: number, policy: Policy, land?: Land) => {
   const digest = NodeCrypto.createHash("sha256");
   const checker = new Checker(policy);
   try {
-    const entries = await readTar(readDigesting(fd, digest), async (entry, contents) => {
+    const tar = decompressed(readDigesting(fd, digest), formatOf(fd));
+    const entries = await readTar(tar, async (entry, contents) => {
       checker.add(entry);
       if (land !== undefined) await land(entry, contents);
     });
@@ -110,11 +131,24 @@ const pass = async (fd: number, policy: Policy, land?: Land) => {
   }
 };
 
+/** What a restore runs outside node: `setfacl` (`""` skips share ACLs) and `syncfs(2)`. */
+export interface RestoreTools {
+  readonly setfacl: string;
+  readonly syncfs: (fd: number) => number;
+}
+
+export const RESTORE_TOOLS: RestoreTools = {
+  setfacl: "setfacl",
+  syncfs: (fd) => libc().syncfs(fd),
+};
+
 /**
  * Two-pass volume restore: validates the entire archive and its SHA-256 before emptying the
  * volume, then extracts via pinned directories and verifies the second pass read the same digest.
+ * Succeeds only once `syncfs` flushed the volume's filesystem, so the host never records a
+ * restore whose data a crash could still lose.
  */
-export const restore = async (job: RestoreJob, setfacl = "setfacl") => {
+export const restore = async (job: RestoreJob, tools: RestoreTools = RESTORE_TOOLS) => {
   let fd: number;
   try {
     fd = NodeFS.openSync(job.archive, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
@@ -140,7 +174,7 @@ export const restore = async (job: RestoreJob, setfacl = "setfacl") => {
       } catch (error) {
         throw new Stopped(error, false);
       }
-      return await replace(root, fd, job, policy, checked, setfacl);
+      return await replace(root, fd, job, policy, checked, tools);
     } finally {
       root.close();
     }
@@ -155,15 +189,18 @@ const replace = async (
   job: RestoreJob,
   policy: Policy,
   checked: { readonly footprint: Footprint; readonly sha256: string },
-  setfacl: string,
+  tools: RestoreTools,
 ) => {
   const writer = writerFor(root, job.shared);
+  let flushing: number | undefined;
   try {
     try {
       root.empty("");
     } catch (error) {
       throw diskFullOf(".", error);
     }
+    // `syncfs` refuses `O_PATH` descriptors; emptying the root just read it, so this open works.
+    flushing = NodeFS.openSync(fdPath(root.fd), O_RDONLY | NodeFS.constants.O_DIRECTORY);
     const exclude = new Set(job.exclude);
     const landed = await pass(fd, policy, (entry, contents) =>
       excluded(exclude, entry) ? Promise.resolve() : writer.write(entry, contents),
@@ -173,9 +210,11 @@ const replace = async (
     }
     writer.finish();
     if (job.shared !== null) {
-      if (setfacl !== "") shareAcls(root, job.volume, setfacl, job.shared.shareGid);
+      if (tools.setfacl !== "") shareAcls(root, job.volume, tools.setfacl, job.shared.shareGid);
       writer.chownAll();
     }
+    const errno = tools.syncfs(flushing);
+    if (errno !== 0) throw flushFailure(errno);
     return { footprint: landed.footprint };
   } catch (error) {
     if (error instanceof DiskFull) error.footprint = checked.footprint;
@@ -183,7 +222,16 @@ const replace = async (
       handBack(root, { uid: job.shared.ownerUid, gid: job.shared.shareGid });
     }
     throw new Stopped(error, true);
+  } finally {
+    if (flushing !== undefined) NodeFS.closeSync(flushing);
   }
+};
+
+/** `syncfs(2)` reports writeback errors (`EIO`, `ENOSPC`, `EDQUOT`) the restore's writes hit. */
+const flushFailure = (errno: number) => {
+  const failed = errnoError(errno, "syncfs", "syncfs");
+  const detail = `the restored volume could not be flushed to disk: ${reasonOf(failed)}`;
+  return isNoSpace(failed) ? new DiskFull(detail) : new Error(detail);
 };
 
 const writerFor = (root: Root, shared: RestoreJob["shared"]) => {

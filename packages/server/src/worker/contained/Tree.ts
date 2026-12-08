@@ -760,7 +760,7 @@ export class Writer {
   }
 }
 
-const errnoError = (errno: number, what: string, syscall: string) => {
+export const errnoError = (errno: number, what: string, syscall: string) => {
   const code = NodeUtil.getSystemErrorName(-errno);
   return Object.assign(new Error(`${what}: ${code}`), { code, errno: -errno, syscall });
 };

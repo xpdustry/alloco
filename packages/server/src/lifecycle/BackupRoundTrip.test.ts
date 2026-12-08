@@ -9,6 +9,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
+import * as NodeZlib from "node:zlib";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { assert, describe, it } from "@effect/vitest";
@@ -21,7 +22,7 @@ import type { Destination } from "#backup-store/Destination.ts";
 import * as S3Reach from "#backup-store/S3Reach.ts";
 import * as TestS3 from "#backup-store/TestS3.ts";
 import { put, scratch } from "#worker/contained/TestTrees.ts";
-import { backup, restore } from "#worker/contained/Volume.ts";
+import { backup, RESTORE_TOOLS, restore } from "#worker/contained/Volume.ts";
 
 const KiB = 1024;
 const SPARSE_BYTES = 256 * KiB;
@@ -170,12 +171,12 @@ const throughStore = Effect.fn("throughStore")(function* (
   destination: Destination,
   archive: string,
   landing: string,
+  key: string,
 ) {
   const backups = yield* BackupStore;
-  const key = "vol_round/bak_trip.tar";
   const body = new Uint8Array(NodeFS.readFileSync(archive));
   const written = yield* backups.put(destination, key, body);
-  yield* backups.verify(destination, key, written.sha256, written.bytes);
+  yield* backups.verify(destination, key, written);
   const fd = NodeFS.openSync(landing, "w", 0o400);
   yield* Stream.runForEach(backups.get(destination, key), (chunk) =>
     Effect.sync(() => NodeFS.writeSync(fd, chunk)),
@@ -183,15 +184,26 @@ const throughStore = Effect.fn("throughStore")(function* (
   return written;
 });
 
-const roundTrip = Effect.fn("roundTrip")(function* (destination: Destination, owners = false) {
+/** `legacy` stores the archive as backups before compression were: a plain tar. */
+const roundTrip = Effect.fn("roundTrip")(function* (
+  destination: Destination,
+  { owners, legacy }: { readonly owners: boolean; readonly legacy: boolean } = {
+    owners: false,
+    legacy: false,
+  },
+) {
   const source = sourceTree(owners);
   const before = snapshot(source);
-  const archive = at(scratch(), "archive.tar");
+  const archive = at(scratch(), "archive.tar.zst");
   yield* Effect.promise(() =>
     backup({ volume: source, archive, exclude: [], leaveOut: [], maxBytes: null }),
   );
-  const landing = at(scratch(), "restore.tar");
-  const written = yield* throughStore(destination, archive, landing);
+  if (legacy) {
+    NodeFS.writeFileSync(archive, NodeZlib.zstdDecompressSync(NodeFS.readFileSync(archive)));
+  }
+  const landing = at(scratch(), "restore.archive");
+  const key = legacy ? "vol_round/bak_trip.tar" : "vol_round/bak_trip.tar.zst";
+  const written = yield* throughStore(destination, archive, landing, key);
   const target = at(scratch(), "v");
   NodeFS.mkdirSync(target);
   yield* Effect.promise(() =>
@@ -204,7 +216,7 @@ const roundTrip = Effect.fn("roundTrip")(function* (destination: Destination, ow
         shared: null,
         exclude: [],
       },
-      "",
+      { ...RESTORE_TOOLS, setfacl: "" },
     ),
   );
   const self = `${NodeProcess.getuid?.() ?? 0}:${NodeProcess.getgid?.() ?? 0}`;
@@ -220,7 +232,10 @@ const roundTrip = Effect.fn("roundTrip")(function* (destination: Destination, ow
  * archived owner (the volume owner's and root's become the owner), every group the share group.
  */
 const sharedRoundTrip = Effect.fn("sharedRoundTrip")(function* (destination: Destination) {
-  const { before, landing, written } = yield* roundTrip(destination, true);
+  const { before, landing, written } = yield* roundTrip(destination, {
+    owners: true,
+    legacy: false,
+  });
   const shared = at(scratch(), "v");
   NodeFS.mkdirSync(shared);
   yield* Effect.promise(() =>
@@ -233,7 +248,7 @@ const sharedRoundTrip = Effect.fn("sharedRoundTrip")(function* (destination: Des
         shared: { ownerUid: 1000, shareGid: 3000 },
         exclude: [],
       },
-      "",
+      { ...RESTORE_TOOLS, setfacl: "" },
     ),
   );
   const owners = Object.fromEntries(
@@ -277,9 +292,20 @@ describe("a backup's round trip", () => {
     Effect.gen(function* () {
       const stub = yield* TestS3.stubServer;
       yield* roundTrip(TestS3.s3(stub));
-      const key = "node-a/vol_round/bak_trip.tar";
-      assert.isAbove(stub.objects.get(key)?.length ?? 0, 512 * KiB);
+      const stored = stub.objects.get("node-a/vol_round/bak_trip.tar.zst") ?? new Uint8Array();
+      assert.strictEqual(Buffer.from(stored.subarray(0, 4)).toString("hex"), "28b52ffd");
+      assert.isBelow(stored.length, 2 * SPARSE_BYTES, "the sparse file's zeros were compressed");
       assert.deepStrictEqual([...stub.uploads.keys()], []);
+    }).pipe(Effect.scoped, Effect.provide(store)),
+  );
+
+  it.effect("restores a backup from before compression, a plain tar, from both kinds", () =>
+    Effect.gen(function* () {
+      yield* roundTrip({ kind: "local", root: scratch() }, { owners: false, legacy: true });
+      const stub = yield* TestS3.stubServer;
+      yield* roundTrip(TestS3.s3(stub), { owners: false, legacy: true });
+      const stored = stub.objects.get("node-a/vol_round/bak_trip.tar") ?? new Uint8Array();
+      assert.isAbove(stored.length, 2 * SPARSE_BYTES, "stored as the plain tar it was");
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
 });

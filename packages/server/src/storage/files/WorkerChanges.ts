@@ -2,34 +2,26 @@
  * Worker-backed Files mutations (renames, removals, archives).
  *
  * Each runs in an offline contained `file-helper` worker as the volume's owner, scheduled through
- * the operation runner under the volume's lock.
+ * the operation runner under the volume's lock. Callers get the operation at once and follow it:
+ * a large extract outlasts any HTTP request. Repeating a request while its operation runs answers
+ * with that operation.
  */
 import { Access, type Ids } from "@alloco/contract";
 import { Archives } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import type * as Schema from "effect/Schema";
-import * as Str from "effect/String";
+import type { SqlError } from "effect/sql";
 
 import type { RunOptions } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
+import * as Crypto from "#crypto/Crypto.ts";
+import { canonicalJson } from "#engine/CanonicalJson.ts";
 import { Host } from "#host/Host.ts";
-import type * as Journal from "#ops/Journal.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
-import * as Steps from "#ops/Steps.ts";
-import { Conflict } from "#store/Errors.ts";
+import * as Repeats from "#ops/Repeats.ts";
 import { ReadDb } from "#store/ReadDb.ts";
-import * as AllocoWorker from "#worker/AllocoWorker.ts";
 
-import {
-  FilesExist,
-  FilesHelperFailed,
-  FilesNotFound,
-  FilesOverDiskLimit,
-  FilesPathRefused,
-} from "../Errors.ts";
 import { ownershipIn } from "../VolumeOwnership.ts";
 import { writersOf } from "../VolumeRows.ts";
 import * as Managed from "./Managed.ts";
@@ -43,123 +35,19 @@ import {
   refused,
   type Use,
 } from "./PathAccess.ts";
+import type { ArchivePaths } from "./Verdicts.ts";
 import {
   ARCHIVE_STEP,
   type ArchiveInput,
   type ArchiveJob,
-  ArchiveOutcome,
   HELPER_STEP,
   type HelperInput,
-  HelperResult,
 } from "./WorkerSteps.ts";
 
 const mountOf = (located: Located) =>
   located.relPath === ""
     ? located.path
     : located.path.slice(0, located.path.length - located.relPath.length - 1);
-
-/** Matches the worker's `/v` mount prefix so error output can be rewritten to the container path. */
-const VOLUME_PATH = /(^|[\s'"`(])\/v(?=[/\s'"`):]|$)/gmu;
-
-export const inContainer = (output: string, mount: string) =>
-  output.replaceAll(VOLUME_PATH, (_, before: string) => `${before}${mount}`);
-
-const said = (output: string) =>
-  Str.trim(
-    Arr.join(
-      Arr.filter(
-        Str.split(output, "\n"),
-        (line) => !Str.startsWith(AllocoWorker.RESULT_PREFIX)(Str.trim(line)),
-      ),
-      "\n",
-    ),
-  );
-
-export const helperVerdict = (
-  result: HelperResult,
-  paths: { readonly path: string; readonly target: string; readonly mount: string },
-): Effect.Effect<void, Conflict | FilesNotFound | FilesPathRefused | FilesHelperFailed> => {
-  const verdict = Option.getOrUndefined(AllocoWorker.resultOf(result.output));
-  if (verdict?.status === "ok" && result.exitCode === 0) return Effect.void;
-  if (verdict?.status === "refused") {
-    if (verdict.exists === true) {
-      return Conflict.make({ code: "already_exists", detail: `${paths.target} already exists.` });
-    }
-    if (verdict.missing === true) return FilesNotFound.make({ path: paths.path });
-    return FilesPathRefused.make({ path: paths.path, reason: verdict.detail ?? "refused" });
-  }
-  const printed = said(result.output);
-  const detail = Arr.filter([verdict?.detail ?? "", printed], Str.isNonEmpty);
-  return FilesHelperFailed.make({
-    exitCode: result.exitCode,
-    detail: inContainer(
-      detail.length === 0 ? `exit ${result.exitCode}` : Arr.join(detail, "\n"),
-      paths.mount,
-    ),
-  });
-};
-
-export const archiveRefusal = (
-  volumeId: Ids.VolumeId,
-  outcome: ArchiveOutcome,
-  paths: {
-    readonly refusedPath: string;
-    readonly archivePath: string;
-    readonly landsIn: string;
-  },
-): FilesOverDiskLimit | FilesPathRefused | FilesExist | FilesHelperFailed | undefined => {
-  switch (outcome.outcome) {
-    case "ok":
-      return undefined;
-    case "over_limit": {
-      const { outcome: _, ...over } = outcome;
-      return FilesOverDiskLimit.make({ volumeId, ...over });
-    }
-    case "refused":
-      return FilesPathRefused.make({ path: paths.refusedPath, reason: outcome.detail });
-    case "exists":
-      return FilesExist.make({ path: paths.landsIn, entries: outcome.entries });
-    case "symlinked":
-      return FilesPathRefused.make({
-        path: paths.archivePath,
-        reason: "it passes through a symbolic link",
-      });
-    case "failed":
-      return FilesHelperFailed.make({
-        exitCode: outcome.exitCode,
-        detail: Str.trim(outcome.output),
-      });
-  }
-};
-
-/**
- * Decodes step `index` output from a finished helper operation. Returns a generic error to the
- * caller and logs the details internally so node internals do not leak.
- */
-export const finishedState = <S, SI>(
-  record: Journal.OperationRecord,
-  index: number,
-  schema: Schema.Codec<S, SI>,
-): Effect.Effect<S, FilesHelperFailed> => {
-  const noResult = (reason: string) =>
-    Effect.andThen(
-      Effect.logWarning("file helper operation has no result", record.id, reason),
-      FilesHelperFailed.make({
-        exitCode: -1,
-        detail: `file helper operation ${record.id} has no result`,
-      }),
-    );
-  const step = record.steps[index];
-  if (record.state !== "done" || step === undefined) {
-    return noResult(record.error ?? record.state);
-  }
-  return Steps.stateOf(schema)(step).pipe(
-    Effect.catchTags({ StepFailed: (failed) => noResult(failed.message) }),
-    Effect.flatMap(
-      Option.match({ onNone: () => noResult("nothing recorded"), onSome: Effect.succeed }),
-    ),
-  );
-};
 
 export const make = Effect.fn("Files.makeWorkerChanges")(function* (
   access: PathAccess,
@@ -188,20 +76,24 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     request: unknown,
     runOptions: RunOptions | undefined,
   ) {
-    const id = yield* operationRunner.submit(
-      principal,
-      "files.write",
-      { unit: located.unitId },
-      {
-        kind: "files.helper",
-        scope: Access.unitScope(located.unitId),
-        steps: [step],
-        locks,
-        request,
-      },
-      runOptions,
-    );
-    return yield* operationRunner.awaitOperation(id);
+    const key = Crypto.sha256Hex(canonicalJson(["files.helper", located.unitId, request]));
+    return yield* operationRunner
+      .submit<"files.write", Repeats.AlreadyRunning | SqlError.SqlError>(
+        principal,
+        "files.write",
+        { unit: located.unitId },
+        {
+          kind: "files.helper",
+          scope: Access.unitScope(located.unitId),
+          steps: [step],
+          locks,
+          request,
+          refs: { requestKey: key },
+          beforeInsert: () => Repeats.answerRepeat(key),
+        },
+        runOptions,
+      )
+      .pipe(Repeats.orRunning);
   });
 
   const helper = Effect.fn("Files.helperRun")(function* (
@@ -212,8 +104,12 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     request: unknown,
     runOptions: RunOptions | undefined,
   ) {
-    const input: HelperInput = { ...ownerOf(located, images.workerImage), helper: job };
-    const record = yield* run(
+    const input: HelperInput = {
+      ...ownerOf(located, images.workerImage),
+      helper: job,
+      shown: { ...paths, mount: mountOf(located) },
+    };
+    return yield* run(
       principal,
       located,
       { tag: HELPER_STEP, input },
@@ -221,16 +117,13 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
       request,
       runOptions,
     );
-    const result = yield* finishedState(record, 0, HelperResult);
-    yield* host.invalidateDiskUsageCache(located.directory);
-    yield* helperVerdict(result, { ...paths, mount: mountOf(located) });
   });
 
   const archive = Effect.fn("Files.archiveRun")(function* (
     principal: Principal,
     located: Located,
     job: ArchiveJob,
-    paths: { readonly refusedPath: string; readonly archivePath: string; readonly landsIn: string },
+    paths: ArchivePaths,
     request: unknown,
     runOptions: RunOptions | undefined,
   ) {
@@ -240,19 +133,9 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     const input: ArchiveInput = {
       ...ownerOf(located, images.workerImage),
       archive: job,
+      shown: paths,
     };
-    const record = yield* run(
-      principal,
-      located,
-      { tag: ARCHIVE_STEP, input },
-      locks,
-      request,
-      runOptions,
-    );
-    const outcome = yield* finishedState(record, 0, ArchiveOutcome);
-    const failure = archiveRefusal(located.volume.id, outcome, paths);
-    if (failure !== undefined) return yield* failure;
-    yield* host.invalidateDiskUsageCache(located.directory);
+    return yield* run(principal, located, { tag: ARCHIVE_STEP, input }, locks, request, runOptions);
   });
 
   const pair = Effect.fn("Files.pair")(function* (
@@ -283,7 +166,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     const [source, target] = yield* pair(principal, unit, from, to, ["move", "change"]);
     yield* notRoot(source);
     yield* notRoot(target);
-    yield* helper(
+    return yield* helper(
       principal,
       source,
       { job: "rename", from: source.relPath, to: target.relPath },
@@ -303,7 +186,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     if (located === undefined) return yield* Effect.die("one path resolves");
     yield* notRoot(located);
     yield* checkParent(located);
-    yield* helper(
+    return yield* helper(
       principal,
       located,
       { job: "remove", path: located.relPath },
@@ -329,7 +212,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
         inPlace(target.path),
       );
     }
-    yield* archive(
+    return yield* archive(
       principal,
       source,
       {
@@ -371,7 +254,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
         `archives are packed as ${Arr.join(Archives.SUFFIXES, ", ")}`,
       );
     }
-    yield* archive(
+    return yield* archive(
       principal,
       source,
       { job: "compress", source: source.relPath, archive: target.relPath, format, replace },

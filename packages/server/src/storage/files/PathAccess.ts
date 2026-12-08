@@ -163,7 +163,8 @@ export const bytesOf = (content: Uint8Array) => ({
   sha256: Crypto.sha256Hex(content),
 });
 
-const mayWrite = (viewer: Viewer, unit: Ids.UnitId) =>
+/** Refuses a caller who could not write `unit` even with an approval: strangers learn nothing. */
+export const mayWrite = (viewer: Viewer, unit: Ids.UnitId) =>
   Effect.flatMap(viewer.decide({ action: "files.write", targets: { unit } }), (decision) =>
     decision.status === "deny" ? viewer.require("files.write", { unit }) : Effect.void,
   );
@@ -410,6 +411,8 @@ export const make = Effect.fn("Files.makePathAccess")(function* (
   });
 
   return {
+    /** The user-namespace remap offset owners are mapped through. */
+    offset,
     hostOwnerOf,
     ownerOf,
     directoryOwnerOf,

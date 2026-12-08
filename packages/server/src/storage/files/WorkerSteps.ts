@@ -3,7 +3,8 @@
  *
  * Workers run offline as the volume's owner under the volume write gate, beside running servers
  * via pinned `O_PATH` descriptors so concurrent swaps cannot redirect them. Refusals, quota caps,
- * and deadlines return directly to the caller instead of pausing the operation for operator intervention.
+ * and deadlines fail the operation with the problem the caller acts on (`Verdicts.ts`) instead of
+ * pausing it for operator intervention.
  */
 import { Ids, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
@@ -23,13 +24,15 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
 import { archiveDeadlineMs } from "#worker/Specs.ts";
 
-import { OverLimit } from "../Errors.ts";
 import * as QuietVolume from "../QuietVolume.ts";
 import { DEFAULT_BLOCK_BYTES, writersOf } from "../VolumeRows.ts";
 import { Volumes } from "../Volumes.ts";
 import { VolumeWrites } from "../VolumeWrites.ts";
 import * as Managed from "./Managed.ts";
 import { replacedFileAt } from "./PathAccess.ts";
+import { type FilesRefusal, problemOf } from "./Problems.ts";
+import * as Uploads from "./Uploads.ts";
+import { ArchiveOutcome, archiveRefusal, HelperResult, helperRefusal } from "./Verdicts.ts";
 
 export const HELPER_STEP = "storage.files.helper";
 export const ARCHIVE_STEP = "storage.files.archive";
@@ -49,11 +52,15 @@ const HelperJob = Schema.Union([
   Schema.Struct({ job: Schema.Literal("remove"), path: Schema.String }),
 ]);
 
-const HelperInput = Schema.Struct({ ...Owner, helper: HelperJob });
-export type HelperInput = typeof HelperInput.Type;
+/** The job's paths as the unit's container names them, for its refusals. */
+const HelperShown = Schema.Struct({
+  path: Schema.String,
+  target: Schema.String,
+  mount: Schema.String,
+});
 
-export const HelperResult = Schema.Struct({ exitCode: Schema.Int, output: Schema.String });
-export type HelperResult = typeof HelperResult.Type;
+export const HelperInput = Schema.Struct({ ...Owner, helper: HelperJob, shown: HelperShown });
+export type HelperInput = typeof HelperInput.Type;
 
 const ArchiveJob = Schema.Union([
   Schema.Struct({
@@ -73,18 +80,14 @@ const ArchiveJob = Schema.Union([
 ]);
 export type ArchiveJob = typeof ArchiveJob.Type;
 
-const ArchiveInput = Schema.Struct({ ...Owner, archive: ArchiveJob });
-export type ArchiveInput = typeof ArchiveInput.Type;
+const ArchiveShown = Schema.Struct({
+  refusedPath: Schema.String,
+  archivePath: Schema.String,
+  landsIn: Schema.String,
+});
 
-export const ArchiveOutcome = Schema.Union([
-  Schema.Struct({ outcome: Schema.Literal("ok") }),
-  Schema.Struct({ outcome: Schema.Literal("over_limit"), ...OverLimit }),
-  Schema.Struct({ outcome: Schema.Literal("refused"), detail: Schema.String }),
-  Schema.Struct({ outcome: Schema.Literal("exists"), entries: Schema.Int }),
-  Schema.Struct({ outcome: Schema.Literal("symlinked") }),
-  Schema.Struct({ outcome: Schema.Literal("failed"), exitCode: Schema.Int, output: Schema.String }),
-]);
-export type ArchiveOutcome = typeof ArchiveOutcome.Type;
+export const ArchiveInput = Schema.Struct({ ...Owner, archive: ArchiveJob, shown: ArchiveShown });
+export type ArchiveInput = typeof ArchiveInput.Type;
 
 interface Usage {
   readonly bytesUsed: number;
@@ -175,7 +178,7 @@ export const archiveOutcomeOf = (
       };
 };
 
-type Contained = Omit<HelperInput, "helper"> & {
+type Contained = Omit<HelperInput, "helper" | "shown"> & {
   readonly command: ReadonlyArray<string>;
   /** Hex-encoded HMAC key for merge journals; see `AllocoWorker.JOURNAL_KEY_ENV`. */
   readonly key: string;
@@ -257,6 +260,12 @@ const helperJobOf = (helper: HelperInput["helper"], managed: ReadonlyArray<strin
     : AllocoWorker.commandOf("remove", { volume: "/v", path: helper.path, exclude: managed });
 
 const JOURNAL_KEY_DOMAIN = "merge-journal";
+
+/** Ends the operation `failed` with the problem a client acts on (replace, chmod, free space). */
+const refuse = (refusal: FilesRefusal | undefined) =>
+  refusal === undefined
+    ? Effect.void
+    : Effect.fail(StepRefused.make({ reason: refusal.message, problem: problemOf(refusal) }));
 
 const targetOf = (input: HelperInput | ArchiveInput) => ({
   volumeId: input.volumeId,
@@ -385,29 +394,44 @@ export const steps = Effect.gen(function* () {
     );
   });
 
+  const uploads = yield* Uploads.steps;
   const handlers: Readonly<Record<string, Steps.StepHandler>> = {
+    ...uploads,
     [HELPER_STEP]: Steps.define(HelperInput, {
       state: HelperResult,
       run: Effect.fn("Files.helper")(function* (context, input, checkpoint) {
         const done = yield* checkpoint.read;
-        if (Option.isSome(done)) return;
-        const ran = Effect.flatMap(sweepOf(input.volumeId), ({ managed, key }) =>
-          runContained(context, { ...input, key, command: helperJobOf(input.helper, managed) }),
-        );
-        const result = yield* writes.exclusive(
-          input.volumeId,
-          beside(context, targetOf(input), ran),
-        );
-        yield* checkpoint.write(result);
+        const result = Option.isSome(done)
+          ? done.value
+          : yield* writes.exclusive(
+              input.volumeId,
+              beside(
+                context,
+                targetOf(input),
+                Effect.flatMap(sweepOf(input.volumeId), ({ managed, key }) =>
+                  runContained(context, {
+                    ...input,
+                    key,
+                    command: helperJobOf(input.helper, managed),
+                  }),
+                ),
+              ),
+            );
+        if (Option.isNone(done)) yield* checkpoint.write(result);
+        yield* host.invalidateDiskUsageCache(input.directory);
+        yield* refuse(helperRefusal(result, input.shown));
       }),
     }),
     [ARCHIVE_STEP]: Steps.define(ArchiveInput, {
       state: ArchiveOutcome,
       run: Effect.fn("Files.archiveStep")(function* (context, input, checkpoint) {
         const done = yield* checkpoint.read;
-        if (Option.isSome(done)) return;
-        const outcome = yield* writes.exclusive(input.volumeId, archive(context, input));
-        yield* checkpoint.write(outcome);
+        const outcome = Option.isSome(done)
+          ? done.value
+          : yield* writes.exclusive(input.volumeId, archive(context, input));
+        if (Option.isNone(done)) yield* checkpoint.write(outcome);
+        yield* host.invalidateDiskUsageCache(input.directory);
+        yield* refuse(archiveRefusal(input.volumeId, outcome, input.shown));
       }),
     }),
   };

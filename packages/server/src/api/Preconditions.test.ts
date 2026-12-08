@@ -27,6 +27,7 @@ import {
   makeVolume,
   MiB,
   refused,
+  refusedLater,
   type Request,
   seed,
   type Send,
@@ -900,8 +901,13 @@ layer(TestStore.platform, { buildPerTest: true })("a write based on what changed
             for (const [id, make] of Object.entries(STALE)) {
               const stale = yield* make(stage);
               const before = yield* stale.read;
-              const refusal = yield* refused(sendAs(stage, stale.url, stale.request), 409);
-              assert.strictEqual(refusal.code, stale.code, id);
+              // A change done as an operation is refused as that operation ends.
+              const sent = yield* sendAs(stage, stale.url, stale.request);
+              const refusal =
+                sent.status === 202
+                  ? yield* refusedLater(stage.send, stage.cookie, Effect.succeed(sent))
+                  : yield* refused(Effect.succeed(sent), 409);
+              assert.deepInclude(refusal, { code: stale.code }, id);
               const after = yield* stale.read;
               assert.deepStrictEqual(after, before, id);
 

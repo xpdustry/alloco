@@ -124,7 +124,7 @@ const backedUp = Effect.fn("backedUp")(function* (volume: Ids.VolumeId, at?: num
         INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
           object_key, state, size_bytes, sha256, created_at, finished_at)
         VALUES (${id}, ${String(project[0]?.[0])}, ${volume}, 'world',
-          '{"kind":"local"}', 'scheduled', ${`${volume}/${id}.tar`}, 'done', 1, 'aa', ${now}, ${now})
+          '{"kind":"local"}', 'scheduled', ${`${volume}/${id}.tar.zst`}, 'done', 1, 'aa', ${now}, ${now})
       `,
     ),
   );

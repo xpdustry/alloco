@@ -11,11 +11,12 @@ import {
   filesQuery,
   replacedEntries,
   useExtractArchive,
+  landingUnknown,
   useUpload,
   type SaveBase,
 } from "../api/files.ts";
 import { keys } from "../api/keys.ts";
-import { isStale, problemText } from "../api/problem.ts";
+import { isStale, ProblemError, problemText } from "../api/problem.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
@@ -184,6 +185,7 @@ const useUploads = (unit: string, directory: string) => {
         file,
         base,
         onProgress: (sent) => setProgress(`${progressOf(sent, file.size)}${count}`),
+        onLanding: () => setProgress(`Finishing${count}`),
       })
       .then(
         () => {
@@ -193,7 +195,20 @@ const useUploads = (unit: string, directory: string) => {
         (error: unknown) => {
           setProgress(null);
           if (!alreadyExists(error) && !isStale(error)) {
-            toast("danger", `Could not upload ${file.name}`, problemText(error));
+            if (landingUnknown(error)) {
+              toast(
+                "danger",
+                `Could not confirm ${file.name} was uploaded`,
+                "The node accepted it, then its progress could not be read. Refresh to see whether it is there.",
+              );
+            } else {
+              // A body alloco did not write (a proxy's error page) is not shown.
+              const detail =
+                error instanceof ProblemError && error.problem.type !== "boundary"
+                  ? error.detail
+                  : null;
+              toast("danger", `Could not upload ${file.name}`, detail ?? problemText(error));
+            }
             run(rest);
             return;
           }
@@ -324,7 +339,7 @@ function Row({
             entry,
             write,
             {
-              download: () => void downloadAs(unit, path, entry.name),
+              download: () => downloadAs(unit, path, entry.name),
               extract: () => {
                 if (extract.isPending) return;
                 extract.mutate(

@@ -1,7 +1,15 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { blockedByModes, downloadFile, fileContentQuery, replacedEntries } from "./files.ts";
+import {
+  ANY_VERSION,
+  blockedByModes,
+  fileContentQuery,
+  fileDownloadHref,
+  replacedEntries,
+  landingUnknown,
+  uploadFile,
+} from "./files.ts";
 import { keys } from "./keys.ts";
 import { ProblemError } from "./problem.ts";
 
@@ -79,7 +87,131 @@ describe("reading a file", () => {
       content: { kind: "text", text: "", bom: false, eol: "\n" },
       version: '"e3b0"',
     });
-    const blob = await downloadFile("unt_1", "/data/new.txt");
-    expect(blob.size).toBe(0);
+  });
+});
+
+describe("downloading a file", () => {
+  it("names the streaming endpoint, the path query-encoded", () => {
+    expect(fileDownloadHref("unt_1", "/data/world/région 1 & co.mca")).toBe(
+      "/v1/units/unt_1/files/download?path=%2Fdata%2Fworld%2Fr%C3%A9gion+1+%26+co.mca",
+    );
+  });
+});
+
+describe("uploading a file", () => {
+  const UPLOAD = "upl_1";
+  const OPERATION = "op_1";
+  const STALE = {
+    type: "https://alloco.dev/problems/conflict",
+    title: "Request conflicts with the current state",
+    code: "stale_revision",
+    detail: "/data/world.zip changed since it was read.",
+  } as const;
+  const operation = (state: "running" | "done" | "failed", problem: unknown = null) => ({
+    cursor: "c1",
+    operation: {
+      id: OPERATION,
+      kind: "files.upload",
+      actor: "system",
+      requestId: null,
+      state,
+      scope: "unit:unt_1",
+      error: problem === null ? null : STALE.detail,
+      problem,
+      steps: [],
+      outputCursor: null,
+      createdAt: "2026-12-06T12:00:00Z",
+      finishedAt: state === "running" ? null : "2026-12-06T12:00:01Z",
+    },
+  });
+  const json = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+
+  /** The node taking the upload, failing its chunk with `chunk`, and answering its operation reads with `reads`. */
+  const node = (reads: ReadonlyArray<() => Response>, chunk = 200) => {
+    const calls: Array<string> = [];
+    let polled = 0;
+    vi.stubGlobal("fetch", (request: Request) => {
+      const { pathname } = new URL(request.url);
+      calls.push(`${request.method} ${pathname}`);
+      if (request.method === "POST" && pathname === "/v1/units/unt_1/uploads") {
+        return Promise.resolve(
+          json(201, {
+            id: UPLOAD,
+            path: "/data/world.zip",
+            offset: 0,
+            totalBytes: 3,
+            chunkBytes: 1024,
+            expiresAt: "2026-12-07T12:00:00Z",
+          }),
+        );
+      }
+      if (request.method === "PUT") {
+        return Promise.resolve(
+          chunk === 200
+            ? json(200, {
+                id: UPLOAD,
+                path: "/data/world.zip",
+                offset: 3,
+                totalBytes: 3,
+                chunkBytes: 1024,
+                expiresAt: "2026-12-07T12:00:00Z",
+              })
+            : new Response("bad gateway", { status: chunk }),
+        );
+      }
+      if (request.method === "POST") return Promise.resolve(json(202, { operationId: OPERATION }));
+      if (request.method === "DELETE") return Promise.resolve(new Response(null, { status: 204 }));
+      const answer = reads[Math.min(polled, reads.length - 1)];
+      polled += 1;
+      return Promise.resolve(answer?.() ?? new Response(null, { status: 500 }));
+    });
+    return calls;
+  };
+  const send = () =>
+    uploadFile(
+      "unt_1",
+      "/data/world.zip",
+      new File(["abc"], "world.zip"),
+      ANY_VERSION,
+      () => undefined,
+      () => undefined,
+    );
+  const aborted = (calls: ReadonlyArray<string>) => calls.includes(`DELETE /v1/uploads/${UPLOAD}`);
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps an accepted upload through failed reads of its landing", async () => {
+    const calls = node([
+      () => json(200, operation("running")),
+      () => new Response("bad gateway", { status: 502 }),
+      () => json(200, operation("done")),
+    ]);
+    await expect(send()).resolves.toEqual({ operationId: OPERATION });
+    expect(aborted(calls)).toBe(false);
+  });
+
+  it("never aborts an accepted upload it can no longer follow", async () => {
+    const calls = node([() => new Response("gone", { status: 404 })]);
+    const lost = await send().catch((error: unknown) => error);
+    expect(lost).toMatchObject({ status: 404 });
+    expect(landingUnknown(lost)).toBe(true);
+    expect(aborted(calls)).toBe(false);
+  });
+
+  it("aborts an upload the node refused to land, or that failed before it was accepted", async () => {
+    const refused = node([() => json(200, operation("failed", STALE))]);
+    const stale = await send().catch((error: unknown) => error);
+    expect(stale).toMatchObject({ code: "stale_revision" });
+    expect(landingUnknown(stale)).toBe(false);
+    expect(aborted(refused)).toBe(true);
+    const unsent = node([], 502);
+    await expect(send()).rejects.toMatchObject({ status: 502 });
+    expect(aborted(unsent)).toBe(true);
   });
 });

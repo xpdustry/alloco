@@ -3,6 +3,8 @@
  * process starts, left out of the volume's backups unless the volume includes it, and written
  * again by the next start. One outside every volume is a read-only bind mount.
  */
+import * as NodeZlib from "node:zlib";
+
 import type { Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -197,12 +199,9 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: managed files", (
           );
           assert.isTrue(includedBackup.includesManagedFiles);
           const archive = yield* backups.download(signed.admin, includedBackup.id);
-          const bytes = yield* Stream.runFold(
-            archive.bytes,
-            () => "",
-            (text, chunk) => text + decode(chunk),
-          );
-          assert.include(bytes, "eula=true");
+          const chunks = yield* Stream.runCollect(archive.bytes);
+          const tar = NodeZlib.zstdDecompressSync(Buffer.concat(chunks));
+          assert.include(tar.toString("latin1"), "eula=true");
 
           // In place, the server still manages it: the restore leaves it to the next start.
           const restoringInPlace = yield* backups.restore(signed.admin, includedBackup.id, {

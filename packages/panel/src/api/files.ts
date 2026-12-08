@@ -4,8 +4,17 @@
  */
 import { queryOptions } from "@tanstack/react-query";
 
-import { api, read, readBytes, send, useAction, type Schemas } from "./client.ts";
+import {
+  api,
+  isApprovalPending,
+  read,
+  readBytes,
+  send,
+  useAction,
+  type Schemas,
+} from "./client.ts";
 import { keys } from "./keys.ts";
+import { failureOf, followed, operationEnd } from "./operations.ts";
 import { ProblemError } from "./problem.ts";
 
 const OCTETS = { "content-type": "application/octet-stream" };
@@ -121,16 +130,9 @@ export const fileContentQuery = (unit: string, path: string) =>
     refetchInterval: CONTENT_RECHECK_MS,
   });
 
-export const downloadFile = async (unit: string, path: string): Promise<Blob> => {
-  const { data } = await readBytes(
-    api.GET("/v1/units/{unitId}/files/content", {
-      params: { path: { unitId: unit }, query: { path } },
-      parseAs: "blob",
-    }),
-    () => new Blob([]),
-  );
-  return data;
-};
+/** Same origin, so the session cookie goes along: the browser streams the file to disk itself. */
+export const fileDownloadHref = (unit: string, path: string) =>
+  `/v1/units/${encodeURIComponent(unit)}/files/download?${new URLSearchParams({ path }).toString()}`;
 
 const headerOf = (response: Response, name: string) => {
   const value = response.headers.get(name);
@@ -215,11 +217,13 @@ export const useMakeDirectory = (unit: string) =>
 export const useDeleteFile = (unit: string) =>
   useAction(
     (path: string) =>
-      send(
-        api.POST("/v1/units/{unitId}/files/delete", {
-          params: { path: { unitId: unit } },
-          body: { path },
-        }),
+      followed(
+        read(
+          api.POST("/v1/units/{unitId}/files/delete", {
+            params: { path: { unitId: unit } },
+            body: { path },
+          }),
+        ),
       ),
     { inline: true, success: "Deleted", invalidates: () => touched(unit) },
   );
@@ -233,11 +237,13 @@ export const blockedByModes = (error: unknown) =>
 export const useRenameFile = (unit: string) =>
   useAction(
     ({ from, to }: { readonly from: string; readonly to: string }) =>
-      send(
-        api.POST("/v1/units/{unitId}/files/rename", {
-          params: { path: { unitId: unit } },
-          body: { from, to },
-        }),
+      followed(
+        read(
+          api.POST("/v1/units/{unitId}/files/rename", {
+            params: { path: { unitId: unit } },
+            body: { from, to },
+          }),
+        ),
       ),
     {
       inline: true,
@@ -246,12 +252,23 @@ export const useRenameFile = (unit: string) =>
     },
   );
 
-const upload = async (
+const unfollowed = new WeakSet<object>();
+
+/** True for a failure to follow an upload the node had accepted: it may land all the same. */
+export const landingUnknown = (error: unknown) =>
+  typeof error === "object" && error !== null && unfollowed.has(error);
+
+/**
+ * Sends `file` in chunks, then follows the landing the node accepted. Aborts the upload on any
+ * failure before that, and after it only once its operation ended refused.
+ */
+export const uploadFile = async (
   unit: string,
   path: string,
   file: File,
   base: SaveBase,
   onProgress: (sent: number) => void,
+  onLanding: () => void,
 ) => {
   const created = await read(
     api.POST("/v1/units/{unitId}/uploads", {
@@ -264,6 +281,11 @@ const upload = async (
     }),
   );
   if ("status" in created) return created;
+  const abort = () =>
+    api
+      .DELETE("/v1/uploads/{uploadId}", { params: { path: { uploadId: created.id } } })
+      .catch(() => undefined);
+  let accepted;
   try {
     let offset = created.offset;
     while (offset < file.size) {
@@ -280,19 +302,27 @@ const upload = async (
       offset += chunk.size;
       onProgress(offset);
     }
-    return await send(
+    onLanding();
+    accepted = await read(
       api.POST("/v1/uploads/{uploadId}/complete", {
         params: { path: { uploadId: created.id } },
       }),
     );
   } catch (error) {
-    await api
-      .DELETE("/v1/uploads/{uploadId}", {
-        params: { path: { uploadId: created.id } },
-      })
-      .catch(() => undefined);
+    await abort();
     throw error;
   }
+  if (isApprovalPending(accepted)) return accepted;
+  // Once accepted, the node owns the upload until its operation ends: a failed read of that
+  // operation says nothing about the upload, and the node refuses to abort it meanwhile.
+  const operation = await operationEnd(accepted.operationId).catch((error: unknown) => {
+    if (typeof error === "object" && error !== null) unfollowed.add(error);
+    throw error;
+  });
+  if (operation === undefined || operation.state === "done") return accepted;
+  // A refused landing (changed file, full volume) would hold its whole size against the volume.
+  if (operation.finishedAt !== null) await abort();
+  throw failureOf(operation);
 };
 
 export const useUpload = (unit: string) =>
@@ -302,12 +332,15 @@ export const useUpload = (unit: string) =>
       file,
       base,
       onProgress,
+      onLanding,
     }: {
       readonly path: string;
       readonly file: File;
       readonly base: SaveBase;
       readonly onProgress: (sent: number) => void;
-    }) => upload(unit, path, file, base, onProgress),
+      /** Every byte is sent; the node now moves the file into place. */
+      readonly onLanding: () => void;
+    }) => uploadFile(unit, path, file, base, onProgress, onLanding),
     {
       inline: true,
       success: "File uploaded",
@@ -315,18 +348,22 @@ export const useUpload = (unit: string) =>
     },
   );
 
-export const useExtractArchive = (unit: string) =>
+/** `inline`: the screen shows every failure itself; otherwise only a refusal over entries there. */
+export const useExtractArchive = (unit: string, inline = false) =>
   useAction(
     (extract: Schemas["ArchiveExtract"]) =>
-      send(
-        api.POST("/v1/units/{unitId}/files/extract", {
-          params: { path: { unitId: unit } },
-          body: extract,
-        }),
+      followed(
+        read(
+          api.POST("/v1/units/{unitId}/files/extract", {
+            params: { path: { unitId: unit } },
+            body: extract,
+          }),
+        ),
       ),
     {
       success: "Archive extracted",
-      inline: (error) => replacedEntries(error) !== null,
+      inline: inline || ((error) => replacedEntries(error) !== null),
+      detail: true,
       invalidates: () => touched(unit),
     },
   );
@@ -334,11 +371,13 @@ export const useExtractArchive = (unit: string) =>
 export const useCompressArchive = (unit: string) =>
   useAction(
     (compress: Schemas["ArchiveCompress"]) =>
-      send(
-        api.POST("/v1/units/{unitId}/files/compress", {
-          params: { path: { unitId: unit } },
-          body: compress,
-        }),
+      followed(
+        read(
+          api.POST("/v1/units/{unitId}/files/compress", {
+            params: { path: { unitId: unit } },
+            body: compress,
+          }),
+        ),
       ),
     { inline: true, success: "Archive created", invalidates: () => touched(unit) },
   );

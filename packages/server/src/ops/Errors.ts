@@ -1,4 +1,4 @@
-import { Ids } from "@alloco/contract";
+import { Ids, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
 
@@ -60,6 +60,8 @@ export class StepFailed extends Schema.TaggedError<StepFailed>()("StepFailed", {
  */
 export class StepRefused extends Schema.TaggedError<StepRefused>()("StepRefused", {
   reason: Schema.String,
+  /** The problem the operation's wire record carries, for a refusal a client acts on. */
+  problem: Schema.optionalKey(Runtime.OperationProblem),
 }) {
   override get message() {
     return this.reason;

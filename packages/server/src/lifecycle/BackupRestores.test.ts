@@ -114,7 +114,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         });
         assert.strictEqual(record.sha256, sha256Hex(VOLUME_ARCHIVE));
         const stored = yield* Effect.promise(() =>
-          NodeFSP.readFile(`${scene.backupsDir}/${scene.volume.id}/${record.id}.tar`),
+          NodeFSP.readFile(`${scene.backupsDir}/${scene.volume.id}/${record.id}.tar.zst`),
         );
         assert.strictEqual(sha256Hex(stored), sha256Hex(VOLUME_ARCHIVE));
       }),
@@ -965,13 +965,13 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           yield* Ref.set(scene.script.copyExit, AllocoWorker.EXIT_DISK_FULL);
           yield* Ref.set(scene.script.copyResult, {
             status: "disk_full",
-            detail: "/out/archive.tar: write /out/archive.tar: no space left on device",
+            detail: "/out/archive.tar.zst: write /out/archive.tar.zst: no space left on device",
           });
           const scratchFull = yield* ran(backups.backup(scene.admin, scene.volume.id));
           assert.strictEqual(scratchFull.state, "failed");
           assert.include(
             scratchFull.error ?? "",
-            "the volume's backup ran out of scratch space: /out/archive.tar: write /out/archive.tar: no space left on device",
+            "the volume's backup ran out of scratch space: /out/archive.tar.zst: write /out/archive.tar.zst: no space left on device",
           );
           assert.notInclude(scratchFull.error ?? "", "does not fit the volume");
         }),
@@ -1126,7 +1126,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           const jobs = yield* Ref.get(scene.script.restoreJobs);
           assert.deepStrictEqual(jobs, [
             {
-              archive: "/in/restore.tar",
+              archive: "/in/restore.archive",
               exclude: [],
               room: {
                 blockBytes: 4096,
@@ -1231,7 +1231,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           ),
         );
 
-        const archived = `${scene.backupsDir}/${scene.volume.id}/${record.id}.tar`;
+        const archived = `${scene.backupsDir}/${scene.volume.id}/${record.id}.tar.zst`;
         yield* Effect.promise(() => NodeFSP.rm(archived));
         yield* Effect.promise(() => NodeFSP.mkdir(`${archived}/stuck`, { recursive: true }));
         const failed = yield* TestAccess.refusal(backups.delete(scene.admin, record.id));
@@ -1321,7 +1321,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         const backups = yield* Backups;
         yield* ran(backups.backup(scene.admin, scene.volume.id));
         const record = yield* firstRecord(scene.admin, scene.project.id);
-        const archived = `${scene.backupsDir}/${scene.volume.id}/${record.id}.tar`;
+        const archived = `${scene.backupsDir}/${scene.volume.id}/${record.id}.tar.zst`;
         yield* Effect.promise(() => NodeFSP.rm(archived));
         yield* Effect.promise(() => NodeFSP.mkdir(`${archived}/stuck`, { recursive: true }));
         const attempt = TestAccess.refusal(backups.delete(scene.admin, record.id));
@@ -1457,7 +1457,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         const game = yield* server(scene, "paper", "game");
         yield* ran(backups.backup(scene.admin, scene.volume.id));
         const record = yield* firstRecord(scene.admin, scene.project.id);
-        const archive = `${scene.backupsDir}/${scene.volume.id}/${record.id}.tar`;
+        const archive = `${scene.backupsDir}/${scene.volume.id}/${record.id}.tar.zst`;
         const total = 200 * 1024 * MiB;
         const free = (bytes: number) =>
           Option.some({

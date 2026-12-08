@@ -149,6 +149,15 @@ export const decompressed = (
   }
 };
 
+/**
+ * zstd's worst case for `bytes` of input, `ZSTD_COMPRESSBOUND` in `zstd.h`: what one frame of
+ * incompressible data can grow to.
+ */
+export const zstdBound = (bytes: number) =>
+  bytes +
+  Math.floor(bytes / 256) +
+  (bytes < 128 * 1024 ? Math.floor((128 * 1024 - bytes) / 2048) : 0);
+
 export const compressed = (
   tar: AsyncIterable<Uint8Array>,
   compression: "none" | "gzip" | "xz" | "zstd",

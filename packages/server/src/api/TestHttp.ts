@@ -29,6 +29,7 @@ import * as Builds from "#builds/Builds.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import * as UnitChanges from "#lifecycle/UnitChanges.ts";
 import { Logger } from "#observability/Logger.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestSystem from "#system/TestSystem.ts";
 
 import * as Router from "./Router.ts";
@@ -340,6 +341,40 @@ export const refused = <E, R>(call: Effect.Effect<Sent, E, R>, status: 409 | 422
   Effect.flatMap(call, (sent) =>
     Effect.andThen(answersProblem(Effect.succeed(sent), status), as(Refusal)(sent.json)),
   );
+
+const Accepted = Schema.Struct({ operationId: Ids.OperationId });
+
+/**
+ * Follows a `202` answer to its operation's end, then reads that operation as a client would: its
+ * `state`, and the `problem` a refusal left.
+ */
+const followed = Effect.fn("Api.followed")(function* <E, R>(
+  send: Send,
+  cookie: string,
+  call: Effect.Effect<Sent, E, R>,
+) {
+  const sent = yield* call;
+  assert.strictEqual(sent.status, 202);
+  const { operationId } = yield* as(Accepted)(sent.json);
+  const operationRunner = yield* OperationRunner;
+  yield* Effect.orDie(operationRunner.awaitOperation(operationId));
+  const read = yield* send(`/v1/operations/${operationId}`, { cookie });
+  return (yield* as(Runtime.OperationSnapshot)(read.json)).operation;
+});
+
+/** Follows a `202` and asserts its operation was done. */
+export const done = <E, R>(send: Send, cookie: string, call: Effect.Effect<Sent, E, R>) =>
+  Effect.map(followed(send, cookie, call), (operation) =>
+    assert.strictEqual(operation.state, "done", operation.error ?? ""),
+  );
+
+/** Follows a `202` and returns the problem its failed operation recorded. */
+export const refusedLater = <E, R>(send: Send, cookie: string, call: Effect.Effect<Sent, E, R>) =>
+  Effect.map(followed(send, cookie, call), (operation) => {
+    assert.strictEqual(operation.state, "failed");
+    if (operation.problem === null) return assert.fail(`no problem: ${operation.error ?? ""}`);
+    return operation.problem;
+  });
 
 export const PASSWORD = "correct horse battery staple";
 

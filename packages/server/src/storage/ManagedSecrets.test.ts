@@ -36,6 +36,7 @@ import { versionOf } from "./files/PathAccess.ts";
 import * as FileSteps from "./files/WorkerSteps.ts";
 import { ManagedFiles, managedPathsIn } from "./ManagedFiles.ts";
 import * as StorageLayer from "./StorageLayer.ts";
+import * as TestFiles from "./TestFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
 import * as VolumeRows from "./VolumeRows.ts";
@@ -205,7 +206,7 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
   it.effect("reach no token and no one without the server's settings, through every route", () =>
     onNode(({ unit, volume, callers }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const managed = yield* ManagedFiles;
         const host = yield* FakeHostControl;
         const owner = callers["owner person"];
@@ -344,11 +345,9 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
           "save over": { ...row("Forbidden", "saved"), "owner token": "saved" },
           "upload over": { ...row("Forbidden", "uploading"), "owner token": "uploading" },
           "move onto": { ...row("Forbidden", "moved"), "owner token": "moved" },
-          "complete upload": {
-            ...row("Forbidden", "completed"),
-            "viewer token": "ApprovalRequired",
-            "owner token": "completed",
-          },
+          // Checked before asking for approval, as every worker-backed change is: no approval
+          // of a file write grants what the managed file needs.
+          "complete upload": { ...row("Forbidden", "completed"), "owner token": "completed" },
         });
       }),
     ),
@@ -359,7 +358,7 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
     () =>
       onNode(({ admin, project, unit, volume, callers }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* TestFiles.settling;
           const managed = yield* ManagedFiles;
           const host = yield* FakeHostControl;
           const commits = yield* CommitCoordinator;

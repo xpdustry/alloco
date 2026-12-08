@@ -520,7 +520,7 @@ function Editor({
         onCompare={() => setComparing(true)}
         onCopy={() => void copy(view.text, "Text", () => undefined)}
         onSaveAs={() => setSavingAs(true)}
-        onDownload={() => void downloadAs(unit, path, nameOf(path))}
+        onDownload={() => downloadAs(unit, path, nameOf(path))}
         onReload={() => setDraft(() => null)}
       />
       <CodeArea
@@ -586,7 +586,7 @@ function DownloadInstead({
       icon="file"
       title={title}
       action={
-        <Button size="sm" onClick={() => void downloadAs(unit, path, nameOf(path))}>
+        <Button size="sm" onClick={() => downloadAs(unit, path, nameOf(path))}>
           <Icon name="download" />
           Download
         </Button>

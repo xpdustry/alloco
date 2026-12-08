@@ -29,11 +29,15 @@ export type Destination =
 export interface ObjectInfo {
   readonly key: string;
   readonly bytes: number;
+  /** The bucket's opaque object version tag (S3 `ETag`), when it names one. */
+  readonly etag?: string;
 }
 
 export interface Written {
   readonly bytes: number;
   readonly sha256: string;
+  /** The S3 `ETag` the bucket gave the object `put` wrote, when it named one. */
+  readonly etag?: string;
 }
 
 export type Body<E> = Uint8Array | Stream.Stream<Uint8Array, E>;

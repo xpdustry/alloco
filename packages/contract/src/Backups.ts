@@ -139,11 +139,11 @@ export const RestoreRequest = Schema.Struct({
 export type RestoreRequest = typeof RestoreRequest.Type;
 
 export const BackupArchive = Schema.Uint8Array.pipe(
-  HttpApiSchema.asUint8Array({ contentType: "application/x-tar" }),
+  HttpApiSchema.asUint8Array({ contentType: "application/zstd" }),
 ).annotate({
   identifier: "BackupArchive",
   description:
-    "A finished backup's archive as stored: a tar of the volume, numeric owners and modes kept. Reading it needs the rights restoring it into its project does.",
+    "A finished backup's archive as stored: a zstd-compressed tar of the volume (`.tar.zst`), numeric owners and modes kept; backups from before compression are a plain tar (`application/x-tar`). `Content-Disposition` names which. Reading it needs the rights restoring it into its project does.",
 });
 
 export const OperationAccepted = Schema.Struct({ operationId: Ids.OperationId }).annotate({
