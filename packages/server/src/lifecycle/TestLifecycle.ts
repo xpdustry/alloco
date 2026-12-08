@@ -313,10 +313,13 @@ export const holds = Effect.fn("TestLifecycle.holds")(function* (
 
 export const writeFile = Effect.fn("TestLifecycle.writeFile")(function* (
   path: string,
-  text: string,
+  content: string | Uint8Array,
 ) {
   const host = yield* FakeHostControl;
-  yield* host.addFile(path, new TextEncoder().encode(text));
+  yield* host.addFile(
+    path,
+    typeof content === "string" ? new TextEncoder().encode(content) : content,
+  );
 });
 
 export const removeOnHost = (path: string) =>

@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
+import type * as Stream from "effect/Stream";
 
 import {
   Authorizer,
@@ -26,7 +27,7 @@ import {
 } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import type { HostFsError, SymlinkRefused } from "#host/Errors.ts";
+import type { FileUnreadable, HostFsError, SymlinkRefused } from "#host/Errors.ts";
 import { Host } from "#host/Host.ts";
 import type { DirEntry } from "#host/Results.ts";
 import type { OperationBusy } from "#ops/Errors.ts";
@@ -90,6 +91,12 @@ interface ReadResult {
   readonly version: string;
 }
 
+interface Download {
+  readonly bytes: number;
+  /** Exactly `bytes`; fails mid-way if the file shrinks or goes while it is sent. */
+  readonly content: Stream.Stream<Uint8Array, HostFsError | SymlinkRefused | FileUnreadable>;
+}
+
 type FilesReadFailure =
   | ReadFailure<Forbidden | NotFound>
   | FilesPathRefused
@@ -146,6 +153,12 @@ interface Shape {
     path: string,
     maxBytes?: number,
   ) => Effect.Effect<ReadResult, FilesReadFailure>;
+  /** A regular file of any size, streamed from disk: the same access `readFile` needs. */
+  readonly download: (
+    principal: Principal,
+    unit: Ids.UnitId,
+    path: string,
+  ) => Effect.Effect<Download, FilesReadFailure>;
   /**
    * Replaces `path` atomically (its parent must exist). `createOnly` fails with `already_exists`;
    * `ifMatch` fails with `stale_revision` unless the file matches under the volume lock. Omitting
@@ -165,23 +178,26 @@ interface Shape {
     path: string,
     options?: RunOptions,
   ) => Effect.Effect<void, FilesWriteFailure>;
-  /** Moves `from` to `to`, failing with `Conflict` if `to` already exists. */
+  /**
+   * Moves `from` to `to`; its operation fails with `already_exists` if `to` already exists. This
+   * and the other worker-backed changes below answer with the operation doing them.
+   */
   readonly rename: (
     principal: Principal,
     unit: Ids.UnitId,
     from: string,
     to: string,
     options?: RunOptions,
-  ) => Effect.Effect<void, FilesWriteFailure>;
+  ) => Effect.Effect<Ids.OperationId, FilesWriteFailure>;
   readonly remove: (
     principal: Principal,
     unit: Ids.UnitId,
     path: string,
     options?: RunOptions,
-  ) => Effect.Effect<void, FilesWriteFailure>;
+  ) => Effect.Effect<Ids.OperationId, FilesWriteFailure>;
   /**
-   * Extracts a `.tar`, `.tar.gz`, or `.zip` archive into a directory, rejecting entries that escape
-   * it. Fails with `FilesExist` if any target entry already exists and `replace` is not set.
+   * Extracts a tar or zip archive into a directory, rejecting entries that escape it. Its
+   * operation fails with `already_exists` if any target entry exists and `replace` is not set.
    */
   readonly extractArchive: (
     principal: Principal,
@@ -190,7 +206,7 @@ interface Shape {
     into: string,
     replace: boolean,
     options?: RunOptions,
-  ) => Effect.Effect<void, FilesWriteFailure>;
+  ) => Effect.Effect<Ids.OperationId, FilesWriteFailure>;
   /**
    * Packs a file or directory into an archive whose format matches its extension. Fails with
    * `already_exists` if `archive` exists and `replace` is not set.
@@ -202,7 +218,7 @@ interface Shape {
     archive: string,
     replace: boolean,
     options?: RunOptions,
-  ) => Effect.Effect<void, FilesWriteFailure>;
+  ) => Effect.Effect<Ids.OperationId, FilesWriteFailure>;
   /**
    * Starts a resumable upload. Enforces `write` preconditions both at creation and again under the
    * volume lock at completion; omitting `write` overwrites unconditionally (internal callers only).
@@ -222,11 +238,12 @@ interface Shape {
     chunk: Uint8Array,
     options?: RunOptions,
   ) => Effect.Effect<Uploads.Upload, FilesWriteFailure>;
+  /** Checks the upload is whole, then answers with the operation landing it. */
   readonly completeUpload: (
     principal: Principal,
     upload: Ids.UploadId,
     options?: RunOptions,
-  ) => Effect.Effect<void, FilesWriteFailure>;
+  ) => Effect.Effect<Ids.OperationId, FilesWriteFailure>;
   readonly abortUpload: (
     principal: Principal,
     upload: Ids.UploadId,
@@ -382,6 +399,24 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
     return result;
   });
 
+  const download: Shape["download"] = Effect.fn("Files.download")(
+    function* (principal, unit, path) {
+      const located = yield* readable(principal, unit, path).pipe(Effect.flatMap(notRoot));
+      const found = yield* host.statPath(located.directory, located.relPath);
+      if (Option.isNone(found)) return yield* FilesNotFound.make({ path });
+      if (found.value.type !== "file") return yield* refused(path, "not a regular file");
+      const result: Download = {
+        bytes: found.value.size,
+        // A file still written to, such as a log, is sent as it was measured.
+        content: host.streamFile(located.directory, located.relPath, {
+          size: found.value.size,
+          grown: "cut",
+        }),
+      };
+      return result;
+    },
+  );
+
   const writeFile: Shape["writeFile"] = Effect.fn("Files.writeFile")(function* (
     principal,
     unit,
@@ -475,6 +510,7 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
     listDir: (principal, unit, path) => listDir(principal, unit, path).pipe(inPlace(path)),
     readFile: (principal, unit, path, maxBytes) =>
       readFile(principal, unit, path, maxBytes).pipe(inPlace(path)),
+    download: (principal, unit, path) => download(principal, unit, path).pipe(inPlace(path)),
     writeFile: (principal, unit, path, content, runOptions, write) =>
       writeFile(principal, unit, path, content, runOptions, write).pipe(inPlace(path)),
     mkdir: (principal, unit, path, runOptions) =>

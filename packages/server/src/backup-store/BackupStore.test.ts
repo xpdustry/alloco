@@ -123,7 +123,7 @@ describe("LocalStore", () => {
         key: "vol_a/bak_1.tar",
         bytes: body.length,
       });
-      yield* backups.verify(local(root), "vol_a/bak_1.tar", written.sha256, written.bytes);
+      yield* backups.verify(local(root), "vol_a/bak_1.tar", written);
       const listed = yield* backups.list(local(root), "vol_a/");
       assert.deepStrictEqual(listed, [{ key: "vol_a/bak_1.tar", bytes: body.length }]);
       yield* backups.remove(local(root), "vol_a/bak_1.tar");
@@ -249,9 +249,7 @@ describe("LocalStore", () => {
       const backups = yield* BackupStore;
       const written = yield* backups.put(local(root), "bak.tar", encoder.encode("original"));
       yield* Effect.promise(() => NodeFSP.writeFile(`${root}/bak.tar`, "tampered"));
-      const failure = yield* Effect.flip(
-        backups.verify(local(root), "bak.tar", written.sha256, written.bytes),
-      );
+      const failure = yield* Effect.flip(backups.verify(local(root), "bak.tar", written));
       assert.strictEqual(failure._tag, "BackupCorrupt");
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
@@ -339,13 +337,15 @@ describe("S3Store", () => {
       assert.deepStrictEqual([...stub.objects.keys()], ["node-a/vol_a/bak_1.tar"]);
       const contents = yield* readText(backups.get(s3(stub), "vol_a/bak_1.tar"));
       assert.strictEqual(contents, "small archive");
-      yield* backups.verify(s3(stub), "vol_a/bak_1.tar", written.sha256, written.bytes);
+      yield* backups.verify(s3(stub), "vol_a/bak_1.tar", written);
       const listed = yield* backups.list(s3(stub), "vol_a/");
       assert.deepStrictEqual(listed, [{ key: "vol_a/bak_1.tar", bytes: body.length }]);
       const head = yield* backups.head(s3(stub), "vol_a/bak_1.tar");
+      assert.match(written.etag ?? "", /^"[0-9a-f]{32}"$/u);
       assert.deepStrictEqual(Option.getOrNull(head), {
         key: "vol_a/bak_1.tar",
         bytes: body.length,
+        etag: written.etag ?? "",
       });
       yield* backups.remove(s3(stub), "vol_a/bak_1.tar");
       assert.strictEqual(stub.objects.size, 0);
@@ -374,7 +374,69 @@ describe("S3Store", () => {
           "POST node-a/big.tar?uploadId=*",
         ],
       );
-      yield* backups.verify(s3(stub), "big.tar", written.sha256, written.bytes);
+      yield* backups.verify(s3(stub), "big.tar", written);
+    }).pipe(Effect.scoped, Effect.provide(store)),
+  );
+
+  it.effect("verifies an upload with one HEAD, never downloading it again", () =>
+    Effect.gen(function* () {
+      const stub = yield* stubServer;
+      const backups = yield* BackupStore;
+      const chunk = new Uint8Array(1024 * 1024).fill(5);
+      const parts = Math.ceil(S3Store.PART_BYTES / chunk.length) + 1;
+      const written = yield* backups.put(
+        s3(stub),
+        "vol_a/bak_1.tar.zst",
+        Stream.fromIterable(Arr.makeBy(parts, () => chunk)),
+      );
+      assert.match(written.etag ?? "", /^"[0-9a-f]{32}-2"$/u);
+      stub.requests.length = 0;
+      yield* backups.verify(s3(stub), "vol_a/bak_1.tar.zst", written);
+      assert.deepStrictEqual(stub.requests, ["HEAD node-a/vol_a/bak_1.tar.zst"]);
+    }).pipe(Effect.scoped, Effect.provide(store)),
+  );
+
+  it.effect("verifies a multipart upload however the store quoted its completed ETag", () =>
+    Effect.gen(function* () {
+      const stub = yield* stubServer;
+      const backups = yield* BackupStore;
+      const chunk = new Uint8Array(1024 * 1024).fill(3);
+      const parts = Math.ceil(S3Store.PART_BYTES / chunk.length) + 1;
+      for (const tag of ["decimal", "hex", "bare"] as const) {
+        stub.completed.tag = tag;
+        const key = `vol_a/bak_${tag}.tar.zst`;
+        const written = yield* backups.put(
+          s3(stub),
+          key,
+          Stream.fromIterable(Arr.makeBy(parts, () => chunk)),
+        );
+        assert.match(
+          written.etag ?? "",
+          tag === "bare" ? /^[0-9a-f]{32}-2$/u : /^"[0-9a-f]{32}-2"$/u,
+        );
+        yield* backups.verify(s3(stub), key, written);
+      }
+    }).pipe(Effect.scoped, Effect.provide(store)),
+  );
+
+  it.effect("finds an S3 object replaced, cut short or gone after it was written", () =>
+    Effect.gen(function* () {
+      const stub = yield* stubServer;
+      const backups = yield* BackupStore;
+      const key = "vol_a/bak_1.tar.zst";
+      const written = yield* backups.put(s3(stub), key, encoder.encode("original"));
+      const failureWith = (bytes: Uint8Array | undefined) => {
+        if (bytes === undefined) stub.objects.delete(`node-a/${key}`);
+        else stub.objects.set(`node-a/${key}`, bytes);
+        return Effect.flip(backups.verify(s3(stub), key, written));
+      };
+      const replaced = yield* failureWith(encoder.encode("tampered"));
+      assert.strictEqual(replaced._tag, "BackupCorrupt");
+      assert.include(replaced.message, "8 bytes");
+      const short = yield* failureWith(encoder.encode("orig"));
+      assert.strictEqual(short._tag, "BackupCorrupt");
+      const gone = yield* failureWith(undefined);
+      assert.strictEqual(gone._tag, "BackupNotFound");
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
 
@@ -420,7 +482,7 @@ describe("S3Store", () => {
       ]);
       yield* Deferred.succeed(finish, undefined);
       const written = yield* Fiber.join(live);
-      yield* backups.verify(s3(stub), "vol_a/bak_1.tar", written.sha256, written.bytes);
+      yield* backups.verify(s3(stub), "vol_a/bak_1.tar", written);
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
 
@@ -455,7 +517,7 @@ describe("S3Store", () => {
         assert.deepStrictEqual(swept, [], "the sweep aborted an upload this process still writes");
         yield* Deferred.succeed(finish, undefined);
         const written = yield* Fiber.join(live);
-        yield* backups.verify(s3(stub), "vol_a/bak_1.tar", written.sha256, written.bytes);
+        yield* backups.verify(s3(stub), "vol_a/bak_1.tar", written);
       }).pipe(Effect.scoped, Effect.provide(store)),
   );
 
@@ -579,6 +641,7 @@ const hostileServer = (
         objects: new Map(),
         uploads: new Map(),
         requests: [],
+        completed: { tag: "named" },
       });
     }),
   );

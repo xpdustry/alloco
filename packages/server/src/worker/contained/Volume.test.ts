@@ -3,14 +3,17 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
+import * as NodeZlib from "node:zlib";
 
 import { assert, describe, it } from "@effect/vitest";
 
 import type { RestoreJob } from "./Jobs.ts";
 import { SCRATCH } from "./Leftovers.ts";
+import { EXIT_FAILED } from "./Protocol.ts";
 import { DiskFull, Refused, Stopped } from "./Refusals.ts";
+import { verdictOf } from "./Run.ts";
 import { type Member, modeOf, put, scratch, tarOf, tree } from "./TestTrees.ts";
-import { backup, restore } from "./Volume.ts";
+import { backup, RESTORE_TOOLS, restore } from "./Volume.ts";
 
 const ROOM = { bytes: 1 << 30, inodes: null, blockBytes: 4096 };
 const uid = NodeProcess.getuid?.() ?? 0;
@@ -54,7 +57,10 @@ const sentinel = () => {
 };
 
 const restoreInto = (volume: string, archive: string, extra: Partial<RestoreJob> = {}) =>
-  restore({ volume, archive, sha256: "", room: ROOM, shared: null, exclude: [], ...extra }, "");
+  restore(
+    { volume, archive, sha256: "", room: ROOM, shared: null, exclude: [], ...extra },
+    { ...RESTORE_TOOLS, setfacl: "" },
+  );
 
 const archiveOf = async (...members: ReadonlyArray<Member>) => {
   const path = NodePath.join(scratch(), "in.tar");
@@ -96,6 +102,48 @@ describe("Volume", () => {
     assert.strictEqual(modeOf(NodePath.join(target, "plugins/a.jar")), 0o755);
     assert.strictEqual(modeOf(NodePath.join(target, "empty")), 0o750);
     assert.strictEqual(modeOf(NodePath.join(target, "pipe")), 0o620);
+  });
+
+  it("flushes the volume's filesystem once everything landed, before reporting success", async () => {
+    const volume = serverVolume();
+    const { archive } = await backupOf(volume);
+    const target = NodePath.join(scratch(), "v");
+    NodeFS.mkdirSync(target);
+    const flushed: Array<{ readonly kind: string; readonly held: unknown }> = [];
+    await restore(
+      { volume: target, archive, sha256: "", room: ROOM, shared: null, exclude: [] },
+      {
+        setfacl: "",
+        syncfs: (fd) => {
+          const stat = NodeFS.fstatSync(fd);
+          flushed.push({ kind: stat.isDirectory() ? "directory" : "other", held: tree(target) });
+          return RESTORE_TOOLS.syncfs(fd);
+        },
+      },
+    );
+    assert.deepStrictEqual(flushed, [{ kind: "directory", held: tree(volume) }]);
+  });
+
+  it("fails a restore whose flush fails, saying the volume was already replaced", async () => {
+    const volume = serverVolume();
+    const { archive } = await backupOf(volume);
+    const target = sentinel();
+    const EIO = 5;
+    const error: unknown = await restore(
+      { volume: target, archive, sha256: "", room: ROOM, shared: null, exclude: [] },
+      { setfacl: "", syncfs: () => EIO },
+    ).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+    assert.deepStrictEqual(verdictOf(error), [
+      {
+        deleted: true,
+        status: "failed",
+        detail: "the restored volume could not be flushed to disk: i/o error",
+      },
+      EXIT_FAILED,
+    ]);
   });
 
   it("leaves the files alloco writes out of a backup, a hard link to one kept whole", async () => {
@@ -161,8 +209,9 @@ describe("Volume", () => {
     assert.strictEqual(restored["plugins/a.jar"], "jar");
   });
 
-  it("writes a plain, ./-prefixed tar with numeric owners that tar itself restores", async () => {
+  it("writes a zstd-compressed, ./-prefixed tar with numeric owners that tar itself restores", async () => {
     const { archive } = await backupOf(serverVolume());
+    assert.strictEqual(NodeFS.readFileSync(archive).subarray(0, 4).toString("hex"), "28b52ffd");
     const listing = NodeChildProcess.execFileSync("tar", ["--numeric-owner", "-tvf", archive], {
       encoding: "utf8",
     });
@@ -174,6 +223,36 @@ describe("Volume", () => {
     const out = scratch();
     NodeChildProcess.execFileSync("tar", ["-C", out, "-xf", archive]);
     assert.strictEqual(NodeFS.readFileSync(NodePath.join(out, "world.bak"), "utf8"), "level");
+  });
+
+  it("restores a backup from before compression, a plain tar, checked against its digest", async () => {
+    const volume = serverVolume();
+    const { archive } = await backupOf(volume);
+    const plain = NodePath.join(scratch(), "legacy.tar");
+    NodeFS.writeFileSync(plain, NodeZlib.zstdDecompressSync(NodeFS.readFileSync(archive)));
+    const target = sentinel();
+    await restoreInto(target, plain, { sha256: digestOf(plain) });
+    assert.deepStrictEqual(tree(target), tree(volume));
+    const other = sentinel();
+    const before = tree(other);
+    const detail = await stoppedWith(
+      restoreInto(other, plain, { sha256: digestOf(archive) }),
+      false,
+      Refused,
+    );
+    assert.strictEqual(detail, "the archive is not the backup that was recorded");
+    assert.deepStrictEqual(tree(other), before);
+  });
+
+  it("refuses an archive that is neither a tar nor a zstd-compressed one", async () => {
+    const plain = await archiveOf({ name: "./" }, { name: "./a", content: "a" });
+    const gzipped = NodePath.join(scratch(), "in.tar.gz");
+    NodeFS.writeFileSync(gzipped, NodeZlib.gzipSync(NodeFS.readFileSync(plain)));
+    const target = sentinel();
+    const before = tree(target);
+    const detail = await stoppedWith(restoreInto(target, gzipped), false, Refused);
+    assert.strictEqual(detail, "the archive is gzip, not a backup's tar or zstd-compressed tar");
+    assert.deepStrictEqual(tree(target), before);
   });
 
   it("keeps symlinks that leave the volume as data, never writing through them", async () => {
@@ -359,10 +438,8 @@ describe("Volume", () => {
   it("stops a backup that outgrows what was measured for it, leaving no archive", async () => {
     const source = NodePath.join(scratch(), "sparse-vol");
     NodeFS.mkdirSync(source, { recursive: true });
-    // A sparse file: a few blocks on disk, its whole length in the archive.
-    const holes = NodeFS.openSync(NodePath.join(source, "region.mca"), "w");
-    NodeFS.ftruncateSync(holes, 8 * 1024 * 1024);
-    NodeFS.closeSync(holes);
+    // Incompressible: the archive takes what the file does.
+    put(source, "region.mca", NodeCrypto.randomBytes(2 * 1024 * 1024));
     const archive = NodePath.join(scratch(), "archive.tar");
     const failed = await backup({
       volume: source,
@@ -377,7 +454,7 @@ describe("Volume", () => {
     assert.instanceOf(failed, Refused);
     assert.strictEqual(
       failed instanceof Refused ? failed.detail : "",
-      "The volume exceeded its measured size of 1048576 bytes during backup. Try the backup again.",
+      "The volume outgrew the 1048576 bytes measured for its backup while it was copied. Try the backup again.",
     );
     assert.isFalse(NodeFS.existsSync(archive));
   });

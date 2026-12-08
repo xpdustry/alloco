@@ -13,7 +13,7 @@ import { assert, describe, it } from "@effect/vitest";
 import type { RestoreJob } from "./Jobs.ts";
 import { DiskFull, Stopped } from "./Refusals.ts";
 import { type Member, put, scratch, tarOf } from "./TestTrees.ts";
-import { restore } from "./Volume.ts";
+import { RESTORE_TOOLS, restore } from "./Volume.ts";
 
 const uid = NodeProcess.getuid?.() ?? 0;
 const gid = NodeProcess.getgid?.() ?? 0;
@@ -83,7 +83,10 @@ describe("Volume's shared restore", () => {
       ...files,
     );
     const setfacl = fakeSetfacl(false);
-    await restore(sharedJob(volume, archive, uid, gid), setfacl.script);
+    await restore(sharedJob(volume, archive, uid, gid), {
+      ...RESTORE_TOOLS,
+      setfacl: setfacl.script,
+    });
     const calls = setfacl.calls();
     const specs = calls.map((call) => call.split(" ")[1]);
     assert.sameMembers(
@@ -105,7 +108,10 @@ describe("Volume's shared restore", () => {
     put(volume, "old", "old");
     const archive = await archiveOf({ name: "./", uid }, { name: "new", content: "n", uid });
     const error = await failureOf(
-      restore(sharedJob(volume, archive, uid, gid), fakeSetfacl(true).script),
+      restore(sharedJob(volume, archive, uid, gid), {
+        ...RESTORE_TOOLS,
+        setfacl: fakeSetfacl(true).script,
+      }),
     );
     assert.instanceOf(error, Stopped);
     assert.isTrue(error instanceof Stopped && error.deleted);
@@ -131,7 +137,10 @@ describe("Volume's shared restore", () => {
         { name: "b", content: big, uid: 1002 },
       );
       const error = await failureOf(
-        restore(sharedJob(volume, archive, owner, group), fakeSetfacl(false).script),
+        restore(sharedJob(volume, archive, owner, group), {
+          ...RESTORE_TOOLS,
+          setfacl: fakeSetfacl(false).script,
+        }),
       );
       assert.instanceOf(error, Stopped);
       assert.isTrue(error instanceof Stopped && error.deleted);
@@ -159,7 +168,10 @@ describe("Volume's shared restore", () => {
     try {
       const archive = await archiveOf({ name: "./", uid: owner });
       const error = await failureOf(
-        restore(sharedJob(volume, archive, owner, group), fakeSetfacl(false).script),
+        restore(sharedJob(volume, archive, owner, group), {
+          ...RESTORE_TOOLS,
+          setfacl: fakeSetfacl(false).script,
+        }),
       );
       assert.isTrue(error instanceof Stopped && !error.deleted);
     } finally {

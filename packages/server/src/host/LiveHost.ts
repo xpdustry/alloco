@@ -646,13 +646,21 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     return new Uint8Array(Buffer.concat(chunks, total));
   });
 
-  const readFile: HostShape["readFile"] = (rootDir, relPath, { maxBytes }) =>
+  interface Opened {
+    readonly libc: Native.Libc;
+    readonly fd: number;
+    readonly stat: NodeFS.Stats;
+    readonly target: string;
+  }
+
+  /** Opens the regular file at `relPath` for reading through pinned parents; `None` if missing. */
+  const openRegular = (rootDir: string, relPath: string) =>
     Effect.flatMap(native.pipe(Effect.mapError(fsError("read", rootDir))), (libc) =>
-      withParent("read", rootDir, relPath, Option.none<FileRead>(), (dirFd, name, target) =>
+      withParent("read", rootDir, relPath, Option.none<Opened>(), (dirFd, name, target) =>
         Effect.gen(function* () {
           const opened = libc.openFileAt(dirFd, name);
           if (!opened.ok) {
-            if (opened.errno === Native.ENOENT) return Option.none<FileRead>();
+            if (opened.errno === Native.ENOENT) return Option.none<Opened>();
             if (opened.errno === Native.ELOOP) {
               return yield* SymlinkRefused.make({ root: rootDir, path: target });
             }
@@ -666,30 +674,40 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
             if (!stat.isFile()) {
               return yield* FileUnreadable.make({ path: target, reason: "not a regular file" });
             }
-            if (stat.size > maxBytes) {
-              return yield* FileUnreadable.make({
-                path: target,
-                reason: `larger than ${maxBytes} bytes`,
-              });
-            }
-            const content = yield* readBounded(target, fd, maxBytes);
-            const info = yield* decodePathInfo("read", target, {
-              type: "file",
-              size: content.length,
-              uid: stat.uid,
-              gid: stat.gid,
-              mode: stat.mode,
-            });
-            return Option.some<FileRead>({ content, info });
-          }).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                libc.close(fd);
-              }),
-            ),
-          );
+            return Option.some<Opened>({ libc, fd, stat, target });
+          }).pipe(Effect.onError(() => Effect.sync(() => libc.close(fd))));
         }),
       ),
+    );
+
+  const closeOpened = (opened: Option.Option<Opened>) =>
+    Effect.sync(() => {
+      if (Option.isSome(opened)) opened.value.libc.close(opened.value.fd);
+    });
+
+  const readFile: HostShape["readFile"] = (rootDir, relPath, { maxBytes }) =>
+    Effect.acquireUseRelease(
+      openRegular(rootDir, relPath),
+      Effect.fn("Host.readFile")(function* (opened) {
+        if (Option.isNone(opened)) return Option.none<FileRead>();
+        const { fd, stat, target } = opened.value;
+        if (stat.size > maxBytes) {
+          return yield* FileUnreadable.make({
+            path: target,
+            reason: `larger than ${maxBytes} bytes`,
+          });
+        }
+        const content = yield* readBounded(target, fd, maxBytes);
+        const info = yield* decodePathInfo("read", target, {
+          type: "file",
+          size: content.length,
+          uid: stat.uid,
+          gid: stat.gid,
+          mode: stat.mode,
+        });
+        return Option.some<FileRead>({ content, info });
+      }),
+      closeOpened,
     );
 
   const unlinkIn = (
@@ -792,7 +810,8 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
       ),
     );
 
-  const streamFile: HostShape["streamFile"] = (rootDir, relPath, { size }) => {
+  const streamFile: HostShape["streamFile"] = (rootDir, relPath, { size, grown }) => {
+    const cut = grown === "cut";
     interface Opened {
       readonly fd: number;
       readonly target: string;
@@ -821,7 +840,7 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
       const stat = yield* onFd<NodeFS.Stats>("read", target, (done) => {
         NodeFS.fstat(fd, done);
       }).pipe(Effect.onError(() => Effect.sync(close)));
-      if (!stat.isFile() || stat.size !== size) {
+      if (!stat.isFile() || (cut ? stat.size < size : stat.size !== size)) {
         close();
         return yield* unreadable(
           target,
@@ -848,7 +867,9 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     const chunks = ({ fd, target }: Opened) =>
       Stream.paginate(0, (read: number) =>
         Effect.gen(function* () {
-          const buffer = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+          const buffer = Buffer.allocUnsafe(
+            cut ? Math.min(READ_CHUNK_BYTES, size - read) : READ_CHUNK_BYTES,
+          );
           const got = yield* onFd<number>("read", target, (done) => {
             NodeFS.read(fd, buffer, 0, buffer.length, null, (error, bytesRead) =>
               done(error, bytesRead),
@@ -861,7 +882,10 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
           const next: readonly [ReadonlyArray<Uint8Array>, Option.Option<number>] =
             got === 0
               ? [[], Option.none()]
-              : [[new Uint8Array(buffer.subarray(0, got))], Option.some(total)];
+              : [
+                  [new Uint8Array(buffer.subarray(0, got))],
+                  cut && total === size ? Option.none() : Option.some(total),
+                ];
           return next;
         }),
       );

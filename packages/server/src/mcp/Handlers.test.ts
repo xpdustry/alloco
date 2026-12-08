@@ -162,6 +162,22 @@ const calling = <N extends keyof Tools>(name: N, params: Tool.ParametersEncoded<
 });
 
 describe("mcp/Handlers", () => {
+  describe("files", () => {
+    it.effect("answers an extract with the operation that runs it", () =>
+      Effect.gen(function* () {
+        const node = over({
+          [`POST /v1/units/${UNIT}/files/extract`]: [202, { operationId: OPERATION }],
+        });
+        const answered = yield* node.handle("alloco_files_edit", {
+          unitId: UNIT,
+          edit: { op: "extract", archive: "/data/world.zip", into: "/data", replace: false },
+          approval: REQUEST,
+        });
+        assert.deepStrictEqual(answered, [{ status: "done", result: { operationId: OPERATION } }]);
+      }),
+    );
+  });
+
   describe("builds", () => {
     const created = (answer: Answer) =>
       over({

@@ -47,6 +47,7 @@ import * as Files from "./Files.ts";
 import { UPLOAD_CHUNK_BYTES } from "./files/UploadChunks.ts";
 import * as FileSteps from "./files/WorkerSteps.ts";
 import * as StorageLayer from "./StorageLayer.ts";
+import * as TestFiles from "./TestFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
 import * as VolumeRows from "./VolumeRows.ts";
@@ -244,7 +245,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
             }),
           ),
         );
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const outcome = yield* Effect.result(
           files.writeFile(admin, unit, "/data/a.txt", encoder.encode("a")),
         );
@@ -259,7 +260,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("saves and reads a file as the volume's owner, atomically in place", () =>
     onNode(({ admin, unit, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         yield* files.writeFile(admin, unit, "/data/server.properties", encoder.encode("motd=hi"));
         const read = yield* files.readFile(admin, unit, "/data/server.properties");
         assert.strictEqual(decoder.decode(read.content), "motd=hi");
@@ -283,7 +284,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("creates a new file only where nothing is, leaving an existing one whole", () =>
     onNode(({ admin, unit }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const createOnly = { createOnly: true } as const;
         yield* files.writeFile(admin, unit, "/data/new.txt", new Uint8Array(), {}, createOnly);
         const made = yield* files.readFile(admin, unit, "/data/new.txt");
@@ -308,7 +309,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("refuses traversal, paths outside volumes, and symlinks on the way", () =>
     onNode(({ admin, unit, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
         yield* host.addSymlink(`${directory}/link`, "/etc");
         const body = encoder.encode("x");
@@ -363,7 +364,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("reports the kernel quota refusing a save or a new folder as the volume's cap", () =>
     onNode(({ admin, unit, volume, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
         yield* host.setUsage(directory, { bytesUsed: volume.capBytes, inodesUsed: 5 });
         yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
@@ -379,7 +380,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         const upload = yield* files.createUpload(admin, unit, "/data/up.bin", 4);
         yield* files.appendChunk(admin, upload.id, 0, encoder.encode("abcd"));
         const assembled = yield* Effect.flip(files.completeUpload(admin, upload.id));
-        assert.strictEqual(assembled._tag, "FilesOverDiskLimit");
+        assert.strictEqual(TestFiles.endedWith(assembled), "disk_limit_exceeded");
         yield* host.failWrites(directory, "EIO");
         const broken = yield* Effect.flip(files.mkdir(admin, unit, "/data/world"));
         assert.strictEqual(broken._tag, "HostFsError");
@@ -393,7 +394,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     onNode(
       ({ admin, unit, volume, directory }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* TestFiles.settling;
           const host = yield* FakeHostControl;
           yield* host.setUsage(directory, {
             bytesUsed: 4096,
@@ -429,7 +430,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     () =>
       onNode(({ admin, unit }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* TestFiles.settling;
           const host = yield* FakeHostControl;
           const total = 200 * 1024 * MiB;
           const free = (bytes: number) =>
@@ -462,7 +463,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     onNode(
       ({ admin, unit, volume, directory }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* TestFiles.settling;
           const host = yield* FakeHostControl;
           yield* host.setUsage(directory, { bytesUsed: volume.capBytes - 10, inodesUsed: 5 });
           yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
@@ -488,7 +489,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
       onNode(
         ({ admin, unit, volume, directory, behaviour }) =>
           Effect.gen(function* () {
-            const files = yield* Files.Files;
+            const files = yield* TestFiles.settling;
             const host = yield* FakeHostControl;
             const inodesCap = ProjectQuota.inodeCapOf(volume.capBytes);
             yield* files.writeFile(admin, unit, "/data/existing.txt", encoder.encode("v1"));
@@ -500,7 +501,8 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
             const expectInodeLimit = <A>(
               effect: Effect.Effect<
                 A,
-                Effect.Error<ReturnType<Files.Files["Service"]["writeFile"]>>
+                | Effect.Error<ReturnType<Files.Files["Service"]["writeFile"]>>
+                | TestFiles.OperationEnded
               >,
             ) =>
               Effect.map(Effect.flip(effect), (error) => {
@@ -554,7 +556,14 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
             yield* files.appendChunk(admin, pending.id, 0, encoder.encode("abc"));
             yield* host.setUsage(directory, { bytesUsed: 32 * 1024, inodesUsed: inodesCap });
             yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
-            yield* expectInodeLimit(files.completeUpload(admin, pending.id));
+            const completing = yield* Effect.flip(files.completeUpload(admin, pending.id));
+            assert.deepInclude(completing, { _tag: "OperationEnded" });
+            const problem = TestFiles.isOperationEnded(completing) ? completing.problem : null;
+            assert.deepInclude(problem, { code: "disk_limit_exceeded" });
+            assert.deepInclude(
+              problem !== null && "capacity" in problem ? problem.capacity?.[0] : undefined,
+              { resource: "inodes", available: 0, limit: inodesCap },
+            );
             yield* files.abortUpload(admin, pending.id);
 
             // Nested mkdir accounts for every missing component.
@@ -576,7 +585,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     () =>
       onNode(({ admin, unit, volume, directory, behaviour }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* TestFiles.settling;
           const host = yield* FakeHostControl;
           const inodesCap = ProjectQuota.inodeCapOf(volume.capBytes);
           yield* files.writeFile(admin, unit, "/data/existing.tar.gz", encoder.encode("old"));
@@ -610,7 +619,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("refuses to finish an upload whose path now lands in another volume", () =>
     onNode(({ admin, unit, volume }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const upload = yield* files.createUpload(admin, unit, "/data/up.bin", 4);
         yield* files.appendChunk(admin, upload.id, 0, encoder.encode("abcd"));
         const volumes = yield* Volumes.Volumes;
@@ -644,7 +653,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("resumes an upload chunk by chunk, checking every offset", () =>
     onNode(({ admin, unit, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const total = UPLOAD_CHUNK_BYTES + 5;
         const upload = yield* files.createUpload(admin, unit, "/data/world.zip", total);
         const short = yield* TestAccess.refusal(
@@ -674,7 +683,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("refuses direct writes while an operation holds the volume's lock", () =>
     onNode(({ admin, unit, volume, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const upload = yield* files.createUpload(admin, unit, "/data/up.bin", 3);
         yield* files.appendChunk(admin, upload.id, 0, encoder.encode("abc"));
         const commits = yield* CommitCoordinator;
@@ -731,7 +740,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("lands only the accepted chunk when two race for one offset", () =>
     onNode(({ admin, unit, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
         const upload = yield* files.createUpload(admin, unit, "/data/race.bin", 5);
         const append = (content: string) =>
@@ -772,7 +781,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("refuses to complete over a missing or resized part, keeping the old file", () =>
     onNode(({ admin, unit, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
         yield* files.writeFile(admin, unit, "/data/world.zip", encoder.encode("old"));
         const total = UPLOAD_CHUNK_BYTES + 5;
@@ -789,8 +798,8 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         assert.include(resized.message, "Upload part 1 has 3 bytes. Expected 5.");
         yield* host.removeEntry(part(0));
         yield* host.addFile(part(0), new Uint8Array(UPLOAD_CHUNK_BYTES + 1));
-        const grown = yield* TestAccess.refusal(files.completeUpload(admin, upload.id));
-        assert.include(["UploadRejected", "HostFsError"], grown);
+        const grown = yield* Effect.flip(files.completeUpload(admin, upload.id));
+        assert.include(["upload_rejected", "failed: "], TestFiles.endedWith(grown).slice(0, 15));
         const kept = yield* host.entry(`${directory}/world.zip`);
         assert.strictEqual(kept?.type === "file" ? decoder.decode(kept.content) : "", "old");
       }),
@@ -806,7 +815,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
       onNode(
         ({ admin, unit, volume, directory, behaviour }) =>
           Effect.gen(function* () {
-            const files = yield* Files.Files;
+            const files = yield* TestFiles.settling;
             const host = yield* FakeHostControl;
             yield* host.setUsage(directory, { bytesUsed: volume.capBytes - 10, inodesUsed: 5 });
             yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
@@ -871,7 +880,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
       onNode(
         ({ admin, unit, volume, directory, beforeWorker }) =>
           Effect.gen(function* () {
-            const files = yield* Files.Files;
+            const files = yield* TestFiles.settling;
             const host = yield* FakeHostControl;
             const rivalRefusals = yield* Ref.make<ReadonlyArray<string>>([]);
             yield* Ref.set(beforeWorker, (command) =>
@@ -925,10 +934,41 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
       ),
   );
 
+  it.effect("answers an archive repeated while it runs with its operation, starting none", () =>
+    onNode(({ admin, unit, beforeWorker }) =>
+      Effect.gen(function* () {
+        const files = yield* Files.Files;
+        const operationRunner = yield* OperationRunner;
+        const extract = files.extractArchive(admin, unit, "/data/pack.zip", "/data", true);
+        const repeats = yield* Ref.make<ReadonlyArray<string>>([]);
+        yield* Ref.set(beforeWorker, () =>
+          Effect.gen(function* () {
+            const again = yield* Effect.orDie(extract);
+            const other = yield* Effect.match(
+              files.extractArchive(admin, unit, "/data/pack.zip", "/data", false),
+              { onFailure: (error) => error._tag, onSuccess: () => "started" },
+            );
+            yield* Ref.set(repeats, [again, other]);
+          }),
+        );
+        const first = yield* extract;
+        yield* Effect.orDie(operationRunner.awaitOperation(first));
+        const repeated = yield* Ref.get(repeats);
+        assert.deepStrictEqual(repeated, [first, "OperationBusy"]);
+        assert.strictEqual((yield* archiveJobs).length, 1);
+
+        // Once it ended, the same request is a new operation.
+        yield* Ref.set(beforeWorker, noopHook);
+        const later = yield* extract;
+        assert.notStrictEqual(later, first);
+      }),
+    ),
+  );
+
   it.effect("ends an archive job past its deadline as the caller's answer, its locks let go", () =>
     onNode(({ admin, unit, volume, beforeWorker }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const engine = yield* Engine;
         const commits = yield* CommitCoordinator;
         const server = yield* engine.createContainer({
@@ -977,7 +1017,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     () =>
       onNode(({ admin, unit }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* TestFiles.settling;
           const control = yield* FakeEngineControl;
           yield* control.plantForeignContainer(
             "node-exporter",
@@ -996,7 +1036,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("runs no Files job while a container alloco does not own mounts the volume", () =>
     onNode(({ admin, unit, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const control = yield* FakeEngineControl;
         yield* control.plantForeignContainer(
           "backup-agent",
@@ -1031,7 +1071,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("runs archive jobs beside the volume's running servers, never pausing them", () =>
     onNode(({ admin, unit, volume, behaviour, beforeWorker }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const engine = yield* Engine;
         const commits = yield* CommitCoordinator;
         const server = yield* engine.createContainer({
@@ -1086,7 +1126,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     () =>
       onNode(({ admin, unit, volume, beforeWorker }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* TestFiles.settling;
           const engine = yield* Engine;
           const commits = yield* CommitCoordinator;
           const volumes = yield* Volumes.Volumes;
@@ -1160,7 +1200,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     onNode(
       ({ admin, unit, volume, directory, behaviour }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* TestFiles.settling;
           const host = yield* FakeHostControl;
           const used = 1024 * 1024;
           yield* host.setUsage(directory, { bytesUsed: used, inodesUsed: 5 });
@@ -1222,7 +1262,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     onNode(
       ({ admin, unit, volume, directory }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* TestFiles.settling;
           const host = yield* FakeHostControl;
           yield* host.setUsage(directory, { bytesUsed: volume.capBytes - 10, inodesUsed: 5 });
           yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
@@ -1245,7 +1285,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     onNode(
       ({ admin, unit, volume, directory }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* TestFiles.settling;
           const host = yield* FakeHostControl;
           const usedAt = (bytesUsed: number) =>
             Effect.andThen(
@@ -1254,7 +1294,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
             );
           const outcome = <A, E extends { readonly _tag: string }, R>(
             effect: Effect.Effect<A, E, R>,
-          ) => Effect.match(effect, { onFailure: (error) => error._tag, onSuccess: () => "ok" });
+          ) => Effect.match(effect, { onFailure: TestFiles.endedWith, onSuccess: () => "ok" });
           yield* usedAt(volume.capBytes - 100);
           const big = yield* files.createUpload(admin, unit, "/data/big.bin", 60);
           const small = yield* files.createUpload(admin, unit, "/data/small.bin", 40);
@@ -1271,7 +1311,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           // The unit itself writes 20 bytes: the big upload no longer fits beside the small one.
           yield* usedAt(volume.capBytes - 80);
           const squeezed = yield* outcome(files.completeUpload(admin, big.id));
-          assert.strictEqual(squeezed, "FilesOverDiskLimit");
+          assert.strictEqual(squeezed, "disk_limit_exceeded");
 
           // Alone, the small one fills the volume exactly: its own reservation counts once.
           yield* files.abortUpload(admin, big.id);
@@ -1288,7 +1328,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     onNode(
       ({ admin, unit, volume, directory }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* TestFiles.settling;
           const host = yield* FakeHostControl;
           const used = volume.capBytes - 100;
           yield* host.setUsage(directory, { bytesUsed: used, inodesUsed: 5 });
@@ -1330,7 +1370,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
       onNode(
         ({ admin, unit, volume, directory }) =>
           Effect.gen(function* () {
-            const files = yield* Files.Files;
+            const files = yield* TestFiles.settling;
             const host = yield* FakeHostControl;
             const used = volume.capBytes - 100;
             yield* host.setUsage(directory, { bytesUsed: used, inodesUsed: 5 });
@@ -1375,7 +1415,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("prunes uploads idle for 24 hours", () =>
     onNode(({ admin, unit }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const idle = yield* files.createUpload(admin, unit, "/data/idle.bin", 10);
         yield* TestClock.adjust("23 hours");
         const kept = yield* files.pruneExpiredUploads;
@@ -1395,7 +1435,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("lists through the host's pinned descriptors, never through an operation", () =>
     onNode(({ admin, unit, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
         yield* host.addDirectory(`${directory}/world`);
         yield* host.addDirectory(`${directory}/world/region`);
@@ -1447,7 +1487,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("renames through a contained, offline file helper", () =>
     onNode(({ admin, unit, behaviour }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         yield* Ref.set(behaviour, () => ({
           exitCode: 2,
           logs: 'alloco-result {"status":"refused","exists":true,"detail":"b already exists"}\n',
@@ -1490,7 +1530,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     onNode(
       ({ admin, unit, volume, directory }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* TestFiles.settling;
           const host = yield* FakeHostControl;
           const used = volume.capBytes - 100;
           yield* host.setUsage(directory, { bytesUsed: used, inodesUsed: 5 });
@@ -1525,7 +1565,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("serializes saves into a hard-quota volume too, so two cannot share its room", () =>
     onNode(({ admin, unit, volume, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
         assert.strictEqual(volume.allocation?.preparation.quota, "hard");
         const used = volume.capBytes - 100;
@@ -1560,7 +1600,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("lets a session allowance cover the path it was asked for and no other", () =>
     onNode(({ admin, org, unit }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const tokens = yield* Tokens;
         const agent = yield* TestAccess.agent(admin, [
           { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
@@ -1598,7 +1638,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("rechecks a queued write under the volume lock after its token is revoked", () =>
     onNode(({ admin, org, unit, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const tokens = yield* Tokens;
         const host = yield* FakeHostControl;
         const agent = yield* TestAccess.agent(admin, [
@@ -1642,7 +1682,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     onNode(
       ({ admin, unit, volume, directory }) =>
         Effect.gen(function* () {
-          const files = yield* Files.Files;
+          const files = yield* TestFiles.settling;
           const host = yield* FakeHostControl;
           yield* host.setUsage(directory, { bytesUsed: volume.capBytes - 10, inodesUsed: 5 });
           yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
@@ -1663,7 +1703,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("runs an approved change once, for exactly the bytes and paths approved", () =>
     onNode(({ admin, org, unit, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const tokens = yield* Tokens;
         const host = yield* FakeHostControl;
         const agent = yield* TestAccess.agent(admin, [
@@ -1709,7 +1749,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("keeps stuck uploads until parts are gone and prunes day-old orphans around them", () =>
     onNode(({ admin, unit }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
         const upload = yield* files.createUpload(admin, unit, "/data/stuck.bin", 10);
         const staging = `${VOLUMES}/.uploads/${upload.id}`;
@@ -1757,7 +1797,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("never replays success to a duplicate whose first attempt failed on the host", () =>
     onNode(({ admin, unit, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
         yield* files.mkdir(admin, unit, "/data/dir");
         // The parent turns into a symlink just as the first save lands: nothing may land after.
@@ -1784,7 +1824,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
   it.effect("leaves an upload a chunk refreshed while pruning waited on it", () =>
     onNode(({ admin, unit }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
         const upload = yield* files.createUpload(admin, unit, "/data/slow.bin", 5);
         const part = `${VOLUMES}/.uploads/${upload.id}/part-0`;
@@ -1817,18 +1857,74 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     ),
   );
 
+  it.effect("keeps an upload from abort and expiry while it lands", () =>
+    onNode(({ admin, unit, directory }) =>
+      Effect.gen(function* () {
+        const files = yield* TestFiles.settling;
+        const host = yield* FakeHostControl;
+        const upload = yield* files.createUpload(admin, unit, "/data/late.bin", 3);
+        yield* files.appendChunk(admin, upload.id, 0, encoder.encode("abc"));
+        const staging = `${VOLUMES}/.uploads/${upload.id}`;
+        const meanwhile = yield* Deferred.make<readonly [string, ReadonlyArray<Ids.UploadId>]>();
+        // A client aborts the upload as its landing reads the first part, which then expires.
+        yield* host.interceptOnce(
+          "readFile",
+          `${staging}/part-0`,
+          Effect.gen(function* () {
+            const aborted = yield* Effect.match(files.abortUpload(admin, upload.id), {
+              onFailure: (error) => error._tag,
+              onSuccess: () => "ok",
+            });
+            yield* TestClock.adjust("25 hours");
+            const pruned = yield* Effect.orDie(files.pruneExpiredUploads);
+            yield* Deferred.succeed(meanwhile, [aborted, pruned] as const);
+          }).pipe(LockOrder.detached),
+        );
+        yield* files.completeUpload(admin, upload.id);
+        const outcomes = yield* Deferred.await(meanwhile);
+        assert.deepStrictEqual(outcomes, ["OperationBusy", []]);
+        const landed = yield* host.entry(`${directory}/late.bin`);
+        assert.strictEqual(landed?.type === "file" ? decoder.decode(landed.content) : "", "abc");
+        const parts = yield* host.entry(staging);
+        assert.isUndefined(parts);
+        const rows = yield* TestAccess.select`SELECT id FROM upload`;
+        assert.deepStrictEqual(rows, []);
+      }),
+    ),
+  );
+
+  it.effect("leaves a refused upload for another try, then lets it go", () =>
+    onNode(({ admin, unit, directory }) =>
+      Effect.gen(function* () {
+        const files = yield* TestFiles.settling;
+        const host = yield* FakeHostControl;
+        const upload = yield* files.createUpload(admin, unit, "/data/race.txt", 3, undefined, {
+          createOnly: true,
+        });
+        yield* files.appendChunk(admin, upload.id, 0, encoder.encode("new"));
+        yield* files.writeFile(admin, unit, "/data/race.txt", encoder.encode("old"));
+        const refused = yield* Effect.flip(files.completeUpload(admin, upload.id));
+        assert.strictEqual(TestFiles.endedWith(refused), "already_exists");
+        yield* host.removeEntry(`${directory}/race.txt`);
+        yield* files.completeUpload(admin, upload.id);
+        const landed = yield* host.entry(`${directory}/race.txt`);
+        assert.strictEqual(landed?.type === "file" ? decoder.decode(landed.content) : "", "new");
+      }),
+    ),
+  );
+
   it.effect("finishes a completion whose last commit failed once its parts were gone", () =>
     onNode(({ admin, unit, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
         const failpoints = yield* Failpoints;
         const upload = yield* files.createUpload(admin, unit, "/data/landed.bin", 3);
         yield* files.appendChunk(admin, upload.id, 0, encoder.encode("abc"));
         const staging = `${VOLUMES}/.uploads/${upload.id}`;
         yield* host.interceptOnce("removeTree", staging, failpoints.arm("beforeCommit", 1));
-        const failed = yield* TestAccess.refusal(files.completeUpload(admin, upload.id));
-        assert.strictEqual(failed, "FailpointTriggered");
+        const failed = yield* Effect.flip(files.completeUpload(admin, upload.id));
+        assert.deepInclude(failed, { _tag: "OperationEnded", state: "failed", problem: null });
         const gone = yield* host.entry(staging);
         assert.isUndefined(gone);
         const marked =

@@ -607,7 +607,13 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
     const operation = yield* transition(operationId, (now) =>
       Effect.flatMap(readOrDie(operationId), (current) =>
         isStepRefused(error) || !destructiveStarted(current)
-          ? Journal.markStepFailed(operationId, stepIdx, error.message, now)
+          ? Journal.markStepFailed(
+              operationId,
+              stepIdx,
+              error.message,
+              now,
+              isStepRefused(error) ? error.problem : undefined,
+            )
           : Effect.andThen(
               Journal.setStepState(operationId, stepIdx, "needs_attention", now),
               Journal.setOperationState(operationId, "needs_attention", error.message, now),

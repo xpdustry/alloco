@@ -32,6 +32,7 @@ import { resourceChanged } from "#events/Drafts.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
+import * as Repeats from "#ops/Repeats.ts";
 import type * as Steps from "#ops/Steps.ts";
 import type { Recipe, Volume as RecipeVolume } from "#recipe-format/Schema.ts";
 import { ManagedFiles, refuseSharedPlaces } from "#storage/ManagedFiles.ts";
@@ -39,7 +40,6 @@ import { preparationSteps } from "#storage/VolumeProvisioner.ts";
 import { DEFAULT_VOLUMES_DIR, volumeChanged, writersOf } from "#storage/VolumeRows.ts";
 import type { Invalid, StoreFailure } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
-import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 
 import { backupSteps, refuseIfDestinationGone } from "./Backups.ts";
@@ -111,15 +111,6 @@ interface Change<A extends Access.Action, E> {
   ) => Effect.Effect<ReadonlyArray<Events.EventDraft>, E, SqlClient.SqlClient>;
 }
 
-/** An identical request's operation is still running; the repeat returns that operation. */
-class AlreadyRunning extends Schema.TaggedError<AlreadyRunning>()("AlreadyRunning", {
-  operationId: Ids.OperationId,
-}) {}
-
-const isAlreadyRunning = Schema.is(AlreadyRunning);
-
-const OperationRow = Schema.Struct({ id: Ids.OperationId });
-
 /** Failed by `checkOnly` to roll back its savepoint; never escapes it. */
 class CheckedOnly extends Schema.TaggedError<CheckedOnly>()("CheckedOnly", {}) {}
 
@@ -135,28 +126,6 @@ const checkOnly = <E, R>(
   SqlClient.SqlClient.use((sql) =>
     sql.withTransaction(Effect.andThen(effect, Effect.fail(CheckedOnly.make()))),
   ).pipe(Effect.catchIf(isCheckedOnly, () => Effect.void));
-
-const requestKey = (kind: string, unitId: Ids.UnitId, request: unknown) =>
-  Crypto.sha256Hex(canonicalJson([kind, unitId, request]));
-
-const runningOf = (key: string) =>
-  SqlClient.SqlClient.use((sql) =>
-    sql`
-      SELECT id FROM operation WHERE finished_at IS NULL AND request_key = ${key}
-      ORDER BY created_at DESC LIMIT 1
-    `.pipe(Rows.oneOption(OperationRow)),
-  );
-
-/**
- * A repeated request whose operation is still running (lost reply, double click) returns that
- * operation. Any other request proceeds and is refused as busy if it needs the same locks.
- */
-const answerRepeat = (key: string) =>
-  Effect.flatMap(runningOf(key), (found) =>
-    Option.isSome(found)
-      ? Effect.fail(AlreadyRunning.make({ operationId: found.value.id }))
-      : Effect.void,
-  );
 
 /**
  * Prepares every mounted volume; each phase skips work already done. `pinnedBy` names the step
@@ -290,7 +259,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     runOptions: RunOptions | undefined,
     ready: Ready,
   ) => {
-    const key = requestKey(change.kind, change.unitId, change.request);
+    const key = Crypto.sha256Hex(canonicalJson([change.kind, change.unitId, change.request]));
     return change.steps.length === 0
       ? authorizer
           .run(
@@ -299,7 +268,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
             change.targets,
             change.request,
             () =>
-              answerRepeat(key).pipe(
+              Repeats.answerRepeat(key).pipe(
                 Effect.andThen(Locks.assertUnlocked(change.locks)),
                 Effect.andThen(change.write(null)),
                 Effect.map((events) => {
@@ -309,10 +278,10 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
               ),
             { ...runOptions, additionalChecks: change.checks },
           )
-          .pipe(Effect.catchIf(isAlreadyRunning, (running) => Effect.succeed(running.operationId)))
+          .pipe(Repeats.orRunning)
       : ready(change.checks).pipe(
           Effect.andThen(
-            operationRunner.submit<A, E | AlreadyRunning | SqlError.SqlError>(
+            operationRunner.submit<A, E | Repeats.AlreadyRunning | SqlError.SqlError>(
               principal,
               change.action,
               change.targets,
@@ -325,13 +294,13 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
                 request: change.request,
                 refs: { requestKey: key },
                 input: change.input,
-                beforeInsert: () => answerRepeat(key),
+                beforeInsert: () => Repeats.answerRepeat(key),
                 afterInsert: (operationId) => change.write(operationId),
               },
               runOptions,
             ),
           ),
-          Effect.catchIf(isAlreadyRunning, (running) => Effect.succeed(running.operationId)),
+          Repeats.orRunning,
         );
   };
 

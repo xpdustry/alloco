@@ -115,17 +115,29 @@ const WORLD_ARCHIVE = archive(
 const ARCHIVE_JOBS = new Set(["extract", "compress"]);
 
 const helpers = Effect.fn("FakeNode.helpers")(function* (body: CreateBody) {
+  const command = Arr.join(body.Cmd ?? [], " ");
+  const archiving = AllocoWorker.isWorker(body.Entrypoint) && ARCHIVE_JOBS.has(body.Cmd?.[0] ?? "");
+  // Archives named `*.slow.*` take a while and `*.broken.*` fail, so the panel shows both.
+  const job = archiving ? (body.Cmd?.[1] ?? "") : "";
+  const archived = {
+    exitCode: 0,
+    logs: `ran: ${command}\n${AllocoWorker.RESULT_PREFIX}{"status":"ok"}\n`,
+  };
+  if (job.includes(".slow.")) return yield* Effect.as(Effect.sleep("4 seconds"), archived);
+  if (job.includes(".broken.")) {
+    return {
+      exitCode: 2,
+      logs: "gzip: stdin: unexpected end of file\ntar: Error is not recoverable\n",
+    };
+  }
   const done = Option.orElse(FakeHelpers.succeeded(body), () => FakeHelpers.refusesReplacing(body));
   if (Option.isSome(done)) return done.value;
-  const command = Arr.join(body.Cmd ?? [], " ");
-  if (AllocoWorker.isWorker(body.Entrypoint) && ARCHIVE_JOBS.has(body.Cmd?.[0] ?? "")) {
-    return { exitCode: 0, logs: `ran: ${command}\n${AllocoWorker.RESULT_PREFIX}{"status":"ok"}\n` };
-  }
+  if (archiving) return archived;
   const out = Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === "/out");
   if (body.Cmd?.[0] === "backup" && Option.isSome(out)) {
     const fs = yield* FileSystem.FileSystem;
     yield* fs.makeDirectory(out.value.Source, { recursive: true });
-    yield* fs.writeFile(`${out.value.Source}/archive.tar`, WORLD_ARCHIVE);
+    yield* fs.writeFile(`${out.value.Source}/archive.tar.zst`, WORLD_ARCHIVE);
   }
   const exit = /\bexit ([1-9]\d*)\s*$/u.exec(command)?.[1];
   return { exitCode: exit === undefined ? 0 : Number(exit), logs: `ran: ${command}\n` };

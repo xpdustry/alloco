@@ -487,6 +487,7 @@ export const make = Effect.fn("S3Store.make")(function* (
       if (refused !== undefined) {
         return yield* BackupStoreError.make({ operation: "complete upload", key, detail: refused });
       }
+      return xmlField(answer, "ETag");
     });
 
     const abort = Effect.suspend(() =>
@@ -508,13 +509,16 @@ export const make = Effect.fn("S3Store.make")(function* (
         return Effect.forEach(buffer.full(), uploadPart, { concurrency: 1, discard: true });
       });
       const last = buffer.drain();
+      let etag: string | undefined;
       if (uploadId === undefined) {
-        yield* execute("put", { method: "PUT", body: last }, Effect.succeed);
+        const response = yield* execute("put", { method: "PUT", body: last }, Effect.succeed);
+        etag = response.headers["etag"];
       } else {
         if (last.length > 0) yield* uploadPart(last);
-        yield* complete(uploadId);
+        etag = yield* complete(uploadId);
       }
-      return digest.finish();
+      const written = digest.finish();
+      return etag === undefined ? written : { ...written, etag };
     }).pipe(
       Effect.timeoutOrElse({
         duration: limits.uploadTimeout,
@@ -575,10 +579,11 @@ export const make = Effect.fn("S3Store.make")(function* (
       { method: "HEAD" },
       Effect.succeed,
     ).pipe(Effect.asSome, Effect.catchTags({ BackupNotFound: () => Effect.succeedNone }));
-    return Option.map(response, (found): ObjectInfo => ({
-      key,
-      bytes: Number(found.headers["content-length"] ?? "0"),
-    }));
+    return Option.map(response, (found): ObjectInfo => {
+      const etag = found.headers["etag"];
+      const bytes = Number(found.headers["content-length"] ?? "0");
+      return etag === undefined ? { key, bytes } : { key, bytes, etag };
+    });
   });
 
   const remove = Effect.fn("S3Store.remove")(function* (destination: S3, key: string) {
@@ -719,13 +724,29 @@ const parseUploads = (body: string) => {
   };
 };
 
+const NAMED_ENTITIES: Readonly<Record<string, string>> = {
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  amp: "&",
+};
+
+/** XML's named and numeric character references, in one pass so `&amp;#34;` stays `&#34;`. */
 const decodeXml = (value: string) =>
-  value
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&apos;", "'")
-    .replaceAll("&amp;", "&");
+  value.replaceAll(
+    /&(?:#x([0-9a-f]+)|#([0-9]+)|(lt|gt|quot|apos|amp));/giu,
+    (whole, hex: string | undefined, decimal: string | undefined, name: string | undefined) => {
+      if (name !== undefined) return NAMED_ENTITIES[name] ?? whole;
+      const code = hex === undefined ? Number(decimal) : Number.parseInt(hex, 16);
+      return code <= 0x10_ffff ? String.fromCodePoint(code) : whole;
+    },
+  );
+
+const xmlField = (body: string, name: string) => {
+  const found = new RegExp(`<${name}>([^<]*)</${name}>`, "u").exec(body)?.[1];
+  return found === undefined ? undefined : decodeXml(found);
+};
 
 const parseListing = (body: string, prefixLength: number) => {
   const objects = Arr.map([...body.matchAll(/<Contents>([\s\S]*?)<\/Contents>/gu)], (match) => {

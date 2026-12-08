@@ -18,7 +18,7 @@ import * as TestStore from "#store/TestStore.ts";
 import { JOURNAL_KEY_ENV } from "#worker/AllocoWorker.ts";
 import * as TestWorker from "#worker/TestWorker.ts";
 
-import * as Files from "./Files.ts";
+import * as TestFiles from "./TestFiles.ts";
 import { onNode } from "./TestFiles.ts";
 
 const encoder = new TextEncoder();
@@ -39,7 +39,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files and alloco's reserved n
   it.effect("refuses every route that would make, replace, move or remove one", () =>
     onNode(({ admin, unit, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
         const engine = yield* FakeEngineControl;
         yield* host.addFile(`${directory}/a`, encoder.encode("a"));
@@ -130,7 +130,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files and alloco's reserved n
   it.effect("hands each job its volume's key and every path alloco manages or must remove", () =>
     onNode(({ admin, unit, volume, directory }) =>
       Effect.gen(function* () {
-        const files = yield* Files.Files;
+        const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
         const engine = yield* FakeEngineControl;
         const commits = yield* CommitCoordinator;

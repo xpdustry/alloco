@@ -1,22 +1,15 @@
-import { downloadFile } from "../api/files.ts";
-import { problemText } from "../api/problem.ts";
-import { toast } from "../ui/Toaster.tsx";
+import { fileDownloadHref } from "../api/files.ts";
 
-const save = (blob: Blob, name: string) => {
-  const url = URL.createObjectURL(blob);
+/**
+ * Hands the download to the browser: any size streams straight to disk, never held in a Blob.
+ * The `download` attribute keeps a refused download (gone, no longer allowed) from navigating
+ * away from the panel.
+ */
+export const downloadAs = (unit: string, path: string, name: string) => {
   const anchor = document.createElement("a");
-  anchor.href = url;
+  anchor.href = fileDownloadHref(unit, path);
   anchor.download = name;
   anchor.click();
-  URL.revokeObjectURL(url);
-};
-
-export const downloadAs = async (unit: string, path: string, name: string) => {
-  try {
-    save(await downloadFile(unit, path), name);
-  } catch (error) {
-    toast("danger", "Download failed", problemText(error));
-  }
 };
 
 export const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);

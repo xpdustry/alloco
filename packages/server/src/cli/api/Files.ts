@@ -1,4 +1,4 @@
-import { Files, Ids } from "@alloco/contract";
+import { Api, type Backups, type Errors, Files, Ids } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, Command, Flag } from "effect/cli";
@@ -6,6 +6,7 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import { Base64 } from "effect/encoding";
 import * as FileSystem from "effect/FileSystem";
+import { HttpApiClient } from "effect/http-api";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
@@ -13,8 +14,10 @@ import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
+import * as Input from "./Input.ts";
 import * as Render from "./Render.ts";
 import * as Settings from "./Settings.ts";
+import * as Transfers from "./Transfers.ts";
 
 const path = Args.argument("path", Files.FilePath, "Absolute path inside the unit");
 
@@ -86,6 +89,41 @@ const fileRead = Command.make(
     }),
 ).pipe(Command.withDescription("Read a file from a unit's volumes"));
 
+const decodeDownload = HttpApiClient.decodeResponse(Api, {
+  group: "files",
+  endpoint: "downloadFile",
+});
+
+const fileDownload = Command.make(
+  "download",
+  {
+    unit: Args.unit,
+    path,
+    out: Flag.String("out").pipe(
+      Flag.withMetavar("FILE"),
+      Flag.withDescription("Where to write the file; - writes it to stdout"),
+    ),
+  },
+  ({ unit, path: at, out }) =>
+    Effect.gen(function* () {
+      const api = yield* Client.connect;
+      const response = yield* Calls.call(
+        api.files.downloadFile({
+          params: { unitId: unit },
+          query: { path: at },
+          responseMode: "response-only",
+        }),
+      );
+      if (response.status < 200 || response.status >= 300) {
+        yield* Calls.call(decodeDownload(response));
+        return yield* stop(EXIT.failed, `error: node answered HTTP ${response.status}`);
+      }
+      const bytes = yield* Transfers.save(response, out, at);
+      if (out === Input.STDIN) return;
+      yield* Render.done(`wrote ${Bytes.format(bytes)} to ${out}`, { path: at, out, bytes });
+    }),
+).pipe(Command.withDescription("Download a file of any size from a unit's volumes, streamed"));
+
 const encoder = new TextEncoder();
 
 const NEW = "new";
@@ -138,20 +176,37 @@ const fileWrite = Command.make(
     }),
 ).pipe(Command.withDescription("Write or overwrite a file in a unit's volumes"));
 
-const pathChange = (
-  name: string,
-  description: string,
-  send: (api: Client.V1) => typeof api.files.makeDirectory,
-  verb: string,
+/** Sends a change the node does as an operation and waits for it to end. */
+const settled = <E, R>(
+  approval: Option.Option<Ids.RequestId>,
+  request: (
+    api: Client.V1,
+    headers: Calls.Approved,
+  ) => Effect.Effect<Backups.OperationAccepted | Errors.ApprovalPending, E, R>,
 ) =>
-  Command.make(
-    name,
-    { unit: Args.unit, path, approval: Calls.approval },
-    ({ unit, path: at, approval }) =>
-      Calls.send(approval, (api, headers) =>
-        send(api)({ params: { unitId: unit }, headers, payload: { path: at } }),
-      ).pipe(Effect.andThen(Render.done(`${verb} ${at}`, { path: at }))),
-  ).pipe(Command.withDescription(description));
+  Effect.flatMap(Client.connect, (api) =>
+    Effect.flatMap(Calls.sendOn(api, approval, request), (accepted) =>
+      Calls.awaitOperation(api, accepted.operationId),
+    ),
+  );
+
+const fileMkdir = Command.make(
+  "mkdir",
+  { unit: Args.unit, path, approval: Calls.approval },
+  ({ unit, path: at, approval }) =>
+    Calls.send(approval, (api, headers) =>
+      api.files.makeDirectory({ params: { unitId: unit }, headers, payload: { path: at } }),
+    ).pipe(Effect.andThen(Render.done(`created ${at}`, { path: at }))),
+).pipe(Command.withDescription("Create a directory"));
+
+const fileDelete = Command.make(
+  "delete",
+  { unit: Args.unit, path, approval: Calls.approval },
+  ({ unit, path: at, approval }) =>
+    settled(approval, (api, headers) =>
+      api.files.deleteFile({ params: { unitId: unit }, headers, payload: { path: at } }),
+    ).pipe(Effect.andThen(Render.done(`deleted ${at}`, { path: at }))),
+).pipe(Command.withDescription("Delete a file or directory, waiting until it is gone"));
 
 const showRoots = Render.answer(Files.FileRoots, (roots) =>
   Render.table(
@@ -183,7 +238,7 @@ const fileRename = Command.make(
     approval: Calls.approval,
   },
   ({ unit, from, to, approval }) =>
-    Calls.send(approval, (api, headers) =>
+    settled(approval, (api, headers) =>
       api.files.renameFile({ params: { unitId: unit }, headers, payload: { from, to } }),
     ).pipe(Effect.andThen(Render.done(`moved ${from} to ${to}`, { from, to }))),
 ).pipe(Command.withDescription("Rename or move a file or directory"));
@@ -198,7 +253,7 @@ const fileExtract = Command.make(
     approval: Calls.approval,
   },
   ({ unit, archive, into, replace: replaced, approval }) =>
-    Calls.send(approval, (api, headers) =>
+    settled(approval, (api, headers) =>
       api.files.extractArchive({
         params: { unitId: unit },
         headers,
@@ -220,7 +275,7 @@ const fileCompress = Command.make(
     approval: Calls.approval,
   },
   ({ unit, source, archive, replace: replaced, approval }) =>
-    Calls.send(approval, (api, headers) =>
+    settled(approval, (api, headers) =>
       api.files.compressArchive({
         params: { unitId: unit },
         headers,
@@ -286,13 +341,17 @@ const upload = Effect.fn("Files.upload")(function* (
       );
       offset = progressed.offset;
     }
-    yield* Calls.sendOn(api, Option.none(), (client, headers) =>
+    return yield* Calls.sendOn(api, Option.none(), (client, headers) =>
       client.files.completeUpload({ params, headers }),
     );
   });
-  yield* send.pipe(
-    Effect.onError(() => Effect.ignore(api.files.abortUpload({ params, headers: {} }))),
-  );
+  const abort = Effect.ignore(api.files.abortUpload({ params, headers: {} }));
+  const accepted = yield* send.pipe(Effect.onError(() => abort));
+  // Accepted, the node owns the upload until its operation ends: neither a failed read of it nor
+  // Ctrl-C says anything about the upload. Refused, it would hold its size against the volume.
+  const operation = yield* Calls.operationEnd(api, accepted.operationId);
+  if (operation.finishedAt !== null && operation.state !== "done") yield* abort;
+  yield* Calls.ended(operation);
   yield* Render.done(`uploaded ${Bytes.format(totalBytes)} to ${at}`, {
     path: at,
     bytes: totalBytes,
@@ -317,10 +376,11 @@ export const file = Command.make("file").pipe(
     fileRoots,
     fileList,
     fileRead,
+    fileDownload,
     fileWrite,
     fileUpload,
-    pathChange("mkdir", "Create a directory", (api) => api.files.makeDirectory, "created"),
-    pathChange("delete", "Delete a file or directory", (api) => api.files.deleteFile, "deleted"),
+    fileMkdir,
+    fileDelete,
     fileRename,
     fileExtract,
     fileCompress,

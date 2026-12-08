@@ -1,4 +1,4 @@
-import { Access, Events, Ids, type Runtime } from "@alloco/contract";
+import { Access, Events, Ids, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -254,6 +254,19 @@ const parseOutputCursor = (cursor: Runtime.OperationOutputCursor) => {
   return { step: Number(step), attempts: Number(attempts) };
 };
 
+const decodeProblem = Schema.decodeUnknownOption(Runtime.OperationProblem);
+
+/** The problem a refused step recorded, once the operation failed on it. */
+const problemOf = (operation: Journal.OperationRecord): Runtime.OperationProblem | null =>
+  operation.state === "failed"
+    ? Option.getOrNull(
+        Option.flatMap(
+          Arr.findFirst(operation.steps, (step) => step.state === "failed"),
+          (step) => decodeProblem(step.checkpoint.problem),
+        ),
+      )
+    : null;
+
 const describe = (operation: Journal.OperationRecord): Runtime.Operation => ({
   id: operation.id,
   kind: operation.kind,
@@ -262,6 +275,7 @@ const describe = (operation: Journal.OperationRecord): Runtime.Operation => ({
   state: operation.state,
   scope: operation.scope,
   error: operation.error,
+  problem: problemOf(operation),
   steps: Arr.map(operation.steps, (step) => ({
     index: step.idx,
     tag: step.tag,

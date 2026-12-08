@@ -90,7 +90,7 @@ const helpers = Effect.fn("helpers")(function* (fs: FileSystem.FileSystem, body:
     const out = Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === "/out");
     const source = Option.match(out, { onNone: () => "", onSome: (mount) => mount.Source });
     yield* fs.makeDirectory(source, { recursive: true });
-    yield* fs.writeFile(`${source}/archive.tar`, VOLUME_ARCHIVE);
+    yield* fs.writeFile(`${source}/archive.tar.zst`, VOLUME_ARCHIVE);
   }
   // Simulate a careless install script leaking RCON_PASSWORD to test redaction.
   const leaked = Arr.filter(body.Env, (variable) => variable.startsWith("RCON_PASSWORD="));

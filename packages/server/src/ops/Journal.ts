@@ -1,4 +1,4 @@
-import { Access, Events, Ids } from "@alloco/contract";
+import { Access, Events, Ids, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -23,6 +23,8 @@ const StepCheckpoint = Schema.Struct({
   state: Schema.optionalKey(Schema.Unknown),
   worker: Schema.optionalKey(WorkerCheckpoint),
   failure: Schema.optionalKey(Schema.String),
+  /** The encoded `Runtime.OperationProblem` of a refusal. */
+  problem: Schema.optionalKey(Schema.Unknown),
 });
 export type StepCheckpoint = typeof StepCheckpoint.Type;
 
@@ -228,20 +230,27 @@ export const setStepState = (
     `,
   ).pipe(Effect.asVoid);
 
-export const markStepFailed = (
+const encodeProblemJson = Schema.encodeEffect(Schema.fromJsonString(Runtime.OperationProblem));
+
+export const markStepFailed = Effect.fn("Journal.markStepFailed")(function* (
   operationId: Ids.OperationId,
   idx: number,
   failure: string,
   now: number,
-) =>
-  SqlClient.SqlClient.use(
-    (sql) => sql`
-      UPDATE operation_step
-      SET state = 'failed', finished_at = ${now},
-        checkpoint_json = json_set(checkpoint_json, '$.failure', ${failure})
-      WHERE operation_id = ${operationId} AND idx = ${idx}
-    `,
-  ).pipe(Effect.asVoid);
+  problem?: Runtime.OperationProblem,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const problemJson =
+    problem === undefined ? null : yield* Effect.orDie(encodeProblemJson(problem));
+  const checkpoint =
+    problemJson === null
+      ? sql`json_set(checkpoint_json, '$.failure', ${failure})`
+      : sql`json_set(checkpoint_json, '$.failure', ${failure}, '$.problem', json(${problemJson}))`;
+  yield* sql`
+    UPDATE operation_step SET state = 'failed', finished_at = ${now}, checkpoint_json = ${checkpoint}
+    WHERE operation_id = ${operationId} AND idx = ${idx}
+  `;
+});
 
 export const cancelOpenSteps = (operationId: Ids.OperationId, now: number) =>
   SqlClient.SqlClient.use(

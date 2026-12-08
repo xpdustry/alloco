@@ -77,6 +77,14 @@ export const FileSaved = Schema.Struct({ version: FileVersion }).annotate({
 });
 export type FileSaved = typeof FileSaved.Type;
 
+export const FileDownload = Schema.Uint8Array.pipe(
+  HttpApiSchema.asUint8Array({ contentType: "application/octet-stream" }),
+).annotate({
+  identifier: "FileDownload",
+  description:
+    "A regular file of any size, streamed as an attachment (`Content-Disposition` names it). `Content-Length` is its size when the download began: the stream ends early if the file shrinks or goes meanwhile.",
+});
+
 export const FileContent = HttpApiSchema.WithHeaders(FileBytes, {
   [FILE_MODE_HEADER]: OctalFileMode,
   [FILE_VERSION_HEADER]: FileVersion,

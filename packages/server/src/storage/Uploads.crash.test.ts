@@ -35,6 +35,7 @@ import * as TestStore from "#store/TestStore.ts";
 import * as Files from "./Files.ts";
 import * as FileSteps from "./files/WorkerSteps.ts";
 import * as StorageLayer from "./StorageLayer.ts";
+import * as TestFiles from "./TestFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
 import * as Volumes from "./Volumes.ts";
@@ -168,7 +169,7 @@ interface Started {
 /** What the client does, all of it again after any failure. */
 const flows = {
   complete: Effect.fn("flows.complete")(function* (scene: Scene, started: Started) {
-    const files = yield* Files.Files;
+    const files = yield* TestFiles.settling;
     const upload = yield* files.createUpload(scene.admin, scene.unit, PATH, TOTAL);
     started.upload = upload.id;
     yield* files.appendChunk(scene.admin, upload.id, 0, FIRST);
@@ -176,7 +177,7 @@ const flows = {
     yield* files.completeUpload(scene.admin, upload.id);
   }),
   abort: Effect.fn("flows.abort")(function* (scene: Scene, started: Started) {
-    const files = yield* Files.Files;
+    const files = yield* TestFiles.settling;
     const upload = yield* files.createUpload(scene.admin, scene.unit, PATH, TOTAL);
     started.upload = upload.id;
     yield* files.appendChunk(scene.admin, upload.id, 0, FIRST);
@@ -208,11 +209,31 @@ const reserved = (volume: Ids.VolumeId) =>
     (rows) => Number(rows[0]?.[0]),
   );
 
-/** The client's retry: it aborts the upload it started, whatever became of it, then starts over. */
+/**
+ * The node resumes what the crash interrupted, as it does on boot; then the client's retry aborts
+ * the upload it started, whatever became of it, and starts over. Refused because the node still
+ * lands that upload, the client waits for the landing to end first.
+ */
 const retried = Effect.fn("retried")(function* (flow: Flow, scene: Scene, started: Started) {
-  const files = yield* Files.Files;
-  if (started.upload !== undefined) {
-    yield* Effect.ignore(files.abortUpload(scene.admin, started.upload));
+  const files = yield* TestFiles.settling;
+  const operationRunner = yield* OperationRunner;
+  yield* operationRunner.resumeAll;
+  const upload = started.upload;
+  if (upload !== undefined) {
+    const abort = Effect.ignore(files.abortUpload(scene.admin, upload));
+    yield* files.abortUpload(scene.admin, upload).pipe(
+      Effect.catchTags({
+        OperationBusy: (busy) =>
+          Effect.andThen(
+            Effect.forEach(busy.operations ?? [], operationRunner.awaitOperation, {
+              concurrency: 1,
+              discard: true,
+            }),
+            abort,
+          ),
+      }),
+      Effect.ignore,
+    );
   }
   yield* flows[flow](scene, { upload: undefined });
 });
@@ -233,7 +254,7 @@ const converged = Effect.fn("converged")(function* (flow: Flow, scene: Scene) {
   assert.strictEqual(held, 0);
   // Nothing holds room back: a save filling the volume exactly fits.
   yield* headroom(scene.directory, FILL.length);
-  const files = yield* Files.Files;
+  const files = yield* TestFiles.settling;
   yield* files.writeFile(scene.admin, scene.unit, "/data/fill.bin", FILL);
   // A staging directory whose upload never got recorded goes once it is a day old.
   yield* TestClock.adjust("25 hours");

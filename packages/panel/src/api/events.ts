@@ -169,6 +169,14 @@ const invalidating =
 
 const own = (id: string | null, key: (id: string) => QueryKey) => (id === null ? [] : [key(id)]);
 
+const UNIT_SCOPE = "unit:";
+
+const filesOf = (event: EventOf["operation.changed"]): ReadonlyArray<QueryKey> => {
+  if (event.data.state === "running" || !event.scope.startsWith(UNIT_SCOPE)) return [];
+  const unit = event.scope.slice(UNIT_SCOPE.length);
+  return [keys.fileLists(unit), keys.fileContents(unit)];
+};
+
 const cachedUnitName = (client: QueryClient, unit: string): string | undefined => {
   const snapshot = client.getQueryData<Schemas["UnitSnapshot"]>(keys.unit(unit));
   if (snapshot !== undefined) return snapshot.unit.name;
@@ -230,14 +238,17 @@ const HANDLERS: {
   ]),
   "unit.start.failed": startFailed,
   "unit.metrics": (client, event) => pushSample(client, event.resourceId, event.data),
-  // Server setup state derives from its setup operation, so refresh unit views too.
-  "operation.changed": invalidating((event) => [
-    roots.operations,
-    roots.units,
-    roots.orgUsage,
-    ...own(event.resourceId, keys.operation),
-    ...own(event.resourceId, keys.operationLog),
-  ]),
+  // Server setup state derives from its setup operation, so refresh unit views too; a server's
+  // files change once one of its operations (extract, compress, upload, delete) ends.
+  "operation.changed": (client, event) =>
+    invalidate(client, [
+      roots.operations,
+      roots.units,
+      roots.orgUsage,
+      ...own(event.resourceId, keys.operation),
+      ...own(event.resourceId, keys.operationLog),
+      ...filesOf(event),
+    ]),
   "history.appended": invalidating((event) =>
     event.scope === "node" ? [roots.history, roots.people, roots.system] : [roots.history],
   ),

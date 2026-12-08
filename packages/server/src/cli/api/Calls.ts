@@ -1,11 +1,14 @@
-import { Access, Errors, Ids, Refusals } from "@alloco/contract";
+import { Access, Errors, Ids, Refusals, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import { Flag } from "effect/cli";
 import * as Console from "effect/Console";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import { parse } from "./Args.ts";
@@ -105,6 +108,10 @@ const refusalOf = Effect.fn("Calls.refusalOf")(function* (error: unknown) {
 
 const refuse = Effect.fn("Calls.refuse")(function* (error: unknown) {
   const refusal = yield* refusalOf(error);
+  return yield* refuseWith(refusal);
+});
+
+const refuseWith = Effect.fn("Calls.refuseWith")(function* (refusal: Refusal) {
   if (yield* Settings.Json) {
     yield* Render.json({ error: refusal.wire });
   } else {
@@ -177,6 +184,98 @@ export const sendOn = Effect.fn("Calls.sendOn")(function* <A, E, R>(
   if (isApproval(answered)) return yield* pending(api, answered);
   return answered;
 });
+
+const FINISHED: ReadonlySet<string> = new Set(["done", "failed", "cancelled", "needs_attention"]);
+
+const encodeProblem = Schema.encodeEffect(Runtime.OperationProblem);
+
+/** How long a command waiting on the node sleeps between reads. */
+export const PollInterval = Context.Reference<Duration.Input>("alloco/cli/api/Calls/PollInterval", {
+  defaultValue: () => "1 second",
+});
+
+/** How long a read of a running operation keeps retrying through node restarts and network blips. */
+export const PollPatience = Context.Reference<Duration.Input>("alloco/cli/api/Calls/PollPatience", {
+  defaultValue: () => "1 minute",
+});
+
+const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+/** No answer, or a proxy that lost the node: worth reading again shortly. */
+const transient = (error: unknown) =>
+  Effect.map(
+    Refusals.read(error),
+    (refused) =>
+      refused._tag === "unreachable" ||
+      ((refused._tag === "status" || refused._tag === "problem") &&
+        TRANSIENT_STATUSES.has(refused.status)),
+  );
+
+/**
+ * Reads `operationId` until it ended or needs attention, retrying transient failures with capped
+ * backoff; says once on stderr that it waits, so an interrupted wait leaves the operation's id.
+ */
+export const operationEnd = Effect.fn("Calls.operationEnd")(function* (
+  api: Client.V1,
+  operationId: Ids.OperationId,
+) {
+  const interval = yield* PollInterval;
+  const patience = yield* PollPatience;
+  const poll = call(
+    api.operations.getOperation({ params: { operationId } }).pipe(
+      Effect.retry({
+        while: transient,
+        schedule: Schedule.exponential(interval).pipe(
+          Schedule.modifyDelay(({ duration }) =>
+            Effect.succeed(Duration.min(duration, Duration.seconds(5))),
+          ),
+          Schedule.upTo({ duration: patience }),
+        ),
+      }),
+    ),
+  );
+  let { operation } = yield* poll;
+  if (!FINISHED.has(operation.state) && !(yield* Settings.Json)) {
+    yield* Console.error(`Waiting for operation ${operationId}…`);
+  }
+  while (!FINISHED.has(operation.state)) {
+    yield* Effect.sleep(interval);
+    ({ operation } = yield* poll);
+  }
+  return operation;
+});
+
+/** Exits as an operation that ended other than done says; returns a done one. */
+export const ended = Effect.fn("Calls.ended")(function* (operation: Runtime.Operation) {
+  const operationId = operation.id;
+  if (operation.state === "done") return operation;
+  const problem = operation.problem;
+  if (problem !== null) {
+    const wire = yield* Effect.orDie(encodeProblem(problem));
+    return yield* refuseWith(
+      fromProblem({ ...wire, status: problem.status, title: problem.title }),
+    );
+  }
+  const how =
+    operation.state === "needs_attention"
+      ? `needs attention: alloco operation recover ${operationId} retry|abandon`
+      : operation.state;
+  return yield* refuseWith({
+    code: EXIT.failed,
+    wire: { title: `operation ${operation.state}`, detail: operation.error, operationId },
+    lines: [
+      `error: operation ${operationId} ${how}`,
+      ...(operation.error === null ? [] : [`  detail: ${operation.error}`]),
+    ],
+  });
+});
+
+/**
+ * Follows an operation the node accepted until it ends: done returns, a refusal exits as the same
+ * request refused at once would have, any other end exits 1 saying how it ended.
+ */
+export const awaitOperation = (api: Client.V1, operationId: Ids.OperationId) =>
+  Effect.flatMap(operationEnd(api, operationId), ended);
 
 export const send = <A, E, R>(
   given: Option.Option<Ids.RequestId>,

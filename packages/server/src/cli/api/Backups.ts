@@ -3,13 +3,9 @@ import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import { HttpApiClient } from "effect/http-api";
 import * as Option from "effect/Option";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as Stdio from "effect/Stdio";
-import * as Stream from "effect/Stream";
 
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
@@ -18,6 +14,7 @@ import { EXIT, stop, usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
 import { showAccepted } from "./Operations.ts";
 import * as Render from "./Render.ts";
+import * as Transfers from "./Transfers.ts";
 
 const sizeText = (bytes: number | null) => (bytes === null ? "-" : Bytes.format(bytes));
 
@@ -120,11 +117,6 @@ const decodeDownload = HttpApiClient.decodeResponse(Api, {
   endpoint: "downloadBackup",
 });
 
-const archiveSink = (out: string) =>
-  out === Input.STDIN
-    ? Effect.map(Stdio.Stdio, (stdio) => stdio.stdout({ endOnDone: false }))
-    : Effect.map(FileSystem.FileSystem, (fs) => fs.sink(out));
-
 /** Streams the archive to `out` (`-` for stdout) chunk by chunk, never holding all of it. */
 const download = Effect.fn("Backups.download")(function* (backup: Ids.BackupId, out: string) {
   const api = yield* Client.connect;
@@ -135,22 +127,8 @@ const download = Effect.fn("Backups.download")(function* (backup: Ids.BackupId, 
     yield* Calls.call(decodeDownload(response));
     return yield* stop(EXIT.failed, `error: node answered HTTP ${response.status}`);
   }
-  const written = yield* Ref.make(0);
-  const sink = yield* archiveSink(out);
-  yield* response.stream.pipe(
-    Stream.tap((chunk) => Ref.update(written, (total) => total + chunk.length)),
-    Stream.run(sink),
-    Effect.catch((error) =>
-      Effect.andThen(
-        out === Input.STDIN
-          ? Effect.void
-          : Effect.ignore(Effect.flatMap(FileSystem.FileSystem, (fs) => fs.remove(out))),
-        stop(EXIT.failed, `error: download of ${backup} failed: ${error.message}`),
-      ),
-    ),
-  );
+  const bytes = yield* Transfers.save(response, out, backup);
   if (out === Input.STDIN) return;
-  const bytes = yield* Ref.get(written);
   yield* Render.done(`wrote ${Bytes.format(bytes)} to ${out}`, {
     backupId: backup,
     path: out,
@@ -164,11 +142,17 @@ const backupDownload = Command.make(
     backup: backupId,
     out: Flag.String("out").pipe(
       Flag.withMetavar("FILE"),
-      Flag.withDescription("Where to write the tar archive; - writes it to stdout"),
+      Flag.withDescription(
+        "Where to write the archive, a zstd-compressed tar (.tar.zst, open with tar --zstd -xf; backups from before compression are a plain .tar); - writes it to stdout",
+      ),
     ),
   },
   ({ backup, out }) => download(backup, out),
-).pipe(Command.withDescription("Download a finished backup's tar archive"));
+).pipe(
+  Command.withDescription(
+    "Download a finished backup's archive. S3 backups were verified by size and ETag when uploaded, not read back",
+  ),
+);
 
 const tierText = (tiers: Backups.BackupTiers) =>
   Arr.join(

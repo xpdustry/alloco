@@ -3,6 +3,7 @@ import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -11,6 +12,7 @@ import {
   answers,
   answersProblem,
   as,
+  done,
   elsewhere,
   harness,
   inviteBob,
@@ -19,6 +21,7 @@ import {
   MiB,
   makeVolume,
   refused,
+  refusedLater,
   seed,
   signIn,
 } from "./TestHttp.ts";
@@ -189,25 +192,29 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
               send(`${base}/files/${action}`, { method: "POST", cookie, json });
             yield* answers(post("mkdir", { path: "/data/world" }), 204);
             yield* expectOnHost(`${directory}/world`, "directory");
-            yield* answers(post("rename", { from: "/data/a.txt", to: "/data/b.txt" }), 204);
-            yield* answers(post("delete", { path: "/data/b.txt" }), 204);
-            yield* answers(
-              post("extract", { archive: "/data/a.tar", into: "/data", replace: true }),
-              204,
-            );
-            yield* answers(
+            yield* done(send, cookie, post("rename", { from: "/data/a.txt", to: "/data/b.txt" }));
+            yield* done(send, cookie, post("delete", { path: "/data/b.txt" }));
+            const extracting = post("extract", {
+              archive: "/data/a.tar",
+              into: "/data",
+              replace: true,
+            });
+            yield* done(send, cookie, extracting);
+            yield* done(
+              send,
+              cookie,
               post("compress", {
                 source: "/data/world",
                 archive: "/data/b.tar.gz",
                 replace: false,
               }),
-              204,
             );
-            const failed = yield* refused(
+            const failed = yield* refusedLater(
+              send,
+              cookie,
               post("extract", { archive: "/data/broken.tar", into: "/data", replace: true }),
-              422,
             );
-            assert.strictEqual(failed.code, "files_command_failed");
+            assert.deepInclude(failed, { status: 422, code: "files_command_failed" });
           }),
         { helpers },
       ),
@@ -292,7 +299,7 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
               assert.notInclude(refusal.detail, "/srv/");
             }
 
-            // A parent swapped for a symlink before upload completion also answers 422, not 500.
+            // A parent swapped for a symlink before upload completion is refused as 422, not 500.
             yield* answers(
               send(`${base}/files/mkdir`, {
                 method: "POST",
@@ -315,11 +322,12 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
               200,
             );
             yield* TestLifecycle.symlink(`${directory}/staged`, "/etc");
-            const completed = yield* refused(
+            const completed = yield* refusedLater(
+              send,
+              cookie,
               send(`/v1/uploads/${upload.id}/complete`, { method: "POST", cookie }),
-              422,
             );
-            assert.strictEqual(completed.code, "path_refused");
+            assert.deepInclude(completed, { status: 422, code: "path_refused" });
             assert.include(completed.detail, "/data/staged/out.bin");
             assert.notInclude(completed.detail, directory);
           }),
@@ -395,6 +403,75 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
     );
   });
 
+  describe("downloads", () => {
+    it.effect("streams a file past the 8 MiB the editor reads, as an attachment", () =>
+      TestLifecycle.world(
+        (world) =>
+          Effect.gen(function* () {
+            const { send, cookie, base, directory } = yield* mounted(world);
+            const big = new Uint8Array(12 * MiB).map((_, index) => index % 251);
+            yield* TestLifecycle.writeFile(`${directory}/région 1.mca`, big);
+            const path = encodeURIComponent("/data/région 1.mca");
+            const tooBig = yield* refused(
+              send(`${base}/files/content?path=${path}`, { cookie }),
+              422,
+            );
+            assert.strictEqual(tooBig.code, "path_refused");
+            const got = yield* send(`${base}/files/download?path=${path}`, { cookie });
+            assert.strictEqual(got.status, 200);
+            const body = got.response.body;
+            if (body._tag !== "Stream") return assert.fail(`a ${body._tag} body, not a stream`);
+            assert.strictEqual(body.contentType, "application/octet-stream");
+            assert.strictEqual(body.contentLength, 12 * MiB);
+            assert.strictEqual(
+              got.headers["content-disposition"],
+              "attachment; filename=\"r_gion 1.mca\"; filename*=UTF-8''r%C3%A9gion%201.mca",
+            );
+            assert.strictEqual(got.headers["cache-control"], "no-store");
+            const chunks = yield* Stream.runCollect(Stream.orDie(body.stream));
+            assert.isTrue(Buffer.concat(chunks).equals(Buffer.from(big)));
+
+            yield* answersProblem(send(`${base}/files/download?path=/data/nope`, { cookie }), 404);
+            yield* answers(
+              send(`${base}/files/mkdir`, {
+                method: "POST",
+                cookie,
+                json: { path: "/data/world" },
+              }),
+              204,
+            );
+            const folder = yield* refused(
+              send(`${base}/files/download?path=/data/world`, { cookie }),
+              422,
+            );
+            assert.strictEqual(folder.code, "path_refused");
+          }),
+        { helpers },
+      ),
+    );
+
+    it.effect("keeps a download from whoever may not read the unit's files", () =>
+      TestLifecycle.world(
+        (world) =>
+          Effect.gen(function* () {
+            const { send, cookie, base, directory, unit } = yield* mounted(world);
+            yield* TestLifecycle.writeFile(`${directory}/secret.txt`, "hidden");
+            const anonymous = yield* send(`${base}/files/download?path=/data/secret.txt`, {});
+            assert.strictEqual(anonymous.status, 401);
+            const other = yield* elsewhere(send, cookie);
+            yield* inviteBob(send, cookie, Access.orgScope(other.org.id));
+            const bob = yield* signIn(send, "bob");
+            const foreign = yield* send(`${base}/files/download?path=/data/secret.txt`, {
+              cookie: bob,
+            });
+            yield* answersProblem(Effect.succeed(foreign), 404);
+            assert.deepInclude(foreign.json, { id: unit.id });
+          }),
+        { helpers },
+      ),
+    );
+  });
+
   describe("archives", () => {
     it.effect("packs over an archive already there only when asked to replace it", () =>
       TestLifecycle.world(
@@ -461,31 +538,31 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
             // A file that appeared after the upload began is never replaced by a create.
             const created = yield* land("/data/a.bin", { ifMatch: null });
             yield* TestLifecycle.writeFile(`${directory}/a.bin`, "theirs");
-            const appeared = yield* refused(complete(created), 409);
-            assert.strictEqual(appeared.code, "already_exists");
+            const appeared = yield* refusedLater(send, cookie, complete(created));
+            assert.deepInclude(appeared, { status: 409, code: "already_exists" });
             yield* expectOnHost(`${directory}/a.bin`, "theirs");
             // And one already there refuses the create before a byte is sent.
             const there = yield* refused(start("/data/a.bin", { ifMatch: null }), 409);
             assert.strictEqual(there.code, "already_exists");
 
-            // A replace names the version it read: a change since refuses it at completion.
+            // A replace names the version it read: a change since refuses it as it completes.
             const read = yield* send(`${base}/files/content?path=/data/a.bin`, { cookie });
             const version = read.headers[Files.FILE_VERSION_HEADER] ?? "";
             const replacing = yield* land("/data/a.bin", { ifMatch: version });
             yield* TestLifecycle.writeFile(`${directory}/a.bin`, "theirs, again");
-            const stale = yield* refused(complete(replacing), 409);
-            assert.strictEqual(stale.code, "stale_revision");
+            const stale = yield* refusedLater(send, cookie, complete(replacing));
+            assert.deepInclude(stale, { status: 409, code: "stale_revision" });
             yield* expectOnHost(`${directory}/a.bin`, "theirs, again");
 
             // Unchanged since the read, or `*`, it lands.
             const fresh = yield* send(`${base}/files/content?path=/data/a.bin`, { cookie });
             const current = fresh.headers[Files.FILE_VERSION_HEADER] ?? "";
             const unchanged = yield* land("/data/a.bin", { ifMatch: current });
-            yield* answers(complete(unchanged), 204);
+            yield* done(send, cookie, complete(unchanged));
             yield* expectOnHost(`${directory}/a.bin`, "new");
             yield* TestLifecycle.writeFile(`${directory}/a.bin`, "theirs");
             const anything = yield* land("/data/a.bin", { ifMatch: "*" });
-            yield* answers(complete(anything), 204);
+            yield* done(send, cookie, complete(anything));
             yield* expectOnHost(`${directory}/a.bin`, "new");
           }),
         { helpers },
@@ -517,10 +594,11 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
               send(`${chunk}?offset=0`, { method: "PUT", cookie, bytes: encoder.encode("abc") }),
               409,
             );
-            yield* answers(
-              send(`/v1/uploads/${upload.id}/complete`, { method: "POST", cookie }),
-              204,
-            );
+            const completing = send(`/v1/uploads/${upload.id}/complete`, {
+              method: "POST",
+              cookie,
+            });
+            yield* done(send, cookie, completing);
             yield* expectOnHost(`${directory}/world.zip`, "abc");
 
             const abandoned = yield* send(`${base}/uploads`, {

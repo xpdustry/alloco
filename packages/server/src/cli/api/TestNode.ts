@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
@@ -26,6 +26,7 @@ export interface Sent {
 }
 
 export interface Answer {
+  /** `0`: no answer at all, as when the node is unreachable. */
   readonly status: number;
   readonly json?: unknown;
   /** Bytes sent as a stream, one chunk per element. */
@@ -36,6 +37,32 @@ const NOT_FOUND: Answer = {
   status: 404,
   json: { type: "https://alloco.dev/problems/not-found", title: "Resource not found", status: 404 },
 };
+
+/** `GET /v1/operations/:id` answering with an operation in `state`, refused with `problem`. */
+export const operationAt = (
+  operationId: string,
+  state: string,
+  extra: { readonly error?: string; readonly problem?: unknown } = {},
+): Answer => ({
+  status: 200,
+  json: {
+    cursor: CURSOR,
+    operation: {
+      id: operationId,
+      kind: "files.extract",
+      actor: "system",
+      requestId: null,
+      state,
+      scope: "node",
+      error: extra.error ?? null,
+      problem: extra.problem ?? null,
+      steps: [],
+      outputCursor: null,
+      createdAt: "2026-12-06T12:00:00.000Z",
+      finishedAt: state === "running" ? null : "2026-12-06T12:00:01.000Z",
+    },
+  },
+});
 
 const decoder = new TextDecoder();
 const Json = Schema.fromJsonString(Schema.Unknown);
@@ -73,6 +100,11 @@ export const node = (script: (sent: Sent) => Answer | undefined) => {
       };
       sent.push(one);
       const answer = script(one) ?? NOT_FOUND;
+      if (answer.status === 0) {
+        return yield* new HttpClientError.HttpClientError({
+          reason: new HttpClientError.TransportError({ request, description: "connection reset" }),
+        });
+      }
       if (answer.chunks !== undefined) {
         return HttpClientResponse.fromWeb(
           request,

@@ -1,6 +1,7 @@
 /** MCP tool handlers call `/v1` through the typed HTTP client and never invoke domain services directly. */
 import {
   type Api,
+  type Backups,
   type Catalog,
   Errors,
   type Gateway,
@@ -402,7 +403,7 @@ const filesEdit = (
   unitId: Ids.UnitId,
   edit: Params<"alloco_files_edit">["edit"],
   headers: Approved,
-): Sent<null, V1["files"]["renameFile"]> => {
+): Sent<Backups.OperationAccepted | null, V1["files"]["renameFile"]> => {
   const params = { unitId };
   switch (edit.op) {
     case "mkdir":
@@ -410,17 +411,13 @@ const filesEdit = (
         api.files.makeDirectory({ params, headers, payload: Struct.omit(edit, ["op"]) }),
       );
     case "rename":
-      return emptied(api.files.renameFile({ params, headers, payload: Struct.omit(edit, ["op"]) }));
+      return api.files.renameFile({ params, headers, payload: Struct.omit(edit, ["op"]) });
     case "delete":
-      return emptied(api.files.deleteFile({ params, headers, payload: Struct.omit(edit, ["op"]) }));
+      return api.files.deleteFile({ params, headers, payload: Struct.omit(edit, ["op"]) });
     case "extract":
-      return emptied(
-        api.files.extractArchive({ params, headers, payload: Struct.omit(edit, ["op"]) }),
-      );
+      return api.files.extractArchive({ params, headers, payload: Struct.omit(edit, ["op"]) });
     case "compress":
-      return emptied(
-        api.files.compressArchive({ params, headers, payload: Struct.omit(edit, ["op"]) }),
-      );
+      return api.files.compressArchive({ params, headers, payload: Struct.omit(edit, ["op"]) });
   }
 };
 

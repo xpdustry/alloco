@@ -119,10 +119,10 @@ export const layer = HttpApiBuilder.group(
             // HTTP headers are sent before streaming starts; readers verify integrity against x-alloco-sha256 if the stream truncates.
             Effect.map((archive) =>
               HttpServerResponse.stream(archive.bytes, {
-                contentType: "application/x-tar",
+                contentType: archive.format === "tar" ? "application/x-tar" : "application/zstd",
                 contentLength: archive.sizeBytes,
                 headers: {
-                  "content-disposition": `attachment; filename="${params.backupId}.tar"`,
+                  "content-disposition": `attachment; filename="${params.backupId}.${archive.format}"`,
                   "x-alloco-sha256": archive.sha256,
                   "cache-control": "no-store",
                 },

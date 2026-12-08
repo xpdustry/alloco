@@ -13691,7 +13691,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. `requestId` is the approval it ran under, if any. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any.",
+            "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `requestId` is the approval it ran under, if any. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16457,6 +16457,137 @@
         }
       }
     },
+    "/v1/units/{unitId}/files/download": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "files.downloadFile",
+        "parameters": [
+          {
+            "name": "unitId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/UnitId"
+            },
+            "required": true
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/FilePath"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A regular file of any size, streamed as an attachment (`Content-Disposition` names it). `Content-Length` is its size when the download began: the stream ends early if the file shrinks or goes meanwhile.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied | Request rejected by the token owner",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ForbiddenEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApprovalRejectedEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/units/{unitId}/files/mkdir": {
       "post": {
         "tags": [
@@ -16634,17 +16765,21 @@
         ],
         "responses": {
           "202": {
-            "description": "A token asked beyond its grants: nothing ran. Once its owner allows the request once, repeat the identical call with `X-Alloco-Approval: <requestId>`; once they allow it for the session, repeat it as it was.",
+            "description": "The work runs in the background: follow it at `/v1/operations/:operationId`. | A token asked beyond its grants: nothing ran. Once its owner allows the request once, repeat the identical call with `X-Alloco-Approval: <requestId>`; once they allow it for the session, repeat it as it was.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApprovalPending"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/OperationAccepted"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApprovalPending"
+                    }
+                  ]
                 }
               }
             }
-          },
-          "204": {
-            "description": "<No Content>"
           },
           "400": {
             "description": "Bad Request",
@@ -16787,17 +16922,21 @@
         ],
         "responses": {
           "202": {
-            "description": "A token asked beyond its grants: nothing ran. Once its owner allows the request once, repeat the identical call with `X-Alloco-Approval: <requestId>`; once they allow it for the session, repeat it as it was.",
+            "description": "The work runs in the background: follow it at `/v1/operations/:operationId`. | A token asked beyond its grants: nothing ran. Once its owner allows the request once, repeat the identical call with `X-Alloco-Approval: <requestId>`; once they allow it for the session, repeat it as it was.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApprovalPending"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/OperationAccepted"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApprovalPending"
+                    }
+                  ]
                 }
               }
             }
-          },
-          "204": {
-            "description": "<No Content>"
           },
           "400": {
             "description": "Bad Request",
@@ -16940,17 +17079,21 @@
         ],
         "responses": {
           "202": {
-            "description": "A token asked beyond its grants: nothing ran. Once its owner allows the request once, repeat the identical call with `X-Alloco-Approval: <requestId>`; once they allow it for the session, repeat it as it was.",
+            "description": "The work runs in the background: follow it at `/v1/operations/:operationId`. | A token asked beyond its grants: nothing ran. Once its owner allows the request once, repeat the identical call with `X-Alloco-Approval: <requestId>`; once they allow it for the session, repeat it as it was.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApprovalPending"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/OperationAccepted"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApprovalPending"
+                    }
+                  ]
                 }
               }
             }
-          },
-          "204": {
-            "description": "<No Content>"
           },
           "400": {
             "description": "Bad Request",
@@ -17093,17 +17236,21 @@
         ],
         "responses": {
           "202": {
-            "description": "A token asked beyond its grants: nothing ran. Once its owner allows the request once, repeat the identical call with `X-Alloco-Approval: <requestId>`; once they allow it for the session, repeat it as it was.",
+            "description": "The work runs in the background: follow it at `/v1/operations/:operationId`. | A token asked beyond its grants: nothing ran. Once its owner allows the request once, repeat the identical call with `X-Alloco-Approval: <requestId>`; once they allow it for the session, repeat it as it was.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApprovalPending"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/OperationAccepted"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApprovalPending"
+                    }
+                  ]
                 }
               }
             }
-          },
-          "204": {
-            "description": "<No Content>"
           },
           "400": {
             "description": "Bad Request",
@@ -17555,17 +17702,21 @@
         ],
         "responses": {
           "202": {
-            "description": "A token asked beyond its grants: nothing ran. Once its owner allows the request once, repeat the identical call with `X-Alloco-Approval: <requestId>`; once they allow it for the session, repeat it as it was.",
+            "description": "The work runs in the background: follow it at `/v1/operations/:operationId`. | A token asked beyond its grants: nothing ran. Once its owner allows the request once, repeat the identical call with `X-Alloco-Approval: <requestId>`; once they allow it for the session, repeat it as it was.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApprovalPending"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/OperationAccepted"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApprovalPending"
+                    }
+                  ]
                 }
               }
             }
-          },
-          "204": {
-            "description": "<No Content>"
           },
           "400": {
             "description": "Bad Request",
@@ -18904,9 +19055,9 @@
         ],
         "responses": {
           "200": {
-            "description": "A finished backup's archive as stored: a tar of the volume, numeric owners and modes kept. Reading it needs the rights restoring it into its project does.",
+            "description": "A finished backup's archive as stored: a zstd-compressed tar of the volume (`.tar.zst`), numeric owners and modes kept; backups from before compression are a plain tar (`application/x-tar`). `Content-Disposition` names which. Reading it needs the rights restoring it into its project does.",
             "content": {
-              "application/x-tar": {
+              "application/zstd": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -26649,6 +26800,16 @@
               }
             ]
           },
+          "problem": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationProblem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "steps": {
             "type": "array",
             "items": {
@@ -26687,13 +26848,14 @@
           "state",
           "scope",
           "error",
+          "problem",
           "steps",
           "outputCursor",
           "createdAt",
           "finishedAt"
         ],
         "additionalProperties": false,
-        "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. `requestId` is the approval it ran under, if any. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any."
+        "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `requestId` is the approval it ran under, if any. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any."
       },
       "OperationOutputCursor": {
         "type": "string",
@@ -26749,6 +26911,20 @@
           "finishedAt"
         ],
         "additionalProperties": false
+      },
+      "OperationProblem": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ConflictEncoded"
+          },
+          {
+            "$ref": "#/components/schemas/ValidationProblemEncoded"
+          },
+          {
+            "$ref": "#/components/schemas/NotFoundEncoded"
+          }
+        ],
+        "description": "Why a failed operation was refused, as the problem the same request answered at once would have been."
       },
       "OperationRecover": {
         "type": "object",

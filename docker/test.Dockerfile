@@ -17,6 +17,7 @@ ARG DOCKER_VERSION=29
 #   loop mounts, immutable files and ACLs.
 # - `iproute2`, `iptables`: dockerd's bridge networking.
 # - `git`: Git builds' sources.
+# - `zstd`: `tar` reading a backup's `.tar.zst`, as an operator would.
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl gnupg; \
@@ -28,7 +29,7 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       "docker-ce=5:${DOCKER_VERSION}.*" "docker-ce-cli=5:${DOCKER_VERSION}.*" containerd.io docker-buildx-plugin \
-      acl bzip2 e2fsprogs git iproute2 iptables mount unzip util-linux xfsprogs xz-utils; \
+      acl bzip2 e2fsprogs git iproute2 iptables mount unzip util-linux xfsprogs xz-utils zstd; \
     rm -rf /var/lib/apt/lists/*; \
     npm install --global --no-fund --no-audit --no-update-notifier "pnpm@${PNPM_VERSION}"
 

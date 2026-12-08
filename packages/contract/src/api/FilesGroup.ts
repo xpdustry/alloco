@@ -1,4 +1,8 @@
-/** Endpoint group for unit volume files: listing, reading, writing, archives, and chunked uploads. */
+/**
+ * Endpoint group for unit volume files: listing, reading, writing, archives, and chunked uploads.
+ * Renames, deletions, archives and completing an upload answer `202` with the operation doing
+ * them (a large extract outlasts any HTTP request); its `problem` says why one was refused.
+ */
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
@@ -6,6 +10,7 @@ import * as Files from "../Files.ts";
 import * as Ids from "../Ids.ts";
 import { Authentication } from "./Authentication.ts";
 import {
+  accepted,
   Approved,
   EngineRefusals,
   Query,
@@ -36,6 +41,12 @@ export class FilesGroup extends HttpApiGroup.make("files")
       params: UnitParams,
       query: PathQuery,
       success: Files.FileContent,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.get("downloadFile", "/units/:unitId/files/download", {
+      params: UnitParams,
+      query: PathQuery,
+      success: Files.FileDownload,
       error: Refusals,
     }),
     HttpApiEndpoint.put("writeFile", "/units/:unitId/files/content", {
@@ -72,28 +83,28 @@ export class FilesGroup extends HttpApiGroup.make("files")
       params: UnitParams,
       headers: Approved,
       payload: Files.FileRename,
-      success: removed,
+      success: accepted,
       error: EngineRefusals,
     }),
     HttpApiEndpoint.post("deleteFile", "/units/:unitId/files/delete", {
       params: UnitParams,
       headers: Approved,
       payload: Files.FileTarget,
-      success: removed,
+      success: accepted,
       error: EngineRefusals,
     }),
     HttpApiEndpoint.post("extractArchive", "/units/:unitId/files/extract", {
       params: UnitParams,
       headers: Approved,
       payload: Files.ArchiveExtract,
-      success: removed,
+      success: accepted,
       error: EngineRefusals,
     }),
     HttpApiEndpoint.post("compressArchive", "/units/:unitId/files/compress", {
       params: UnitParams,
       headers: Approved,
       payload: Files.ArchiveCompress,
-      success: removed,
+      success: accepted,
       error: EngineRefusals,
     }),
     HttpApiEndpoint.post("createUpload", "/units/:unitId/uploads", {
@@ -114,7 +125,7 @@ export class FilesGroup extends HttpApiGroup.make("files")
     HttpApiEndpoint.post("completeUpload", "/uploads/:uploadId/complete", {
       params: UploadParams,
       headers: Approved,
-      success: removed,
+      success: accepted,
       error: Refusals,
     }),
     HttpApiEndpoint.delete("abortUpload", "/uploads/:uploadId", {

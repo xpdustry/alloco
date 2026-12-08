@@ -644,6 +644,29 @@ describe("a server's setup follows its operation", () => {
     expect(client.getQueryState(keys.units("prj_01"))?.isInvalidated).toBe(true);
     client.clear();
   });
+
+  it("refreshes a server's files once one of its operations ends, not while it runs", () => {
+    const client = new QueryClient();
+    const listing = keys.files("unt_1", "/data");
+    const other = keys.files("unt_2", "/data");
+    const changed = (state: "running" | "done") =>
+      applyEvent(client, "operation.changed", {
+        id: "b1:2",
+        type: "operation.changed",
+        resourceId: "op_1",
+        scope: "unit:unt_1",
+        at: "2026-11-23T00:00:00.000Z",
+        revision: null,
+        data: { state, currentStep: null, steps: [] },
+      });
+    const stale = (key: ReadonlyArray<unknown>) => client.getQueryState(key)?.isInvalidated;
+    for (const key of [listing, other]) client.setQueryData(key, { entries: [] });
+    changed("running");
+    expect([stale(listing), stale(other)]).toEqual([false, false]);
+    changed("done");
+    expect([stale(listing), stale(other)]).toEqual([true, false]);
+    client.clear();
+  });
 });
 
 describe("whether the page is live", () => {

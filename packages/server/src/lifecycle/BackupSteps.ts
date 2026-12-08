@@ -6,8 +6,8 @@
  *   read-only copy into a scratch directory outside every quota, then restores each writer to its
  *   recorded state, even if the copy fails. The recorded states survive restarts, and the
  *   runner's cleanup restores writers from them. A standalone backup then releases its locks.
- * - `store` verifies the archive, uploads it and reads it back, records the backup, and prunes the
- *   policy's scheduled backups.
+ * - `store` uploads the archive and verifies what the destination keeps, records the backup, and
+ *   prunes the policy's scheduled backups.
  * Neither step changes data in place, so a failure in either ends the operation `failed` on its
  * own. A failed prune is retried on the next pass.
  *
@@ -16,8 +16,8 @@
  * an archive. A backup that an unfinished restore reads cannot be claimed (`backups_pinned`).
  *
  * Every write outside a quota reserves disk room first (`storage/DiskRoom.ts`) and holds the
- * reservation while it runs: `copy` reserves its archive's maximum size (`Volumes.measureArchive`)
- * in scratch, `store` reserves the archive size in the node's backup directory, and a restore's
+ * reservation while it runs: `copy` reserves zstd's bound of its tar's maximum size
+ * (`Volumes.measureArchive`) in scratch, `store` reserves the archive size in the node's backup directory, and a restore's
  * fetch reserves the archive size in scratch. A write that does not fit is refused before any
  * byte is written, and no write exceeds its reservation.
  *
@@ -94,6 +94,7 @@ import type { CommitFailure } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
+import { zstdBound } from "#worker/contained/Codecs.ts";
 import { SCRATCH } from "#worker/contained/Leftovers.ts";
 import type { WorkerDiskCapReached, WorkerFailed } from "#worker/Errors.ts";
 
@@ -128,19 +129,29 @@ export const BackupKind = Schema.Literals(["scheduled", "manual", "safety"]);
 export const scratchRootOf = (volumesDir: string | undefined) =>
   `${volumesDir ?? DEFAULT_VOLUMES_DIR}/.scratch`;
 
+/** A backup archive: the volume's tar, compressed with zstd. Older backups are plain `.tar`. */
+const ARCHIVE = "archive.tar.zst";
+
+/** Where a restore keeps the archive it fetched: either kind, the restore worker tells them apart. */
+const RESTORE_ARCHIVE = "restore.archive";
+
 /**
- * The disk reservations for one backup of `bytes` outside every quota: the copy in scratch, plus
- * the same amount in the node's backup directory if the destination is local.
+ * The disk reservations for one backup whose tar takes at most `tarBytes` outside every quota:
+ * zstd's bound of it for the copy in scratch, plus as much in the node's backup directory if the
+ * destination is local.
  */
 export const backupClaims = (
   scratchRoot: string,
   backupsDir: string,
   destination: StoredDestination,
-  bytes: number,
-): ReadonlyArray<DiskRoom.Claim> => [
-  { path: scratchRoot, bytes },
-  ...(destination.kind === "local" ? [{ path: backupsDir, bytes }] : []),
-];
+  tarBytes: number,
+): ReadonlyArray<DiskRoom.Claim> => {
+  const bytes = zstdBound(tarBytes);
+  return [
+    { path: scratchRoot, bytes },
+    ...(destination.kind === "local" ? [{ path: backupsDir, bytes }] : []),
+  ];
+};
 
 /** A refusal for lack of disk space: nothing was written, and retries fail until space is freed. */
 const noRoom = (refusal: DiskRoom.NoDiskRoom) =>
@@ -213,7 +224,7 @@ const decodeStoreInput = Schema.decodeUnknownEffect(StoreInput);
 const copyJob = (exclude: ReadonlyArray<string>, scratch: boolean, maxBytes: number) =>
   AllocoWorker.commandOf("backup", {
     volume: "/v",
-    archive: "/out/archive.tar",
+    archive: `/out/${ARCHIVE}`,
     exclude,
     leaveOut: scratch ? [SCRATCH] : [],
     maxBytes,
@@ -273,7 +284,7 @@ const unchanged = (error: { readonly message: string }) =>
  */
 const refuseLost = (lost: VolumeLost) => Effect.fail(StepRefused.make({ reason: lost.message }));
 
-const objectKeyOf = (volume: Ids.VolumeId, backup: Ids.BackupId) => `${volume}/${backup}.tar`;
+const objectKeyOf = (volume: Ids.VolumeId, backup: Ids.BackupId) => `${volume}/${backup}.tar.zst`;
 
 export const BackupRow = Schema.Struct({
   id: Ids.BackupId,
@@ -448,7 +459,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     );
     // Reserve the most the copy can write; it never exceeds its reservation, so other
     // reservations can rely on the rest.
-    const claim = yield* volumes.measureArchive(volume.id).pipe(
+    const tarBytes = yield* volumes.measureArchive(volume.id).pipe(
       Effect.catchTags({
         VolumeUnmeasurable: (refusal) => Effect.fail(StepRefused.make({ reason: refusal.message })),
       }),
@@ -458,6 +469,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
           : StepFailed.make({ reason: `Could not measure the volume's size: ${error.message}` }),
       ),
     );
+    const claim = zstdBound(tarBytes);
     yield* room
       .admit(input.kind === "safety" ? "the safety backup before this restore" : "this backup", [
         { path: scratchRoot, bytes: claim },
@@ -658,7 +670,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     input: typeof StoreInput.Type,
     volume: CopySource,
   ) {
-    const archiveKey = `${input.backupId}/archive.tar`;
+    const archiveKey = `${input.backupId}/${ARCHIVE}`;
     const destination = yield* resolve(input.destination, volume.organisationId, backupsDir);
     const key = objectKeyOf(volume.id, input.backupId);
     if (input.destination.kind === "local") {
@@ -676,7 +688,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
         .pipe(Effect.catchTags({ NoDiskRoom: noRoom }));
     }
     const written = yield* store.put(destination, key, store.get(scratch, archiveKey));
-    yield* store.verify(destination, key, written.sha256, written.bytes);
+    yield* store.verify(destination, key, written);
     return written;
   }, Effect.scoped);
 
@@ -802,7 +814,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
 
   /**
    * Downloads the archive next to the volumes, verifying it against the recorded digest in the
-   * same pass. It is saved as `restore.tar` (`0400`, owned by the volume's owner) in a root-owned
+   * same pass. It is saved as `restore.archive` (`0400`, owned by the volume's owner) in a root-owned
    * `0711` directory, so the restore worker can open it but nothing else running as the volume's
    * owner can list or replace it. The restore worker decides whether its contents may land in the
    * volume.
@@ -834,7 +846,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     const read = store
       .get(destination, row.object_key)
       .pipe(Stream.tap((chunk) => Effect.sync(() => digest.update(chunk))));
-    yield* host.writeStreamToFile(directory, "restore.tar", read, {
+    yield* host.writeStreamToFile(directory, RESTORE_ARCHIVE, read, {
       mode: READ_ONLY,
       uid: remapUid(owner.uid, offset),
       gid: remapGid(owner.gid, offset),
@@ -869,7 +881,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     const { exclude } = yield* readDb.read(archiveOf(volume.id, "restore"));
     return {
       volume: "/v",
-      archive: "/in/restore.tar",
+      archive: `/in/${RESTORE_ARCHIVE}`,
       sha256,
       room: emptyRoomOf(volume, storage?.blockBytes ?? DEFAULT_BLOCK_BYTES),
       shared:
@@ -892,7 +904,8 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     state: ReplaceState,
     run: Effect.fn("BackupSteps.replace")(function* (context, input, checkpoint) {
       const saved = yield* Effect.map(checkpoint.read, Option.getOrUndefined);
-      if (saved?.phase === "replaced") return;
+      const directory = `${scratchRoot}/${context.operationId}`;
+      if (saved?.phase === "replaced") return yield* host.removeTree(directory);
       const wroteBefore = saved?.phase === "writing";
       let writing = wroteBefore;
       let untouched = false;
@@ -906,7 +919,6 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
           .survey(context, [target], quiet)
           .pipe(Effect.catchTags({ VolumeLost: refuseLost }));
         if (saved === undefined) yield* fetch(context, checkpoint, input, volume, owner);
-        const directory = `${scratchRoot}/${context.operationId}`;
         const row = yield* finished(input.backupId);
         const job = yield* restoreJob(volume, owner, allocation.directory, row.sha256);
         const { shared } = ownershipIn(volume, owner, offset);
@@ -970,13 +982,15 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
             ),
           ),
         );
-        yield* host.removeTree(directory);
+        // Record the restore before its archive goes: a retry after a failed commit would run
+        // the worker without it, and blame the volume for an archive it could not open.
         yield* checkpoint.commit(
           Effect.as(unpinAfterRestore(input.volumeId), {
             result: undefined,
             checkpoint: { phase: "replaced" as const },
           }),
         );
+        yield* host.removeTree(directory);
       });
       yield* replacing.pipe(
         Effect.catch((error) => {

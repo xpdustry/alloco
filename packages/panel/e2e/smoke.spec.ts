@@ -2,6 +2,8 @@
  * The smoke: a handful of flows a person takes every day, against the real node over fakes, at
  * desktop and phone widths. Any console error, page error, failed request or `5xx` fails the flow.
  */
+import * as NodeFSP from "node:fs/promises";
+
 import { expect, test as base, type APIRequestContext, type Page } from "@playwright/test";
 
 const ADMIN = { username: "admin", password: "alloco-fake-admin" };
@@ -261,6 +263,16 @@ const other = async (request: APIRequestContext) => {
     request.get(`/v1/projects/${project}/units`),
   );
   const paper = units.units.find((each) => each.name === "paper")?.id ?? "";
+  const wait = async (operationId: string) => {
+    await expect
+      .poll(
+        async () =>
+          (await ok<{ operation: { state: string } }>(request.get(`/v1/operations/${operationId}`)))
+            .operation.state,
+        { timeout: 20_000 },
+      )
+      .toBe("done");
+  };
   const content = (path: string) =>
     `/v1/units/${paper}/files/content?path=${encodeURIComponent(path)}`;
   return {
@@ -283,8 +295,35 @@ const other = async (request: APIRequestContext) => {
           headers: { ...origin, "content-type": "application/octet-stream", "if-match": "*" },
         }),
       ),
-    remove: (path: string) =>
-      ok(request.post(`/v1/units/${paper}/files/delete`, { data: { path }, headers: origin })),
+    remove: async (path: string) =>
+      wait(
+        (
+          await ok<{ operationId: string }>(
+            request.post(`/v1/units/${paper}/files/delete`, { data: { path }, headers: origin }),
+          )
+        ).operationId,
+      ),
+    /** Uploads `data` in the chunks the node asks for, as large as the editor would refuse. */
+    upload: async (path: string, data: Buffer) => {
+      const made = await ok<{ id: string; chunkBytes: number }>(
+        request.post(`/v1/units/${paper}/uploads`, {
+          data: { path, totalBytes: data.length, ifMatch: null },
+          headers: origin,
+        }),
+      );
+      for (let offset = 0; offset < data.length; offset += made.chunkBytes) {
+        await ok(
+          request.put(`/v1/uploads/${made.id}/chunks?offset=${offset}`, {
+            data: data.subarray(offset, offset + made.chunkBytes),
+            headers: { ...origin, "content-type": "application/octet-stream" },
+          }),
+        );
+      }
+      const landing = await ok<{ operationId: string }>(
+        request.post(`/v1/uploads/${made.id}/complete`, { headers: origin }),
+      );
+      await wait(landing.operationId);
+    },
     unit: async () =>
       (
         await ok<{
@@ -298,19 +337,7 @@ const other = async (request: APIRequestContext) => {
     patch: (data: unknown) => ok(request.patch(`/v1/units/${paper}`, { data, headers: origin })),
     power: (verb: "start" | "stop") =>
       ok(request.post(`/v1/units/${paper}/actions/${verb}`, { headers: origin })),
-    wait: async (operationId: string) => {
-      await expect
-        .poll(
-          async () =>
-            (
-              await ok<{ operation: { state: string } }>(
-                request.get(`/v1/operations/${operationId}`),
-              )
-            ).operation.state,
-          { timeout: 20_000 },
-        )
-        .toBe("done");
-    },
+    wait,
   };
 };
 
@@ -342,11 +369,9 @@ test("asks before an upload replaces a file that appeared after the folder was l
 test("asks before an extraction replaces what is already in the folder", async ({
   page,
   request,
-  refusals,
 }) => {
   const node = await other(request);
   const name = `smoke-${Date.now()}.tar`;
-  refusals.push({ method: "POST", path: `/v1/units/${node.paper}/files/extract`, status: 409 });
   await node.write(`/data/${name}`, "an archive");
   try {
     await signIn(page);
@@ -363,6 +388,67 @@ test("asks before an extraction replaces what is already in the folder", async (
     await expect(page.getByText("Archive extracted")).toBeVisible();
   } finally {
     await node.remove(`/data/${name}`);
+  }
+});
+
+test("streams a file too large for the editor to disk", async ({ page, request }) => {
+  const node = await other(request);
+  const name = `world-${Date.now()}.mca`;
+  const bytes = 9 * 1024 * 1024;
+  await node.upload(`/data/${name}`, Buffer.alloc(bytes, 7));
+  try {
+    await signIn(page);
+    await page.goto(`/o/${node.org}/servers/${node.paper}/files?path=%2Fdata`);
+    await page.getByRole("button", { name: `Actions for ${name}` }).click();
+    const downloading = page.waitForEvent("download");
+    await page.getByRole("menuitem", { name: "Download", exact: true }).click();
+    const download = await downloading;
+    expect(download.suggestedFilename()).toBe(name);
+    expect((await NodeFSP.stat(await download.path())).size).toBe(bytes);
+  } finally {
+    await node.remove(`/data/${name}`);
+  }
+});
+
+test("follows long archive changes to their end, and says why a broken one failed", async ({
+  page,
+  request,
+}) => {
+  const node = await other(request);
+  const stamp = Date.now();
+  const slow = `pack-${stamp}.slow.tar`;
+  const broken = `pack-${stamp}.broken.tar.gz`;
+  await node.write(`/data/${slow}`, "an archive");
+  await node.write(`/data/${broken}`, "not gzip");
+  try {
+    await signIn(page);
+    await page.goto(`/o/${node.org}/servers/${node.paper}/files?path=%2Fdata`);
+    const extract = async (name: string) => {
+      await page.getByRole("button", { name: `Actions for ${name}` }).click();
+      await page.getByRole("menuitem", { name: "Extract here", exact: true }).click();
+    };
+    await extract(slow);
+    await expect(page.getByRole("status").filter({ hasText: "Extracting…" })).toBeVisible();
+    await expect(page.getByText("Archive extracted")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("status").filter({ hasText: "Extracting…" })).toBeHidden();
+    // Compressing holds its dialog open, impossible to dismiss, until the archive exists.
+    await page.getByRole("button", { name: `Actions for ${slow}` }).click();
+    await page.getByRole("menuitem", { name: "Compress…", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: `Compress ${slow}` });
+    await dialog.getByRole("button", { name: /Compress|Create/u }).click();
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    await expect(page.getByText("Archive created")).toBeVisible({ timeout: 20_000 });
+    await expect(dialog).toBeHidden();
+    await extract(broken);
+    const notifications = page.getByRole("region", { name: "Notifications" });
+    await expect(notifications.getByText("The file operation failed.")).toBeVisible();
+    await expect(notifications.getByText("unexpected end of file")).toBeVisible();
+  } finally {
+    await node.remove(`/data/${slow}`);
+    await node.remove(`/data/${slow}.tar.gz`);
+    await node.remove(`/data/${broken}`);
   }
 });
 

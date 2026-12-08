@@ -1,7 +1,16 @@
-import { Api, Errors, FileMode, Files as Wire, type Ids, type Principal } from "@alloco/contract";
+import {
+  Api,
+  type Backups,
+  Errors,
+  FileMode,
+  Files as Wire,
+  type Ids,
+  type Principal,
+} from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import { HttpServerResponse } from "effect/http";
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api";
 
 import type { ApprovalRequired } from "#access/Errors.ts";
@@ -12,6 +21,8 @@ import { Invalid } from "#store/Errors.ts";
 import { asCaller, approved } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";
 import { type Known, concealed, problems, settled } from "./ProblemMap.ts";
+
+const accepted = (operationId: Ids.OperationId): Backups.OperationAccepted => ({ operationId });
 
 type Listing = Effect.Success<ReturnType<Files["Service"]["listDir"]>>;
 type Upload = Effect.Success<ReturnType<Files["Service"]["createUpload"]>>;
@@ -44,6 +55,20 @@ const onUnit =
         : problem,
     );
 
+/**
+ * An RFC 6266 attachment named after the file: an ASCII `filename` for old clients, and the exact
+ * name as RFC 8187 `filename*` (UTF-8, percent-encoded) for the rest.
+ */
+const attachment = (path: string) => {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const ascii = name.replaceAll(/[^\x20-\x7e]|["\\%]/gu, "_");
+  const exact = encodeURIComponent(name).replaceAll(
+    /['()*]/gu,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${exact}`;
+};
+
 const baseOf = (path: string, createOnly: boolean, ifMatch: string | undefined) =>
   createOnly
     ? Effect.succeed<WriteBase>({ createOnly: true })
@@ -64,11 +89,16 @@ export const layer = HttpApiBuilder.group(
     const engine = yield* EngineGate.make;
 
     // File mutations run in a contained worker and require the engine to be ready.
-    const inWorker = <A, E extends Known>(
+    const inWorker = <E extends Known>(
       principal: Principal,
       unitId: Ids.UnitId,
-      call: Effect.Effect<A, E | ApprovalRequired>,
-    ) => engine.gated(principal, [{ action: "files.write", targets: { unit: unitId } }], call);
+      call: Effect.Effect<Ids.OperationId, E | ApprovalRequired>,
+    ) =>
+      engine.gated(
+        principal,
+        [{ action: "files.write", targets: { unit: unitId } }],
+        Effect.map(call, accepted),
+      );
 
     return handlers
       .handle("listFileRoots", ({ params }) =>
@@ -96,6 +126,24 @@ export const layer = HttpApiBuilder.group(
                 headers: {
                   [Wire.FILE_MODE_HEADER]: FileMode.toOctal(read.mode),
                   [Wire.FILE_VERSION_HEADER]: read.version,
+                },
+              }),
+            ),
+            onUnit(params.unitId, query.path),
+          ),
+        ),
+      )
+      .handle("downloadFile", ({ params, query }) =>
+        asCaller((principal) =>
+          problems(files.download(principal, params.unitId, query.path)).pipe(
+            Effect.map((download) =>
+              HttpServerResponse.stream(download.content, {
+                contentType: "application/octet-stream",
+                contentLength: download.bytes,
+                headers: {
+                  "content-disposition": attachment(query.path),
+                  "cache-control": "no-store",
+                  "x-content-type-options": "nosniff",
                 },
               }),
             ),
@@ -216,9 +264,12 @@ export const layer = HttpApiBuilder.group(
       )
       .handle("completeUpload", ({ headers, params }) =>
         asCaller((principal) =>
-          settled(files.completeUpload(principal, params.uploadId, approved(headers))).pipe(
-            concealed(params.uploadId),
-          ),
+          settled(
+            Effect.map(
+              files.completeUpload(principal, params.uploadId, approved(headers)),
+              accepted,
+            ),
+          ).pipe(concealed(params.uploadId)),
         ),
       )
       .handle("abortUpload", ({ headers, params }) =>

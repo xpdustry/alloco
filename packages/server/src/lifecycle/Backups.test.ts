@@ -37,6 +37,7 @@ import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
+import { zstdBound } from "#worker/contained/Codecs.ts";
 
 import { BackupPolicies } from "./BackupPolicies.ts";
 import { Backups } from "./Backups.ts";
@@ -171,7 +172,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           );
           const pruned = yield* ran(backups.scheduled(scene.volume.id));
           assert.strictEqual(pruned.state, "done", "its own backup is done");
-          const archive = `${scene.backupsDir}/${scene.volume.id}/${source.id}.tar`;
+          const archive = `${scene.backupsDir}/${scene.volume.id}/${source.id}.tar.zst`;
           const there = yield* exists(archive);
           assert.isFalse(there);
           const records = yield* recordsOf(scene.admin, scene.project.id);
@@ -221,7 +222,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         const letRemove = yield* Deferred.make<void>();
         const attempts = yield* Ref.make(0);
         yield* Ref.set(scene.script.aroundRemove, (key, remove) =>
-          key.endsWith(`/${old.id}.tar`)
+          key.endsWith(`/${old.id}.tar.zst`)
             ? Effect.flatMap(
                 Ref.getAndUpdate(attempts, (n) => n + 1),
                 (n) =>
@@ -429,7 +430,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           );
           assert.strictEqual(bytes.length, source.sizeBytes);
           const stored = yield* Effect.promise(() =>
-            NodeFSP.readFile(`${scene.backupsDir}/${scene.volume.id}/${source.id}.tar`),
+            NodeFSP.readFile(`${scene.backupsDir}/${scene.volume.id}/${source.id}.tar.zst`),
           );
           assert.isTrue(bytes.equals(stored));
         }),
@@ -540,7 +541,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         assert.deepStrictEqual(settled, [source.id]);
         const left = yield* recordsOf(scene.admin, scene.project.id);
         assert.isFalse(left.some((record) => record.id === source.id));
-        const archive = `${scene.backupsDir}/${scene.volume.id}/${source.id}.tar`;
+        const archive = `${scene.backupsDir}/${scene.volume.id}/${source.id}.tar.zst`;
         const there = yield* exists(archive);
         assert.isFalse(there);
       }),
@@ -553,7 +554,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         const backups = yield* Backups;
         yield* ran(backups.backup(scene.admin, scene.volume.id));
         const source = yield* firstRecord(scene.admin, scene.project.id);
-        const path = `${scene.backupsDir}/${scene.volume.id}/${source.id}.tar`;
+        const path = `${scene.backupsDir}/${scene.volume.id}/${source.id}.tar.zst`;
         const stored = yield* Effect.promise(() => NodeFSP.readFile(path));
         stored[0] = (stored[0] ?? 0) ^ 0xff;
         yield* Effect.promise(() => NodeFSP.writeFile(path, stored));
@@ -718,11 +719,14 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
             totalFiles: 13_000_000,
           }),
         );
-        const claim = yield* Effect.flatMap(Volumes.Volumes, (volumes) =>
+        const tar = yield* Effect.flatMap(Volumes.Volumes, (volumes) =>
           volumes.measureArchive(scene.volume.id),
         );
         // The volume's root, the file's header and contents, and the archive's end.
-        assert.strictEqual(claim, 512 + 512 + 6 * MiB + 1024);
+        assert.strictEqual(tar, 512 + 512 + 6 * MiB + 1024);
+        // What zstd can grow that tar to, incompressible.
+        const claim = zstdBound(tar);
+        assert.strictEqual(claim, tar + Math.floor(tar / 256));
         const scratch = BackupSteps.scratchRootOf(scene.volumesDir);
         const second = yield* Ref.make<unknown>(undefined);
         yield* Ref.set(scene.script.duringCopy, (job) =>
@@ -853,7 +857,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
                   destination_json, kind, object_key, state, size_bytes, sha256, created_at,
                   finished_at)
                 VALUES (${id}, ${scene.project.id}, ${policyId}, ${on}, 'world',
-                  '{"kind":"local"}', ${kind}, ${`${on}/${id}.tar`}, ${state},
+                  '{"kind":"local"}', ${kind}, ${`${on}/${id}.tar.zst`}, ${state},
                   ${state === "failed" ? null : 1}, ${state === "failed" ? null : "aa"}, 0, 0)
               `,
               ),
@@ -926,7 +930,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
                   kind, object_key, state, size_bytes, sha256, created_at, finished_at)
                 VALUES (${id}, ${scene.project.id}, ${scene.volume.id}, 'world', '{"kind":"local"}',
                   'safety',
-                  ${`${scene.volume.id}/${id}.tar`}, 'done', 1, 'aa', ${createdAt}, ${createdAt})
+                  ${`${scene.volume.id}/${id}.tar.zst`}, 'done', 1, 'aa', ${createdAt}, ${createdAt})
               `,
               ),
             );
@@ -1214,14 +1218,15 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         const backups = yield* Backups;
         assert.strictEqual((yield* ran(backups.scheduled(scene.volume.id))).state, "done");
         const source = yield* firstRecord(scene.admin, scene.project.id);
-        const key = `node-a/${scene.volume.id}/${source.id}.tar`;
+        const key = `node-a/${scene.volume.id}/${source.id}.tar.zst`;
         assert.isTrue(stub.objects.has(key));
         const reads = () => Arr.filter(stub.requests, (line) => line === `GET ${key}`).length;
-        assert.strictEqual(reads(), 1, "read back once when stored");
+        assert.strictEqual(reads(), 0, "storing checked the object without downloading it");
+        assert.include(stub.requests, `HEAD ${key}`);
 
         const restored = yield* ran(backups.restore(scene.admin, source.id, { keepStopped: true }));
         assert.strictEqual(restored.state, "done", restored.error ?? "");
-        assert.strictEqual(reads(), 2, "read again from the bucket for the restore");
+        assert.strictEqual(reads(), 1, "read from the bucket for the restore");
         const restores = yield* Ref.get(scene.script.restores);
         assert.strictEqual(restores, 1);
 
@@ -1255,7 +1260,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         // running: not another node's on the same prefix, not a fresh one of its own.
         const now = yield* Clock.currentTimeMillis;
         const old = now - 3 * 24 * 60 * 60 * 1000;
-        const stray = `node-a/${scene.volume.id}/bak_${"7".repeat(26)}.tar`;
+        const stray = `node-a/${scene.volume.id}/bak_${"7".repeat(26)}.tar.zst`;
         stub.uploads.set("ours", { key, initiated: old, parts: new Map() });
         stub.uploads.set("fresh", { key, initiated: now, parts: new Map() });
         stub.uploads.set("theirs", { key: stray, initiated: old, parts: new Map() });
@@ -1325,7 +1330,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           [...Arr.replicate("safety", Retention.SAFETY_BACKUPS_KEPT), "manual"],
         );
         for (const record of Arr.drop(safety, Retention.SAFETY_BACKUPS_KEPT)) {
-          const archive = `${scene.backupsDir}/${scene.volume.id}/${record.id}.tar`;
+          const archive = `${scene.backupsDir}/${scene.volume.id}/${record.id}.tar.zst`;
           const there = yield* exists(archive);
           assert.isFalse(there);
         }
@@ -1402,7 +1407,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         assert.strictEqual(refused.state, "needs_attention");
         assert.include(refused.error ?? "", "abandon could not stop worker");
         const scratch = `${scene.volumesDir}/.scratch/${id}`;
-        const kept = yield* host.statPath(scratch, "restore.tar");
+        const kept = yield* host.statPath(scratch, "restore.archive");
         assert.isTrue(Option.isSome(kept), "the fetched archive outlives a refused abandon");
         yield* control.reconnect;
         const abandoned = yield* operationRunner.recover(scene.admin, id, "abandon");

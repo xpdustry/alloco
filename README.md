@@ -88,6 +88,7 @@ Re-running `alloco update run` without `--manifest` resumes an interrupted updat
 - **Stopped node:** Docker restarts `alloco` on its own after a crash, OOM kill, or reboot. After a manual `docker stop` or `docker kill`, bring it back with `docker start alloco` (or re-run `install.sh`).
 - **Missing data disk:** `alloco` will not start when `/srv/alloco/data`, `volumes`, `managed` or `backups` is missing (say, a disk that did not mount at boot) rather than start over empty. Mount it, then `docker start alloco`.
 - **Backups:** daily snapshots of `alloco.db` land in `/srv/alloco/backups/system/` (the last 7 by default, `ALLOCO_SYSTEM_BACKUPS_KEEP` in `launch.json`) and never include `/srv/alloco/data/master.key`. Keep both backed up off-host.
+- **Volume backup archives:** zstd-compressed tars (`.tar.zst`); open one with `tar --zstd -xf <archive>`. Backups taken before compression stay plain `.tar`. On S3, verification checks each archive's size and ETag when it is uploaded instead of reading it back; local backups are read back in full.
 - **Recovery:** run these from the image the node runs (`docker inspect --format '{{.Config.Image}}' alloco`). `doctor` reads everything and changes nothing; given the Docker socket (mounted, and named by `ALLOCO_DOCKER_SOCKET` or `--socket`, as below) it checks the node's container too.
 
   ```sh

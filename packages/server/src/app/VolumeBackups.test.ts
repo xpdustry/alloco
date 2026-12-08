@@ -47,7 +47,8 @@ layer(TestStore.platform, { buildPerTest: true })("volume backups", (it) => {
         if (backup === undefined) return;
         const sent = yield* node.send(`/v1/backups/${backup.id}/archive`, { cookie: node.cookie });
         assert.strictEqual(sent.status, 200);
-        assert.strictEqual(sent.headers["content-type"], "application/x-tar");
+        assert.strictEqual(sent.headers["content-type"], "application/zstd");
+        assert.include(sent.headers["content-disposition"], `${backup.id}.tar.zst`);
         assert.strictEqual(sent.headers["x-alloco-sha256"], backup.sha256);
         const bytes = yield* bodyOf(sent.response);
         assert.strictEqual(bytes.length, backup.sizeBytes);

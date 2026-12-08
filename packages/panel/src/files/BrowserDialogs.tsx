@@ -286,7 +286,7 @@ function ExtractDialog({
   entries,
   onClose,
 }: DialogProps & { readonly entry: Entry; readonly entries: number }) {
-  const extract = useExtractArchive(unit);
+  const extract = useExtractArchive(unit, true);
   const items = entries === 1 ? "1 item" : `${entries} items`;
   return (
     <ConfirmDialog
@@ -332,6 +332,7 @@ function CompressDialog({
     <Dialog
       open
       onClose={onClose}
+      dismissible={!compress.isPending}
       title={<span className="wrap-anywhere">Compress {entry.name}</span>}
       description={
         entry.type === "directory"
@@ -340,7 +341,7 @@ function CompressDialog({
       }
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" disabled={compress.isPending} onClick={onClose}>
             Cancel
           </Button>
           <Button

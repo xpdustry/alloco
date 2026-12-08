@@ -15,7 +15,7 @@ import { EXTRACT_PREFIX } from "./Leftovers.ts";
 import { Refused, Stopped } from "./Refusals.ts";
 import { put, scratch, tarOf, TEST_KEY, tree } from "./TestTrees.ts";
 import { Root, walk, Writer } from "./Tree.ts";
-import { restore } from "./Volume.ts";
+import { RESTORE_TOOLS, restore } from "./Volume.ts";
 
 const ROOT = { tags: ["root"] };
 
@@ -149,7 +149,7 @@ describe("Tree rules", () => {
             shared: null,
             exclude: [],
           },
-          "",
+          { ...RESTORE_TOOLS, setfacl: "" },
         ),
       );
       assert.isTrue(failed instanceof Stopped && !failed.deleted);

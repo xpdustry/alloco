@@ -17,6 +17,7 @@ const BackupJob = Schema.Struct({
   exclude: Exclude,
   /** Root entries left out with everything below them, whatever their kind. */
   leaveOut: Schema.Array(Schema.String),
+  /** The most the compressed archive may take: what the host reserved for it. */
   maxBytes: Schema.NullOr(Schema.Int),
 });
 export type BackupJob = typeof BackupJob.Type;

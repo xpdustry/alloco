@@ -159,9 +159,9 @@ const helperOf = (script: Script) => (body: CreateBody) =>
       yield* Effect.orDie(fs.makeDirectory(source, { recursive: true }));
       if (bytes !== undefined) {
         // On disk for the store to read, and on the host as the real worker leaves it there.
-        yield* Effect.orDie(fs.writeFile(`${source}/archive.tar`, bytes));
+        yield* Effect.orDie(fs.writeFile(`${source}/archive.tar.zst`, bytes));
         const host = yield* FakeHostControl;
-        yield* host.addFile(`${source}/archive.tar`, bytes);
+        yield* host.addFile(`${source}/archive.tar.zst`, bytes);
       }
       const watched = yield* Ref.get(script.watched);
       const states = yield* statesOf(watched);
@@ -178,7 +178,7 @@ const helperOf = (script: Script) => (body: CreateBody) =>
       const source = Option.match(staging, { onNone: () => "", onSome: (mount) => mount.Source });
       const host = yield* FakeHostControl;
       const directory = yield* host.entry(source);
-      const file = yield* host.entry(`${source}/restore.tar`);
+      const file = yield* host.entry(`${source}/restore.archive`);
       const ownership = (found: typeof file) =>
         found?.type === "symlink" || found === undefined
           ? undefined

@@ -19,12 +19,26 @@ export const CREDENTIALS = {
   secretAccessKey: Redacted.make("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
 };
 
+/**
+ * How a completed multipart upload's ETag is written in its XML answer: quotes as `&quot;` (AWS),
+ * as `&#34;` or `&#x22;` (Go's `encoding/xml`, which MinIO uses), or no quotes at all.
+ */
+export type CompletedTag = "named" | "decimal" | "hex" | "bare";
+
 export interface Stub {
   readonly endpoint: string;
   readonly objects: Map<string, Uint8Array>;
   readonly uploads: Map<string, Upload>;
   readonly requests: Array<string>;
+  readonly completed: { tag: CompletedTag };
 }
+
+const QUOTES: Record<CompletedTag, string> = {
+  named: "&quot;",
+  decimal: "&#34;",
+  hex: "&#x22;",
+  bare: "",
+};
 
 interface Upload {
   readonly key: string;
@@ -105,6 +119,14 @@ const manifestOf = (body: Uint8Array) =>
     etag: /<ETag>([^<]*)<\/ETag>/u.exec(match[1] ?? "")?.[1] ?? "",
   }));
 
+const md5 = (bytes: Uint8Array) => NodeCrypto.createHash("md5").update(bytes).digest();
+
+/** S3's multipart `ETag`: the MD5 of the parts' MD5s, then `-` and how many parts there are. */
+const multipartTag = (parts: ReadonlyArray<Uint8Array>) =>
+  `"${NodeCrypto.createHash("md5")
+    .update(Buffer.concat(Arr.map(parts, md5)))
+    .digest("hex")}-${parts.length}"`;
+
 const completed = (upload: Upload, body: Uint8Array): Reply | Uint8Array => {
   const manifest = manifestOf(body);
   if (manifest.length === 0) return s3Error(400, "MalformedXML");
@@ -141,8 +163,20 @@ const xmlUploads = (uploads: Map<string, Upload>, prefix: string) =>
   )}</ListMultipartUploadsResult>`;
 
 const bucketOf = () => {
+  const completedTag: { tag: CompletedTag } = { tag: "named" };
   const objects = new Map<string, Uint8Array>();
   const uploads = new Map<string, Upload>();
+  // The tag each object got when it was written; bytes swapped in `objects` since get a new one.
+  const tags = new Map<string, { readonly body: Uint8Array; readonly etag: string }>();
+  const store = (key: string, body: Uint8Array, etag: string) => {
+    objects.set(key, body);
+    tags.set(key, { body, etag });
+    return etag;
+  };
+  const tagOf = (key: string, body: Uint8Array) => {
+    const tagged = tags.get(key);
+    return tagged?.body === body ? tagged.etag : `"${md5(body).toString("hex")}"`;
+  };
   const multipart = ({ method, key, params, body, at }: Call): Reply | undefined => {
     const uploadId = params.get("uploadId");
     if (method === "POST" && params.has("uploads")) {
@@ -157,17 +191,26 @@ const bucketOf = () => {
     const upload = uploads.get(uploadId);
     if (upload === undefined || upload.key !== key) return s3Error(404, "NoSuchUpload");
     if (method === "PUT") {
-      const etag = `"${NodeCrypto.createHash("md5").update(body).digest("hex")}"`;
+      const etag = `"${md5(body).toString("hex")}"`;
       upload.parts.set(Number(params.get("partNumber")), { etag, body });
       return { status: 200, headers: { etag } };
     }
-    if (method === "POST") {
-      const object = completed(upload, body);
-      if (!(object instanceof Uint8Array)) return object;
-      objects.set(key, object);
+    if (method !== "POST") {
+      uploads.delete(uploadId);
+      return { status: 204 };
     }
+    const object = completed(upload, body);
+    if (!(object instanceof Uint8Array)) return object;
+    const parts = Arr.map(
+      manifestOf(body),
+      (part) => upload.parts.get(part.number)?.body ?? new Uint8Array(0),
+    );
+    const etag = store(key, object, multipartTag(parts));
     uploads.delete(uploadId);
-    return { status: method === "POST" ? 200 : 204, body: "<CompleteMultipartUploadResult/>" };
+    return {
+      status: 200,
+      body: `<CompleteMultipartUploadResult><ETag>${etag.replaceAll('"', QUOTES[completedTag.tag])}</ETag></CompleteMultipartUploadResult>`,
+    };
   };
   const simple = ({ method, key, params, body }: Call): Reply => {
     if (method === "DELETE") {
@@ -175,8 +218,7 @@ const bucketOf = () => {
       return { status: 204 };
     }
     if (method === "PUT") {
-      objects.set(key, body);
-      return { status: 200 };
+      return { status: 200, headers: { etag: store(key, body, `"${md5(body).toString("hex")}"`) } };
     }
     if (params.get("list-type") === "2") {
       return { status: 200, body: xmlList(objects, params.get("prefix") ?? "") };
@@ -185,11 +227,16 @@ const bucketOf = () => {
     if (found === undefined) return { status: 404, body: "<Error><Code>NoSuchKey</Code></Error>" };
     return {
       status: 200,
-      headers: { "content-length": String(found.length) },
+      headers: { "content-length": String(found.length), etag: tagOf(key, found) },
       body: method === "HEAD" ? "" : found,
     };
   };
-  return { objects, uploads, handle: (call: Call) => multipart(call) ?? simple(call) };
+  return {
+    objects,
+    uploads,
+    completed: completedTag,
+    handle: (call: Call) => multipart(call) ?? simple(call),
+  };
 };
 
 export const stubServer = Effect.acquireRelease(
@@ -229,6 +276,7 @@ export const stubServer = Effect.acquireRelease(
             objects: bucket.objects,
             uploads: bucket.uploads,
             requests,
+            completed: bucket.completed,
           },
         }),
       );

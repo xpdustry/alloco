@@ -3,7 +3,9 @@
  * network, its own CLI for keys and grants, and the AWS CLI beside it to look into the bucket with
  * a key alloco never holds. A reviewed policy backs a running game's volume up to the bucket,
  * prunes it, restores from it (the game attached and answering, no secret in a checkpoint),
- * downloads from it, and notices an archive deleted behind its back. A multipart upload whose
+ * downloads from it, and notices an archive deleted behind its back. Its archives hold noise zstd
+ * cannot shrink below one part, so each goes up multipart and is checked against the ETag Garage
+ * completed it with. A multipart upload whose
  * grant is revoked halfway leaves its parts behind, and the staging sweep clears them once the
  * grant is back.
  *
@@ -18,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Redacted from "effect/Redacted";
+import * as Ref from "effect/Ref";
 import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
@@ -64,6 +67,19 @@ api_bind_addr = "[::]:3900"
 `;
 
 const encode = (text: string) => new TextEncoder().encode(text);
+
+/** `bytes` of xorshift32 noise: nothing zstd can shrink. */
+const noise = (bytes: number) => {
+  const words = new Uint32Array(Math.ceil(bytes / 4));
+  let state = 0x2545_f491;
+  for (let index = 0; index < words.length; index += 1) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    words[index] = state >>> 0;
+  }
+  return new Uint8Array(words.buffer, 0, bytes);
+};
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
 /** The keys the AWS CLI printed as text, `None` when there were none. */
@@ -209,6 +225,21 @@ layer(TestStore.platform, { excludeTestServices: true })(
             const ran = <E>(submitted: Effect.Effect<Ids.OperationId, E>) =>
               Effect.flatMap(Effect.orDie(submitted), (id) => operationRunner.awaitOperation(id));
 
+            // Over one 16 MiB part even compressed: every archive below goes up multipart.
+            const noisy = noise(20 * MiB);
+            const upload = yield* files.createUpload(
+              scene.admin,
+              unit.id,
+              "/data/noise.bin",
+              noisy.length,
+            );
+            for (let offset = 0; offset < noisy.length; offset += upload.chunkBytes) {
+              const chunk = noisy.subarray(offset, offset + upload.chunkBytes);
+              yield* files.appendChunk(scene.admin, upload.id, offset, chunk);
+            }
+            const landed = yield* ran(files.completeUpload(scene.admin, upload.id));
+            assert.strictEqual(landed.state, "done", landed.error ?? "");
+
             // Three scheduled backups, each of different contents; the policy keeps the last two.
             for (const round of ["one", "two", "three"]) {
               yield* files.writeFile(scene.admin, unit.id, "/data/save.txt", encode(round));
@@ -221,6 +252,8 @@ layer(TestStore.platform, { excludeTestServices: true })(
             assert.lengthOf(kept, 2);
             const objects = yield* bucket.objects;
             assert.lengthOf(objects, 2);
+            // Stored compressed, and checked by HEAD against the ETag Garage completed them with.
+            assert.isTrue(Arr.every(objects, Str.endsWith(".tar.zst")), Arr.join(objects, ", "));
             const incomplete = yield* bucket.incomplete;
             assert.deepStrictEqual(incomplete, []);
 
@@ -228,6 +261,7 @@ layer(TestStore.platform, { excludeTestServices: true })(
             const older = kept[1];
             assert.isDefined(older);
             if (older === undefined) return;
+            assert.isAbove(older.sizeBytes ?? 0, 16 * MiB);
             yield* files.writeFile(scene.admin, unit.id, "/data/save.txt", encode("changed"));
             const restored = yield* ran(
               backups.restore(scene.admin, older.id, { keepStopped: false }),
@@ -251,15 +285,20 @@ layer(TestStore.platform, { excludeTestServices: true })(
             assert.notInclude(Arr.join(Arr.map(checkpoints, String), "\n"), "lab-secret-123");
 
             const archive = yield* backups.download(scene.admin, older.id);
+            assert.strictEqual(archive.format, "tar.zst");
+            const head = yield* Ref.make<Uint8Array | undefined>(undefined);
             const bytes = yield* Stream.runFold(
-              archive.bytes,
+              Stream.tap(archive.bytes, (chunk) =>
+                Ref.update(head, (first) => first ?? chunk.subarray(0, 4)),
+              ),
               () => 0,
               (total, chunk) => total + chunk.length,
             );
             assert.strictEqual(bytes, older.sizeBytes);
+            assert.deepStrictEqual([...((yield* Ref.get(head)) ?? [])], [0x28, 0xb5, 0x2f, 0xfd]);
 
             assert.deepStrictEqual((yield* backups.checkArchives).missing, []);
-            yield* bucket.remove(`${scene.volume.id}/${older.id}.tar`);
+            yield* bucket.remove(`${scene.volume.id}/${older.id}.tar.zst`);
             assert.deepStrictEqual((yield* backups.checkArchives).missing, [older.id]);
             const after = (yield* backups.get(scene.admin, older.id)).value;
             assert.strictEqual(after.state, "missing");
@@ -306,7 +345,7 @@ layer(TestStore.platform, { excludeTestServices: true })(
             const incompleteAfterSweep = yield* bucket.incomplete;
             assert.deepStrictEqual(incompleteAfterSweep, []);
             const again = yield* store.put(destination, "vol_lab/bak_revoked.tar", encode("whole"));
-            yield* store.verify(destination, "vol_lab/bak_revoked.tar", again.sha256, again.bytes);
+            yield* store.verify(destination, "vol_lab/bak_revoked.tar", again);
             yield* Lab.noLockOrderViolations;
           }),
         ),
