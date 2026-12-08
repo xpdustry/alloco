@@ -200,9 +200,25 @@ export interface Node {
   readonly subordinateIds: { readonly uid: boolean; readonly gid: boolean };
 }
 
-export const launchSettingsOf = (node: Node): UpdateRecord.LaunchSettings => {
+const definedOf = (env: Readonly<Record<string, string | undefined>>) =>
+  Object.fromEntries(
+    Object.entries(env).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined && entry[1] !== "",
+    ),
+  );
+
+/**
+ * Builds `launch.json` from the installer's flags. Every env name set here, given or not, is the
+ * installer's; any other name in `kept` (the current `launch.json`'s env) is the operator's and
+ * stays as it is. The address pool and the gateway's limits also stay as `kept` has them when no
+ * flag names them: a reinstall that dropped the pool would move new projects to another subnet.
+ */
+export const launchSettingsOf = (
+  node: Node,
+  kept: Readonly<Record<string, string>> = {},
+): UpdateRecord.LaunchSettings => {
   const { layout } = node;
-  const env: Record<string, string | undefined> = {
+  const owned: Record<string, string | undefined> = {
     ALLOCO_DATA_DIR: "/data",
     ALLOCO_PORT: String(node.port),
     ALLOCO_VOLUMES_DIR: layout.volumesDir,
@@ -217,18 +233,17 @@ export const launchSettingsOf = (node: Node): UpdateRecord.LaunchSettings => {
     ALLOCO_NODE_ADDRESSES: node.nodeAddresses,
     ALLOCO_ORIGINS: node.origins,
     ALLOCO_S3_LOOPBACK_ORIGINS: node.s3LoopbackOrigins,
-    ALLOCO_ADDRESS_POOL: node.addressPool,
+    ALLOCO_ADDRESS_POOL: node.addressPool || kept["ALLOCO_ADDRESS_POOL"],
     ALLOCO_USERNS_OFFSET: node.usernsOffset,
-    [GATEWAY_LIMITS.cpuMillis.variable]: node.gatewayCpuMillis,
-    [GATEWAY_LIMITS.memoryMib.variable]: node.gatewayMemoryMib,
+    [GATEWAY_LIMITS.cpuMillis.variable]:
+      node.gatewayCpuMillis ?? kept[GATEWAY_LIMITS.cpuMillis.variable],
+    [GATEWAY_LIMITS.memoryMib.variable]:
+      node.gatewayMemoryMib ?? kept[GATEWAY_LIMITS.memoryMib.variable],
   };
+  const operator = Object.entries(kept).filter(([name]) => !Object.hasOwn(owned, name));
   return {
     name: node.name,
-    env: Object.fromEntries(
-      Object.entries(env).filter(
-        (entry): entry is [string, string] => entry[1] !== undefined && entry[1] !== "",
-      ),
-    ),
+    env: { ...definedOf(owned), ...Object.fromEntries(operator) },
     binds: [
       `${layout.dataDir}:/data`,
       `${layout.volumesDir}:${layout.volumesDir}`,
@@ -249,6 +264,24 @@ export const launchSettingsOf = (node: Node): UpdateRecord.LaunchSettings => {
     capAdd: CAPABILITIES,
   };
 };
+
+/** A release's gateway and builder images, set over the ones `settings` names; absent ones stay. */
+export const withReleaseImages = (
+  settings: UpdateRecord.LaunchSettings,
+  images: {
+    readonly gatewayImage?: string | undefined;
+    readonly builderImage?: string | undefined;
+  },
+): UpdateRecord.LaunchSettings => ({
+  ...settings,
+  env: {
+    ...settings.env,
+    ...definedOf({
+      ALLOCO_GATEWAY_IMAGE: images.gatewayImage,
+      ALLOCO_BUILDER_IMAGE: images.builderImage,
+    }),
+  },
+});
 
 const isControl = (text: string) => {
   for (let index = 0; index < text.length; index++) {
@@ -307,10 +340,10 @@ export const closingWords = (
     `                 -v "$manifest:/manifest.json:ro" "$image" \\`,
     `                 alloco update run --container ${q(name)} --manifest /manifest.json`,
     // Bind each directory at its host path so doctor's suggested fixes print real host paths and volume checks see the mounted roots.
-    `  Recovery:    docker run --rm --network host --userns host \\`,
+    `  Recovery:    docker run --rm -i --network host --userns host \\`,
     `                 -v ${q(`${layout.dataDir}:${layout.dataDir}`)} -e ${q(`ALLOCO_DATA_DIR=${layout.dataDir}`)} \\`,
     `                 -v ${q(`${layout.backupsDir}:${layout.backupsDir}`)} -e ${q(`ALLOCO_BACKUPS_DIR=${layout.backupsDir}`)} \\`,
-    `                 -v ${q(`${layout.volumesDir}:${layout.volumesDir}:ro`)} \\`,
+    `                 -v ${q(`${layout.volumesDir}:${layout.volumesDir}:ro`)} -e ${q(`ALLOCO_VOLUMES_DIR=${layout.volumesDir}`)} \\`,
     // Mount the engine socket so doctor can inspect the node container's restart policy and Docker logs.
     `                 -v ${q(`${socketDir}:${DOCKER_SOCKET_MOUNT}:ro`)} -e ${q(`ALLOCO_DOCKER_SOCKET=${socket}`)} \\`,
     `                 ${q(image)} alloco recover doctor`,

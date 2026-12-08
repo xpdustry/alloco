@@ -19,7 +19,9 @@ Requires Linux with cgroup v2 and Docker Engine 29+ (API 1.54), such as Debian 1
 curl -fsSL https://github.com/xpdustry/alloco/releases/latest/download/install.sh | sudo bash
 ```
 
-Pass installer flags after `bash -s --` (for example `--help`, `--dry-run`, `--root /srv/alloco`, or `--node-addresses 203.0.113.10`).
+Pass installer flags after `bash -s --` (for example `--help`, `--dry-run`, `--root /srv/alloco`, or `--node-addresses 203.0.113.10`). A release's `install.sh` installs that release (`releases/download/<tag>/install.sh` for a given one); the one in this repository needs `--image`. `--gateway-cpu-millis` and `--gateway-memory-mib` cap the gateway container (`--help` prints the defaults), and `--address-pool` picks the private `/16` new projects' networks come from. Re-running it with `--reconfigure` sets the installer's settings again from its flags, so one you leave out goes back to its default, except the address pool and the gateway's limits, which stay as they are unless you pass them. Any other variable you added to the `env` of `/srv/alloco/data/launch.json` (such as `ALLOCO_LOG_LEVEL`) is kept.
+
+When it finishes, `install.sh` prints the update and recovery commands below with your paths, container name and image filled in. The ones here assume the defaults (`--root /srv/alloco`, Docker's socket at `/run/docker.sock`).
 
 Everything alloco keeps on the host lives under `--root` (default `/srv/alloco`), so a read-only `/etc` is fine. `data`, `volumes`, `managed`, `backups` and `run` (the gateway's admin socket) are `0700 root:root`.
 
@@ -27,7 +29,7 @@ The gateway's `access.log` and `tls.log` go to `/srv/alloco/logs/gateway`, or to
 
 ### First login
 
-The control plane listens only on `127.0.0.1:4180` until you claim a panel domain. Forward it over SSH, open `http://127.0.0.1:4180`, and claim admin with the one-time setup code the installer prints:
+The control plane listens only on `127.0.0.1:4180` until you claim a panel domain. Forward it over SSH, open `http://127.0.0.1:4180/bootstrap`, and claim admin with the one-time setup code in `/srv/alloco/data/bootstrap.code` (a fresh one every 12 hours until it is used):
 
 ```sh
 ssh -L 4180:127.0.0.1:4180 root@<host>
@@ -63,18 +65,20 @@ To run your own Caddy handlers in front of every app, write `/srv/alloco/data/ga
 
 Update from **Node → System** in the panel, or from the CLI with `alloco system update check` and `alloco system update start`. Both pull the latest GitHub release (`ALLOCO_UPDATE_MANIFEST_URL` overrides the feed URL; HTTPS only) and hand off to a temporary `alloco-updater` container that replaces `alloco` and rolls back on its own if readiness fails.
 
-You can also run the updater directly from the host (never inside the running `alloco` container):
+You can also run the updater directly from the host, from the new release's image (never inside the running `alloco` container). Pull that image first: the updater refuses one the host does not have. It pulls the release's gateway and builder images itself, and sets them in `launch.json` for the new version; a rollback puts the previous ones back.
 
 ```sh
-# Check update state and the next command to run
-docker run --rm -v /srv/alloco/data:/data:ro ALLOCO_IMAGE alloco update status
+manifest=/path/to/manifest.json image='REPLACE_WITH_ITS_IMAGES_ALLOCO'
+docker pull "$image"
 
-# Apply a release manifest (rolls back automatically if readiness fails)
-docker run --rm --network host --userns host \
-  -v /srv/alloco/data:/data \
-  -v /var/run/docker.sock:/var/run/docker.sock \
-  -v /path/to/manifest.json:/manifest.json:ro \
-  ALLOCO_IMAGE alloco update run --manifest /manifest.json
+# Check update state and the next command to run
+docker run --rm -v /srv/alloco/data:/data:ro "$image" alloco update status
+
+# Apply the release (rolls back automatically if readiness fails)
+docker run --rm --network host --userns host -v /srv/alloco/data:/data \
+  -v /run:/host/docker-sock:ro -e ALLOCO_DOCKER_SOCKET=/host/docker-sock/docker.sock \
+  -v "$manifest:/manifest.json:ro" "$image" \
+  alloco update run --container alloco --manifest /manifest.json
 ```
 
 Re-running `alloco update run` without `--manifest` resumes an interrupted update.
@@ -82,15 +86,32 @@ Re-running `alloco update run` without `--manifest` resumes an interrupted updat
 ### Restarts, backups, and recovery
 
 - **Stopped node:** Docker restarts `alloco` on its own after a crash, OOM kill, or reboot. After a manual `docker stop` or `docker kill`, bring it back with `docker start alloco` (or re-run `install.sh`).
-- **Backups:** daily snapshots of `alloco.db` land in `/srv/alloco/data/system-backups/` and never include `/srv/alloco/data/master.key`. Keep both backed up off-host.
-- **Recovery:**
-  ```sh
-  docker run --rm -v /srv/alloco/data:/data -v /var/run/docker.sock:/var/run/docker.sock \
-    ALLOCO_IMAGE alloco recover doctor
+- **Missing data disk:** `alloco` will not start when `/srv/alloco/data`, `volumes`, `managed` or `backups` is missing (say, a disk that did not mount at boot) rather than start over empty. Mount it, then `docker start alloco`.
+- **Backups:** daily snapshots of `alloco.db` land in `/srv/alloco/backups/system/` (the last 7 by default, `ALLOCO_SYSTEM_BACKUPS_KEEP` in `launch.json`) and never include `/srv/alloco/data/master.key`. Keep both backed up off-host.
+- **Recovery:** run these from the image the node runs (`docker inspect --format '{{.Config.Image}}' alloco`). `doctor` reads everything and changes nothing; given the Docker socket (mounted, and named by `ALLOCO_DOCKER_SOCKET` or `--socket`, as below) it checks the node's container too.
 
-  docker run --rm -v /srv/alloco/data:/data \
-    ALLOCO_IMAGE alloco recover restore-db /data/system-backups/<backup>.db
+  ```sh
+  image='REPLACE_WITH_THE_NODE_IMAGE'
+  recover() {
+    docker run --rm -i --network host --userns host \
+      -v /srv/alloco/data:/srv/alloco/data -e ALLOCO_DATA_DIR=/srv/alloco/data \
+      -v /srv/alloco/backups:/srv/alloco/backups -e ALLOCO_BACKUPS_DIR=/srv/alloco/backups \
+      -v /srv/alloco/volumes:/srv/alloco/volumes:ro -e ALLOCO_VOLUMES_DIR=/srv/alloco/volumes \
+      -v /run:/host/docker-sock:ro -e ALLOCO_DOCKER_SOCKET=/host/docker-sock/docker.sock \
+      "$image" alloco recover "$@"
+  }
+
+  recover doctor                  # lists the system backups by ID
+
+  docker stop alloco
+  recover restore-db --backup <backup-id> --revoke-credentials
+  printf '%s\n' "$new_password" | recover reset-password --username <name>   # if need be
+  docker start alloco
   ```
+
+  `restore-db` keeps the database it replaces beside it as `alloco.db.before-restore-<time>`. A restored database lets back in every session, API token and invite it knew when the backup was taken, including those revoked since: `--revoke-credentials` revokes them all, so everyone signs in again. It does not touch accounts, which come back as the backup had them: their passwords of then, accounts disabled or removed since enabled again, and the roles, organization memberships and node admins of then. Before `docker start`, reset the password of every account whose password changed since; once the node runs, review **Node → People** and each organization's members.
+
+  `restore-db` and `reset-password` refuse while an update is unfinished, as its rollback would put the pre-update database back. Finish it with `alloco update run`; if it cannot finish, move `/srv/alloco/data/update.json` aside to give the update up and run the recovery again. Then leave one node container, the one of the release you ran the recovery from, and remove the update's others (`docker ps -a --filter name=alloco` lists them: `alloco`, the previous node parked as `alloco-old`, a failed candidate kept as `alloco-failed`), as a leftover `alloco-old` fails the next update. To keep the previous node: `docker rm alloco alloco-failed`, `docker rename alloco-old alloco`, `docker start alloco`. To keep the new one: `docker rm alloco-old alloco-failed`, `docker start alloco`.
 
 ### NixOS
 

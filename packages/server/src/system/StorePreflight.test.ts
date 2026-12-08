@@ -99,7 +99,7 @@ describe("store preflight", () => {
         // restore-db refuses it as a backup, leaving the live store as it was.
         const before = yield* sha256Of(live);
         const restore = yield* Effect.flip(
-          Recovery.restoreDatabase({ dataDir, backupsDir, backup: damaged }),
+          Recovery.restoreDatabase({ dataDir, backupsDir, volumesDir: dataDir, backup: damaged }),
         );
         assert.strictEqual(restore._tag, "RecoveryRefused");
         const after = yield* sha256Of(live);

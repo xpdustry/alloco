@@ -8,6 +8,7 @@ import { HttpClient, HttpClientRequest } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
@@ -22,6 +23,13 @@ import { Progress } from "./Wire.ts";
 
 export type RestartPolicy = "always" | "no";
 
+/** A bind mount whose host source must already exist: Docker refuses to start the container rather than make an empty directory there. */
+export interface BindMount {
+  readonly source: string;
+  readonly target: string;
+  readonly readOnly: boolean;
+}
+
 export interface SelfContainer {
   readonly id: ContainerId;
   readonly name: string;
@@ -35,6 +43,7 @@ export interface SelfContainer {
   readonly restartPolicy: string;
   readonly labels: Labels;
   readonly binds: ReadonlyArray<string>;
+  readonly mounts: ReadonlyArray<BindMount>;
 }
 
 export const ImageId = Schema.String.check(Schema.isPattern(/^sha256:[0-9a-f]{64}$/u)).pipe(
@@ -47,6 +56,7 @@ export interface SelfSpec {
   readonly image: ImageId;
   readonly env: Readonly<Record<string, string>>;
   readonly binds: ReadonlyArray<string>;
+  readonly mounts?: ReadonlyArray<BindMount> | undefined;
   readonly networkMode: string;
   readonly usernsMode?: string | undefined;
   readonly labels: Labels;
@@ -134,6 +144,14 @@ const Inspected = Schema.Struct({
   HostConfig: Schema.Struct({
     RestartPolicy: Schema.Struct({ Name: Schema.String }).pipe(Schema.NullOr, Schema.optionalKey),
     Binds: Schema.Array(Schema.String).pipe(Schema.NullOr, Schema.optionalKey),
+    Mounts: Schema.Array(
+      Schema.Struct({
+        Type: Schema.String,
+        Source: Schema.String.pipe(Schema.optionalKey),
+        Target: Schema.String,
+        ReadOnly: Schema.Boolean.pipe(Schema.optionalKey),
+      }),
+    ).pipe(Schema.NullOr, Schema.optionalKey),
   }),
 });
 const ImageInspected = Schema.Struct({
@@ -212,6 +230,15 @@ const make = Effect.gen(function* () {
         restartPolicy: raw.HostConfig.RestartPolicy?.Name ?? "no",
         labels: raw.Config.Labels ?? {},
         binds: raw.HostConfig.Binds ?? [],
+        mounts: Arr.filterMap(raw.HostConfig.Mounts ?? [], (mount) =>
+          mount.Type === "bind" && mount.Source !== undefined
+            ? Result.succeed({
+                source: mount.Source,
+                target: mount.Target,
+                readOnly: mount.ReadOnly ?? false,
+              })
+            : Result.failVoid,
+        ),
       })),
       absent,
     );
@@ -244,6 +271,18 @@ const make = Effect.gen(function* () {
           Labels: spec.labels,
           HostConfig: {
             Binds: spec.binds,
+            ...(spec.mounts === undefined || spec.mounts.length === 0
+              ? {}
+              : {
+                  // Bind mounts never create a missing source unless `CreateMountpoint` says so (API 1.42+).
+                  Mounts: Arr.map(spec.mounts, (mount) => ({
+                    Type: "bind",
+                    Source: mount.source,
+                    Target: mount.target,
+                    ReadOnly: mount.readOnly,
+                    BindOptions: { CreateMountpoint: false },
+                  })),
+                }),
             NetworkMode: spec.networkMode,
             ...(spec.usernsMode === undefined ? {} : { UsernsMode: spec.usernsMode }),
             RestartPolicy: { Name: spec.restartPolicy },

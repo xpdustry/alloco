@@ -37,6 +37,21 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         assert.isTrue(running.State.Running);
         assert.strictEqual(running.HostConfig.RestartPolicy.Name, "always");
         assert.strictEqual(running.HostConfig.NetworkMode, "host");
+        const root = node.data.slice(0, -"/data".length);
+        assert.deepStrictEqual(
+          Arr.map(running.HostConfig.Mounts ?? [], (mount) => [
+            mount.Type,
+            mount.Source,
+            mount.Target,
+            mount.BindOptions?.CreateMountpoint ?? false,
+          ]),
+          [
+            ["bind", node.data, "/data", false],
+            ["bind", `${root}/volumes`, `${root}/volumes`, false],
+            ["bind", `${root}/managed`, `${root}/managed`, false],
+            ["bind", `${root}/backups`, `${root}/backups`, false],
+          ],
+        );
         yield* Installed.gatewayOf(node);
         const api = yield* Installed.v1(node.cookie);
         const me = yield* api.auth.me();
@@ -103,6 +118,8 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         const restored = yield* Installed.recover(node, ["restore-db", "--backup", node.backup]);
         assert.strictEqual(restored.code, 0, restored.output);
         assert.include(restored.output, node.backup);
+        // Not revoked here: the next labs still sign in with the session from before.
+        assert.include(restored.output, "--revoke-credentials");
         yield* Lab.docker(["start", NAME]);
         yield* Installed.ready;
         const cookie = yield* Installed.signIn(node.password);
@@ -112,6 +129,25 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
           Arr.map(projects.projects, (project) => project.name),
           [PROJECT],
         );
+        yield* Installed.doctorFindsNothing(node);
+      }),
+    );
+
+    it.effect("refuses to start on a data directory gone from under it, never making one", () =>
+      Effect.gen(function* () {
+        const node = yield* Installation;
+        const fs = yield* FileSystem.FileSystem;
+        const away = `${node.data}.unmounted`;
+        yield* Lab.docker(["stop", NAME]);
+        yield* fs.rename(node.data, away);
+        const refused = yield* Lab.dockerRun(["start", NAME]);
+        const exists = yield* fs.exists(node.data);
+        yield* fs.rename(away, node.data);
+        assert.notStrictEqual(refused.code, 0, refused.output);
+        assert.isFalse(exists, "Docker made an empty data directory");
+        assert.isFalse((yield* Lab.inspect(NAME)).State.Running);
+        yield* Lab.docker(["start", NAME]);
+        yield* Installed.ready;
         yield* Installed.doctorFindsNothing(node);
       }),
     );

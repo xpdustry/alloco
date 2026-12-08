@@ -20,6 +20,7 @@ import * as CliExit from "#cli/api/Exit.ts";
 import * as Settings from "#cli/api/Settings.ts";
 import * as Standalone from "#cli/system/Standalone.ts";
 import { updateCommand } from "#cli/system/UpdateCommand.ts";
+import { FakeSelfContainersControl } from "#engine/FakeSelfContainers.ts";
 import { SelfContainers } from "#engine/SelfContainers.ts";
 import { Host } from "#host/Host.ts";
 import * as HostLayer from "#host/Host.ts";
@@ -111,18 +112,32 @@ describe("alloco recover", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const { dataDir, backupsDir, backupId } = yield* TestRecovery.seeded;
-      const argv = [
+      const restoring = (volumesDir: string) => [
         "recover",
         "restore-db",
         "--data-dir",
         dataDir,
         "--backups-dir",
         backupsDir,
+        "--volumes-dir",
+        volumesDir,
         "--backup",
         backupId,
       ];
+      const argv = restoring(dataDir);
       const done = yield* expect(0, argv);
       assert.match(done.out, /^previous\s+\S/mu);
+      assert.include(done.out, "including any revoked since");
+      assert.include(done.out, "--revoke-credentials");
+      const revoked = yield* expect(0, [...argv, "--revoke-credentials"]);
+      assert.match(revoked.out, /^revoked\s+2 session\(s\), 0 API token\(s\), 0 invite\(s\)$/mu);
+      assert.notInclude(revoked.out, "including any revoked since");
+      for (const out of [done.out, revoked.out]) {
+        assert.include(out, "whatever --revoke-credentials did: its password of then");
+        assert.include(out, "reset-password` every account whose password changed since");
+      }
+      const unmounted = yield* expect(1, restoring(`${dataDir}/unmounted`));
+      assert.include(unmounted.err, "mount the volumes directory");
       yield* fs.writeFile(`${backupsDir}/${backupId}.db`, new TextEncoder().encode("x"), {
         flag: "a",
       });
@@ -333,6 +348,16 @@ describe("alloco update", () => {
 
       const refusals = [
         [shipped('{"alloco": "registry.example/alloco:0.1.0"}'), "not pinned by digest"],
+        [
+          shipped(`{"alloco": "${TestUpdater.TARGET.image}", "gateway": "caddy:2"}`),
+          "names gateway image caddy:2, which is not pinned by digest",
+        ],
+        [
+          shipped(
+            `{"alloco": "${TestUpdater.TARGET.image}", "builder": "moby/buildkit:v0.26.3-rootless"}`,
+          ),
+          "names builder image moby/buildkit:v0.26.3-rootless, which is not pinned by digest",
+        ],
         [shipped('"registry.example/alloco:0.1.0"'), "is not a release manifest"],
         ['{"images": {"alloco": "x@sha256:new"}}', "is not a release manifest"],
         ["{not json", "is not a release manifest"],
@@ -346,10 +371,11 @@ describe("alloco update", () => {
       assert.strictEqual(missing.code, 2);
       assert.include(missing.err, "is not a release manifest: cannot read it");
 
+      const builder = `moby/buildkit@sha256:${"b".repeat(64)}`;
       const good = yield* manifest(
         "manifest",
         shipped(
-          `{"alloco": "${TestUpdater.TARGET.image}", "gateway": null, "builder": "moby/buildkit:v0.35.1-rootless"}`,
+          `{"alloco": "${TestUpdater.TARGET.image}", "gateway": null, "builder": "${builder}"}`,
         ),
       );
       const both = yield* update([
@@ -376,8 +402,14 @@ describe("alloco update", () => {
       const none = yield* expect(0, ["update", "status", "--data-dir", world.dataDir, "--json"]);
       assert.strictEqual(none.out, "null");
 
+      // The candidate gets the release's builder; one the engine lacks is pulled first.
+      const engine = yield* FakeSelfContainersControl;
+      engine.addRemote(builder, { id: TestUpdater.imageId("b"), repoDigests: [] });
       const done = yield* update([...base, good, "--json"]);
       assert.strictEqual(done.code, 0, done.err);
+      assert.include(engine.calls(), `pull:${builder}`);
+      const launch = yield* fs.readFileString(`${world.dataDir}/launch.json`);
+      assert.include(launch, builder);
       const status = yield* expect(0, ["update", "status", "--data-dir", world.dataDir, "--json"]);
       assert.include(status.out, '"stage": "done"');
       assert.include(status.out, `"digest": "${TestUpdater.TARGET.digest}"`);

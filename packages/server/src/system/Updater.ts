@@ -21,7 +21,9 @@
  * | `done`              | candidate stayed ready for the settle period             | removes old container and database copy; succeeds                      |
  * | `rolled_back`       | previous node answered ready at `updatedAt`              | removes old container; fails                                           |
  */
-import { Ids } from "@alloco/contract";
+import * as NodeUtil from "node:util";
+
+import { FileMode, Ids } from "@alloco/contract";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -34,6 +36,7 @@ import { Host } from "#host/Host.ts";
 import { Logger } from "#observability/Logger.ts";
 import * as Offline from "#store/Offline.ts";
 
+import * as InstallSettings from "./InstallSettings.ts";
 import {
   baseUrlOf,
   copyDurably,
@@ -61,6 +64,8 @@ export interface Target {
   readonly image: string;
   readonly version: string;
   readonly digest: string;
+  readonly gatewayImage?: string | undefined;
+  readonly builderImage?: string | undefined;
 }
 
 export interface RunOptions {
@@ -87,6 +92,8 @@ class UpdateRefused extends Schema.TaggedError<UpdateRefused>()("UpdateRefused",
 }
 
 const DEFAULT_POLL = Duration.seconds(1);
+const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
+const encodeSettings = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
 const DEFAULT_STOP_SECONDS = 30;
 const DEFAULT_SETTLE_SECONDS = 15;
 
@@ -149,6 +156,20 @@ const dropFailed = Effect.gen(function* () {
   }
 });
 
+/** Pulls a release's gateway or builder image before the old node stops, so the candidate finds it. */
+const releaseImage = Effect.fn("Updater.releaseImage")(function* (ref: string) {
+  const containers = yield* SelfContainers;
+  const here = yield* containers.inspectImage(ref);
+  if (Option.isSome(here)) return;
+  yield* containers.pullImage(ref).pipe(
+    Effect.catch((error) =>
+      UpdateRefused.make({
+        detail: `Cannot pull ${ref}: ${error.message}. Pull it on the host first.`,
+      }),
+    ),
+  );
+});
+
 const begin = Effect.fn("Updater.begin")(function* (options: RunOptions, target: Target) {
   const containers = yield* SelfContainers;
   const image = yield* containers.inspectImage(target.image);
@@ -176,6 +197,9 @@ const begin = Effect.fn("Updater.begin")(function* (options: RunOptions, target:
   }
   const busy = yield* busyWith(options.dataDir);
   if (busy !== undefined) return yield* UpdateRefused.make({ detail: busy });
+  for (const ref of [target.gatewayImage, target.builderImage]) {
+    if (ref !== undefined) yield* releaseImage(ref);
+  }
   yield* dropFailed;
   const updateId = options.updateId ?? (yield* Ids.unprefixed());
   const label = old.value.labels[UPDATE_LABEL];
@@ -195,7 +219,13 @@ const begin = Effect.fn("Updater.begin")(function* (options: RunOptions, target:
       imageId: oldImage.value,
       digest: old.value.env["ALLOCO_IMAGE_DIGEST"] ?? null,
     },
-    to: target,
+    to: {
+      image: target.image,
+      version: target.version,
+      digest: target.digest,
+      ...(target.gatewayImage === undefined ? {} : { gatewayImage: target.gatewayImage }),
+      ...(target.builderImage === undefined ? {} : { builderImage: target.builderImage }),
+    },
     imageId: image.value.id,
     settingsFile: options.settingsFile,
     backup: null,
@@ -384,7 +414,27 @@ const clear = Effect.fn("Updater.clear")(function* (run: Run, record: Record) {
   );
 });
 
-const startAndCheck = Effect.fn("Updater.startAndCheck")(function* (run: Run, record: Record) {
+/**
+ * Sets the release's gateway and builder images in `launch.json` once its pre-update copy is
+ * durable, so a rollback restores the previous images with the rest of the settings.
+ */
+const releaseSettings = Effect.fn("Updater.releaseSettings")(function* (run: Run, record: Record) {
+  const settings = InstallSettings.withReleaseImages(run.settings, record.to);
+  if (NodeUtil.isDeepStrictEqual(settings, run.settings)) return run;
+  const host = yield* Host;
+  const path = yield* Path.Path;
+  const text = yield* encodeSettings(settings);
+  yield* host.writeFileAt(
+    path.dirname(record.settingsFile),
+    path.basename(record.settingsFile),
+    new TextEncoder().encode(`${text}\n`),
+    { mode: PRIVATE_FILE },
+  );
+  return { ...run, settings };
+});
+
+const startAndCheck = Effect.fn("Updater.startAndCheck")(function* (before: Run, record: Record) {
+  const run = yield* releaseSettings(before, record).pipe(failedAs("settings"));
   yield* ensureNode(run, record, "candidate", {
     id: record.imageId,
     digest: record.to.digest,
@@ -514,7 +564,9 @@ const forward = (run: Run, record: Record) => {
 const sameTarget = (record: Record, target: Target) =>
   record.to.image === target.image &&
   record.to.version === target.version &&
-  record.to.digest === target.digest;
+  record.to.digest === target.digest &&
+  record.to.gatewayImage === target.gatewayImage &&
+  record.to.builderImage === target.builderImage;
 
 const runOf = Effect.fn("Updater.runOf")(function* (options: RunOptions, settingsFile: string) {
   const path = yield* Path.Path;

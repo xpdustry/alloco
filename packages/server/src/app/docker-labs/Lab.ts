@@ -249,6 +249,16 @@ const Inspected = Schema.Struct({
     RestartPolicy: Schema.Struct({ Name: Schema.String }),
     Memory: Schema.Int,
     CpuQuota: Schema.Int,
+    Mounts: Schema.Array(
+      Schema.Struct({
+        Type: Schema.String,
+        Source: Schema.String,
+        Target: Schema.String,
+        BindOptions: Schema.Struct({
+          CreateMountpoint: Schema.Boolean.pipe(Schema.optionalKey),
+        }).pipe(Schema.optionalKey),
+      }),
+    ).pipe(Schema.NullOr, Schema.optionalKey),
   }),
   State: Schema.Struct({ Running: Schema.Boolean }),
 });

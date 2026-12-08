@@ -1,5 +1,5 @@
 /**
- * A node as an operator gets one, for `InstallDrill.docker.test.ts`: `install.sh` run from a
+ * A node as an operator gets one, for `InstallDrill.docker.test.ts`: `install.sh`, stamped with a
  * release manifest naming this checkout's alloco and gateway images by digest in a loopback
  * registry, the first admin made through `bootstrap.code`, a project and a system backup. Gone with
  * its layer: every container, network and volume of the installation, and its host directories.
@@ -123,6 +123,8 @@ export const recover = Effect.fn("Installed.recover")(function* (
     `ALLOCO_BACKUPS_DIR=${node.backups}`,
     "--volume",
     `${node.volumes}:${node.volumes}:ro`,
+    "--env",
+    `ALLOCO_VOLUMES_DIR=${node.volumes}`,
     "--volume",
     `${path.dirname(socket)}:${SOCKET_MOUNT}:ro`,
     "--env",
@@ -263,11 +265,17 @@ const make = Effect.gen(function* () {
     images: { alloco: image, gateway },
   });
   yield* fs.writeFileString(manifest, manifestJson);
+  // Stamped as the release workflow stamps it: no --image or --manifest, no JSON read on the host.
+  const release = path.join(scratch, "install.sh");
+  const stamped = yield* Lab.host("bash", [
+    path.join(checkout, "install", "stamp.sh"),
+    manifest,
+    image,
+  ]);
+  yield* fs.writeFileString(release, `${stamped}\n`);
 
   const installed = yield* Lab.hostRun("bash", [
-    path.join(checkout, "install", "install.sh"),
-    "--manifest",
-    manifest,
+    release,
     "--root",
     root,
     "--name",

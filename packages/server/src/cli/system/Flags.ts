@@ -27,3 +27,13 @@ export const backupsDir = valued(
   "DIR",
   "System backups directory (or ALLOCO_SYSTEM_BACKUPS_DIR; default: <ALLOCO_BACKUPS_DIR>/system)",
 ).pipe(Flag.withFallbackConfig(defaultBackupsDir));
+
+export const volumesDir = valued(
+  "volumes-dir",
+  "DIR",
+  "Volumes directory (or ALLOCO_VOLUMES_DIR; default: /srv/alloco/volumes)",
+).pipe(
+  Flag.withFallbackConfig(
+    Config.NonEmptyString("ALLOCO_VOLUMES_DIR").pipe(Config.withDefault("/srv/alloco/volumes")),
+  ),
+);

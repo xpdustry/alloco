@@ -10,6 +10,7 @@ import * as Stream from "effect/Stream";
 import * as Crypto from "#crypto/Crypto.ts";
 import type { ContainerId } from "#engine/Objects.ts";
 import {
+  type BindMount,
   type ImageId,
   type SelfContainer,
   SelfContainers,
@@ -198,6 +199,37 @@ export const probeReady = Effect.fn("UpdateParts.probeReady")(function* (
   );
 });
 
+/** Env naming the directories the node keeps its state in, at the targets `launch.json` binds them to. */
+const DURABLE_ENV = [
+  "ALLOCO_DATA_DIR",
+  "ALLOCO_VOLUMES_DIR",
+  "ALLOCO_MANAGED_DIR",
+  "ALLOCO_BACKUPS_DIR",
+];
+
+/**
+ * Splits `launch.json`'s binds: those of the durable directories become bind mounts that fail
+ * closed, so an unmounted data disk stops the node instead of an empty directory on `/` starting
+ * a fresh installation. Named volumes and binds with other options stay as they are.
+ */
+export const mountsOf = (settings: LaunchSettings) => {
+  const durable = new Set(DURABLE_ENV.map((name) => settings.env[name]));
+  const binds: Array<string> = [];
+  const mounts: Array<BindMount> = [];
+  for (const bind of settings.binds) {
+    const [source = "", target = "", options = "rw", ...rest] = bind.split(":");
+    if (
+      durable.has(target) &&
+      source.startsWith("/") &&
+      rest.length === 0 &&
+      (options === "rw" || options === "ro")
+    ) {
+      mounts.push({ source, target, readOnly: options === "ro" });
+    } else binds.push(bind);
+  }
+  return { binds, mounts };
+};
+
 export interface NodeImage<Id extends string = ImageId> {
   readonly id: Id;
   readonly digest: string | undefined;
@@ -225,7 +257,7 @@ export const nodeSpec = <Id extends string = ImageId>(
       ...(image.digest === undefined ? {} : { ALLOCO_IMAGE_DIGEST: image.digest }),
       ...(ticket === undefined ? {} : { ALLOCO_UPDATE_ID: ticket }),
     },
-    binds: settings.binds,
+    ...mountsOf(settings),
     networkMode: settings.networkMode,
     ...(settings.usernsMode === undefined ? {} : { usernsMode: settings.usernsMode }),
     labels: { ...settings.labels, ...(ticket === undefined ? {} : { [UPDATE_LABEL]: ticket }) },

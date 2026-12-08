@@ -1,10 +1,13 @@
-/** Offline `alloco.db` utilities for the updater and `alloco recover`. Opens without running migrations. */
+/** Offline `alloco.db` utilities for the updater and `alloco recover`. Only `migrate` runs migrations. */
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
+import * as SqliteMigrator from "@effect/sql-sqlite-node/SqliteMigrator";
 import * as Effect from "effect/Effect";
 import { Reactivity } from "effect/reactivity";
 import * as Schema from "effect/Schema";
+import { SqlClient, type SqlError } from "effect/sql";
 
 import { fromSqlError, StoreError } from "./Errors.ts";
+import * as StoreSchema from "./Schema.ts";
 import { BUSY_TIMEOUT_MILLIS } from "./WriteDb.ts";
 
 const open = (filename: string, readonly: boolean) =>
@@ -40,6 +43,52 @@ export const checkpoint = Effect.fn("Offline.checkpoint")(function* (filename: s
       SchemaError: (cause) => StoreError.make({ operation: "offline.checkpoint", cause }),
     }),
   );
+});
+
+/**
+ * Brings `filename` to this build's schema, as the node does when it opens the store, so offline
+ * writes meet the tables they are written for.
+ */
+export const migrate = Effect.fn("Offline.migrate")(function* (filename: string) {
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      const sql = yield* open(filename, false);
+      yield* Effect.forEach(StoreSchema.connectionPragmas, (pragma) => sql.unsafe(pragma), {
+        concurrency: 1,
+        discard: true,
+      });
+      yield* SqliteMigrator.run({ loader: StoreSchema.migrations }).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+      );
+    }),
+  ).pipe(
+    Effect.catchTags({
+      SqlError: (error) => error.pipe(fromSqlError("offline.migrate"), Effect.fail),
+      MigrationError: (cause) => StoreError.make({ operation: "offline.migrate", cause }),
+    }),
+  );
+});
+
+/**
+ * Runs `statements` in one transaction, then folds the log back in so the file stands alone:
+ * nothing is left in a WAL a later rename could separate from it.
+ */
+export const transact = Effect.fn("Offline.transact")(function* <A>(
+  filename: string,
+  statements: Effect.Effect<A, SqlError.SqlError | Schema.SchemaError, SqlClient.SqlClient>,
+) {
+  const result = yield* Effect.scoped(
+    Effect.flatMap(open(filename, false), (sql) =>
+      sql.withTransaction(Effect.provideService(statements, SqlClient.SqlClient, sql)),
+    ),
+  ).pipe(
+    Effect.catchTags({
+      SqlError: (error) => error.pipe(fromSqlError("offline.transact"), Effect.fail),
+      SchemaError: (cause) => StoreError.make({ operation: "offline.transact", cause }),
+    }),
+  );
+  yield* checkpoint(filename);
+  return result;
 });
 
 const decodeUnfinished = Schema.decodeUnknownEffect(

@@ -185,6 +185,58 @@ describe("install settings", () => {
     );
   });
 
+  it("keeps the operator's env, but every name the installer sets is the installer's", () => {
+    const node = {
+      layout: InstallSettings.layoutOf("/srv/alloco"),
+      name: "alloco",
+      port: 4180,
+      dockerSocket: "/var/run/docker.sock",
+      builderImage: undefined,
+      gatewayImage: "gateway@sha256:new",
+      nodeAddresses: "",
+      origins: "https://panel.example",
+      s3LoopbackOrigins: "",
+      addressPool: "",
+      usernsOffset: undefined,
+      gatewayCpuMillis: "4000",
+      gatewayMemoryMib: undefined,
+      subordinateIds: { uid: false, gid: false },
+    };
+    const launch = InstallSettings.launchSettingsOf(node, {
+      ALLOCO_LOG_LEVEL: "debug",
+      ALLOCO_NODE_NAME: "eu-1",
+      // No flag names these two: they stay.
+      ALLOCO_ADDRESS_POOL: "10.43.0.0/16",
+      ALLOCO_GATEWAY_MEMORY_MIB: "2048",
+      ALLOCO_GATEWAY_CPU_MILLIS: "1000",
+      ALLOCO_ORIGINS: "https://edited.example",
+      ALLOCO_GATEWAY_IMAGE: "gateway@sha256:old",
+      // Unset by its flag now: the installer's to drop.
+      ALLOCO_NODE_ADDRESSES: "203.0.113.7",
+      ALLOCO_PORT: "9999",
+    });
+    assert.deepInclude(launch.env, {
+      ALLOCO_LOG_LEVEL: "debug",
+      ALLOCO_NODE_NAME: "eu-1",
+      ALLOCO_ADDRESS_POOL: "10.43.0.0/16",
+      ALLOCO_GATEWAY_MEMORY_MIB: "2048",
+      ALLOCO_GATEWAY_CPU_MILLIS: "4000",
+      ALLOCO_ORIGINS: "https://panel.example",
+      ALLOCO_GATEWAY_IMAGE: "gateway@sha256:new",
+      ALLOCO_PORT: "4180",
+    });
+    assert.notProperty(launch.env, "ALLOCO_NODE_ADDRESSES");
+
+    const released = InstallSettings.withReleaseImages(launch, {
+      builderImage: "buildkit@sha256:2",
+    });
+    assert.deepInclude(released.env, {
+      ALLOCO_GATEWAY_IMAGE: "gateway@sha256:new",
+      ALLOCO_BUILDER_IMAGE: "buildkit@sha256:2",
+      ALLOCO_LOG_LEVEL: "debug",
+    });
+  });
+
   it("prints a doctor that sees the data, the backups and, read-only, the volumes, at their host paths", () => {
     const words = InstallSettings.closingWords(
       { layout: InstallSettings.layoutOf("/srv/alloco"), name: "alloco", port: 4180 },
@@ -202,12 +254,22 @@ describe("install settings", () => {
     );
     assert.strictEqual(pasted.status, 0, pasted.stderr);
     const args = pasted.stdout.trimEnd().split("\n");
+    // Interactive, so `recover reset-password` reads a password piped into it.
+    assert.deepStrictEqual(args.slice(0, 3), ["run", "--rm", "-i"]);
     const binds = args.flatMap((arg, at) => (args[at - 1] === "-v" ? [arg] : []));
     assert.includeMembers(binds, [
       "/srv/alloco/data:/srv/alloco/data",
       "/srv/alloco/backups:/srv/alloco/backups",
       "/srv/alloco/volumes:/srv/alloco/volumes:ro",
     ]);
+    assert.includeMembers(
+      args.flatMap((arg, at) => (args[at - 1] === "-e" ? [arg] : [])),
+      [
+        "ALLOCO_DATA_DIR=/srv/alloco/data",
+        "ALLOCO_BACKUPS_DIR=/srv/alloco/backups",
+        "ALLOCO_VOLUMES_DIR=/srv/alloco/volumes",
+      ],
+    );
     assert.deepStrictEqual(args.slice(-4), [
       "registry.example/alloco:1",
       "alloco",

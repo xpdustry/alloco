@@ -194,6 +194,13 @@ const READINGS: Readonly<Record<string, (detail: Detail) => Reading>> = {
     tone: "plain",
     note: null,
   }),
+  "system.restore.credentialsRevoked": () => ({
+    before: "Revoked every session, API token and invite as the database was restored",
+    after: "",
+    glyph: "recover",
+    tone: "plain",
+    note: null,
+  }),
   "secret.revealed": (detail) => ({
     before: `Revealed secret ${text(detail["key"]) ?? ""}`.trim(),
     after: "",

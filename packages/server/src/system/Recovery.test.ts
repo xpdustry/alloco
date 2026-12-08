@@ -11,9 +11,10 @@ import { SqlClient } from "effect/sql";
 import * as Credentials from "#access/Credentials.ts";
 import { ContainerId } from "#engine/Objects.ts";
 import { ImageId } from "#engine/SelfContainers.ts";
-import { HostFsError } from "#host/Errors.ts";
+import { HostFsError, QuotaUnavailable } from "#host/Errors.ts";
 import { Host } from "#host/Host.ts";
 import * as HostLayer from "#host/Host.ts";
+import * as VolumeQuota from "#storage/VolumeQuota.ts";
 import * as Offline from "#store/Offline.ts";
 import * as Preflight from "#store/Preflight.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -22,7 +23,7 @@ import * as BootGuard from "./BootGuard.ts";
 import * as Doctor from "./Doctor.ts";
 import * as Recovery from "./Recovery.ts";
 import { PERSON_ID, seeded, sessionsOpen, USERNAME, withDatabase, yields } from "./TestRecovery.ts";
-import { sha256Of } from "./UpdateParts.ts";
+import { holdUpdaterLock, sha256Of } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 const platform = Layer.mergeAll(HostLayer.layer(), TestStore.platform);
@@ -125,6 +126,24 @@ describe("recover reset-password", () => {
       );
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
+
+  it.effect("refuses while an update is unsettled, whose rollback would undo the reset", () =>
+    Effect.gen(function* () {
+      const { dataDir } = yield* seeded;
+      const before = yield* sha256Of(`${dataDir}/alloco.db`);
+      const reset = Recovery.resetPassword({
+        dataDir,
+        username: USERNAME,
+        password: Redacted.make("whatever"),
+      });
+      yield* UpdateRecord.write(dataDir, record("running"));
+      yield* refusal(reset, `move ${dataDir}/update.json aside and run this again`);
+      yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
+      yield* UpdateRecord.write(dataDir, record("rolled_back"));
+      yield* reset;
+      yield* yields(sessionsOpen(dataDir), 0);
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
 });
 
 describe("recover restore-db", () => {
@@ -142,7 +161,12 @@ describe("recover restore-db", () => {
       yield* changeSinceBackup(dataDir);
       yield* fs.writeFileString(`${dataDir}/alloco.db-wal`, "");
       yield* fs.writeFileString(`${dataDir}/alloco.db-shm`, "stale");
-      const restored = yield* Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId });
+      const restored = yield* Recovery.restoreDatabase({
+        dataDir,
+        backupsDir,
+        volumesDir: dataDir,
+        backup: backupId,
+      });
       assert.strictEqual(restored.sha256, backupSha256);
       yield* yields(sha256Of(`${dataDir}/alloco.db`), backupSha256);
       yield* yields(
@@ -172,6 +196,7 @@ describe("recover restore-db", () => {
       const same = yield* Recovery.restoreDatabase({
         dataDir: original.dataDir,
         backupsDir: original.backupsDir,
+        volumesDir: original.dataDir,
         backup: original.backupId,
       });
       assert.isNull(same.replaced);
@@ -195,6 +220,7 @@ describe("recover restore-db", () => {
       const moved = yield* Recovery.restoreDatabase({
         dataDir: fresh.dataDir,
         backupsDir: original.backupsDir,
+        volumesDir: fresh.dataDir,
         backup: original.backupId,
       });
       assert.strictEqual(moved.replaced, freshInstallation.inspection?.installationId);
@@ -208,7 +234,12 @@ describe("recover restore-db", () => {
       const { dataDir, backupsDir, backupId, backupSha256 } = yield* seeded;
       yield* fs.writeFileString(`${dataDir}/alloco.db`, "not a database, torn mid-write");
       yield* fs.writeFileString(`${dataDir}/alloco.db-wal`, "a log nobody can replay");
-      const restored = yield* Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId });
+      const restored = yield* Recovery.restoreDatabase({
+        dataDir,
+        backupsDir,
+        volumesDir: dataDir,
+        backup: backupId,
+      });
       yield* yields(sha256Of(`${dataDir}/alloco.db`), backupSha256);
       const previous = restored.previous ?? "";
       yield* yields(fs.readFileString(previous), "not a database, torn mid-write");
@@ -243,9 +274,12 @@ describe("recover restore-db", () => {
           }),
         );
         const failed = yield* Effect.flip(
-          Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }).pipe(
-            Effect.provide(full),
-          ),
+          Recovery.restoreDatabase({
+            dataDir,
+            backupsDir,
+            volumesDir: dataDir,
+            backup: backupId,
+          }).pipe(Effect.provide(full)),
         );
         assert.strictEqual(failed._tag, "HostFsError");
         yield* yields(
@@ -273,9 +307,12 @@ describe("recover restore-db", () => {
             : fs.rename(from, to),
       });
       const failed = yield* Effect.flip(
-        Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }).pipe(
-          Effect.provideService(FileSystem.FileSystem, failingRename),
-        ),
+        Recovery.restoreDatabase({
+          dataDir,
+          backupsDir,
+          volumesDir: dataDir,
+          backup: backupId,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, failingRename)),
       );
       assert.strictEqual(failed._tag, "PlatformError");
       yield* yields(
@@ -314,9 +351,12 @@ describe("recover restore-db", () => {
             : fs.rename(from, to),
       });
       const failedShm = yield* Effect.flip(
-        Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }).pipe(
-          Effect.provideService(FileSystem.FileSystem, failingShmMove),
-        ),
+        Recovery.restoreDatabase({
+          dataDir,
+          backupsDir,
+          volumesDir: dataDir,
+          backup: backupId,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, failingShmMove)),
       );
       assert.strictEqual(failedShm._tag, "PlatformError");
       yield* yields(
@@ -360,9 +400,12 @@ describe("recover restore-db", () => {
             : fs.open(file, options),
       });
       const failedSync = yield* Effect.flip(
-        Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }).pipe(
-          Effect.provideService(FileSystem.FileSystem, failingPostRenameSync),
-        ),
+        Recovery.restoreDatabase({
+          dataDir,
+          backupsDir,
+          volumesDir: dataDir,
+          backup: backupId,
+        }).pipe(Effect.provideService(FileSystem.FileSystem, failingPostRenameSync)),
       );
       assert.strictEqual(failedSync._tag, "PlatformError");
       yield* yields(sha256Of(`${dataDir}/alloco.db`), backupSha256);
@@ -375,7 +418,12 @@ describe("recover restore-db", () => {
         [false, false],
       );
       // The next run settles the aside sidecars by deleting them, not reattaching them.
-      yield* Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId });
+      yield* Recovery.restoreDatabase({
+        dataDir,
+        backupsDir,
+        volumesDir: dataDir,
+        backup: backupId,
+      });
       yield* yields(
         Effect.forEach(
           [`alloco.db-wal${Preflight.ASIDE}`, `alloco.db-shm${Preflight.ASIDE}`],
@@ -396,13 +444,23 @@ describe("recover restore-db", () => {
       yield* fs.writeFileString(`${dataDir}/restore.alloco.db`, "a staged copy");
       const doctor = yield* Doctor.examine({ dataDir, backupsDir });
       assert.isTrue(doctor.problems.some((problem) => problem.what.includes("stopped part way")));
-      const restored = yield* Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId });
+      const restored = yield* Recovery.restoreDatabase({
+        dataDir,
+        backupsDir,
+        volumesDir: dataDir,
+        backup: backupId,
+      });
       yield* yields(sha256Of(`${dataDir}/alloco.db`), backupSha256);
       // The live log went back to its database before that was kept.
       yield* yields(fs.readFileString(`${restored.previous ?? ""}-wal`), "the live log");
       // The staged copy is gone: the rename ran, and a log left aside belongs to nothing.
       yield* fs.writeFileString(`${dataDir}/alloco.db-wal${Preflight.ASIDE}`, "a stale log");
-      yield* Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId });
+      yield* Recovery.restoreDatabase({
+        dataDir,
+        backupsDir,
+        volumesDir: dataDir,
+        backup: backupId,
+      });
       yield* yields(
         Effect.forEach(
           ["alloco.db-wal", `alloco.db-wal${Preflight.ASIDE}`],
@@ -424,7 +482,7 @@ describe("recover restore-db", () => {
         flag: "a",
       });
       yield* refusal(
-        Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }),
+        Recovery.restoreDatabase({ dataDir, backupsDir, volumesDir: dataDir, backup: backupId }),
         "not the",
       );
       yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
@@ -438,16 +496,175 @@ describe("recover restore-db", () => {
       yield* Effect.scoped(
         Effect.andThen(
           holdingLock(dataDir),
-          refusal(Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }), "Stop it"),
+          refusal(
+            Recovery.restoreDatabase({
+              dataDir,
+              backupsDir,
+              volumesDir: dataDir,
+              backup: backupId,
+            }),
+            "Stop it",
+          ),
         ),
       );
       const elsewhere = yield* TestStore.dataDir;
       yield* TestStore.boot(TestStore.layer(elsewhere))(Effect.void);
       yield* fs.copyFile(`${elsewhere}/master.key`, `${dataDir}/master.key`);
       yield* refusal(
-        Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }),
+        Recovery.restoreDatabase({ dataDir, backupsDir, volumesDir: dataDir, backup: backupId }),
         "is not the key this database was sealed with",
       );
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("waits out an update: refuses while one holds updater.lock or is unsettled", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir, backupId } = yield* seeded;
+      const before = yield* sha256Of(`${dataDir}/alloco.db`);
+      const restore = Recovery.restoreDatabase({
+        dataDir,
+        backupsDir,
+        volumesDir: dataDir,
+        backup: backupId,
+      });
+      yield* Effect.scoped(
+        Effect.andThen(holdUpdaterLock(dataDir), refusal(restore, "using " + dataDir)),
+      );
+      for (const stage of ["running", "rolling_back", "awaiting_previous"] as const) {
+        yield* UpdateRecord.write(dataDir, record(stage));
+        yield* refusal(restore, `Update upd-1 is ${stage}`);
+      }
+      yield* fs.writeFileString(`${dataDir}/update.json`, "{");
+      yield* refusal(restore, "is unreadable");
+      yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
+      yield* UpdateRecord.write(dataDir, record("done"));
+      yield* restore;
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("keeps new volumes off every project ID a directory in the volumes root holds", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const host = yield* Host;
+      const { dataDir, backupsDir, backupId } = yield* seeded;
+      const volumesDir = `${dataDir}/volumes`;
+      // Made after the backup: the restored store knows neither.
+      const projects: Record<string, number> = {
+        [`${volumesDir}/vol_a.val_a`]: 1004,
+        [`${volumesDir}/vol_b.val_b`]: 1301,
+        [`${volumesDir}/untagged`]: 0,
+        [`${volumesDir}/.builds`]: 0,
+        [`${volumesDir}/.builds/scratch/bld_a`]: 2 ** 30,
+        [`${volumesDir}/.builds/cache/prj_a`]: 2 ** 30 + 5,
+        [`${volumesDir}/.builds/cache/prj_uncapped`]: 0,
+      };
+      for (const dir of Object.keys(projects)) yield* fs.makeDirectory(dir, { recursive: true });
+      yield* fs.writeFileString(`${volumesDir}/stray-file`, "");
+      let filesystem: "xfs" | "tmpfs" = "xfs";
+      const tagged = Host.of({
+        ...host,
+        getVolumeProject: (dir) =>
+          filesystem === "tmpfs"
+            ? Effect.fail(QuotaUnavailable.make({ path: dir, reason: "ENOTTY" }))
+            : Effect.succeed({ projectId: projects[dir] ?? assert.fail(dir), inherit: true }),
+      });
+      const restore = Recovery.restoreDatabase({
+        dataDir,
+        backupsDir,
+        volumesDir,
+        backup: backupId,
+      }).pipe(Effect.provideService(Host, tagged));
+      const next = withDatabase(dataDir, VolumeQuota.nextQuotaProject);
+      const buildQuotas = withDatabase(
+        dataDir,
+        SqlClient.SqlClient.use(
+          (sql) => sql`SELECT owner_id, quota_project_id FROM build_quota ORDER BY owner_id`,
+        ),
+      );
+
+      yield* yields(next, 1000);
+      const restored = yield* restore;
+      assert.strictEqual(restored.firstQuotaProject, 1302);
+      yield* yields(next, 1302);
+      // Build directories keep the ids they carry, well above any volume's.
+      yield* yields(buildQuotas, [
+        { owner_id: "bld_a", quota_project_id: 2 ** 30 },
+        { owner_id: "prj_a", quota_project_id: 2 ** 30 + 5 },
+      ]);
+
+      filesystem = "tmpfs";
+      const untagged = yield* restore;
+      assert.isNull(untagged.firstQuotaProject);
+      yield* yields(next, 1000);
+      yield* yields(buildQuotas, []);
+
+      yield* refusal(
+        Recovery.restoreDatabase({
+          dataDir,
+          backupsDir,
+          volumesDir: `${dataDir}/unmounted`,
+          backup: backupId,
+        }),
+        "mount the volumes directory",
+      );
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("migrates the restored copy before writing to it, changing nothing if it cannot", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir, backupId } = yield* seeded;
+      // Its migrations unrecorded, the backup reads as older than this alloco: 0001 runs again.
+      const older = `${backupsDir}/older.db`;
+      yield* fs.copyFile(`${backupsDir}/${backupId}.db`, older);
+      yield* Offline.transact(
+        older,
+        SqlClient.SqlClient.use((sql) => sql`DELETE FROM effect_sql_migrations`),
+      );
+      const inspected = yield* Preflight.vet({ file: older, depth: "quick" });
+      assert.strictEqual(inspected.inspection?.schemaVersion, 0);
+      const before = yield* sha256Of(`${dataDir}/alloco.db`);
+      const failed = yield* Effect.flip(
+        Recovery.restoreDatabase({ dataDir, backupsDir, volumesDir: dataDir, backup: older }),
+      );
+      assert.include(failed.message, "offline.migrate");
+      yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
+      yield* yields(fs.exists(`${dataDir}/${Preflight.STAGED}`), false);
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("brings back what the backup knew, unless asked to revoke every credential", () =>
+    Effect.gen(function* () {
+      const { dataDir, backupsDir, backupId } = yield* seeded;
+      const revokedSince = withDatabase(
+        dataDir,
+        SqlClient.SqlClient.use((sql) => sql`UPDATE session SET revoked_at = 1`),
+      );
+      const restore = (revokeCredentials: boolean) =>
+        Recovery.restoreDatabase({
+          dataDir,
+          backupsDir,
+          volumesDir: dataDir,
+          backup: backupId,
+          revokeCredentials,
+        });
+      yield* revokedSince;
+      const plain = yield* restore(false);
+      assert.isNull(plain.revoked);
+      yield* yields(sessionsOpen(dataDir), 2);
+
+      yield* revokedSince;
+      const revoked = yield* restore(true);
+      assert.deepStrictEqual(revoked.revoked, { sessions: 2, tokens: 0, invites: 0 });
+      yield* yields(sessionsOpen(dataDir), 0);
+      const history = yield* withDatabase(
+        dataDir,
+        SqlClient.SqlClient.use(
+          (sql) => sql<{ readonly verb: string }>`SELECT verb FROM history_entry`,
+        ),
+      );
+      assert.deepInclude(history, { verb: "system.restore.credentialsRevoked" });
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 });

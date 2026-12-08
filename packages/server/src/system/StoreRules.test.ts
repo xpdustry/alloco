@@ -100,7 +100,7 @@ describe("data directory rules", () => {
       yield* fs.remove(`${backupsDir}/${backupId}.json`);
       const before = yield* sha256Of(TestStore.databaseFile(dataDir));
       const refused = yield* Effect.flip(
-        Recovery.restoreDatabase({ dataDir, backupsDir, backup: backupId }),
+        Recovery.restoreDatabase({ dataDir, backupsDir, volumesDir: dataDir, backup: backupId }),
       );
       const after = yield* sha256Of(TestStore.databaseFile(dataDir));
       assert.strictEqual(refused._tag, "RecoveryRefused");
