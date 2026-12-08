@@ -13,6 +13,8 @@ const VALUES: InstallSettings.Values = {
   nodeAddresses: "",
   usernsOffset: undefined,
   logDir: undefined,
+  gatewayCpuMillis: undefined,
+  gatewayMemoryMib: undefined,
 };
 
 describe("install settings", () => {
@@ -97,6 +99,8 @@ describe("install settings", () => {
         nodeAddresses: "203.0.113.7,,example.com",
         usernsOffset: "1e5",
         logDir: "/srv/../etc",
+        gatewayCpuMillis: "1.5",
+        gatewayMemoryMib: "65537",
       }),
       [
         "--root must not hold ., .. or empty segments: /srv/../etc",
@@ -107,6 +111,8 @@ describe("install settings", () => {
         "--node-addresses: '' is not an IPv4 or IPv6 address",
         "--node-addresses: 'example.com' is not an IPv4 or IPv6 address",
         "--userns-offset is not a subordinate id whose range fits 32 bits: 1e5",
+        "--gateway-cpu-millis is not a whole number from 100 to 64000: 1.5",
+        "--gateway-memory-mib is not a whole number from 128 to 65536: 65537",
       ],
     );
   });
@@ -143,6 +149,8 @@ describe("install settings", () => {
       origins: "",
       s3LoopbackOrigins: "",
       usernsOffset: undefined,
+      gatewayCpuMillis: undefined,
+      gatewayMemoryMib: undefined,
     });
     assert.deepStrictEqual(Object.keys(launch.env).toSorted(), [
       "ALLOCO_BACKUPS_DIR",

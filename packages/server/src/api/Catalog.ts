@@ -40,13 +40,10 @@ export const layer = HttpApiBuilder.group(
     const caddySync = yield* CaddySync;
     /** Checks evaluated on every read: what an operator changed shows at once, not at the next probe. */
     const live = Effect.gen(function* () {
-      const checks = yield* Readiness.check;
       const now = yield* Clock.currentTimeMillis;
+      const findings = yield* Readiness.healthChecks(now);
       const { overlay } = yield* caddySync.status;
-      return [
-        Readiness.asHealthCheck(checks, now),
-        { ...gatewayOverlay(overlay), ranAt: DateTime.makeUnsafe(now) },
-      ];
+      return [...findings, { ...gatewayOverlay(overlay), ranAt: DateTime.makeUnsafe(now) }];
     }).pipe(Effect.provideContext(readiness));
     const liveIds = new Set(["readiness", "gateway-overlay"]);
     const node = yield* NodeIdentity;

@@ -130,7 +130,9 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   },
   "gateway.releaseDomain": REMOVES,
   "gateway.retryDomain": ACTS,
-  "gateway.setPanelHostname": ONE_FIELD,
+  "gateway.setPanelHostname": {
+    none: "sets the panel hostname, and the DNS integration and origin lock asked; ones left out stay",
+  },
   "gateway.reconcileGateway": ACTS,
   "files.writeFile": { oneOf: ["header.if-match", "query.createOnly"] },
   "files.makeDirectory": { none: "makes what is missing and never replaces anything" },

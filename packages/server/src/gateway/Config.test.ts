@@ -246,6 +246,49 @@ describe("gateway/Config", () => {
       }),
   );
 
+  it.effect("issues the panel's certificate over DNS-01 and locks it to Cloudflare's edge", () =>
+    Effect.gen(function* () {
+      const panel = {
+        hostname: "panel.example.com",
+        port: PANEL_PORT,
+        dnsToken: Redacted.make("panel-token"),
+        originLock: true,
+      };
+      const config = yield* parse(
+        GatewayConfig.render(
+          desired({
+            panel,
+            domains: [domain("*.example.com", { dnsToken: Redacted.make(TOKEN) })],
+          }),
+        ),
+      );
+      assert.deepStrictEqual(
+        Arr.map(listOf(at(config, "apps", "tls", "automation", "policies")), (policy) => [
+          at(policy, "subjects", 0),
+          at(policy, "issuers", 0, "challenges", "dns", "provider", "api_token"),
+        ]),
+        [
+          ["panel.example.com", "panel-token"],
+          ["*.example.com", TOKEN],
+        ],
+      );
+      const forbidden = { handler: "static_response", status_code: 403, close: true };
+      assert.deepStrictEqual(handlerFor(config, "panel.example.com", "198.51.100.7"), forbidden);
+      assert.strictEqual(
+        at(handlerFor(config, "panel.example.com", "173.245.48.1"), "handler"),
+        "reverse_proxy",
+      );
+      const open = yield* parse(
+        GatewayConfig.render(desired({ panel: { ...panel, dnsToken: null, originLock: false } })),
+      );
+      assert.isUndefined(at(open, "apps", "tls"));
+      assert.strictEqual(
+        at(handlerFor(open, "panel.example.com", "198.51.100.7"), "handler"),
+        "reverse_proxy",
+      );
+    }),
+  );
+
   it.effect("renders and keeps each of 500 routes, in a config that grows linearly", () =>
     Effect.gen(function* () {
       const many = (count: number) =>

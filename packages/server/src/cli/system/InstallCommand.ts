@@ -63,6 +63,18 @@ const flags = {
     "userns-remap subordinate id start",
     "ALLOCO_USERNS_OFFSET",
   ),
+  gatewayCpuMillis: fromEnv(
+    "gateway-cpu-millis",
+    "N",
+    `Gateway CPU limit in thousandths of a CPU (default: ${InstallSettings.GATEWAY_LIMITS.cpuMillis.fallback})`,
+    InstallSettings.GATEWAY_LIMITS.cpuMillis.variable,
+  ),
+  gatewayMemoryMib: fromEnv(
+    "gateway-memory-mib",
+    "N",
+    `Gateway memory limit in MiB (default: ${InstallSettings.GATEWAY_LIMITS.memoryMib.fallback})`,
+    InstallSettings.GATEWAY_LIMITS.memoryMib.variable,
+  ),
   root: valued("root", "DIR", `Node data root (default: ${InstallSettings.DEFAULT_ROOT})`).pipe(
     Flag.withDefault(InstallSettings.DEFAULT_ROOT),
   ),
@@ -137,6 +149,8 @@ const runInstall = Effect.fn("InstallCommand.runInstall")(function* (
     ...args,
     usernsOffset: Option.getOrUndefined(args.usernsOffset),
     logDir: Option.getOrUndefined(args.logDir),
+    gatewayCpuMillis: Option.getOrUndefined(args.gatewayCpuMillis),
+    gatewayMemoryMib: Option.getOrUndefined(args.gatewayMemoryMib),
   });
   if (problems.length > 0) return yield* usage(problems.join("\n"));
   const manifest = yield* manifestOf(args.manifest);
@@ -162,6 +176,8 @@ const runInstall = Effect.fn("InstallCommand.runInstall")(function* (
       Option.getOrUndefined(args.builderImage) ?? Manifest.imageOf(manifest?.images.builder),
     usernsOffset: Option.getOrUndefined(args.usernsOffset),
     logDir: Option.getOrUndefined(args.logDir),
+    gatewayCpuMillis: Option.getOrUndefined(args.gatewayCpuMillis),
+    gatewayMemoryMib: Option.getOrUndefined(args.gatewayMemoryMib),
     dockerSocket,
     owner: { uid: hostUid(process.getuid?.() ?? 0), gid: hostGid(process.getgid?.() ?? 0) },
   }).pipe(

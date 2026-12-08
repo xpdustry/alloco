@@ -430,6 +430,38 @@ describe("cli/api payloads", () => {
           { portId: PORT, hostname: "mc.example.com", dnsIntegrationId: INTEGRATION },
         ],
       ]);
+      const panel = yield* sentFor([
+        "gateway",
+        "panel-hostname",
+        "panel.example.com",
+        "--dns",
+        INTEGRATION,
+        "--origin-lock",
+      ]);
+      const unproxied = yield* sentFor([
+        "gateway",
+        "panel-hostname",
+        "panel.example.com",
+        "--dns",
+        "none",
+      ]);
+      const renamed = yield* sentFor(["gateway", "panel-hostname", "admin.example.com"]);
+      assert.deepStrictEqual(
+        [...panel, ...unproxied, ...renamed],
+        [
+          [
+            "PUT",
+            "/v1/node/gateway/panel-hostname",
+            { hostname: "panel.example.com", dnsIntegrationId: INTEGRATION, originLock: true },
+          ],
+          [
+            "PUT",
+            "/v1/node/gateway/panel-hostname",
+            { hostname: "panel.example.com", dnsIntegrationId: null },
+          ],
+          ["PUT", "/v1/node/gateway/panel-hostname", { hostname: "admin.example.com" }],
+        ],
+      );
       const released = yield* sentFor(["domain", "release", UNIT, DOMAIN]);
       assert.deepStrictEqual(released, [
         ["DELETE", `/v1/units/${UNIT}/domains/${DOMAIN}`, undefined],

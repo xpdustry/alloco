@@ -23,6 +23,7 @@ import {
 } from "./TestHttp.ts";
 
 const TOKEN = "cf-token-0123456789abcdef";
+const MISSING_INTEGRATION = "int_01m83gn9e8ef7bz15dxksj99sv";
 
 /** Whether a login's session cookie came back `Secure`. */
 const secureOf = (sent: Sent) => sessionOf(sent).options?.secure === true;
@@ -230,7 +231,11 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
           const status = yield* send("/v1/node/gateway", { cookie }).pipe(
             Effect.flatMap((sent) => decodeStatus(sent.json)),
           );
-          assert.deepInclude(status, { panelHostname: null });
+          assert.deepInclude(status, {
+            panelHostname: null,
+            panelDnsIntegrationId: null,
+            panelOriginLock: false,
+          });
 
           const named = yield* send("/v1/node/gateway/panel-hostname", {
             method: "PUT",
@@ -238,6 +243,21 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
             json: { hostname: "panel.example.com" },
           }).pipe(Effect.flatMap((sent) => decodeStatus(sent.json)));
           assert.strictEqual(named.panelHostname, "panel.example.com");
+          // An integration nobody has reads as an invalid domain, as on a claim.
+          yield* answersProblem(
+            send("/v1/node/gateway/panel-hostname", {
+              method: "PUT",
+              cookie,
+              json: { hostname: "panel.example.com", dnsIntegrationId: MISSING_INTEGRATION },
+            }),
+            422,
+          );
+          const locked = yield* send("/v1/node/gateway/panel-hostname", {
+            method: "PUT",
+            cookie,
+            json: { hostname: "panel.example.com", originLock: true },
+          }).pipe(Effect.flatMap((sent) => decodeStatus(sent.json)));
+          assert.deepInclude(locked, { panelDnsIntegrationId: null, panelOriginLock: true });
           const reconciled = yield* send("/v1/node/gateway/reconcile", { method: "POST", cookie });
           assert.strictEqual(reconciled.status, 200);
           const applied = yield* decodeStatus(reconciled.json);

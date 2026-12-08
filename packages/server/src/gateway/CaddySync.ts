@@ -81,7 +81,10 @@ interface GatewayStatus {
   } | null;
   /** Consecutive transient failures; drives exponential backoff (`RETRY_BASE * 2^(failures - 1)`). */
   readonly failures: number;
+  /** Since when a pass has gone unanswered: a read or a load timed out or found no socket. */
   readonly unreachableSince: number | null;
+  /** Since when every pass has had Caddy's answer; `null` while unreachable or before the first. */
+  readonly answeringSince: number | null;
   /** Fenced addresses/hostnames withheld from reuse until observed absent from Caddy's running config. */
   readonly fenced: { readonly addresses: number; readonly hostnames: number };
   readonly overlay: OverlayStatus;
@@ -155,6 +158,8 @@ interface Snapshot {
   readonly settings: GatewaySettings.Settings;
   readonly routes: ReadonlyArray<RouteRow>;
   readonly fences: ReadonlyArray<FenceRow>;
+  /** Token version of the panel's DNS-01 integration. */
+  readonly panelCredential: Ids.SecretVersionId | null;
 }
 
 /** Selects only `active` claims so `waiting_for_dns` domains never decrypt DNS credentials. */
@@ -170,6 +175,21 @@ const selectRoutes = SqlClient.SqlClient.use(
     ORDER BY d.hostname
   `,
 ).pipe(Rows.all(RouteRow));
+
+const CredentialRow = Schema.Struct({ credential: Schema.NullOr(Ids.SecretVersionId) });
+
+const selectCredential = (integration: Ids.IntegrationId | null) =>
+  integration === null
+    ? Effect.succeed(null)
+    : SqlClient.SqlClient.use(
+        (sql) => sql`
+          SELECT credential_secret_version_id AS credential FROM integration
+          WHERE id = ${integration}
+        `,
+      ).pipe(
+        Rows.oneOption(CredentialRow),
+        Effect.map((row) => (row._tag === "None" ? null : row.value.credential)),
+      );
 
 const selectFences = SqlClient.SqlClient.use(
   (sql) => sql`SELECT kind, value, revision FROM gateway_fence ORDER BY kind, value`,
@@ -206,6 +226,15 @@ const CHECK_EVERY = Duration.seconds(30);
 export const NOT_OURS = "GatewayNotOurs";
 
 const unanswered = (error: { readonly _tag: string }) => error._tag === "CaddyOffline";
+/** Failures that are Caddy's own answer, unlike a database or credential failure before asking it. */
+const answeredBy = (error: { readonly _tag: string }) =>
+  error._tag === "CaddyRejected" || error._tag === "CaddyError" || error._tag === NOT_OURS;
+
+/** A pass Caddy answered to the end, so a read answered while its load hangs does not count. */
+const answered = (current: GatewayStatus, now: number) => ({
+  unreachableSince: null,
+  answeringSince: current.unreachableSince === null ? (current.answeringSince ?? now) : now,
+});
 
 /** Scrubs secrets from Caddy error messages because Caddy may echo rejected config fragments. */
 const scrub = (detail: string, secrets: ReadonlyArray<string>) =>
@@ -225,7 +254,7 @@ type Outcome = "applied" | "unchanged" | "rejected" | "transient" | "joined";
 type Tried =
   | { readonly _tag: "synced"; readonly pushed: boolean }
   | { readonly _tag: "rejected"; readonly error: CaddyFailure; readonly detail: string }
-  | { readonly _tag: "skipped"; readonly detail: string }
+  | { readonly _tag: "skipped"; readonly detail: string; readonly at: number }
   | { readonly _tag: "failed"; readonly error: CaddyFailure };
 
 const NO_OVERLAY: OverlayStatus = { state: "none", detail: null };
@@ -261,6 +290,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     lastError: null,
     failures: 0,
     unreachableSince: null,
+    answeringSince: null,
     fenced: { addresses: 0, hostnames: 0 },
     overlay: NO_OVERLAY,
   });
@@ -281,10 +311,16 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const readSnapshot = readDb
     .snapshotRead(
       "gateway",
-      Effect.all(
-        { stored: GatewaySettings.read, routes: selectRoutes, fences: selectFences },
-        { concurrency: 1 },
-      ),
+      Effect.gen(function* () {
+        const stored = yield* GatewaySettings.read;
+        const routes = yield* selectRoutes;
+        const fences = yield* selectFences;
+        const panelCredential =
+          stored.settings.panelHostname === null
+            ? null
+            : yield* selectCredential(stored.settings.panelDnsIntegrationId);
+        return { stored, routes, fences, panelCredential };
+      }),
     )
     .pipe(
       Effect.map(({ value }): Snapshot => ({
@@ -292,13 +328,15 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
         settings: value.stored.settings,
         routes: value.routes,
         fences: value.fences,
+        panelCredential: value.panelCredential,
       })),
     );
 
   const desiredOf = Effect.fn("CaddySync.desiredOf")(function* (snapshot: Snapshot) {
-    const ids = Arr.dedupe(
-      Arr.flatMap(snapshot.routes, (row) => (row.credential === null ? [] : [row.credential])),
-    );
+    const ids = Arr.dedupe([
+      ...(snapshot.panelCredential === null ? [] : [snapshot.panelCredential]),
+      ...Arr.flatMap(snapshot.routes, (row) => (row.credential === null ? [] : [row.credential])),
+    ]);
     const opened = yield* Effect.forEach(
       ids,
       (id) => Effect.map(secrets.decryptVersion(id), (token) => [id, token] as const),
@@ -319,6 +357,9 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
         hostname: snapshot.settings.panelHostname,
         port: options.panelPort,
         proxyToken,
+        dnsToken:
+          snapshot.panelCredential === null ? null : (tokens.get(snapshot.panelCredential) ?? null),
+        originLock: snapshot.settings.panelOriginLock,
       },
       cloudflare: snapshot.settings.cloudflare?.ranges ?? [],
       domains,
@@ -339,7 +380,6 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       appliedHash: running,
       appliedRevision: running === null ? null : (revisions.get(running) ?? null),
       checkedAt: now,
-      unreachableSince: null,
     }));
   });
 
@@ -350,6 +390,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
         lastAppliedAt: pushed || current.lastAppliedAt === null ? now : current.lastAppliedAt,
         lastError: null,
         failures: 0,
+        ...answered(current, now),
       })),
     );
 
@@ -363,9 +404,24 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
         ...current,
         lastError: { tag: error._tag, detail: scrub(error.message, secretValues), at: now },
         failures: transient ? current.failures + 1 : 0,
-        unreachableSince: unanswered(error)
-          ? (current.unreachableSince ?? now)
-          : current.unreachableSince,
+        ...(unanswered(error)
+          ? { unreachableSince: current.unreachableSince ?? now, answeringSince: null }
+          : answeredBy(error)
+            ? answered(current, now)
+            : {}),
+      })),
+    );
+
+  /**
+   * Caddy answered this pass and still holds the refusal of an earlier one, which a pass that went
+   * unanswered in between may have written over.
+   */
+  const recordRefusalStands = (detail: string, at: number) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      Ref.update(state, (current) => ({
+        ...current,
+        lastError: { tag: "CaddyRejected", detail, at },
+        ...answered(current, now),
       })),
     );
 
@@ -445,7 +501,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       before !== undefined &&
       (retry === undefined || now - before.at < Duration.toMillis(retry))
     ) {
-      return { _tag: "skipped", detail: before.detail } satisfies Tried;
+      return { _tag: "skipped", detail: before.detail, at: before.at } satisfies Tried;
     }
     const loaded = yield* Effect.result(caddy.load(config.json));
     if (Result.isFailure(loaded) && loaded.failure._tag === "CaddyRejected") {
@@ -541,7 +597,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
         case "synced":
           return Effect.as(recordSynced(tried.pushed), tried.pushed ? "applied" : "unchanged");
         case "skipped":
-          return Effect.succeed("rejected");
+          return Effect.as(recordRefusalStands(tried.detail, tried.at), "rejected");
         case "rejected":
         case "failed":
           return fail(tried.error);

@@ -239,7 +239,7 @@ export const GatewayState = Schema.Literals([
 ]).annotate({
   identifier: "GatewayState",
   description:
-    "`synced`: the gateway was read back at `checkedAt` running exactly what the node holds. `pending`: it was not, and a push is on its way or retrying. `rejected`: the gateway refused it and keeps serving what it ran. `unreachable`: its admin socket has answered nothing since `unreachableSince`; alloco restarts the gateway.",
+    "`synced`: the gateway was read back at `checkedAt` running exactly what the node holds. `pending`: it was not, and a push is on its way or retrying. `rejected`: the gateway refused it and keeps serving what it ran. `unreachable`: its admin socket has answered nothing since `unreachableSince`; alloco restarts a gateway it manages, up to three times in a row.",
 });
 export type GatewayState = typeof GatewayState.Type;
 
@@ -254,6 +254,8 @@ export const GatewayStatus = Schema.Struct({
   failures: Count,
   unreachableSince: Schema.NullOr(Schema.DateTimeUtcFromString),
   panelHostname: Schema.NullOr(Schema.String),
+  panelDnsIntegrationId: Schema.NullOr(Ids.IntegrationId),
+  panelOriginLock: Schema.Boolean,
 }).annotate({
   identifier: "GatewayStatus",
   description:
@@ -261,8 +263,13 @@ export const GatewayStatus = Schema.Struct({
 });
 export type GatewayStatus = typeof GatewayStatus.Type;
 
-export const PanelHostname = Schema.Struct({ hostname: Schema.NullOr(Hostname) }).annotate({
+export const PanelHostname = Schema.Struct({
+  hostname: Schema.NullOr(Hostname),
+  dnsIntegrationId: Schema.optionalKey(Schema.NullOr(Ids.IntegrationId)),
+  originLock: Schema.optionalKey(Schema.Boolean),
+}).annotate({
   identifier: "PanelHostname",
-  description: "The hostname the panel is served at; no unit may claim it.",
+  description:
+    "The hostname the panel is served at; no unit may claim it. `dnsIntegrationId` issues its certificate through DNS-01 with any organisation's Cloudflare integration whose zone holds it, so the panel can sit behind Cloudflare's proxy; `originLock` then refuses requests from outside Cloudflare's edge. Both are left as they are when omitted, and cleared with `hostname: null`.",
 });
 export type PanelHostname = typeof PanelHostname.Type;

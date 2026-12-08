@@ -207,6 +207,9 @@ const containerLine = (container: System.GatewayContainer) =>
       container.state,
       ...(container.image === null ? [] : [container.image]),
       ...(container.startedAt === null ? [] : [`since ${Render.when(container.startedAt)}`]),
+      ...(container.restartsHeldSince === null
+        ? []
+        : [`not restarted since ${Render.when(container.restartsHeldSince)}`]),
     ],
     ", ",
   );

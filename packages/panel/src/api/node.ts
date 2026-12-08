@@ -1,5 +1,6 @@
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
 
+import { toast } from "../ui/Toaster.tsx";
 import { api, isApprovalPending, read, useAction, type Schemas } from "./client.ts";
 import { keys } from "./keys.ts";
 
@@ -41,15 +42,24 @@ export const gatewayQuery = queryOptions({
   refetchInterval: 30_000,
 });
 
+const NOT_SYNCED: Record<Exclude<Schemas["GatewayStatus"]["state"], "synced">, string> = {
+  unreachable: "Gateway still unreachable",
+  rejected: "Gateway still rejects the configuration",
+  pending: "Gateway configuration not applied yet",
+};
+
+/** Syncs the gateway, then says whether it took: only a synced gateway is "updated". */
 export const useReconcileGateway = () =>
   useAction(() => read(api.POST("/v1/node/gateway/reconcile")), {
-    success: "Gateway configuration updated",
-    invalidates: () => [keys.gateway, keys.nodeHealth],
+    invalidates: () => [keys.gateway, keys.nodeHealth, keys.systemStatus],
+    after: (status) => {
+      if (status.state === "synced") toast("success", "Gateway configuration updated");
+      else toast("danger", NOT_SYNCED[status.state], status.lastError?.detail);
+    },
   });
 
 export const useSetPanelHostname = () =>
   useAction(
-    (hostname: string | null) =>
-      read(api.PUT("/v1/node/gateway/panel-hostname", { body: { hostname } })),
+    (body: Schemas["PanelHostname"]) => read(api.PUT("/v1/node/gateway/panel-hostname", { body })),
     { inline: true, success: "Panel hostname saved", invalidates: () => [keys.gateway] },
   );

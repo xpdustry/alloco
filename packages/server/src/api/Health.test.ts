@@ -1,10 +1,11 @@
 import { Access, Catalog, ReadinessCheck } from "@alloco/contract";
 import { assert, describe, it, layer } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { gatewayVerdict } from "#lifecycle/Readiness.ts";
+import { gatewayVerdict, heldGatewayCheck } from "#lifecycle/Readiness.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -172,6 +173,7 @@ describe("gateway readiness", () => {
     appliedHash: null,
     checkedAt: null,
     unreachableSince: null,
+    answeringSince: null,
     lastAppliedAt: null,
     lastError: null,
     failures: 0,
@@ -183,6 +185,7 @@ describe("gateway readiness", () => {
     image: null,
     startedAt: null,
     lastRestart: null,
+    restartsHeldSince: null,
   });
 
   it("asks nothing of an unmanaged gateway", () => {
@@ -267,5 +270,21 @@ describe("gateway readiness", () => {
       }),
       { ready: true, detail: "Serving configuration 3, rejected: bad route" },
     );
+  });
+
+  it("reports a gateway alloco stopped restarting as degraded, without failing readiness", () => {
+    const serving = { ...idle, appliedRevision: 3, unreachableSince: 0 };
+    assert.deepStrictEqual(heldGatewayCheck(container("running"), serving, 60_000), []);
+    const held = { ...container("running"), restartsHeldSince: DateTime.makeUnsafe(840_000) };
+    assert.isTrue(gatewayVerdict(held, serving).ready);
+    const [check] = heldGatewayCheck(held, serving, 900_000);
+    assert.deepInclude(check, {
+      id: "gateway-admin",
+      status: "degraded",
+      found:
+        "The gateway's admin socket has answered nothing since 1970-01-01T00:00:00.000Z. alloco " +
+        "restarted the gateway 3 times in a row, then stopped at 1970-01-01T00:14:00.000Z.",
+    });
+    assert.include(check?.fix ?? "", "Sync gateway");
   });
 });

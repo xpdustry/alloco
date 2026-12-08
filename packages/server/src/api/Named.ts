@@ -5,7 +5,7 @@
  *   engine check, returning the given validation code identically for hidden and nonexistent IDs.
  * - `target`: evaluated as one of the authorizer's primary targets for the call.
  * - `shared`: start-order dependency validated against the caller's org or shared orgs.
- * - `node`: node-wide recipe catalog or account ID.
+ * - `node`: node-wide recipe catalog or account ID, or any organisation's on a node-admin call.
  * - `filter`: narrows a list to resources the caller can already read.
  * - `cursor`: pagination key compared without lookup.
  */
@@ -75,6 +75,7 @@ export const NAMED = {
   "history.listHistory": { "query.scope": "filter", "query.before": "cursor" },
   "gateway.claimDomain": { "body.portId": DOMAIN, "body.dnsIntegrationId": DOMAIN },
   "gateway.updateDomain": { "body.dnsIntegrationId": DOMAIN },
+  "gateway.setPanelHostname": { "body.dnsIntegrationId": "node" },
   "backups.createBackupPolicy": { "body.destination.integrationId": POLICY },
   "backups.updateBackupPolicy": { "body.destination.integrationId": POLICY },
   "backups.deleteBackupPolicy": { "query.replacement": POLICY },

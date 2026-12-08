@@ -460,7 +460,11 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
       return yield* test.pipe(
         Effect.provide(
           TestSystem.layer({
-            gateway: { image, adminSocket: `${dir}/gateway/admin.sock`, logDir: `${dir}/logs` },
+            gateway: {
+              image,
+              adminSocket: `${dir}/gateway/admin.sock`,
+              logDir: `${dir}/gateway-logs`,
+            },
           }),
         ),
       );
@@ -489,42 +493,50 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
 
   it.effect("creates one hardened gateway on the host's network, then leaves it be", () =>
     TestLifecycle.world(() =>
-      managed(
-        Effect.gen(function* () {
-          const caddyContainer = yield* CaddyContainer;
-          const caddy = yield* FakeCaddyControl;
-          // The new container's Caddy starts with no config of its own.
-          yield* caddy.restart;
-          const before = yield* appliedCount;
-          const running = yield* caddyContainer.ensureRunning;
-          assert.strictEqual(running.state, "running");
-          assert.strictEqual(running.image, GATEWAY_IMAGE);
-          const [created] = yield* gatewayBodies;
-          assert.isDefined(created);
-          if (created === undefined) return;
-          const host = created.body.HostConfig;
-          assert.strictEqual(host.NetworkMode, "host");
-          assert.deepStrictEqual(host.RestartPolicy, { Name: "always" });
-          assert.isUndefined(host.Sysctls);
-          assert.deepStrictEqual(host.CapDrop, ["ALL"]);
-          assert.deepStrictEqual(host.CapAdd, ["NET_BIND_SERVICE"]);
-          assert.isTrue(host.ReadonlyRootfs);
-          assert.include(host.SecurityOpt, "no-new-privileges=true");
-          assert.isUndefined(created.body.NetworkingConfig);
-          assert.include(created.body.Env.join("\n"), "CADDY_ADMIN=unix/");
-          assert.deepStrictEqual(created.body.Cmd, ["caddy", "run", "--resume"]);
-          assert.sameMembers(
-            Arr.map(host.Mounts, (mount) => mount.Target),
-            ["/data", "/config", ...Arr.map(host.Mounts.slice(2), (mount) => mount.Source)],
-          );
-          const pushed = yield* appliedCount;
-          assert.isAbove(pushed, before);
+      Effect.flatMap(TestStore.dataDir, (dir) =>
+        managedIn(dir)(
+          Effect.gen(function* () {
+            const caddyContainer = yield* CaddyContainer;
+            const caddy = yield* FakeCaddyControl;
+            // The new container's Caddy starts with no config of its own.
+            yield* caddy.restart;
+            // Left over with the wrong modes: the socket stays private, the logs readable.
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.makeDirectory(`${dir}/gateway`, { mode: 0o755 });
+            yield* fs.makeDirectory(`${dir}/gateway-logs`, { mode: 0o700 });
+            const before = yield* appliedCount;
+            const running = yield* caddyContainer.ensureRunning;
+            assert.strictEqual(running.state, "running");
+            assert.strictEqual(running.image, GATEWAY_IMAGE);
+            assert.strictEqual((yield* fs.stat(`${dir}/gateway`)).mode & 0o777, 0o700);
+            assert.strictEqual((yield* fs.stat(`${dir}/gateway-logs`)).mode & 0o777, 0o755);
+            const [created] = yield* gatewayBodies;
+            assert.isDefined(created);
+            if (created === undefined) return;
+            const host = created.body.HostConfig;
+            assert.strictEqual(host.NetworkMode, "host");
+            assert.deepStrictEqual(host.RestartPolicy, { Name: "always" });
+            assert.isUndefined(host.Sysctls);
+            assert.deepStrictEqual(host.CapDrop, ["ALL"]);
+            assert.deepStrictEqual(host.CapAdd, ["NET_BIND_SERVICE"]);
+            assert.isTrue(host.ReadonlyRootfs);
+            assert.include(host.SecurityOpt, "no-new-privileges=true");
+            assert.isUndefined(created.body.NetworkingConfig);
+            assert.include(created.body.Env.join("\n"), "CADDY_ADMIN=unix/");
+            assert.deepStrictEqual(created.body.Cmd, ["caddy", "run", "--resume"]);
+            assert.sameMembers(
+              Arr.map(host.Mounts, (mount) => mount.Target),
+              ["/data", "/config", ...Arr.map(host.Mounts.slice(2), (mount) => mount.Source)],
+            );
+            const pushed = yield* appliedCount;
+            assert.isAbove(pushed, before);
 
-          const again = yield* caddyContainer.ensureRunning;
-          assert.strictEqual(again.state, "running");
-          const bodies = yield* gatewayBodies;
-          assert.lengthOf(bodies, 1);
-        }),
+            const again = yield* caddyContainer.ensureRunning;
+            assert.strictEqual(again.state, "running");
+            const bodies = yield* gatewayBodies;
+            assert.lengthOf(bodies, 1);
+          }),
+        ),
       ),
     ),
   );
@@ -612,7 +624,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         const options = {
           image: GATEWAY_IMAGE,
           adminSocket: `${dir}/gateway/admin.sock`,
-          logDir: `${dir}/logs`,
+          logDir: `${dir}/gateway-logs`,
         };
         const spec = specOf(engine.installation, options);
         // A copy on this spec left stopped, and one from another spec, beside the running one.

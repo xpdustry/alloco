@@ -34,6 +34,8 @@ interface Shape {
   readonly setOffline: (offline: boolean) => Effect.Effect<void>;
   /** Simulates a hung admin socket timing out after `CLIENT_TIMEOUT` until `restart`. */
   readonly setUnresponsive: (unresponsive: boolean) => Effect.Effect<void>;
+  /** Like `setUnresponsive`, but only `load` hangs: reads still answer. */
+  readonly setDeafToLoads: (deaf: boolean) => Effect.Effect<void>;
   /** Simulates a container restart without autosave (clears running config). */
   readonly restart: Effect.Effect<void>;
   /** Simulates a container restart with `--resume` (restores the last config it autosaved). */
@@ -83,6 +85,7 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
   const restarts = yield* Ref.make(0);
   const offline = yield* Ref.make(options.offline === true);
   const unresponsive = yield* Ref.make(false);
+  const deafToLoads = yield* Ref.make(false);
   const rejection = yield* Ref.make<Rejection | undefined>(undefined);
   const failure = yield* Ref.make<Rejection | undefined>(undefined);
   const losing = yield* Ref.make<Rejection | undefined>(undefined);
@@ -151,7 +154,7 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
   const load = Effect.fn("FakeCaddy.load")(function* (secret: Redacted.Redacted<string>) {
     yield* TxScope.assertOutsideWriteTx("Caddy.load");
     yield* Ref.update(attempts, (n) => n + 1);
-    if (yield* Ref.get(unresponsive)) return yield* hang("load");
+    if ((yield* Ref.get(unresponsive)) || (yield* Ref.get(deafToLoads))) return yield* hang("load");
     const config = Redacted.value(secret);
     const decided = yield* decide(config);
     yield* Queue.offer(started, undefined);
@@ -189,6 +192,7 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
   const restartWith = Effect.fn("FakeCaddy.restart")(function* (autosave: boolean) {
     yield* Ref.update(restarts, (n) => n + 1);
     yield* Ref.set(unresponsive, false);
+    yield* Ref.set(deafToLoads, false);
     const saved = yield* Ref.get(autosaved);
     yield* Ref.set(running, autosave ? saved : undefined);
   });
@@ -201,6 +205,7 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
     nextStart: Queue.take(started),
     setOffline: (value) => Ref.set(offline, value),
     setUnresponsive: (value) => Ref.set(unresponsive, value),
+    setDeafToLoads: (value) => Ref.set(deafToLoads, value),
     restart: restartWith(false),
     resume: restartWith(true),
     restarts: Ref.get(restarts),

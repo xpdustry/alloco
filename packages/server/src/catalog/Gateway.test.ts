@@ -213,6 +213,16 @@ const lastApplied = Effect.flatMap(FakeCaddy.FakeCaddyControl, (control) =>
   Effect.map(control.applied, (all) => all.at(-1)),
 );
 
+/** The panel's DNS integration and origin lock as the node holds them. */
+const panelSettings = Effect.map(
+  select`
+    SELECT json_extract(settings_json, '$.gateway.panelDnsIntegrationId'),
+      json_extract(settings_json, '$.gateway.panelOriginLock')
+    FROM installation
+  `,
+  (rows) => rows[0],
+);
+
 /** The routes of the last config Caddy took. */
 const lastRoutes = Effect.map(lastApplied, routesOf);
 
@@ -533,7 +543,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             containerPort: 25565,
             protocol: "tcp",
           });
-          yield* domains.setPanelHostname(scene.admin, "panel.example.com");
+          yield* domains.setPanelHostname(scene.admin, { hostname: "panel.example.com" });
           yield* domains.claim(scene.admin, target.unit.id, {
             portId: target.port.id,
             hostname: "taken.example.com",
@@ -573,7 +583,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           const proved = yield* httpUnit(scene.admin, scene.org, "proved");
           yield* served(scene, proved, "taken.example.com");
           const refused = yield* refusal(
-            domains.setPanelHostname(scene.admin, "taken.example.com"),
+            domains.setPanelHostname(scene.admin, { hostname: "taken.example.com" }),
           );
           assert.strictEqual(refused, "Conflict");
 
@@ -584,7 +594,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           });
           assert.isNull(TestCatalog.asHttp(squatted).verification.verifiedAt);
           const live = yield* (yield* EventBus).subscribe({});
-          yield* domains.setPanelHostname(scene.admin, "panel.example.com");
+          yield* domains.setPanelHostname(scene.admin, { hostname: "panel.example.com" });
           const panel = yield* domains.panelHostname;
           assert.strictEqual(panel, "panel.example.com");
           const left = yield* domains.list(scene.admin, squatter.unit.id);
@@ -597,6 +607,106 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           );
           assert.deepStrictEqual(announced, ["resource.deleted"]);
         }).pipe(Effect.scoped),
+      ),
+    );
+
+    it.effect("issues the panel's certificate through a Cloudflare zone, behind its edge", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const integrations = yield* Integrations;
+          const integration = yield* integrations.create(scene.admin, scene.org, {
+            name: "Cloudflare",
+            kind: "cloudflare",
+            address: "example.com",
+            credential: Redacted.make(TOKEN),
+          });
+          const outside = yield* refusal(
+            domains.setPanelHostname(scene.admin, {
+              hostname: "panel.example.org",
+              dnsIntegrationId: integration.id,
+            }),
+          );
+          assert.strictEqual(outside, "Invalid");
+
+          yield* domains.setPanelHostname(scene.admin, {
+            hostname: "panel.example.com",
+            dnsIntegrationId: integration.id,
+            originLock: true,
+          });
+          const issuing = yield* attemptUntil(Str.includes(`"api_token":"${TOKEN}"`));
+          const locked = yield* decodeConfig(issuing);
+          assert.deepStrictEqual(at(locked, "apps", "tls", "automation", "policies"), [
+            {
+              subjects: ["panel.example.com"],
+              issuers: [
+                {
+                  module: "acme",
+                  challenges: { dns: { provider: { name: "cloudflare", api_token: TOKEN } } },
+                },
+              ],
+            },
+          ]);
+          const [, lock, panel] = routesOf(locked);
+          assert.deepStrictEqual(at(lock, "handle"), [
+            { handler: "static_response", status_code: 403, close: true },
+          ]);
+          assert.deepStrictEqual(hostsOf(lock), ["panel.example.com"]);
+          assert.deepStrictEqual(hostsOf(panel), ["panel.example.com"]);
+
+          // The panel's certificate needs the integration: it stays, zone and all.
+          const inUse = yield* refusal(integrations.delete(scene.admin, scene.org, integration.id));
+          const moved = yield* refusal(
+            integrations.update(scene.admin, scene.org, integration.id, {
+              revision: integration.revision,
+              address: "example.org",
+            }),
+          );
+          assert.deepStrictEqual([inUse, moved], ["Conflict", "Invalid"]);
+
+          // A new token is a new config, even with no tenant domain on the integration.
+          const before = yield* gatewayRevision;
+          yield* integrations.update(scene.admin, scene.org, integration.id, {
+            revision: integration.revision,
+            credential: Redacted.make(`${TOKEN}-rotated`),
+          });
+          const rotated = yield* gatewayRevision;
+          assert.strictEqual(rotated, before + 1);
+          yield* attemptUntil(Str.includes(`"api_token":"${TOKEN}-rotated"`));
+
+          // Left out, both stay; asked off, both go, and the integration is free again.
+          yield* domains.setPanelHostname(scene.admin, { hostname: "panel.example.com" });
+          const kept = yield* panelSettings;
+          assert.deepStrictEqual(kept, [integration.id, 1]);
+          yield* domains.setPanelHostname(scene.admin, {
+            hostname: "panel.example.com",
+            dnsIntegrationId: null,
+            originLock: false,
+          });
+          const unlocked = yield* attemptUntil((config) => !config.includes(TOKEN));
+          const open = yield* decodeConfig(unlocked);
+          assert.isUndefined(at(open, "apps", "tls"));
+          assert.deepStrictEqual(Arr.map(routesOf(open), hostsOf), [
+            undefined,
+            ["panel.example.com"],
+          ]);
+          yield* integrations.delete(scene.admin, scene.org, integration.id);
+
+          const again = yield* integrations.create(scene.admin, scene.org, {
+            name: "Cloudflare",
+            kind: "cloudflare",
+            address: "example.com",
+            credential: Redacted.make(TOKEN),
+          });
+          yield* domains.setPanelHostname(scene.admin, {
+            hostname: "panel.example.com",
+            dnsIntegrationId: again.id,
+            originLock: true,
+          });
+          yield* domains.setPanelHostname(scene.admin, { hostname: null });
+          const cleared = yield* panelSettings;
+          assert.deepStrictEqual(cleared, [null, 0]);
+        }),
       ),
     );
 
@@ -671,7 +781,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             address: "example.org",
             credential: Redacted.make(TOKEN),
           });
-          yield* domains.setPanelHostname(scene.admin, "deep.panel.example.org");
+          yield* domains.setPanelHostname(scene.admin, { hostname: "deep.panel.example.org" });
           const claim = (hostname: string) =>
             Effect.result(
               domains.claim(scene.admin, target.unit.id, {
@@ -837,7 +947,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             const two = yield* httpUnit(scene.admin, scene.org, "two");
             yield* served(scene, one, "ok.example.com");
             yield* served(scene, two, "bad.example.com");
-            yield* domains.setPanelHostname(scene.admin, "panel.example.org");
+            yield* domains.setPanelHostname(scene.admin, { hostname: "panel.example.org" });
             yield* caddySync.reconcileNow;
             yield* certificates.checkNow;
             const certificateOf = (target: typeof one) =>
@@ -1281,7 +1391,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           const caddySync = yield* CaddySync;
           const target = yield* httpUnit(scene.admin, scene.org);
           yield* served(scene, target, "play.example.com");
-          yield* (yield* Domains).setPanelHostname(scene.admin, "panel.example.org");
+          yield* (yield* Domains).setPanelHostname(scene.admin, { hostname: "panel.example.org" });
           scene.overlay.current = Option.some(OVERLAY_FILE);
           const applied = yield* caddySync.reconcileNow;
           assert.strictEqual(stateOf(applied), "synced");
@@ -1552,7 +1662,9 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             const target = yield* httpUnit(scene.admin, scene.org);
             yield* served(scene, target, "one.example.com");
             yield* served(scene, target, "two.example.com");
-            yield* (yield* Domains).setPanelHostname(scene.admin, "panel.example.org");
+            yield* (yield* Domains).setPanelHostname(scene.admin, {
+              hostname: "panel.example.org",
+            });
             yield* (yield* CaddySync).reconcileNow;
             return yield* lastApplied;
           }),
@@ -1743,7 +1855,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           const caddySync = yield* CaddySync;
           const control = yield* FakeCaddy.FakeCaddyControl;
           yield* servedByDns01(scene);
-          yield* (yield* Domains).setPanelHostname(scene.admin, "panel.example.org");
+          yield* (yield* Domains).setPanelHostname(scene.admin, { hostname: "panel.example.org" });
           yield* caddySync.reconcileNow;
           const pushed = yield* lastApplied;
           const panelRoute = routesOf(pushed).find(

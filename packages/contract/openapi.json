@@ -24406,6 +24406,19 @@
                 "type": "null"
               }
             ]
+          },
+          "panelDnsIntegrationId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IntegrationId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "panelOriginLock": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -24418,10 +24431,16 @@
           "lastError",
           "failures",
           "unreachableSince",
-          "panelHostname"
+          "panelHostname",
+          "panelDnsIntegrationId",
+          "panelOriginLock"
         ],
         "additionalProperties": false,
         "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config."
+      },
+      "IntegrationId": {
+        "type": "string",
+        "pattern": "^int_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "GatewayError": {
         "type": "object",
@@ -24451,7 +24470,7 @@
           "rejected",
           "unreachable"
         ],
-        "description": "`synced`: the gateway was read back at `checkedAt` running exactly what the node holds. `pending`: it was not, and a push is on its way or retrying. `rejected`: the gateway refused it and keeps serving what it ran. `unreachable`: its admin socket has answered nothing since `unreachableSince`; alloco restarts the gateway."
+        "description": "`synced`: the gateway was read back at `checkedAt` running exactly what the node holds. `pending`: it was not, and a push is on its way or retrying. `rejected`: the gateway refused it and keeps serving what it ran. `unreachable`: its admin socket has answered nothing since `unreachableSince`; alloco restarts a gateway it manages, up to three times in a row."
       },
       "GatewayContainer": {
         "type": "object",
@@ -24488,15 +24507,27 @@
                 "type": "null"
               }
             ]
+          },
+          "restartsHeldSince": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "state",
           "image",
           "startedAt",
-          "lastRestart"
+          "lastRestart",
+          "restartsHeldSince"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "`restartsHeldSince`: when alloco stopped restarting a gateway whose admin socket kept answering nothing through three restarts in a row. It keeps serving its last configuration, but route changes wait. Cleared once the socket answers again or on `POST /v1/node/gateway/reconcile`; `null` while alloco still restarts it."
       },
       "GatewayRestart": {
         "type": "object",
@@ -24824,10 +24855,6 @@
           "cancelled"
         ],
         "description": "`needs_attention`: its operation waits on a person, as any operation does; the others follow it."
-      },
-      "IntegrationId": {
-        "type": "string",
-        "pattern": "^int_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "Repository": {
         "type": "string",
@@ -25726,13 +25753,26 @@
                 "type": "null"
               }
             ]
+          },
+          "dnsIntegrationId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IntegrationId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "originLock": {
+            "type": "boolean"
           }
         },
         "required": [
           "hostname"
         ],
         "additionalProperties": false,
-        "description": "The hostname the panel is served at; no unit may claim it."
+        "description": "The hostname the panel is served at; no unit may claim it. `dnsIntegrationId` issues its certificate through DNS-01 with any organisation's Cloudflare integration whose zone holds it, so the panel can sit behind Cloudflare's proxy; `originLock` then refuses requests from outside Cloudflare's edge. Both are left as they are when omitted, and cleared with `hostname: null`."
       },
       "Domain": {
         "anyOf": [

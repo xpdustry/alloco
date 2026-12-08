@@ -364,7 +364,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
           const { send } = yield* harness;
           const caddySync = yield* CaddySync;
           const domains = yield* Domains;
-          yield* domains.setPanelHostname(world.admin, "panel.example.com");
+          yield* domains.setPanelHostname(world.admin, { hostname: "panel.example.com" });
           yield* caddySync.reconcileNow;
           const last = yield* TestCatalog.lastAppliedCaddyConfig;
           const config = yield* Effect.orDie(decodePanelProxyConfig(last));

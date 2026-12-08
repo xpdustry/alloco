@@ -32,6 +32,7 @@ import * as Engine from "#engine/Engine.ts";
 import * as SelfContainers from "#engine/SelfContainers.ts";
 import * as EventBus from "#events/EventBus.ts";
 import * as Caddy from "#gateway/Caddy.ts";
+import * as CaddyContainer from "#gateway/CaddyContainer.ts";
 import * as CaddySync from "#gateway/CaddySync.ts";
 import * as Cloudflare from "#gateway/Cloudflare.ts";
 import * as CloudflareDns from "#gateway/CloudflareDns.ts";
@@ -250,10 +251,11 @@ const EngineLive = Layer.unwrap(
 
 const Domain = Layer.unwrap(
   Effect.gen(function* () {
-    const { node, dataDir, gateway } = yield* Config.all({
+    const { node, dataDir, gateway, gatewayResources } = yield* Config.all({
       node: Node,
       dataDir: DataDir,
       gateway: GatewayConfig,
+      gatewayResources: CaddyContainer.resourcesConfig,
     });
     const installation = yield* ReadDb.installationId;
     return Assembly.buildDomain(
@@ -275,6 +277,7 @@ const Domain = Layer.unwrap(
             adminSocket: Identity.adminSocketOf(installation),
             logDir: GatewayConfigRender.LOG_DIR,
             sources: { socketDir: gateway.socketDir, logDir: gateway.logDir },
+            resources: gatewayResources,
           }),
         }),
         dataDir,

@@ -308,7 +308,8 @@ describe("alloco install", () => {
         assert.include(done.err, `${PINNED} alloco recover doctor`);
         assert.notInclude(done.err, "a gateway image without --node-addresses");
 
-        // Again, as it was: nothing to do but say so.
+        // Again, as it was: nothing to do but say so, and the log directory readable again.
+        yield* fs.chmod(w.at(`${ROOT}/logs/gateway`), 0o700);
         const again = yield* w.alloco([
           "--image",
           IMAGE,
@@ -320,6 +321,7 @@ describe("alloco install", () => {
         expect(again, 0);
         assert.include(again.err, "launch.json: unchanged");
         assert.include(again.err, "container alloco: already running");
+        yield* w.hasMode(`${ROOT}/logs/gateway`, 0o755);
         assert.notInclude(again.err, "runs another image");
         assert.lengthOf(
           w.control.calls().filter((call) => call.startsWith("create")),
@@ -457,6 +459,25 @@ describe("alloco install", () => {
         assert.strictEqual(launch.env["ALLOCO_USERNS_OFFSET"], "231072");
         const given = yield* w.alloco(["--image", IMAGE, "--dry-run", "--userns-offset", "5"]);
         assert.strictEqual((yield* decodeLaunch(given.out)).env["ALLOCO_USERNS_OFFSET"], "5");
+        const sized = yield* w.alloco([
+          "--image",
+          IMAGE,
+          "--dry-run",
+          "--gateway-cpu-millis",
+          "4000",
+          "--gateway-memory-mib",
+          "3072",
+        ]);
+        assert.deepInclude((yield* decodeLaunch(sized.out)).env, {
+          ALLOCO_GATEWAY_CPU_MILLIS: "4000",
+          ALLOCO_GATEWAY_MEMORY_MIB: "3072",
+        });
+        const starved = yield* w.alloco(["--image", IMAGE, "--gateway-memory-mib", "64"]);
+        expect(starved, 2);
+        assert.include(
+          starved.err,
+          "--gateway-memory-mib is not a whole number from 128 to 65536: 64",
+        );
 
         // Past the 32-bit id space, Storage would refuse it at boot: never written down.
         yield* fs.writeFileString(w.at("/etc/subuid"), "dockremap:4294901760:65536\n");
