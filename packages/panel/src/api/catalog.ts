@@ -233,10 +233,13 @@ const power = (unit: string, verb: PowerVerb) =>
 
 export const stopUnit = (unit: string) => power(unit, "stop");
 
-/** Suppresses mutation-cache toasts when the caller renders the outcome inline. */
+/**
+ * Suppresses mutation-cache toasts when the caller renders the outcome inline. A refused start
+ * says why in `detail`, such as which host ports a process outside alloco holds.
+ */
 export const usePower = (unit: string, verb: PowerVerb, { inline = false } = {}) =>
   useAction(() => power(unit, verb), {
-    ...(inline ? { inline } : { success: POWER_DONE[verb] }),
+    ...(inline ? { inline } : { success: POWER_DONE[verb], detail: true }),
     invalidates: () => [keys.unit(unit), roots.unitLists],
   });
 

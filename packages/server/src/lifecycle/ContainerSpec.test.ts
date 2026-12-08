@@ -1,20 +1,13 @@
 import { Ids } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
-import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import * as Environment from "#catalog/Environment.ts";
 
-import {
-  ALLOWED_CAPABILITIES,
-  UnitSpec,
-  cgroupFromProc,
-  envValueOf,
-  openEnv,
-} from "./ContainerSpec.ts";
+import { ALLOWED_CAPABILITIES, UnitSpec, envValueOf, openEnv } from "./ContainerSpec.ts";
 
 const decode = Schema.decodeUnknownExit(UnitSpec);
 
@@ -59,19 +52,6 @@ describe("lifecycle/ContainerSpec.UnitSpec", () => {
     for (const cap of dangerous) {
       assert.isTrue(decode(withCaps(["NET_BIND_SERVICE", cap]))._tag === "Failure", cap);
     }
-  });
-});
-
-describe("lifecycle/ContainerSpec.cgroupFromProc", () => {
-  it("takes the unified v2 path naming the container, and nothing else", () => {
-    const id = "c0ffee";
-    assert.deepStrictEqual(
-      cgroupFromProc("/sys/fs/cgroup", `0::/system.slice/docker-${id}.scope\n`, id),
-      Option.some(`/sys/fs/cgroup/system.slice/docker-${id}.scope`),
-    );
-    assert.isTrue(Option.isNone(cgroupFromProc("/sys/fs/cgroup", "0::/user.slice\n", id)));
-    assert.isTrue(Option.isNone(cgroupFromProc("/sys/fs/cgroup", `4:memory:/docker/${id}\n`, id)));
-    assert.isTrue(Option.isNone(cgroupFromProc("/sys/fs/cgroup", "", id)));
   });
 });
 

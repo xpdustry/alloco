@@ -12,9 +12,10 @@ import * as Result from "effect/Result";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
+import { ipv6NetworkOf } from "#catalog/AddressPool.ts";
 import { primaryDomain } from "#catalog/Domains.ts";
 import * as Environment from "#catalog/Environment.ts";
-import { ipv6NetworkOf, networkOf } from "#catalog/Projects.ts";
+import { networkOf } from "#catalog/Projects.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as Hardening from "#engine/Hardening.ts";

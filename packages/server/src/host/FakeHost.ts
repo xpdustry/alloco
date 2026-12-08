@@ -173,6 +173,11 @@ const healthyProbe: NodeProbe = {
     totalFiles: 13_000_000,
   },
   subordinateIds: { uid: [], gid: [] },
+  routes: [
+    { device: "eth0", destination: "0.0.0.0/0" },
+    { device: "eth0", destination: "203.0.113.0/24" },
+    { device: "docker0", destination: "172.17.0.0/16" },
+  ],
 };
 
 export const freshCgroup: CgroupMetrics = {

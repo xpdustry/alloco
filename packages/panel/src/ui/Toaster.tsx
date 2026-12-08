@@ -68,7 +68,7 @@ function Notices() {
                     </span>
                   ) : null}
                 </Toast.Title>
-                <Toast.Description className="mt-0.5 text-xs break-words text-muted-foreground" />
+                <Toast.Description className="mt-0.5 text-xs break-words whitespace-pre-line text-muted-foreground" />
               </div>
               <Toast.Close
                 aria-label="Dismiss"

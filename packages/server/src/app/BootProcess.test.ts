@@ -213,6 +213,19 @@ describe.concurrent("Boot.ts, run as the image runs it", () => {
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 
+  it.live("refuses to boot on an address pool it cannot cut project networks from", () =>
+    Effect.gen(function* () {
+      const node = yield* boot(undefined, { ALLOCO_ADDRESS_POOL: "8.8.0.0/16" });
+      assert.isFalse(node.up, node.output());
+      const last = node.output().trimEnd().split("\n").at(-1) ?? "";
+      const refused = yield* decodeRefusal(last);
+      assert.include(
+        refused.annotations.reason,
+        "ALLOCO_ADDRESS_POOL: '8.8.0.0/16' is not private",
+      );
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
   it.live("refuses to boot as the candidate while the previous node is awaited", () =>
     Effect.gen(function* () {
       const candidate = yield* boot("awaiting_previous", { ALLOCO_UPDATE_ID: "upd-boot" });

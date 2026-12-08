@@ -1,8 +1,10 @@
 import { Access, Catalog, Ids } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
@@ -19,8 +21,10 @@ import { CommitCoordinator } from "#store/Commit.ts";
 import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
+import * as AddressPool from "./AddressPool.ts";
 import { NodeHealth } from "./NodeHealth.ts";
 import { Projects } from "./Projects.ts";
+import * as ProjectsLayer from "./Projects.ts";
 import { Recipes } from "./Recipes.ts";
 import { retire, world } from "./TestCatalog.ts";
 import { TestHostPorts } from "./TestHostPorts.ts";
@@ -63,6 +67,35 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           assert.strictEqual(three.subnet, "10.42.1.0/24");
         }),
       ),
+    );
+
+    it.effect(
+      "takes new subnets from a changed pool, and leaves the old projects' as they were",
+      () =>
+        world(({ admin, org }) =>
+          Effect.gen(function* () {
+            const before = yield* (yield* Projects).create(admin, org, { name: "before" });
+            assert.strictEqual(before.subnet, "10.42.1.0/24");
+            // The node restarted with ALLOCO_ADDRESS_POOL=10.43.0.0/16.
+            const projects = yield* Effect.map(
+              Layer.build(
+                Layer.fresh(ProjectsLayer.layer).pipe(
+                  Layer.provide(Layer.succeed(AddressPool.AddressPool, { a: 10, b: 43 })),
+                ),
+              ),
+              Context.get(Projects),
+            );
+            const after = yield* projects.create(admin, org, { name: "after" });
+            assert.strictEqual(after.subnet, "10.43.1.0/24");
+            const kept = yield* projects.get(admin, before.id);
+            assert.strictEqual(kept.value.subnet, "10.42.1.0/24");
+            const lobby = yield* (yield* Units).create(admin, after.id, {
+              name: "lobby",
+              kind: "game",
+            });
+            assert.strictEqual(lobby.bridgeIp, "10.43.1.2");
+          }).pipe(Effect.scoped),
+        ),
     );
 
     it.effect("refuses a stale revision and a delete while units remain", () =>
@@ -306,7 +339,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
       ),
     );
 
-    it.effect("publishes no host port a process on the host holds, and says which", () =>
+    it.effect("stages a port a process on the host holds, but never one another server has", () =>
       world(({ admin, org }) =>
         Effect.gen(function* () {
           const project = yield* (yield* Projects).create(admin, org, { name: "main" });
@@ -319,39 +352,65 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           });
           yield* host.hold("tcp", 30_000);
           yield* host.hold("udp", 30_001);
-          const busy = (hostPort: number, protocol: Catalog.Protocol) =>
-            Effect.flip(units.addPort(admin, lobby.id, { containerPort: 80, protocol, hostPort }));
-          for (const [hostPort, protocol] of [
-            [30_000, "tcp"],
-            [30_001, "udp"],
-          ] as const) {
-            const taken = yield* busy(hostPort, protocol);
-            assert.strictEqual(taken._tag, "Conflict");
-            assert.strictEqual(
-              taken.message,
-              `Port ${hostPort}/${protocol} is in use by a process outside alloco. Choose another port.`,
-            );
-          }
+          // A cutover: the old server still runs on the host while the stopped one is staged.
+          const staged = yield* units.addPort(admin, lobby.id, {
+            containerPort: 80,
+            protocol: "tcp",
+            hostPort: 30_000,
+          });
+          assert.strictEqual(staged.hostPort, 30_000);
           const other = yield* units.addPort(admin, lobby.id, {
             containerPort: 80,
             protocol: "udp",
-            hostPort: 30_000,
+            hostPort: 30_002,
           });
-          const moved = yield* Effect.flip(
-            units.updatePort(admin, lobby.id, other.id, { hostPort: 30_001 }),
-          );
-          assert.include(moved.message, "30001/udp is in use by a process outside alloco");
+          const moved = yield* units.updatePort(admin, lobby.id, other.id, { hostPort: 30_001 });
+          assert.strictEqual(moved.hostPort, 30_001);
           const already = yield* Effect.flip(
             units.addPort(admin, lobby.id, {
               containerPort: 81,
               protocol: "udp",
-              hostPort: 30_000,
+              hostPort: 30_001,
             }),
           );
           assert.strictEqual(
             already.message,
-            "Port 30000/udp is published by another server. Choose another port.",
+            "Port 30001/udp is published by another server. Choose another port.",
           );
+
+          // A running server's next restart, or crash restart, must find a new port free.
+          yield* host.hold("tcp", 30_003);
+          const unpublished = yield* units.addPort(admin, lobby.id, {
+            containerPort: 82,
+            protocol: "tcp",
+          });
+          yield* writeRows(
+            SqlClient.SqlClient.use(
+              (sql) => sql`UPDATE unit SET observed_state = 'running' WHERE id = ${lobby.id}`,
+            ),
+          );
+          const outside =
+            "Port 30003/tcp is in use by a process outside alloco. Choose another port.";
+          const refusals = yield* Effect.forEach(
+            [
+              units.addPort(admin, lobby.id, {
+                containerPort: 83,
+                protocol: "tcp",
+                hostPort: 30_003,
+              }),
+              units.updatePort(admin, lobby.id, unpublished.id, { hostPort: 30_003 }),
+            ],
+            Effect.flip,
+            { concurrency: 1 },
+          );
+          assert.deepStrictEqual(
+            Arr.map(refusals, (error) => error.message),
+            [outside, outside],
+          );
+          const free = yield* units.updatePort(admin, lobby.id, unpublished.id, {
+            hostPort: 30_004,
+          });
+          assert.strictEqual(free.hostPort, 30_004);
         }),
       ),
     );

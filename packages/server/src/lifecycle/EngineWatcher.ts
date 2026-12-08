@@ -155,10 +155,11 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
     if (full) {
       yield* reconciler.reconcileAll;
       yield* step("operations", operationRunner.resumeAll);
-      yield* step("quotas", volumes.reconcilePendingQuotas);
     } else {
       yield* reconciler.sweep;
     }
+    // Cap edits whose kernel call failed converge on the next pass, not the next engine restart.
+    yield* step("quotas", volumes.reconcilePendingQuotas);
     yield* step("builds", BuildObjects.sweep(engine, readDb, buildDisks));
     yield* step("volumeDeletes", volumes.finishDeletes);
     yield* step("fileRedactions", redactDropped);

@@ -15,6 +15,7 @@ import type { BuildKit } from "#builds/BuildKit.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
 import * as Builds from "#builds/Builds.ts";
 import * as BuildSteps from "#builds/BuildSteps.ts";
+import * as AddressPool from "#catalog/AddressPool.ts";
 import * as CatalogLayer from "#catalog/CatalogLayer.ts";
 import { Domains } from "#catalog/Domains.ts";
 import * as HostPorts from "#catalog/HostPorts.ts";
@@ -65,6 +66,12 @@ export interface NodeOptions {
   /** Pinned alloco image used by contained archive workers, recipe install steps, and build git fetches. */
   readonly workerImage: string;
   readonly s3LoopbackOrigins?: ReadonlyArray<string> | undefined;
+  /** The private `/16` new projects' subnets come from (`ALLOCO_ADDRESS_POOL`). */
+  readonly addressPool?: AddressPool.Pool | undefined;
+  /** Every CIDR a project bridge may use, walled off from backup destinations. */
+  readonly projectNetworks?: ReadonlyArray<string> | undefined;
+  /** Reads the host's Docker bridge subnets, walled off from backup destinations. */
+  readonly dockerBridges?: S3Reach.Bridges | undefined;
   readonly passwordHash?: Credentials.PasswordHash | undefined;
   /** Port alloco listens on; excluded from organisation port ranges. */
   readonly allocoPort?: number | undefined;
@@ -199,9 +206,10 @@ export const buildDomain = <
       }),
     ),
     Layer.provideMerge(
-      BackupStore.layerWith(undefined, S3Reach.make(node.s3LoopbackOrigins ?? [])).pipe(
-        Layer.provide(platform.httpClient),
-      ),
+      BackupStore.layerWith(
+        undefined,
+        S3Reach.make(node.s3LoopbackOrigins ?? [], node.projectNetworks ?? [], node.dockerBridges),
+      ).pipe(Layer.provide(platform.httpClient)),
     ),
     Layer.provideMerge(platform.gateway),
     Layer.provideMerge(CatalogLayer.layer.pipe(Layer.provideMerge(platform.cloudflareDns))),
@@ -223,7 +231,12 @@ export const buildDomain = <
     // One guard: NodeProbe settles it for volumes' and builds' quotas alike.
     Layer.provideMerge(Layer.merge(QuotaGuard.layer, platform.engine)),
     Layer.provideMerge(platform.host),
-    Layer.provideMerge(NodeBuild.layer({ imageDigest: node.imageDigest })),
+    Layer.provideMerge(
+      Layer.merge(
+        NodeBuild.layer({ imageDigest: node.imageDigest }),
+        Layer.succeed(AddressPool.AddressPool, node.addressPool ?? AddressPool.DEFAULT),
+      ),
+    ),
   );
 };
 

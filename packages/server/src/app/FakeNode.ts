@@ -17,6 +17,7 @@ import * as Redacted from "effect/Redacted";
 
 import { Authenticator } from "#access/Authenticator.ts";
 import type * as Credentials from "#access/Credentials.ts";
+import { Organisations } from "#access/Organisations.ts";
 import type * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import * as Router from "#api/Router.ts";
 import * as WebSocketTransport from "#api/WebSocketTransport.ts";
@@ -307,6 +308,25 @@ const seed = Effect.fn("FakeNode.seed")(function* () {
       cmd: ["serve", "--port", "8080"],
     },
     ports: [{ containerPort: 8080, protocol: "tcp", http: true }],
+  });
+  // A cutover under way: the server being replaced still holds 25565 outside alloco, so starting
+  // the staged one is refused until it stops.
+  yield* (yield* Organisations).addPortRange(admin, org, { fromPort: 25565, toPort: 25565 });
+  const host = yield* FakeHost.FakeHostControl;
+  yield* host.holdPort("tcp", 25565, true);
+  yield* host.holdPort("udp", 25565, true);
+  yield* created(admin, project.id, {
+    name: "lobby",
+    kind: "app",
+    process: {
+      image: APP_IMAGE,
+      user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+      cmd: ["serve", "--port", "25565"],
+    },
+    ports: [
+      { containerPort: 25565, protocol: "tcp", hostPort: 25565 },
+      { containerPort: 25565, protocol: "udp", hostPort: 25565 },
+    ],
   });
   return { org, project: project.id };
 });

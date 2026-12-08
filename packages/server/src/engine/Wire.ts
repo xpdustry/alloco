@@ -19,9 +19,6 @@ export const Info = Schema.Struct({
   CgroupVersion: Schema.String.pipe(Schema.optionalKey),
   SecurityOptions: Strings,
   LoggingDriver: Schema.String.pipe(Schema.optionalKey),
-  DefaultAddressPools: Schema.Array(
-    Schema.Struct({ Base: Schema.String, Size: Schema.Finite }),
-  ).pipe(Schema.NullOr, Schema.optionalKey),
   NCPU: Count,
   MemTotal: Count,
 });

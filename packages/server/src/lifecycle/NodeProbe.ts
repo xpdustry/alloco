@@ -28,6 +28,7 @@ import {
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { BuildKit, type Probe } from "#builds/BuildKit.ts";
+import * as AddressPool from "#catalog/AddressPool.ts";
 import { NodeHealth, unknownBecause } from "#catalog/NodeHealth.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { EngineError, EngineOffline } from "#engine/Errors.ts";
@@ -152,8 +153,12 @@ const lsm = (probe: HostProbe, info: EngineInfo): Check => {
   };
 };
 
+/**
+ * The seccomp guard probe's answer: `inconclusive` when no `SECCOMP_GUARD` line could be judged (the
+ * container could not run, timed out, or crashed), which keeps the last verdict.
+ */
 export interface SeccompGuardVerdict {
-  readonly passed: boolean;
+  readonly outcome: "passed" | "failed" | "inconclusive";
   readonly found: string;
 }
 
@@ -172,87 +177,144 @@ const PROBE_TIMEOUT = Duration.seconds(15);
 const decoder = new TextDecoder("utf-8");
 
 const seccompGuardFailure = (reason: string): SeccompGuardVerdict => ({
-  passed: false,
+  outcome: "failed",
   found: `seccomp guard probe failed: ${reason}`,
 });
 
-export const parseSeccompGuardOutput = (exitCode: number, logs: string): SeccompGuardVerdict => {
-  if (exitCode !== 0) {
-    return seccompGuardFailure(`probe exited with code ${exitCode}`);
-  }
-  const line = Arr.findFirst(Str.split(logs, "\n"), Str.startsWith("SECCOMP_GUARD "));
-  if (Option.isNone(line)) {
-    return seccompGuardFailure("probe produced no SECCOMP_GUARD result");
-  }
+const unanswered = (reason: string): SeccompGuardVerdict => ({
+  outcome: "inconclusive",
+  found: `seccomp guard probe did not answer: ${reason}`,
+});
+
+const guardFields = (line: string) => {
   const fields = new Map<string, string>();
-  for (const token of Arr.drop(Str.split(Str.trim(line.value), " "), 1)) {
+  for (const token of Arr.drop(Str.split(Str.trim(line), " "), 1)) {
     const eq = token.indexOf("=");
     if (eq > 0) fields.set(token.slice(0, eq), token.slice(eq + 1));
   }
+  return fields;
+};
+
+/** Returns why `fields` show the guard failing, or `undefined` if every check held. */
+const guardFailure = (fields: ReadonlyMap<string, string>): string | undefined => {
   if (fields.get("fionread") !== "ok") {
-    return seccompGuardFailure(
-      `positive control FIONREAD did not succeed (${fields.get("fionread") ?? "missing"})`,
-    );
+    return `positive control FIONREAD did not succeed (${fields.get("fionread") ?? "missing"})`;
   }
   const fsgetxattr = fields.get("fsgetxattr");
   if (fsgetxattr === undefined || fsgetxattr === "1") {
-    return seccompGuardFailure(
-      `positive control FS_IOC_FSGETXATTR was blocked or missing (${fsgetxattr ?? "missing"})`,
-    );
+    return `positive control FS_IOC_FSGETXATTR was blocked or missing (${fsgetxattr ?? "missing"})`;
   }
   for (const key of ["fssetxattr", "setflags", "setflags32"] as const) {
     if (fields.get(key) !== "1") {
-      return seccompGuardFailure(
-        `${key} was not blocked with EPERM (${fields.get(key) ?? "missing"})`,
-      );
+      return `${key} was not blocked with EPERM (${fields.get(key) ?? "missing"})`;
     }
   }
-  if (fields.get("uid") !== "1000") {
-    return seccompGuardFailure(`expected uid 1000, got ${fields.get("uid") ?? "missing"}`);
+  const expected = [
+    ["uid", "1000", "uid 1000"],
+    ["caps", "0000000000000000", "empty CapEff"],
+    ["nnp", "1", "NoNewPrivs=1"],
+    ["seccomp", "2", "Seccomp=2"],
+  ] as const;
+  for (const [key, value, wanted] of expected) {
+    if (fields.get(key) !== value) return `expected ${wanted}, got ${fields.get(key) ?? "missing"}`;
   }
-  if (fields.get("caps") !== "0000000000000000") {
-    return seccompGuardFailure(`expected empty CapEff, got ${fields.get("caps") ?? "missing"}`);
+  return undefined;
+};
+
+/** Only a `SECCOMP_GUARD` line showing a check failing fails the guard. */
+export const parseSeccompGuardOutput = (exitCode: number, logs: string): SeccompGuardVerdict => {
+  const line = Arr.findFirst(Str.split(logs, "\n"), Str.startsWith("SECCOMP_GUARD "));
+  if (Option.isNone(line)) {
+    return unanswered(
+      exitCode === 0
+        ? "probe produced no SECCOMP_GUARD result"
+        : `probe exited with code ${exitCode} before its SECCOMP_GUARD result`,
+    );
   }
-  if (fields.get("nnp") !== "1") {
-    return seccompGuardFailure(`expected NoNewPrivs=1, got ${fields.get("nnp") ?? "missing"}`);
-  }
-  if (fields.get("seccomp") !== "2") {
-    return seccompGuardFailure(`expected Seccomp=2, got ${fields.get("seccomp") ?? "missing"}`);
-  }
+  const failure = guardFailure(guardFields(line.value));
+  if (failure !== undefined) return seccompGuardFailure(failure);
+  if (exitCode !== 0) return unanswered(`probe exited with code ${exitCode}`);
   return {
-    passed: true,
+    outcome: "passed",
     found:
       "seccomp guard probe passed (blocked quota ioctls returned EPERM; positive control allowed; uid/caps/NNP/seccomp verified)",
   };
 };
 
-const seccomp = (guard: SeccompGuardVerdict): Check => ({
-  id: "seccomp",
-  status: guard.passed ? "pass" : "degraded",
-  title: "Seccomp",
-  found: guard.found,
-  effect: guard.passed
-    ? "alloco's seccomp guard applies to every container."
-    : "The seccomp guard cannot apply: hard project quotas stay off even on a quota filesystem.",
-  fix: guard.passed ? null : "Run docker-ce with libseccomp and seccomp enabled.",
-});
+const VERDICT_KEPT = (verdict: Option.Option<boolean>) =>
+  Option.match(verdict, {
+    onNone: () => "no earlier probe answered",
+    onSome: (allowed) => `kept the last verdict: hard quotas ${allowed ? "on" : "off"}`,
+  });
 
-const projectQuotas = (probe: HostProbe, seccompOk: boolean): Check => {
-  const active = probe.projectQuota.supported && seccompOk;
+export const seccomp = (
+  guard: SeccompGuardVerdict,
+  verdict: Option.Option<boolean>,
+  quotasSupported: boolean,
+): Check => {
+  const base = { id: "seccomp", title: "Seccomp", found: guard.found };
+  if (guard.outcome === "passed") {
+    return {
+      ...base,
+      status: "pass",
+      effect: "alloco's seccomp guard applies to every container.",
+      fix: null,
+    };
+  }
+  if (guard.outcome === "failed") {
+    return {
+      ...base,
+      status: "degraded",
+      effect:
+        "The seccomp guard cannot apply: hard project quotas stay off even on a quota filesystem.",
+      fix: "Run docker-ce with libseccomp and seccomp enabled.",
+    };
+  }
+  const fix =
+    "Check that Docker can create and run containers from alloco's image, then check again.";
+  if (!quotasSupported) {
+    return {
+      ...base,
+      status: "degraded",
+      found: `${guard.found}; hard quotas are off: the volumes filesystem has no project quotas`,
+      effect: "Hard project quotas stay off whatever the probe answers.",
+      fix,
+    };
+  }
+  return {
+    ...base,
+    status: "degraded",
+    found: `${guard.found}; ${VERDICT_KEPT(verdict)}`,
+    effect: Option.isNone(verdict)
+      ? "Preparing a new volume or a Git build's disk fails until the probe answers."
+      : "Hard project quotas stay as the last answer left them until the probe answers again.",
+    fix,
+  };
+};
+
+export const projectQuotas = (
+  probe: Pick<HostProbe, "projectQuota">,
+  allowed: Option.Option<boolean>,
+): Check => {
+  const active = Option.getOrElse(allowed, () => false);
+  const supported = probe.projectQuota.supported;
+  const pending = supported && Option.isNone(allowed);
   return {
     id: "project-quotas",
     status: active ? "pass" : "degraded",
     title: "Project quotas",
     found:
-      probe.projectQuota.supported && !seccompOk
-        ? `${probe.projectQuota.detail} (disabled: seccomp guard degraded)`
+      supported && !active
+        ? `${probe.projectQuota.detail} (${pending ? "waiting on the seccomp guard" : "disabled: seccomp guard degraded"})`
         : probe.projectQuota.detail,
     effect: active
       ? "Disk limits are enforced by the kernel, Git builds' included."
-      : "Disk limits fall back to soft limits: measured usage refuses Start and stops servers found over their cap. Git builds have no disk cap: one can fill the volumes' filesystem.",
+      : pending
+        ? "Preparing a new volume or a Git build's disk fails until the seccomp guard answers."
+        : "Disk limits fall back to soft limits: measured usage refuses Start and stops servers found over their cap. Git builds have no disk cap: one can fill the volumes' filesystem.",
     fix: active
       ? null
-      : probe.projectQuota.supported
+      : supported
         ? "Fix the degraded Seccomp check so hard project quotas can be enabled safely."
         : "Put the volumes directory on ext4 (-O project,quota, mounted prjquota) or XFS (pquota), kernel 5.14 or later.",
   };
@@ -427,28 +489,48 @@ const usernsRemap = (probe: HostProbe, info: EngineInfo, offset: number): Check 
         status: "degraded",
         found: `alloco shifts ids by ${offset}, which no remap range in /etc/subuid and /etc/subgid starts`,
         effect: "Seeds, secrets and restores are owned by ids no container runs as: they fail.",
-        fix: `Set ALLOCO_USERNS_OFFSET to the ${REMAP_USER} range's first id in /etc/subuid and /etc/subgid.`,
+        fix: `Set ALLOCO_USERNS_OFFSET to the ${REMAP_USER} range's first id in /etc/subuid and /etc/subgid; install.sh --reconfigure lets the node read this host's copies.`,
       };
 };
 
-const addressPool = (info: EngineInfo): Check => {
-  const pools = info.defaultAddressPools;
+/**
+ * Checks that the address pool shares no address with a host route other than alloco's own project
+ * bridges: other Docker bridges, VPNs and LANs all have one.
+ */
+const addressPool = (
+  pool: AddressPool.Pool,
+  routes: HostProbe["routes"],
+  projectSubnets: ReadonlyArray<string>,
+): Check => {
+  const cidr = AddressPool.format(pool);
+  const own = new Set(projectSubnets);
+  const clashing = Arr.filter(
+    routes,
+    (route) =>
+      !Str.endsWith("/0")(route.destination) &&
+      !own.has(route.destination) &&
+      AddressPool.overlaps(cidr, route.destination),
+  );
+  const base = { id: "address-pool", title: "Address pool" };
+  if (clashing.length === 0) {
+    return {
+      ...base,
+      status: "pass",
+      found: `${cidr}, which no other network on this host uses`,
+      effect: "Project networks come from the pool without hiding anything the host reaches.",
+      fix: null,
+    };
+  }
   return {
-    id: "address-pool",
-    status: pools.length > 0 ? "pass" : "degraded",
-    title: "Address pool",
-    found:
-      pools.length > 0
-        ? Arr.join(
-            Arr.map(pools, (pool) => `${pool.base} in /${pool.size}`),
-            ", ",
-          )
-        : "Docker's default pools",
+    ...base,
+    status: "degraded",
+    found: `${cidr} overlaps ${Arr.join(
+      Arr.map(clashing, (route) => `${route.destination} on ${route.device}`),
+      ", ",
+    )}`,
     effect:
-      pools.length > 0
-        ? "Project bridges come from the reserved pool."
-        : "alloco assigns project subnets itself; Docker's defaults fit few bridges.",
-    fix: pools.length > 0 ? null : "Reserve a /16 cut into /24s in default-address-pools.",
+      "A project whose subnet falls in the overlap cannot reach those addresses, and Docker refuses its network if another bridge holds them.",
+    fix: "Set ALLOCO_ADDRESS_POOL (install.sh --reconfigure --address-pool) to a private /16 nothing on this host uses; existing projects keep their subnets.",
   };
 };
 
@@ -456,13 +538,13 @@ const cgroupDriver = (info: EngineInfo): Check => {
   const systemd = info.cgroupDriver === "systemd";
   return {
     id: "cgroup-driver",
-    status: systemd ? "report" : "pass",
+    status: "pass",
     title: "Docker cgroup driver",
-    found: info.cgroupDriver,
+    found: info.cgroupDriver === "" ? "not reported" : info.cgroupDriver,
     effect: systemd
-      ? "systemctl daemon-reload can re-enable swap; alloco re-applies memory limits on every sample."
+      ? "systemd manages container cgroups; should a daemon-reload re-enable swap, alloco zeroes it again on the next sample."
       : "Memory limits stay as alloco set them.",
-    fix: systemd ? "Set native.cgroupdriver=cgroupfs in the daemon's exec-opts." : null,
+    fix: null,
   };
 };
 
@@ -738,10 +820,13 @@ interface Found {
   readonly builder: Probe;
   readonly info: EngineInfo;
   readonly seccompGuard: SeccompGuardVerdict;
+  readonly quotaVerdict: Option.Option<boolean>;
   readonly serving: boolean;
   readonly foreignGateways: ReadonlyArray<ForeignGateway>;
   readonly overlay: OverlayStatus;
   readonly usernsRemapOffset: number;
+  readonly pool: AddressPool.Pool;
+  readonly projectSubnets: ReadonlyArray<string>;
   readonly budgets: OrganisationBudgets;
   readonly orphans: Option.Option<ReadonlyArray<Pick<Claimed, "type" | "name">>>;
   readonly imageSpace: ImageSpace;
@@ -756,10 +841,13 @@ const checksOf = (
     builder,
     info,
     seccompGuard,
+    quotaVerdict,
     serving,
     foreignGateways,
     overlay,
     usernsRemapOffset,
+    pool,
+    projectSubnets,
     budgets,
     orphans,
     imageSpace,
@@ -773,13 +861,13 @@ const checksOf = (
     cgroupV2(probe),
     cgroupIo(probe),
     lsm(probe, info),
-    seccomp(seccompGuard),
-    projectQuotas(probe, seccompGuard.passed),
+    seccomp(seccompGuard, quotaVerdict, probe.projectQuota.supported),
+    projectQuotas(probe, quotaVerdict),
     builderCheck(builder),
     gatewayPorts(probe, serving, foreignGateways),
     gatewayOverlay(overlay),
     usernsRemap(probe, info, usernsRemapOffset),
-    addressPool(info),
+    addressPool(pool, probe.routes, projectSubnets),
     cgroupDriver(info),
     loggingDriver(info),
     storageHeadroom(probe),
@@ -856,6 +944,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
   const buildKit = yield* BuildKit;
   const quotaGuard = yield* QuotaGuard;
   const images = yield* ImageCollector;
+  const pool = yield* AddressPool.AddressPool;
   const latest = yield* Ref.make(Option.none<Capabilities>());
   const probeSeq = yield* Ref.make(0);
   const volumesDir = options.volumesDir ?? DEFAULT_VOLUMES_DIR;
@@ -951,11 +1040,10 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
   ): Effect.fn.Return<SeccompGuardVerdict, EngineOffline> {
     yield* sweepProbes();
     const engineSeccomp = Arr.some(info.securityOptions, Str.includes("name=seccomp"));
-    if (!engineSeccomp) return { passed: false, found: "the engine reports no seccomp" };
+    if (!engineSeccomp) return { outcome: "failed", found: "the engine reports no seccomp" };
     if (workerImage === undefined) {
-      return { passed: true, found: "the engine filters system calls with seccomp" };
+      return { outcome: "passed", found: "the engine filters system calls with seccomp" };
     }
-    const unanswered = seccompGuardFailure;
     const seq = yield* Ref.updateAndGet(probeSeq, (n) => n + 1);
     const name = objectName(
       engine.installation,
@@ -966,7 +1054,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     );
     inFlight.add(name);
     // Register name-based cleanup before create so interrupted or lost responses leave no container behind.
-    return yield* probeIn(name, workerImage, unanswered).pipe(
+    return yield* probeIn(name, workerImage).pipe(
       Effect.ensuring(
         sweepProbes(name).pipe(
           Effect.ignore,
@@ -983,7 +1071,6 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
   const probeIn = Effect.fn("NodeProbe.probeIn")(function* (
     name: string,
     image: string,
-    unanswered: typeof seccompGuardFailure,
   ): Effect.fn.Return<SeccompGuardVerdict, EngineOffline> {
     const created = yield* engine
       .createContainer({
@@ -1039,11 +1126,17 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     const foreignGateways = yield* findForeignGateways(lastError);
     const now = yield* Clock.currentTimeMillis;
     const budgets = yield* readDb.read(readBudgets);
+    const projectSubnets = yield* readDb.read(AddressPool.projectSubnets);
     const { orphans, strays } = yield* findOrphans;
     const imageSpace = yield* images.space;
     const lostVolumes = yield* findLostOrNone(engine, readDb);
     const seccompGuard = yield* runWorkerProbe(info, now);
-    yield* quotaGuard.settle(seccompGuard.passed);
+    // Only an answer moves the verdict: a probe that could not run keeps the last one.
+    if (!found.projectQuota.supported) yield* quotaGuard.settle(false);
+    else if (seccompGuard.outcome !== "inconclusive") {
+      yield* quotaGuard.settle(seccompGuard.outcome === "passed");
+    }
+    const quotaVerdict = yield* quotaGuard.verdict;
     const nodeSelf = yield* NodeSelf;
     const container = yield* Effect.result(nodeSelf.container);
     const lastUpdate = yield* Effect.result(nodeSelf.lastUpdate);
@@ -1054,10 +1147,13 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
         builder,
         info,
         seccompGuard,
+        quotaVerdict,
         serving,
         foreignGateways,
         overlay,
         usernsRemapOffset,
+        pool,
+        projectSubnets,
         budgets,
         orphans,
         imageSpace,
@@ -1074,7 +1170,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
           found.cgroup.version === "2"
             ? found.cgroup
             : { cpu: false, memory: false, pids: false, io: false },
-        projectQuotas: found.projectQuota.supported && seccompGuard.passed,
+        projectQuotas: Option.getOrElse(quotaVerdict, () => false),
         cgroupDriver: info.cgroupDriver,
         ipv6: hasPublicIpv6(found.ipv6),
       }),

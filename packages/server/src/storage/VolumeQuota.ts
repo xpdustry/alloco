@@ -110,13 +110,38 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  /** The errno each volume's last failed sweep logged, so a lasting failure logs once. */
+  const failing = new Map<Ids.VolumeId, string>();
+
+  const sweepQuota = (volume: Ids.VolumeId) =>
+    reconcileQuota(volume).pipe(
+      Effect.tap(() => Effect.sync(() => failing.delete(volume))),
+      Effect.catchTags({
+        QuotaError: (error) =>
+          failing.get(volume) === error.errno
+            ? Effect.void
+            : Effect.andThen(
+                Effect.sync(() => failing.set(volume, error.errno)),
+                Effect.logWarning("volume.quota.failed").pipe(
+                  Effect.annotateLogs({
+                    volumeId: volume,
+                    operation: error.operation,
+                    errno: error.errno,
+                  }),
+                ),
+              ),
+      }),
+    );
+
+  /** Applies every pending cap; a volume whose kernel call fails waits for the next sweep. */
   const reconcilePendingQuotas: Effect.Effect<
     ReadonlyArray<Ids.VolumeId>,
-    QuotaFailure
+    StoreFailure | CommitFailure
   > = Effect.gen(function* () {
     const states = yield* readDb.read(quotaStates(null));
     const pending = Arr.map(Arr.filter(states, quotaPending), (state) => state.volume_id);
-    yield* Effect.forEach(pending, reconcileQuota, { concurrency: 1, discard: true });
+    for (const volume of failing.keys()) if (!pending.includes(volume)) failing.delete(volume);
+    yield* Effect.forEach(pending, sweepQuota, { concurrency: 1, discard: true });
     return pending;
   });
 

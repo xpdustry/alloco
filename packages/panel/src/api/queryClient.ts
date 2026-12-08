@@ -14,7 +14,7 @@ import { isApprovalPending } from "./client.ts";
 import { forgetConsoles } from "./console.ts";
 import { readsGone } from "./gone.ts";
 import { keys } from "./keys.ts";
-import { problemText, ProblemError, referenceOf, refused } from "./problem.ts";
+import { describeProblem, problemText, ProblemError, referenceOf, refused } from "./problem.ts";
 
 const retry = (count: number, error: unknown) => !refused(error) && count < 2;
 
@@ -27,6 +27,28 @@ export const whileFailing = (query: {
   query.state.status === "error" && !refused(query.state.error)
     ? (BACKOFF_MS[Math.min(query.state.errorUpdateCount, BACKOFF_MS.length) - 1] ?? 2000)
     : false;
+
+/**
+ * What a toast adds under a problem's title: its points where the panel words some, else the
+ * server's `detail`. A body alloco did not write (a proxy's error page) is not shown.
+ */
+const explanationOf = (error: ProblemError): ReadonlyArray<string> => {
+  const { points, detail } = describeProblem(error.problem);
+  if (points.length > 0) return points;
+  return detail === null || detail === error.title || error.problem.type === "boundary"
+    ? []
+    : [detail];
+};
+
+/** A failed change's toast: its title, then its explanation if asked for, then its reference. */
+export const errorToast = (error: unknown, withDetail: boolean): [string, string | undefined] => {
+  const reference = referenceOf(error);
+  const lines = [
+    ...(withDetail && error instanceof ProblemError ? explanationOf(error) : []),
+    ...(reference === null ? [] : [`Reference ${reference}`]),
+  ];
+  return [problemText(error), lines.length === 0 ? undefined : lines.join("\n")];
+};
 
 class PanelQueryClient extends QueryClient {
   override defaultQueryOptions<
@@ -78,12 +100,7 @@ export const createQueryClient = ({
         onUnauthenticated(error);
         const inline = mutation.meta?.inline;
         if (inline === true || (typeof inline === "function" && inline(error))) return;
-        const reference = referenceOf(error);
-        toast(
-          "danger",
-          problemText(error),
-          reference === null ? undefined : `Reference ${reference}`,
-        );
+        toast("danger", ...errorToast(error, mutation.meta?.detail === true));
       },
     }),
     defaultOptions: {

@@ -19,6 +19,7 @@ import * as Engine from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import * as Caddy from "#gateway/Caddy.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
+import { QuotaGuard } from "#host/QuotaGuard.ts";
 import { BackupScheduler } from "#lifecycle/BackupScheduler.ts";
 import { BackupSteps, STEPS as BACKUP_STEPS } from "#lifecycle/BackupSteps.ts";
 import { RECIPE_STEPS } from "#lifecycle/RecipeSteps.ts";
@@ -171,6 +172,19 @@ layer(TestStore.platform, { buildPerTest: true })("app assembly", (it) => {
         const byId = (id: string) => health.checks.find((check) => check.id === id);
         assert.isUndefined(byId("worker-go"));
         assert.include(byId("seccomp")?.found ?? "", "seccomp guard probe passed");
+
+        // A probe that cannot run says so, and keeps hard quotas as the last answer left them.
+        yield* (yield* FakeEngineControl).failNext("create container", 1, "server");
+        const unanswered = yield* node
+          .send("/v1/node/health/recheck", { method: "POST", cookie: node.cookie })
+          .pipe(Effect.flatMap((sent) => as(Catalog.NodeHealthReport)(sent.json)));
+        const rechecked = (id: string) => unanswered.checks.find((check) => check.id === id);
+        assert.strictEqual(rechecked("seccomp")?.status, "degraded");
+        assert.include(rechecked("seccomp")?.found ?? "", "did not answer");
+        assert.include(rechecked("seccomp")?.found ?? "", "kept the last verdict: hard quotas on");
+        assert.strictEqual(rechecked("project-quotas")?.status, "pass");
+        const kept = yield* (yield* QuotaGuard).hardQuotasAllowed;
+        assert.isTrue(kept);
       }),
     ),
   );

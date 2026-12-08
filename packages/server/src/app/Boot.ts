@@ -11,6 +11,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -25,6 +26,7 @@ import * as Str from "effect/String";
 import * as WebSocketTransport from "#api/WebSocketTransport.ts";
 import * as S3Reach from "#backup-store/S3Reach.ts";
 import * as BuildKit from "#builds/BuildKit.ts";
+import * as AddressPool from "#catalog/AddressPool.ts";
 import * as DnsCheck from "#catalog/DnsCheck.ts";
 import * as GatewayLayer from "#catalog/GatewayLayer.ts";
 import * as NodeIdentity from "#catalog/NodeIdentity.ts";
@@ -38,6 +40,7 @@ import * as Cloudflare from "#gateway/Cloudflare.ts";
 import * as CloudflareDns from "#gateway/CloudflareDns.ts";
 import * as GatewayConfigRender from "#gateway/Config.ts";
 import * as Identity from "#gateway/Identity.ts";
+import * as DockerBridges from "#host/DockerBridges.ts";
 import { Host } from "#host/Host.ts";
 import * as HostLayer from "#host/Host.ts";
 import * as LogFile from "#host/LogFile.ts";
@@ -106,6 +109,21 @@ const Server = NodeHttpServer.layerConfig(NodeHttp.createServer, {
 
 const DataDir = Config.String("ALLOCO_DATA_DIR").pipe(Config.withDefault(".alloco-data"));
 
+const ProjectPool = Config.String("ALLOCO_ADDRESS_POOL").pipe(
+  Config.withDefault(AddressPool.format(AddressPool.DEFAULT)),
+  Config.mapEffect((text) =>
+    Result.match(AddressPool.parse(text), {
+      onFailure: (reason) =>
+        Effect.fail(
+          new Config.ConfigError(
+            new ConfigProvider.SourceError({ message: `ALLOCO_ADDRESS_POOL: ${reason}` }),
+          ),
+        ),
+      onSuccess: Effect.succeed,
+    }),
+  ),
+);
+
 const Node = Config.all({
   volumesDir: Config.String("ALLOCO_VOLUMES_DIR").pipe(Config.withDefault("/srv/alloco/volumes")),
   managedDir: Config.String("ALLOCO_MANAGED_DIR").pipe(Config.withDefault("/srv/alloco/managed")),
@@ -126,6 +144,7 @@ const Node = Config.all({
     Config.map((origins) => [...S3Reach.originsOf(origins)]),
   ),
   manifestUrl: Config.option(Config.NonEmptyString("ALLOCO_UPDATE_MANIFEST_URL")),
+  addressPool: ProjectPool,
 });
 
 const GatewayConfig = Config.all({
@@ -258,6 +277,10 @@ const Domain = Layer.unwrap(
       gatewayResources: CaddyContainer.resourcesConfig,
     });
     const installation = yield* ReadDb.installationId;
+    // Projects made under an earlier pool keep their subnets: wall those off from backups too.
+    const subnets = yield* ReadDb.ReadDb.use((readDb) => readDb.read(AddressPool.projectSubnets));
+    const projectNetworks = AddressPool.projectNetworks(node.addressPool, subnets);
+    const dockerBridges = DockerBridges.reader();
     return Assembly.buildDomain(
       {
         volumesDir: node.volumesDir,
@@ -268,6 +291,9 @@ const Domain = Layer.unwrap(
         consoleDir: `${dataDir}/console`,
         workerImage: node.workerImage,
         s3LoopbackOrigins: node.s3LoopbackOrigins,
+        addressPool: node.addressPool,
+        projectNetworks,
+        dockerBridges,
         systemBackupsDir: Option.getOrUndefined(node.systemBackupsDir),
         keepSystemBackups: node.keepSystemBackups,
         gateway: Option.match(gateway.image, {
@@ -294,7 +320,7 @@ const Domain = Layer.unwrap(
         engine: WorkerRunner.layer.pipe(Layer.provideMerge(EngineLive)),
         host: HostLive,
         gateway: GatewayLive,
-        httpClient: S3Reach.httpClient(node.s3LoopbackOrigins),
+        httpClient: S3Reach.httpClient(node.s3LoopbackOrigins, projectNetworks, dockerBridges),
         cloudflareDns: CloudflareDns.layer().pipe(Layer.provide(PublicHttp)),
         buildKit: BuildKit.layer({
           builderImage: Option.getOrUndefined(node.builderImage),
