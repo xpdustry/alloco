@@ -69,8 +69,12 @@
   --tone-database: #818cf8;
   --tone-service: #94a3b8;
 
+  /* Orange is for what needs attention: active fault counts, and public domain addresses. */
+  --attention: #fb923c;
+  --attention-foreground: #0b0b0b;
+
   /* Addresses, as the old prototype marked them: public by domain, public on a node port; inside is muted. */
-  --addr-domain: #fb923c;
+  --addr-domain: var(--attention);
   --addr-port: #22d3ee;
 }
 
@@ -132,6 +136,8 @@
   --color-tone-web: var(--tone-web);
   --color-tone-database: var(--tone-database);
   --color-tone-service: var(--tone-service);
+  --color-attention: var(--attention);
+  --color-attention-foreground: var(--attention-foreground);
   --color-addr-domain: var(--addr-domain);
   --color-addr-port: var(--addr-port);
 }

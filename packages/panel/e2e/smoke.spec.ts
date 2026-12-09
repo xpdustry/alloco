@@ -208,7 +208,9 @@ test("opens the console and sends it a command", async ({ page }) => {
   await signIn(page);
   await openPaper(page);
   await tab(page, "Console");
-  await expect(page.getByText("Live", { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("main").getByText("Live", { exact: true })).toBeVisible({
+    timeout: 20_000,
+  });
   const command = page.getByLabel("Command");
   await command.fill("say hello from the smoke");
   await command.press("Enter");
@@ -917,7 +919,9 @@ const sweep = async (
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-slot="spinner"]')).toHaveCount(0, { timeout: 15_000 });
     if (route.endsWith("/console")) {
-      await expect(page.getByText("Live", { exact: true })).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByRole("main").getByText("Live", { exact: true })).toBeVisible({
+        timeout: 20_000,
+      });
     }
     const { scrollWidth, innerWidth } = await page.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,

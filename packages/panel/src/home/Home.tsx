@@ -29,7 +29,6 @@ import {
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
 import { Kbd } from "../ui/shadcn/kbd.tsx";
-import { NeedsYou } from "./Attention.tsx";
 import { ProjectTile, summarise, type Summary } from "./ProjectTile.tsx";
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -296,8 +295,7 @@ export function Home({ org }: { readonly org: string }) {
             )}
           </Loaded>
         </div>
-        <aside className="flex min-w-0 flex-col gap-6" aria-label="Attention and activity">
-          <NeedsYou org={org} rows={rows} />
+        <aside className="flex min-w-0 flex-col gap-6" aria-label="Activity">
           <Activity org={org} rows={rows} />
         </aside>
       </div>

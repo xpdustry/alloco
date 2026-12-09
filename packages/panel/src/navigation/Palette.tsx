@@ -247,7 +247,7 @@ export function Palette({ org }: { readonly org: string | null }) {
             )}
             <CommandItem value="page agents tokens account" onSelect={go(paths.account)}>
               <Bot />
-              Account and agent tokens
+              Account & tokens
             </CommandItem>
             <CommandItem value="page all organisations orgs" onSelect={go(paths.orgs)}>
               <Building2 />
@@ -263,12 +263,12 @@ export function Palette({ org }: { readonly org: string | null }) {
               </CommandItem>
             )}
             {org === null ? null : <OrgPages org={org} />}
+            <CommandItem value="page recipes" onSelect={go(paths.recipes)}>
+              <ScrollText />
+              Recipes
+            </CommandItem>
             {node ? (
               <>
-                <CommandItem value="page recipes" onSelect={go(paths.recipes)}>
-                  <ScrollText />
-                  Recipes
-                </CommandItem>
                 <CommandItem value="page node admin health" onSelect={go(paths.node())}>
                   <Activity />
                   Node
@@ -293,7 +293,7 @@ export function Palette({ org }: { readonly org: string | null }) {
               </CommandItem>
             ) : null}
           </CommandGroup>
-          {node ? <RecipeItems open={open} /> : null}
+          <RecipeItems open={open} />
           {many ? (
             <>
               <CommandSeparator />

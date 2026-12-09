@@ -253,8 +253,7 @@ const HANDLERS: {
   ),
   "domain.changed": invalidating(() => [roots.domains]),
   "backup.changed": invalidating(() => [roots.backups]),
-  // No panel view reads alerts yet.
-  "alert.changed": () => {},
+  "alert.changed": invalidating(() => [roots.alerts]),
   "resource.changed": (client, event) => invalidate(client, RESOURCE_ROOTS[event.data.kind]),
   "resource.deleted": (client, event) => forget(client, event.resourceId),
   "capabilities.invalidated": refetchAll,
