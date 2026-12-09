@@ -132,7 +132,7 @@ const BUILD_HINTS: Partial<Record<keyof BuildDraft, string>> = {
 };
 
 function BuildForm({ settings }: { readonly settings: Schemas["RevisedBuildSettings"] }) {
-  const gate = useCapability({ action: "node.settings.update", targets: {} });
+  const gate = useCapability({ action: "system.builds.update", targets: {} });
   const save = useUpdateBuildSettings();
   const edit = useEdit(settings, buildDraftOf);
   const body = buildSettingsOf(edit.value);

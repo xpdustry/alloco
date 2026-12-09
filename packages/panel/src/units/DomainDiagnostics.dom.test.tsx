@@ -127,6 +127,7 @@ describe("DomainDiagnostics", () => {
       "Origin lock is on for a DNS-only record, which returns 403. Proxy this record through Cloudflare or turn off origin lock.",
     ]);
     expect(view.host.textContent).toContain("_alloco-verify.auth.example.com");
+    expect(view.host.textContent).not.toContain("no public address set yet");
     await view.unmount();
   });
 

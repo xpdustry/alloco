@@ -655,14 +655,6 @@ const newServerFamily: DraftFamily<Draft> = {
 
 export const newServerDrafts = sessionDrafts(newServerFamily);
 
-/** Starts New server on `recipe`'s latest revision, its ports published where the organisation has room. */
-export const draftFromRecipe = (
-  project: string,
-  revision: string,
-  facts: RecipeFacts,
-  room: PortRoom,
-) => newServerDrafts.write(project, withRecipe(EMPTY, revision, facts, room));
-
 export const draftFromBuild = (build: Pick<Schemas["Build"], "id" | "projectId" | "repository">) =>
   newServerDrafts.write(build.projectId, withBuild(EMPTY, build));
 

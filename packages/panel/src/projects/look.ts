@@ -130,10 +130,10 @@ export const DEFAULT_LOOK: Look = { icon: "folder", color: "neutral" };
 
 const [NEUTRAL] = COLOURS;
 
-/** Each glyph by id; an id this browser does not know falls back to the folder where it is read. */
-export const GLYPH_BY_ID: Readonly<Record<string, LucideIcon>> = Object.fromEntries(
-  GLYPHS.map((each) => [each.id, each.glyph]),
-);
+/** Each glyph by id on a null-prototype lookup; an unknown or inherited key falls back to Folder. */
+const GLYPH_MAP: Record<string, LucideIcon> = Object.create(null);
+for (const each of GLYPHS) GLYPH_MAP[each.id] = each.glyph;
+export const GLYPH_BY_ID: Readonly<Record<string, LucideIcon>> = GLYPH_MAP;
 
 export const colourOf = (look: Look): Colour | undefined =>
   COLOURS.find((each) => each.id === look.color) ?? NEUTRAL;

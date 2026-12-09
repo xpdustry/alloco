@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { COLOURS, parseLooks, searchGlyphs } from "./look.ts";
+import { COLOURS, GLYPH_BY_ID, parseLooks, searchGlyphs } from "./look.ts";
 
 describe("parseLooks", () => {
   it("keeps well-formed looks and drops the rest", () => {
@@ -27,6 +27,12 @@ describe("searchGlyphs", () => {
 
   it("finds nothing for a word no icon knows", () => {
     expect(searchGlyphs("terraria")).toEqual([]);
+  });
+
+  it("ignores inherited Object.prototype property names in glyph lookups", () => {
+    expect(GLYPH_BY_ID["__proto__"]).toBeUndefined();
+    expect(GLYPH_BY_ID["constructor"]).toBeUndefined();
+    expect(GLYPH_BY_ID["toString"]).toBeUndefined();
   });
 });
 

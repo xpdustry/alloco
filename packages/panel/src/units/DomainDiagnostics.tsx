@@ -11,7 +11,7 @@ import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
-import { DnsRecordList, useNodeAddresses } from "./DnsRecordList.tsx";
+import { DnsRecordList } from "./DnsRecordList.tsx";
 import {
   calloutsOf,
   type DiagnosticRow,
@@ -76,7 +76,6 @@ function Records({ rows }: { readonly rows: ReadonlyArray<DiagnosticRow> }) {
 }
 
 function TxtRecord({ domain }: { readonly domain: HttpDomain }) {
-  const { node } = useNodeAddresses();
   return (
     <div className="flex flex-col gap-1">
       <p className="text-xs font-medium">TXT record to add at your DNS provider</p>
@@ -84,7 +83,6 @@ function TxtRecord({ domain }: { readonly domain: HttpDomain }) {
         records={[
           { type: "TXT", name: domain.verification.name, value: domain.verification.value },
         ]}
-        node={node}
       />
     </div>
   );

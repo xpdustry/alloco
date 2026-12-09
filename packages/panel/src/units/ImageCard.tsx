@@ -21,8 +21,10 @@ type Process = Schemas["UnitProcess"];
 type Build = Schemas["Build"];
 
 const shortDigest = (digest: string) => {
-  const [algorithm, hash = digest] = digest.split(":");
-  return hash.length > 16 ? `${algorithm}:${hash.slice(0, 12)}…${hash.slice(-4)}` : digest;
+  const at = digest.lastIndexOf("@");
+  const bare = at === -1 ? digest : digest.slice(at + 1);
+  const [algorithm, hash = bare] = bare.split(":");
+  return hash.length > 16 ? `${algorithm}:${hash.slice(0, 12)}…${hash.slice(-4)}` : bare;
 };
 
 function Row({ label, children }: { readonly label: string; readonly children: ReactNode }) {
@@ -177,7 +179,7 @@ function Image({
           ) : (
             <BuildRows build={build} />
           )}
-          <Row label="Running digest">
+          <Row label="Pinned digest">
             <Mono text={process.imageDigest} shown={shortDigest(process.imageDigest)} />
             <CopyButton text={process.imageDigest} what="Image digest" />
           </Row>

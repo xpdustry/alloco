@@ -10,9 +10,6 @@ import { Link } from "../navigation/Link.tsx";
 import { holdsOnNode } from "../navigation/me.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { FormDialog } from "../org/FormDialog.tsx";
-import { draftFromRecipe, type PortRoom } from "../projects/newServerDraft.ts";
-import { useOrgPorts } from "../projects/PortFields.tsx";
-import { recipeFactsOf } from "../projects/recipeFacts.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { CodeArea } from "../ui/CodeArea.tsx";
@@ -164,7 +161,6 @@ interface Deploy {
   readonly offered: ReadonlySet<string> | undefined;
   /** Projects where this person may create a server. */
   readonly projects: ReadonlyArray<Schemas["Project"]>;
-  readonly room: PortRoom;
 }
 
 const useDeploy = (org: string): Deploy => {
@@ -174,24 +170,17 @@ const useDeploy = (org: string): Deploy => {
   const gates = useCapabilities(
     projects.map((project) => ({ action: "unit.create", targets: { project: project.id } })),
   );
-  const ports = useOrgPorts(org);
   return {
     org,
     offered: offered === undefined ? undefined : new Set(offered.map((recipe) => recipe.id)),
     projects: projects.filter((_, index) => gates[index]?.allowed === true),
-    room: { ranges: ports.ranges ?? [], claims: ports.claims },
   };
 };
 
-const deployTo = (deploy: Deploy, recipe: Recipe, project: string) => {
-  draftFromRecipe(
-    project,
-    recipe.latestRevision.id,
-    recipeFactsOf(recipe.latestRevision.yaml),
-    deploy.room,
+const deployTo = (deploy: Deploy, recipe: Recipe, project: string) =>
+  navigate(
+    `${paths.newServer(deploy.org, project)}?recipe=${encodeURIComponent(recipe.latestRevision.id)}`,
   );
-  navigate(paths.newServer(deploy.org, project));
-};
 
 function DeployButton({
   recipe,

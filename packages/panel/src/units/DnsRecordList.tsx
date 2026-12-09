@@ -46,12 +46,13 @@ export function DnsRecordList({
   node,
 }: {
   readonly records: ReadonlyArray<DnsRecord>;
-  readonly node: ReturnType<typeof useNodeAddresses>["node"];
+  /** Node address lookup; omit for TXT-only lists that do not depend on public node IPs. */
+  readonly node?: ReturnType<typeof useNodeAddresses>["node"];
 }) {
   const pointed = records.some((record) => record.type === "A" || record.type === "AAAA");
   return (
     <div className="flex flex-col gap-1.5">
-      {node.state === "failed" ? (
+      {node?.state === "failed" ? (
         <ProblemBanner
           title="Could not load the node's address"
           hint="The A and AAAA records show once it loads."
@@ -59,7 +60,7 @@ export function DnsRecordList({
           onRetry={node.retry}
         />
       ) : null}
-      {answered(node) && !pointed ? (
+      {node !== undefined && answered(node) && !pointed ? (
         <p className="text-xs text-warning">
           This node has no public address set yet, so there is nothing to point an A or AAAA record
           at. Ask the node's admin to set one.
