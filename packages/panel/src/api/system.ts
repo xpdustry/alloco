@@ -10,6 +10,7 @@ import {
 
 import { api, read, type Schemas, send, useAction } from "./client.ts";
 import { keys, roots } from "./keys.ts";
+import type { Based } from "./seen.ts";
 
 export const systemStatusQuery = queryOptions({
   queryKey: keys.systemStatus,
@@ -206,3 +207,25 @@ export const refreshSystemLogs = (client: QueryClient, filter: LogFilter) => {
   );
   return client.refetchQueries({ queryKey, exact: true });
 };
+
+export const buildSettingsQuery = queryOptions({
+  queryKey: keys.buildSettings,
+  queryFn: ({ signal }) => read(api.GET("/v1/system/builds", { signal })),
+});
+
+export const useUpdateBuildSettings = () =>
+  useAction(
+    (body: Based<Schemas["RevisedBuildSettings"]>) => send(api.PUT("/v1/system/builds", { body })),
+    { inline: true, success: "Build settings saved", invalidates: () => [keys.buildSettings] },
+  );
+
+export const startSettingsQuery = queryOptions({
+  queryKey: keys.startSettings,
+  queryFn: ({ signal }) => read(api.GET("/v1/system/starts", { signal })),
+});
+
+export const useUpdateStartSettings = () =>
+  useAction(
+    (body: Based<Schemas["RevisedStartSettings"]>) => send(api.PUT("/v1/system/starts", { body })),
+    { inline: true, success: "Start settings saved", invalidates: () => [keys.startSettings] },
+  );
