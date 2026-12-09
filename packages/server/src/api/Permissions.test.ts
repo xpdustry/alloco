@@ -985,10 +985,9 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
             token: { bearer },
           };
 
-          /** Every walk, with the engine as it is now. */
+          /** Every walk over Org A's real ids, with the engine as it is now. */
           const walks = Effect.gen(function* () {
             const concealed = yield* oracle(send, () => credentials.stranger, probed, real);
-            const never = yield* oracle(send, () => credentials.stranger, probed, fake);
             const refusals = yield* oracle(
               send,
               (call) => credentials[call.refused.who],
@@ -996,11 +995,12 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
               real,
             );
             const anonymous = yield* oracle(send, () => credentials.anonymous, signedIn, real);
-            return { concealed, never, refusals, anonymous };
+            return { concealed, refusals, anonymous };
           });
 
           const before = yield* snapshot(send, cookie, real);
           const ready = yield* walks;
+          const never = yield* oracle(send, () => credentials.stranger, probed, fake);
           yield* TestLifecycle.engineDown;
           const down = yield* walks;
           yield* TestLifecycle.engineUp(false);
@@ -1018,11 +1018,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
           );
           const told = (seen: typeof ready.concealed) =>
             Arr.map(seen, (one) => `${one.key}: ${one.asked} → ${one.answer}`);
-          assert.deepStrictEqual(
-            told(ready.concealed),
-            told(ready.never),
-            "a stranger learns nothing",
-          );
+          assert.deepStrictEqual(told(ready.concealed), told(never), "a stranger learns nothing");
           assert.deepStrictEqual(
             unexpected(ready.concealed, (index) => Arr.getUnsafe(probed, index)[1].status ?? 404),
             [],
