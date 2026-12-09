@@ -3,7 +3,7 @@ import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { Card, CardHeader } from "../ui/Card.tsx";
-import { Table, Td, Tr } from "../ui/DataTable.tsx";
+import { Table, TableDetail, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Badge } from "../ui/reui/badge.tsx";
@@ -32,15 +32,13 @@ function UnitRows({ org, unit }: { readonly org: string; readonly unit: Schemas[
   const { addresses, failure } = useAddressRead(unit, network.allowed);
   const unread =
     failure === null ? null : (
-      <Tr key="unread">
-        <Td colSpan={5} className="h-auto py-2">
-          <ProblemBanner
-            title={`Some addresses for ${unit.name} could not be loaded`}
-            error={failure.error}
-            onRetry={failure.retry}
-          />
-        </Td>
-      </Tr>
+      <TableDetail key="unread" columns={5} className="py-2">
+        <ProblemBanner
+          title={`Some addresses for ${unit.name} could not be loaded`}
+          error={failure.error}
+          onRetry={failure.retry}
+        />
+      </TableDetail>
     );
   return [
     unread,
