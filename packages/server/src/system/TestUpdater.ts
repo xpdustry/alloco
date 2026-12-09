@@ -367,11 +367,25 @@ export const layer = layerFrom();
  * while the response body is still decoding asynchronously.
  */
 const pollPending = (fiber: Fiber.Fiber<unknown, unknown>, answered: Answered) =>
-  TestClock.testClockWith((clock) => {
-    const settled = () =>
-      fiber.pollUnsafe() !== undefined ||
-      clock.stateUnsafe().sleeps.some(([, latch]) => !answered.pending.has(latch));
-    return clock.withLive(Effect.repeat(Effect.sleep("1 millis"), { until: settled }));
+  TestClock.testClockWith((clock) =>
+    liveUntil(
+      () =>
+        fiber.pollUnsafe() !== undefined ||
+        clock.stateUnsafe().sleeps.some(([, latch]) => !answered.pending.has(latch)),
+    ),
+  );
+
+const nextTurn = Effect.callback<void>((resume) => {
+  setImmediate(() => resume(Effect.void));
+});
+
+/**
+ * Lets real I/O run until `settled`, checked first and then after each turn of the event loop: a
+ * timer would add the kernel's slack to every one of an update's many polls.
+ */
+export const liveUntil = (settled: () => boolean): Effect.Effect<void> =>
+  Effect.suspend(function loop(): Effect.Effect<void> {
+    return settled() ? Effect.void : Effect.andThen(nextTurn, Effect.suspend(loop));
   });
 
 export const driver = Effect.map(
