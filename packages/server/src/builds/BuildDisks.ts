@@ -118,6 +118,8 @@ export class BuildDisks extends Context.Service<BuildDisks, Shape>()("alloco/bui
 export interface Options {
   readonly volumesDir: string;
   readonly usernsRemapOffset: number;
+  /** How many entries a sweep reads of each directory; what lies past them waits for a later one. */
+  readonly listed?: number;
 }
 
 const QuotaRow = Schema.Struct({ owner_id: Schema.String, quota_project_id: Schema.Int });
@@ -359,7 +361,7 @@ const make = Effect.fn("BuildDisks.make")(function* (options: Options) {
   );
 
   const listed = (relPath: string) =>
-    Effect.map(host.listDir(volumesDir, relPath, { limit: LISTED }), (listing) =>
+    Effect.map(host.listDir(volumesDir, relPath, { limit: options.listed ?? LISTED }), (listing) =>
       listing._tag === "listed"
         ? {
             names: Arr.map(listing.entries, (entry) => entry.name),
