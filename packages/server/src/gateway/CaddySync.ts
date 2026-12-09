@@ -130,6 +130,11 @@ export interface CaddySyncOptions {
   /** Cloudflare refresh interval; `null` disables background refresh. */
   readonly cloudflareEvery?: Duration.Duration | null;
   /**
+   * How long a healthy gateway goes between passes nothing woke; `null` waits for a wake alone.
+   * Backoff retries after a failed pass run either way.
+   */
+  readonly checkEvery?: Duration.Duration | null;
+  /**
    * Reads `gateway-overlay.json` afresh on every pass: none when it is missing. Without it, no
    * overlay is ever read.
    */
@@ -220,7 +225,6 @@ const countOf = (fences: ReadonlyArray<FenceRow>) => ({
 const REDACTED = "‹redacted›";
 const RETRY_BASE = Duration.millis(200);
 const RETRY_MAX = Duration.seconds(30);
-const CHECK_EVERY = Duration.seconds(30);
 
 /** `lastError.tag` when the responding gateway belongs to a different installation. */
 export const NOT_OURS = "GatewayNotOurs";
@@ -432,6 +436,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       Ref.update(state, (current) => ({
         ...current,
         lastError: { tag: "CaddyRejected", detail, at },
+        failures: 0,
         ...answered(current, now),
       })),
     );
@@ -799,14 +804,15 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const backoff = (failures: number) =>
     Duration.min(Duration.times(RETRY_BASE, 2 ** Math.min(failures - 1, 30)), RETRY_MAX);
 
+  const checkEvery = options.checkEvery === undefined ? Duration.seconds(30) : options.checkEvery;
   const loopOnce = Effect.gen(function* () {
     const { failures } = yield* Ref.get(state);
-    yield* routeSignal.next.pipe(
-      Effect.timeoutOrElse({
-        duration: failures === 0 ? CHECK_EVERY : backoff(failures),
-        orElse: () => Ref.set(pending, true),
-      }),
-    );
+    const wait = failures === 0 ? checkEvery : backoff(failures);
+    yield* wait === null
+      ? routeSignal.next
+      : routeSignal.next.pipe(
+          Effect.timeoutOrElse({ duration: wait, orElse: () => Ref.set(pending, true) }),
+        );
     yield* reconcile;
   });
 

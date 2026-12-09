@@ -27,7 +27,6 @@ const NODE_ID = "fake-node";
 const RUNNING_IMAGE = ImageId.make(`sha256:${"1".repeat(64)}`);
 const RELEASE_IMAGE = ImageId.make(`sha256:${"2".repeat(64)}`);
 const RELEASE_DIGEST = `sha256:${"3".repeat(64)}`;
-const SETTLE = Duration.seconds(4);
 
 /** The running version's next patch, so the fake release is always newer. */
 const nextPatch = (version: string) => {
@@ -83,10 +82,10 @@ const recordOf = (
 
 /**
  * The node's own Docker, with the node container running and the release's image in the registry.
- * Starting the updater records the update `running`, then `done` once `SETTLE` passes; the node
+ * Starting the updater records the update `running`, then `done` once `settle` passes; the node
  * itself never restarts, so it keeps reporting `VERSION`.
  */
-export const selfContainers = (dataDir: string) =>
+export const selfContainers = (dataDir: string, settle: Duration.Duration) =>
   Layer.effect(
     SelfContainers,
     Effect.gen(function* () {
@@ -122,7 +121,7 @@ export const selfContainers = (dataDir: string) =>
           const at = yield* Clock.currentTimeMillis;
           yield* write(recordOf(updateId, "running", at));
           yield* Effect.gen(function* () {
-            yield* Effect.sleep(SETTLE);
+            yield* Effect.sleep(settle);
             const done = yield* Clock.currentTimeMillis;
             yield* write({ ...recordOf(updateId, "done", at), updatedAt: done });
             yield* containers.stop(container.id, { timeoutSeconds: 0 }).pipe(Effect.ignore);

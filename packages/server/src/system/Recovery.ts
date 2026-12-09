@@ -88,8 +88,8 @@ const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(functi
 });
 
 /** Builds an offline store layer with no event publishers attached. */
-const offlineStore = (dataDir: string) =>
-  Credentials.layer().pipe(
+const offlineStore = (dataDir: string, passwordHash?: Credentials.PasswordHash) =>
+  Credentials.layer({ passwordHash }).pipe(
     Layer.provideMerge(KeyRing.layer({ path: `${dataDir}/${KEY_FILE}`, readOnly: true })),
     Layer.provideMerge(Commit.layer),
     Layer.provideMerge(ReadDb.layer),
@@ -124,6 +124,8 @@ export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (opti
   readonly dataDir: string;
   readonly username: string;
   readonly password: Redacted.Redacted<string>;
+  /** Argon2id's cost; the node's own unless a test asks for less. */
+  readonly passwordHash?: Credentials.PasswordHash;
 }) {
   const fs = yield* FileSystem.FileSystem;
   if (!(yield* fs.exists(`${options.dataDir}/${DATABASE}`))) {
@@ -133,7 +135,7 @@ export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (opti
     Effect.gen(function* () {
       yield* exclusively(options.dataDir);
       yield* refuseUnsettledUpdate(options.dataDir);
-      const context = yield* Layer.build(offlineStore(options.dataDir));
+      const context = yield* Layer.build(offlineStore(options.dataDir, options.passwordHash));
       const credentials = Context.get(context, Credentials.Credentials);
       const writeDb = Context.get(context, WriteDb);
       const passwordHash = yield* credentials.hashPassword(options.password);

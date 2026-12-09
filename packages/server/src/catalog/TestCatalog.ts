@@ -112,6 +112,8 @@ export const gateway = (options: {
   readonly caddy?: FakeCaddy.FakeCaddyOptions;
   readonly panelHostnames?: ReadonlyArray<string>;
   readonly lookEvery?: Duration.Duration | null;
+  /** Off unless a test needs the periodic pass: every `TestClock` jump would replay it otherwise. */
+  readonly checkEvery?: Duration.Duration | null;
   readonly readOverlay?: CaddySync.CaddySyncOptions["readOverlay"];
 }) =>
   GatewayLayer.layer({
@@ -120,6 +122,7 @@ export const gateway = (options: {
     cloudflareEvery: null,
     dnsEvery: null,
     lookEvery: options.lookEvery ?? null,
+    checkEvery: options.checkEvery ?? null,
     ...(options.panelHostnames === undefined ? {} : { panelHostnames: options.panelHostnames }),
     ...(options.readOverlay === undefined ? {} : { readOverlay: options.readOverlay }),
   }).pipe(

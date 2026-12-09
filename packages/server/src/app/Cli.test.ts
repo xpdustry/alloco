@@ -26,7 +26,6 @@ import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 
-import { CHEAP_PASSWORD_HASH } from "#access/TestAccess.ts";
 import { capturing, exitCode } from "#cli/api/TestOutput.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -52,9 +51,7 @@ const node = Layer.effect(
   Effect.gen(function* () {
     const port = yield* freePort;
     const dataDir = yield* FakeNode.tempDataDir;
-    yield* Layer.build(
-      FakeNode.layer({ port, dataDir, panelDir: dataDir, passwordHash: CHEAP_PASSWORD_HASH }),
-    );
+    yield* Layer.build(FakeNode.layer({ port, dataDir, panelDir: dataDir }));
     return `http://127.0.0.1:${port}`;
   }),
 ).pipe(Layer.provide(TestStore.platform));

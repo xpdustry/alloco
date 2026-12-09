@@ -629,19 +629,29 @@ const holds = (policy: Supervision.Policy["crashRestartWithPendingConfig"]) =>
     { policy: { crashRestartWithPendingConfig: policy }, readiness: probe },
   );
 
-layer(TestStore.platform, { buildPerTest: true })("lifecycle/UnitReconciler model", (it) => {
-  it.effect(
-    "gives a rival the start slot once the first run is ready, that run staying up",
-    () => readyFreesTheSlot,
-  );
-  it.effect(
-    `holds its properties over ${RUNS} schedules, a crash applying saved changes`,
-    () => holds("fresh"),
-    RUNS > 50 ? LONG : 30_000,
-  );
-  it.effect(
-    `holds its properties over ${RUNS} schedules, a crash restarting the container as made`,
-    () => holds("reuse"),
-    RUNS > 50 ? LONG : 30_000,
-  );
-});
+const CRASHES: Readonly<Record<Supervision.Policy["crashRestartWithPendingConfig"], string>> = {
+  fresh: "a crash applying saved changes",
+  reuse: "a crash restarting the container as made",
+};
+
+/**
+ * The model under `policy`, a property test file each: with `rival`, it also checks the one start
+ * slot a run gives back once ready.
+ */
+export const suite = (
+  policy: Supervision.Policy["crashRestartWithPendingConfig"],
+  rival: boolean,
+) =>
+  layer(TestStore.platform, { buildPerTest: true })("lifecycle/UnitReconciler model", (it) => {
+    if (rival) {
+      it.effect(
+        "gives a rival the start slot once the first run is ready, that run staying up",
+        () => readyFreesTheSlot,
+      );
+    }
+    it.effect(
+      `holds its properties over ${RUNS} schedules, ${CRASHES[policy]}`,
+      () => holds(policy),
+      RUNS > 50 ? LONG : 30_000,
+    );
+  });

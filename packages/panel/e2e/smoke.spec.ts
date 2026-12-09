@@ -4,7 +4,15 @@
  */
 import * as NodeFSP from "node:fs/promises";
 
-import { expect, test as base, type APIRequestContext, type Page } from "@playwright/test";
+import {
+  expect,
+  test as base,
+  type APIRequestContext,
+  type BrowserContextOptions,
+  type Page,
+} from "@playwright/test";
+
+import { nodeOf } from "./nodes.ts";
 
 const ADMIN = { username: "admin", password: "alloco-fake-admin" };
 
@@ -23,7 +31,32 @@ interface Refusal {
 
 const pathOf = (url: string) => (URL.canParse(url) ? new URL(url).pathname : url);
 
-const test = base.extend<{ refusals: Array<Refusal>; problems: Array<string> }>({
+/** Signed out: what a browser holds before anyone signs in on it. */
+const SIGNED_OUT: BrowserContextOptions["storageState"] = { cookies: [], origins: [] };
+
+const test = base.extend<
+  { refusals: Array<Refusal>; problems: Array<string> },
+  { session: BrowserContextOptions["storageState"] }
+>({
+  // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this destructuring; it has none.
+  baseURL: async ({}, use, testInfo) => use(nodeOf(testInfo.parallelIndex).url),
+  // The admin signs in to the worker's node once; each flow's browser starts signed in.
+  session: [
+    async ({ playwright }, use, workerInfo) => {
+      const url = nodeOf(workerInfo.parallelIndex).url;
+      const request = await playwright.request.newContext({ baseURL: url });
+      const answer = await request.post("/v1/auth/login", {
+        data: ADMIN,
+        headers: { origin: url },
+      });
+      expect(answer.ok(), `${answer.status()} ${await answer.text()}`).toBe(true);
+      const state = await request.storageState();
+      await request.dispose();
+      await use(state);
+    },
+    { scope: "worker" },
+  ],
+  storageState: async ({ session }, use) => use(session),
   // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this destructuring; it has none.
   refusals: async ({}, use) => use([]),
   problems: [
@@ -69,11 +102,9 @@ const test = base.extend<{ refusals: Array<Refusal>; problems: Array<string> }>(
   ],
 });
 
-const signIn = async (page: Page) => {
+/** The organisation's home, where a signed-in admin lands. */
+const openHome = async (page: Page) => {
   await page.goto("/");
-  await page.getByLabel("Username").fill(ADMIN.username);
-  await page.getByLabel("Password", { exact: true }).fill(ADMIN.password);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
 };
 
@@ -94,38 +125,45 @@ const properties = (page: Page) =>
 
 const tab = (page: Page, name: string) => page.getByRole("tab", { name, exact: true }).click();
 
-test("signs in and lands on the organisation's home", async ({ page }) => {
-  await signIn(page);
+test("signs in and lands on the organisation's home", { tag: "@mobile" }, async ({ page }) => {
+  await page.context().clearCookies();
+  await page.goto("/");
+  await page.getByLabel("Username").fill(ADMIN.username);
+  await page.getByLabel("Password", { exact: true }).fill(ADMIN.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
   await expect(page.getByText("survival").first()).toBeVisible();
 });
 
-test("skips to content, focuses each new page's heading, and titles the tab after it", async ({
-  page,
-}) => {
-  await signIn(page);
-  await expect(page).toHaveTitle("Home - alloco");
-  // A fresh load leaves focus alone, so the first Tab reaches the skip link before anything else.
-  await page.reload();
-  await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
-  await page.keyboard.press("Tab");
-  const skip = page.getByRole("link", { name: "Skip to content" });
-  await expect(skip).toBeFocused();
-  await expect(skip).toBeInViewport();
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("main")).toBeFocused();
+test(
+  "skips to content, focuses each new page's heading, and titles the tab after it",
+  { tag: "@mobile" },
+  async ({ page }) => {
+    await openHome(page);
+    await expect(page).toHaveTitle("Home - alloco");
+    // A fresh load leaves focus alone, so the first Tab reaches the skip link before anything else.
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+    await page.keyboard.press("Tab");
+    const skip = page.getByRole("link", { name: "Skip to content" });
+    await expect(skip).toBeFocused();
+    await expect(skip).toBeInViewport();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("main")).toBeFocused();
 
-  await openPaper(page);
-  await expect(page.getByRole("heading", { level: 1, name: "paper" })).toBeFocused();
-  await expect(page).toHaveTitle("paper - alloco");
-  // Switching tabs keeps the same screen: focus stays on the tab, the title on the server.
-  await tab(page, "Console");
-  await expect(page).toHaveURL(/\/console$/u);
-  await expect(page.getByRole("tab", { name: "Console", exact: true })).toBeFocused();
-  await expect(page).toHaveTitle("paper - alloco");
-});
+    await openPaper(page);
+    await expect(page.getByRole("heading", { level: 1, name: "paper" })).toBeFocused();
+    await expect(page).toHaveTitle("paper - alloco");
+    // Switching tabs keeps the same screen: focus stays on the tab, the title on the server.
+    await tab(page, "Console");
+    await expect(page).toHaveURL(/\/console$/u);
+    await expect(page.getByRole("tab", { name: "Console", exact: true })).toBeFocused();
+    await expect(page).toHaveTitle("paper - alloco");
+  },
+);
 
 test("saves a server's mount directly and restarts it to apply", async ({ page }) => {
-  await signIn(page);
+  await openHome(page);
   await openPaper(page);
   await tab(page, "Volumes");
   const needed = page.getByRole("main").getByText("Restart needed").first();
@@ -149,63 +187,71 @@ test("saves a server's mount directly and restarts it to apply", async ({ page }
   await expect(needed).toBeHidden({ timeout: 20_000 });
 });
 
-test("includes a volume's managed files in its backups only once confirmed", async ({ page }) => {
-  await signIn(page);
-  await openPaper(page);
-  await tab(page, "Volumes");
-  const badge = page.getByRole("list", { name: "Volumes" }).getByText("Managed files in backups");
-  const setting = async () => {
-    await page.getByRole("button", { name: "Actions for world" }).click();
-    await page.getByRole("menuitem", { name: /^Include managed files in backups/u }).click();
-  };
-  const confirm = page.getByRole("alertdialog", { name: "Include managed files in backups?" });
-  await expect(page.getByRole("button", { name: "Actions for world" })).toBeVisible();
-  // Each width runs on the same node: start from off, which asks nothing.
-  if (await badge.isVisible()) {
+test(
+  "includes a volume's managed files in its backups only once confirmed",
+  { tag: "@mobile" },
+  async ({ page }) => {
+    await openHome(page);
+    await openPaper(page);
+    await tab(page, "Volumes");
+    const badge = page.getByRole("list", { name: "Volumes" }).getByText("Managed files in backups");
+    const setting = async () => {
+      await page.getByRole("button", { name: "Actions for world" }).click();
+      await page.getByRole("menuitem", { name: /^Include managed files in backups/u }).click();
+    };
+    const confirm = page.getByRole("alertdialog", { name: "Include managed files in backups?" });
+    await expect(page.getByRole("button", { name: "Actions for world" })).toBeVisible();
+    // Each width runs on the same node: start from off, which asks nothing.
+    if (await badge.isVisible()) {
+      await setting();
+      await expect(badge).toBeHidden();
+    }
     await setting();
+    await expect(confirm).toContainText("Anyone who can download");
+    await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(badge).toBeHidden();
-  }
-  await setting();
-  await expect(confirm).toContainText("Anyone who can download");
-  await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(badge).toBeHidden();
-  await setting();
-  await confirm.getByRole("button", { name: "Include managed files", exact: true }).click();
-  await expect(badge).toBeVisible();
-  const marked = page.getByRole("cell", { name: /Managed files/u });
-  const listed = page
-    .getByText("No backups yet")
-    .or(page.getByRole("button", { name: "Backup actions", exact: true }).first());
-  await tab(page, "Backups");
-  await expect(listed).toBeVisible();
-  const before = await marked.count();
-  await page.getByRole("button", { name: "Back up now", exact: true }).click();
-  await expect(marked).toHaveCount(before + 1, { timeout: 20_000 });
-  // Turning it off asks nothing and leaves the backups it took marked.
-  await tab(page, "Volumes");
-  await setting();
-  await expect(confirm).toBeHidden();
-  await expect(badge).toBeHidden();
-  await tab(page, "Backups");
-  await expect(marked).toHaveCount(before + 1);
-});
+    await setting();
+    await confirm.getByRole("button", { name: "Include managed files", exact: true }).click();
+    await expect(badge).toBeVisible();
+    const marked = page.getByRole("cell", { name: /Managed files/u });
+    const listed = page
+      .getByText("No backups yet")
+      .or(page.getByRole("button", { name: "Backup actions", exact: true }).first());
+    await tab(page, "Backups");
+    await expect(listed).toBeVisible();
+    const before = await marked.count();
+    await page.getByRole("button", { name: "Back up now", exact: true }).click();
+    await expect(marked).toHaveCount(before + 1, { timeout: 20_000 });
+    // Turning it off asks nothing and leaves the backups it took marked.
+    await tab(page, "Volumes");
+    await setting();
+    await expect(confirm).toBeHidden();
+    await expect(badge).toBeHidden();
+    await tab(page, "Backups");
+    await expect(marked).toHaveCount(before + 1);
+  },
+);
 
-test("stops and starts a server and sees its live state change", async ({ page }) => {
-  await signIn(page);
-  await openPaper(page);
-  const state = page
-    .getByRole("main")
-    .getByText(/^(Running|Stopped|Starting|Stopping)$/u)
-    .first();
-  await expect(state).toHaveText("Running");
-  await page.getByRole("button", { name: "Stop", exact: true }).click();
-  await expect(state).toHaveText("Stopped", { timeout: 20_000 });
-  await page.getByRole("button", { name: "Start", exact: true }).click();
-  await expect(state).toHaveText("Running", { timeout: 20_000 });
-});
+test(
+  "stops and starts a server and sees its live state change",
+  { tag: "@mobile" },
+  async ({ page }) => {
+    await openHome(page);
+    await openPaper(page);
+    const state = page
+      .getByRole("main")
+      .getByText(/^(Running|Stopped|Starting|Stopping)$/u)
+      .first();
+    await expect(state).toHaveText("Running");
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(state).toHaveText("Stopped", { timeout: 20_000 });
+    await page.getByRole("button", { name: "Start", exact: true }).click();
+    await expect(state).toHaveText("Running", { timeout: 20_000 });
+  },
+);
 
-test("opens the console and sends it a command", async ({ page }) => {
-  await signIn(page);
+test("opens the console and sends it a command", { tag: "@mobile" }, async ({ page }) => {
+  await openHome(page);
   await openPaper(page);
   await tab(page, "Console");
   await expect(page.getByRole("main").getByText("Live", { exact: true })).toBeVisible({
@@ -217,8 +263,8 @@ test("opens the console and sends it a command", async ({ page }) => {
   await expect(command).toHaveValue("");
 });
 
-test("opens a file, edits it and saves it", async ({ page }) => {
-  await signIn(page);
+test("opens a file, edits it and saves it", { tag: "@mobile" }, async ({ page }) => {
+  await openHome(page);
   await openPaper(page);
   await tab(page, "Files");
   await properties(page).click();
@@ -244,7 +290,7 @@ test("opens a file, edits it and saves it", async ({ page }) => {
  * acting on the same thing while the person in the browser works on it.
  */
 const other = async (request: APIRequestContext) => {
-  const origin = { origin: new URL(test.info().project.use.baseURL ?? "").origin };
+  const origin = { origin: nodeOf(test.info().parallelIndex).url };
   const ok = async <T>(response: Promise<import("@playwright/test").APIResponse>): Promise<T> => {
     const answer = await response;
     expect(answer.ok(), `${answer.status()} ${answer.url()} ${await answer.text()}`).toBe(true);
@@ -350,7 +396,7 @@ test("asks before an upload replaces a file that appeared after the folder was l
   const node = await other(request);
   const name = `appeared-${Date.now()}.txt`;
   refusals.push({ method: "POST", path: `/v1/units/${node.paper}/uploads`, status: 409 });
-  await signIn(page);
+  await openHome(page);
   await page.goto(`/o/${node.org}/servers/${node.paper}/files?path=%2Fdata`);
   await expect(page.getByRole("button", { name: "server.properties", exact: true })).toBeVisible();
   // Someone else writes the same name after the folder was listed here.
@@ -375,7 +421,7 @@ test("asks before an extraction replaces what is already in the folder", async (
   const name = `smoke-${Date.now()}.tar`;
   await node.write(`/data/${name}`, "an archive");
   try {
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${node.org}/servers/${node.paper}/files?path=%2Fdata`);
     await page.getByRole("button", { name: `Actions for ${name}` }).click();
     await page.getByRole("menuitem", { name: "Extract here", exact: true }).click();
@@ -398,7 +444,7 @@ test("streams a file too large for the editor to disk", async ({ page, request }
   const bytes = 9 * 1024 * 1024;
   await node.upload(`/data/${name}`, Buffer.alloc(bytes, 7));
   try {
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${node.org}/servers/${node.paper}/files?path=%2Fdata`);
     await page.getByRole("button", { name: `Actions for ${name}` }).click();
     const downloading = page.waitForEvent("download");
@@ -422,7 +468,7 @@ test("follows long archive changes to their end, and says why a broken one faile
   await node.write(`/data/${slow}`, "an archive");
   await node.write(`/data/${broken}`, "not gzip");
   try {
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${node.org}/servers/${node.paper}/files?path=%2Fdata`);
     const extract = async (name: string) => {
       await page.getByRole("button", { name: `Actions for ${name}` }).click();
@@ -463,7 +509,7 @@ test("never saves a rename over one made meanwhile, and keeps theirs", async ({
   const read = async () => (await node.call<Org>("GET", orgUrl)).organisation;
   const before = await read();
   try {
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${node.org}/settings`);
     const name = page.getByLabel("Name", { exact: true });
     await expect(name).toHaveValue(before.name);
@@ -481,39 +527,39 @@ test("never saves a rename over one made meanwhile, and keeps theirs", async ({
   }
 });
 
-test("keeps unsaved text when the file on disk turns into bytes the editor cannot show", async ({
-  page,
-  request,
-  refusals,
-}) => {
-  const node = await other(request);
-  const original = await node.read("/data/server.properties");
-  refusals.push({ method: "PUT", path: `/v1/units/${node.paper}/files/content`, status: 409 });
-  try {
-    await signIn(page);
-    await openPaper(page);
-    await tab(page, "Files");
-    await properties(page).click();
-    const editor = page.getByRole("textbox").filter({ hasText: "motd=" }).first();
-    await expect(editor).toBeVisible();
-    await editor.click();
-    await page.keyboard.press("ControlOrMeta+End");
-    await page.keyboard.type("\nkept=yes");
-    await expect(page.getByText("Unsaved changes")).toBeVisible();
-    // The server rewrites it as binary meanwhile: the save is refused, the text stays.
-    await node.write("/data/server.properties", Buffer.from([0x00, 0xff, 0x03]));
-    await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByText("Save your edits as a new file or copy the text")).toBeVisible();
-    await expect(page.getByText("kept=yes")).toBeVisible();
-    await expect(page.getByText("Unsaved changes")).toBeVisible();
-    // Overwriting is a deliberate click, and replaces only the bytes that read found.
-    await page.getByRole("button", { name: "Overwrite", exact: true }).click();
-    await expect(page.getByText("Unsaved changes")).toBeHidden();
-    expect(await node.read("/data/server.properties")).toContain("kept=yes");
-  } finally {
-    await node.write("/data/server.properties", original);
-  }
-});
+test(
+  "keeps unsaved text when the file on disk turns into bytes the editor cannot show",
+  { tag: "@mobile" },
+  async ({ page, request, refusals }) => {
+    const node = await other(request);
+    const original = await node.read("/data/server.properties");
+    refusals.push({ method: "PUT", path: `/v1/units/${node.paper}/files/content`, status: 409 });
+    try {
+      await openHome(page);
+      await openPaper(page);
+      await tab(page, "Files");
+      await properties(page).click();
+      const editor = page.getByRole("textbox").filter({ hasText: "motd=" }).first();
+      await expect(editor).toBeVisible();
+      await editor.click();
+      await page.keyboard.press("ControlOrMeta+End");
+      await page.keyboard.type("\nkept=yes");
+      await expect(page.getByText("Unsaved changes")).toBeVisible();
+      // The server rewrites it as binary meanwhile: the save is refused, the text stays.
+      await node.write("/data/server.properties", Buffer.from([0x00, 0xff, 0x03]));
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(page.getByText("Save your edits as a new file or copy the text")).toBeVisible();
+      await expect(page.getByText("kept=yes")).toBeVisible();
+      await expect(page.getByText("Unsaved changes")).toBeVisible();
+      // Overwriting is a deliberate click, and replaces only the bytes that read found.
+      await page.getByRole("button", { name: "Overwrite", exact: true }).click();
+      await expect(page.getByText("Unsaved changes")).toBeHidden();
+      expect(await node.read("/data/server.properties")).toContain("kept=yes");
+    } finally {
+      await node.write("/data/server.properties", original);
+    }
+  },
+);
 
 test("saves a stale resources edit without reverting what someone else saved meanwhile", async ({
   page,
@@ -524,7 +570,7 @@ test("saves a stale resources edit without reverting what someone else saved mea
   const before = await node.unit();
   refusals.push({ method: "PATCH", path: `/v1/units/${node.paper}`, status: 409 });
   try {
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${node.org}/servers/${node.paper}/settings`);
     await page.getByRole("button", { name: "Edit", exact: true }).first().click();
     const dialog = page.getByRole("dialog", { name: "Edit resources" });
@@ -559,7 +605,7 @@ test("shows a state change that happened between the server's read and its strea
   const node = await other(request);
   await node.power("stop");
   await expect.poll(async () => (await node.unit()).observedState).toBe("stopped");
-  await signIn(page);
+  await openHome(page);
   // The organisation's read, which the live stream starts after, is held back.
   let release = () => {};
   const held = new Promise<void>((resolve) => {
@@ -615,7 +661,7 @@ test("saves a variable once however often Save is pressed, never over a change m
     await route.continue();
   });
   try {
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${node.org}/servers/${node.paper}/variables`);
     await page.getByRole("button", { name: `Actions for ${key}` }).click();
     await page.getByRole("menuitem", { name: "Edit…", exact: true }).click();
@@ -650,7 +696,7 @@ test("never saves a budget draft over a change made since it began", async ({ pa
   const before = await org();
   const disk = (before.budget["diskMiB"] ?? 65_536) - 1024;
   try {
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${node.org}/budget`);
     await page.getByRole("button", { name: "Edit budget", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Edit budget" });
@@ -683,41 +729,41 @@ test("never saves a budget draft over a change made since it began", async ({ pa
   }
 });
 
-test("keeps the page and its unsaved text while the node does not answer, and says so", async ({
-  page,
-  request,
-  refusals,
-}) => {
-  const node = await other(request);
-  for (const path of ["/v1/me", "/v1/events", `/v1/orgs/${node.org}`]) {
-    refusals.push({ method: "GET", path, status: 503 });
-  }
-  await signIn(page);
-  await openPaper(page);
-  await tab(page, "Files");
-  await properties(page).click();
-  const editor = page.getByRole("textbox").filter({ hasText: "motd=" }).first();
-  await editor.click();
-  await page.keyboard.press("ControlOrMeta+End");
-  await page.keyboard.type("\nunsaved=kept");
-  await expect(page.getByText("Unsaved changes")).toBeVisible();
-  // The node behind its gateway restarts: who is signed in, the organisation and its streams
-  // answer 503 until it is back.
-  const down = (route: import("@playwright/test").Route) =>
-    route.fulfill({ status: 503, contentType: "application/problem+json", body: "{}" });
-  await page.route("**/v1/me", down);
-  await page.route("**/v1/events?**", down);
-  await page.route(`**/v1/orgs/${node.org}`, down);
-  // Back online, the streams open again: into the outage.
-  await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
-  const notice = page.getByRole("status").filter({ hasText: /^Reconnecting$/u });
-  await expect(notice).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText("unsaved=kept")).toBeVisible();
-  await expect(page.getByText("Unsaved changes")).toBeVisible();
-  await page.unrouteAll({ behavior: "wait" });
-  await expect(notice).toBeHidden({ timeout: 30_000 });
-  await expect(page.getByText("unsaved=kept")).toBeVisible();
-});
+test(
+  "keeps the page and its unsaved text while the node does not answer, and says so",
+  { tag: "@mobile" },
+  async ({ page, request, refusals }) => {
+    const node = await other(request);
+    for (const path of ["/v1/me", "/v1/events", `/v1/orgs/${node.org}`]) {
+      refusals.push({ method: "GET", path, status: 503 });
+    }
+    await openHome(page);
+    await openPaper(page);
+    await tab(page, "Files");
+    await properties(page).click();
+    const editor = page.getByRole("textbox").filter({ hasText: "motd=" }).first();
+    await editor.click();
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.type("\nunsaved=kept");
+    await expect(page.getByText("Unsaved changes")).toBeVisible();
+    // The node behind its gateway restarts: who is signed in, the organisation and its streams
+    // answer 503 until it is back.
+    const down = (route: import("@playwright/test").Route) =>
+      route.fulfill({ status: 503, contentType: "application/problem+json", body: "{}" });
+    await page.route("**/v1/me", down);
+    await page.route("**/v1/events?**", down);
+    await page.route(`**/v1/orgs/${node.org}`, down);
+    // Back online, the streams open again: into the outage.
+    await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
+    const notice = page.getByRole("status").filter({ hasText: /^Reconnecting$/u });
+    await expect(notice).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText("unsaved=kept")).toBeVisible();
+    await expect(page.getByText("Unsaved changes")).toBeVisible();
+    await page.unrouteAll({ behavior: "wait" });
+    await expect(notice).toBeHidden({ timeout: 30_000 });
+    await expect(page.getByText("unsaved=kept")).toBeVisible();
+  },
+);
 
 /** A game whose install always fails, so its setup waits on someone's decision. */
 const failing = (slug: string) =>
@@ -765,7 +811,7 @@ test("drops an abandoned setup's warning, and leaves a server once it is deleted
       .unit.setup?.state;
   try {
     await expect.poll(setup, { timeout: 20_000 }).toBe("needs_attention");
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${node.org}/servers/${unit}`);
     const attention = page.getByText("Setup needs attention", { exact: true }).first();
     await expect(attention).toBeVisible();
@@ -837,7 +883,7 @@ test("shows a manual backup that committed even when its HTTP reply is lost", as
     await route.abort("failed");
   });
   try {
-    await signIn(page);
+    await openHome(page);
     await openPaper(page);
     await tab(page, "Backups");
     const backUp = page.getByRole("button", { name: "Back up now", exact: true });
@@ -936,253 +982,258 @@ const sweep = async (
   }
 };
 
-test("renders every org route for an empty organisation without errors or overflow", async ({
-  page,
-  request,
-  problems,
-}) => {
-  const node = await other(request);
-  const org = await node.call<{ id: string }>("POST", "/v1/orgs", {
-    name: `empty-${Date.now().toString(36)}`,
-    budget: UNLIMITED,
-  });
-  try {
-    await signIn(page);
-    await sweep(page, orgRoutes(org.id), problems);
-  } finally {
-    await page.goto("about:blank");
-    await node.call("DELETE", `/v1/orgs/${org.id}`);
-  }
-});
-
-test("renders org, project and server routes with max-length names without errors or overflow", async ({
-  page,
-  request,
-  problems,
-}) => {
-  const node = await other(request);
-  let orgId: string | undefined;
-  let projectId: string | undefined;
-  let volumeId: string | undefined;
-  let unitId: string | undefined;
-  let rangeId: string | undefined;
-  try {
+test(
+  "renders every org route for an empty organisation without errors or overflow",
+  { tag: "@mobile" },
+  async ({ page, request, problems }) => {
+    const node = await other(request);
     const org = await node.call<{ id: string }>("POST", "/v1/orgs", {
-      name: maxName("o"),
+      name: `empty-${Date.now().toString(36)}`,
       budget: UNLIMITED,
     });
-    orgId = org.id;
-    const range = await node.call<{ id: string }>("POST", `/v1/orgs/${orgId}/port-ranges`, {
-      fromPort: PAIR_PORT,
-      toPort: PAIR_PORT + 9,
-    });
-    rangeId = range.id;
-    const project = await node.call<{ id: string }>("POST", `/v1/orgs/${orgId}/projects`, {
-      name: maxName("p"),
-    });
-    projectId = project.id;
-    const volume = await node.call<{ id: string }>("POST", `/v1/projects/${projectId}/volumes`, {
-      name: maxName("v"),
-      capBytes: 1024 ** 3,
-      ownerUid: 1000,
-      ownerGid: 1000,
-    });
-    volumeId = volume.id;
-    const made = await node.call<{ unit: { id: string }; operationId: string | null }>(
-      "POST",
-      `/v1/projects/${projectId}/units`,
-      {
-        name: maxName("s"),
-        kind: "app",
-        process: {
-          image: "registry.example/web:1",
-          user: { uid: 1000, gid: 1000 },
-          cmd: ["serve", "--port", "8080"],
-          console: true,
+    try {
+      await openHome(page);
+      await sweep(page, orgRoutes(org.id), problems);
+    } finally {
+      await page.goto("about:blank");
+      await node.call("DELETE", `/v1/orgs/${org.id}`);
+    }
+  },
+);
+
+test(
+  "renders org, project and server routes with max-length names without errors or overflow",
+  { tag: "@mobile" },
+  async ({ page, request, problems }) => {
+    const node = await other(request);
+    let orgId: string | undefined;
+    let projectId: string | undefined;
+    let volumeId: string | undefined;
+    let unitId: string | undefined;
+    let rangeId: string | undefined;
+    try {
+      const org = await node.call<{ id: string }>("POST", "/v1/orgs", {
+        name: maxName("o"),
+        budget: UNLIMITED,
+      });
+      orgId = org.id;
+      const range = await node.call<{ id: string }>("POST", `/v1/orgs/${orgId}/port-ranges`, {
+        fromPort: PAIR_PORT,
+        toPort: PAIR_PORT + 9,
+      });
+      rangeId = range.id;
+      const project = await node.call<{ id: string }>("POST", `/v1/orgs/${orgId}/projects`, {
+        name: maxName("p"),
+      });
+      projectId = project.id;
+      const volume = await node.call<{ id: string }>("POST", `/v1/projects/${projectId}/volumes`, {
+        name: maxName("v"),
+        capBytes: 1024 ** 3,
+        ownerUid: 1000,
+        ownerGid: 1000,
+      });
+      volumeId = volume.id;
+      const made = await node.call<{ unit: { id: string }; operationId: string | null }>(
+        "POST",
+        `/v1/projects/${projectId}/units`,
+        {
+          name: maxName("s"),
+          kind: "app",
+          process: {
+            image: "registry.example/web:1",
+            user: { uid: 1000, gid: 1000 },
+            cmd: ["serve", "--port", "8080"],
+            console: true,
+          },
+          mounts: [{ volumeId, target: "/data" }],
+          // Web and game at once, so the Domains card offers both kinds and the pair reads as one.
+          ports: [
+            { containerPort: 8080, protocol: "tcp", http: true },
+            { containerPort: 6567, protocol: "tcp", hostPort: PAIR_PORT },
+            { containerPort: 6567, protocol: "udp", hostPort: PAIR_PORT },
+          ],
+          start: true,
         },
-        mounts: [{ volumeId, target: "/data" }],
-        // Web and game at once, so the Domains card offers both kinds and the pair reads as one.
-        ports: [
-          { containerPort: 8080, protocol: "tcp", http: true },
-          { containerPort: 6567, protocol: "tcp", hostPort: PAIR_PORT },
-          { containerPort: 6567, protocol: "udp", hostPort: PAIR_PORT },
+      );
+      unitId = made.unit.id;
+      if (made.operationId !== null) await node.wait(made.operationId);
+      const ports = await node.call<{ ports: Array<{ id: string; http: boolean }> }>(
+        "GET",
+        `/v1/units/${unitId}/ports`,
+      );
+      await node.call("POST", `/v1/units/${unitId}/domains`, {
+        portId: ports.ports.find((port) => port.http)?.id,
+        hostname: maxHostname(),
+      });
+      const backedUp = await node.call<{ operationId: string }>(
+        "POST",
+        `/v1/volumes/${volumeId}/backups`,
+      );
+      await node.wait(backedUp.operationId);
+
+      await openHome(page);
+      await sweep(
+        page,
+        [
+          "/orgs",
+          ...orgRoutes(orgId),
+          `/o/${orgId}/projects/${projectId}`,
+          `/o/${orgId}/projects/${projectId}/builds`,
+          `/o/${orgId}/projects/${projectId}/volumes`,
+          `/o/${orgId}/projects/${projectId}/variables`,
+          `/o/${orgId}/projects/${projectId}/network`,
+          `/o/${orgId}/projects/${projectId}/access`,
+          `/o/${orgId}/projects/${projectId}/history`,
+          `/o/${orgId}/projects/${projectId}/new`,
+          `/o/${orgId}/servers/${unitId}`,
+          `/o/${orgId}/servers/${unitId}/console`,
+          `/o/${orgId}/servers/${unitId}/files`,
+          `/o/${orgId}/servers/${unitId}/backups`,
+          `/o/${orgId}/servers/${unitId}/variables`,
+          `/o/${orgId}/servers/${unitId}/volumes`,
+          `/o/${orgId}/servers/${unitId}/settings`,
+          `/o/${orgId}/servers/${unitId}/network`,
+          `/o/${orgId}/servers/${unitId}/access`,
+          `/o/${orgId}/servers/${unitId}/history`,
         ],
-        start: true,
-      },
-    );
-    unitId = made.unit.id;
-    if (made.operationId !== null) await node.wait(made.operationId);
-    const ports = await node.call<{ ports: Array<{ id: string; http: boolean }> }>(
-      "GET",
-      `/v1/units/${unitId}/ports`,
-    );
-    await node.call("POST", `/v1/units/${unitId}/domains`, {
-      portId: ports.ports.find((port) => port.http)?.id,
-      hostname: maxHostname(),
+        problems,
+      );
+    } finally {
+      await page.goto("about:blank");
+      if (unitId !== undefined) {
+        const deleting = await node.call<{ operationId: string }>("DELETE", `/v1/units/${unitId}`);
+        await node.wait(deleting.operationId);
+      }
+      if (volumeId !== undefined) {
+        await node.call("DELETE", `/v1/volumes/${volumeId}?deleteBackups=true`);
+      }
+      if (rangeId !== undefined && orgId !== undefined) {
+        await node.call("DELETE", `/v1/orgs/${orgId}/port-ranges/${rangeId}`);
+      }
+      if (projectId !== undefined) await node.call("DELETE", `/v1/projects/${projectId}`);
+      if (orgId !== undefined) await node.call("DELETE", `/v1/orgs/${orgId}`);
+    }
+  },
+);
+
+test(
+  "creates a game server through the quick path, its port published",
+  { tag: "@mobile" },
+  async ({ page, request }) => {
+    const node = await other(request);
+    const stamp = Date.now().toString(36);
+    const slug = `smoke-quick-${stamp}`;
+    const name = `quick-${stamp}`;
+    const recipe = await node.call<{ id: string }>("POST", "/v1/recipes", {
+      slug,
+      name: `Quick ${stamp}`,
+      yaml: [
+        `slug: ${slug}`,
+        `name: Quick ${stamp}`,
+        "runtime:",
+        "  image: registry.example/paper@sha256:fake",
+        "  user: { uid: 1000, gid: 1000 }",
+        '  cmd: ["java", "-jar", "paper.jar"]',
+        "  workingDir: /data",
+        "  console: true",
+        "limits: { cpuMillis: 500, memoryMiB: 512 }",
+        "ports:",
+        "  - { name: game, containerPort: 25565 }",
+        "volumes:",
+        "  - { name: data, target: /data, sizeGiB: 1 }",
+        "variables:",
+        "  ACCEPT_EULA:",
+        "    description: Accept the EULA.",
+        "    type: boolean",
+        "    required: true",
+        '  SLOTS: { type: integer, min: 1, max: 20, default: "10" }',
+        "install:",
+        "  - name: Download",
+        '    shell: { script: "echo downloading" }',
+      ].join("\n"),
     });
-    const backedUp = await node.call<{ operationId: string }>(
-      "POST",
-      `/v1/volumes/${volumeId}/backups`,
-    );
-    await node.wait(backedUp.operationId);
-
-    await signIn(page);
-    await sweep(
-      page,
-      [
-        "/orgs",
-        ...orgRoutes(orgId),
-        `/o/${orgId}/projects/${projectId}`,
-        `/o/${orgId}/projects/${projectId}/builds`,
-        `/o/${orgId}/projects/${projectId}/volumes`,
-        `/o/${orgId}/projects/${projectId}/variables`,
-        `/o/${orgId}/projects/${projectId}/network`,
-        `/o/${orgId}/projects/${projectId}/access`,
-        `/o/${orgId}/projects/${projectId}/history`,
-        `/o/${orgId}/projects/${projectId}/new`,
-        `/o/${orgId}/servers/${unitId}`,
-        `/o/${orgId}/servers/${unitId}/console`,
-        `/o/${orgId}/servers/${unitId}/files`,
-        `/o/${orgId}/servers/${unitId}/backups`,
-        `/o/${orgId}/servers/${unitId}/variables`,
-        `/o/${orgId}/servers/${unitId}/volumes`,
-        `/o/${orgId}/servers/${unitId}/settings`,
-        `/o/${orgId}/servers/${unitId}/network`,
-        `/o/${orgId}/servers/${unitId}/access`,
-        `/o/${orgId}/servers/${unitId}/history`,
-      ],
-      problems,
-    );
-  } finally {
-    await page.goto("about:blank");
-    if (unitId !== undefined) {
-      const deleting = await node.call<{ operationId: string }>("DELETE", `/v1/units/${unitId}`);
-      await node.wait(deleting.operationId);
+    const range = await node.call<{ id: string }>("POST", `/v1/orgs/${node.org}/port-ranges`, {
+      fromPort: 45000,
+      toPort: 45009,
+    });
+    try {
+      await openHome(page);
+      await page.goto(`/o/${node.org}/projects/${node.project}/new`);
+      await page.getByRole("radio", { name: new RegExp(`Quick ${stamp}`, "u") }).click();
+      const next = page.getByRole("button", { name: "Next", exact: true });
+      await next.click();
+      // Recipes skip resources and network: three steps, the new one announced by its heading.
+      await expect(page.getByRole("heading", { name: "Basics", level: 2 })).toBeFocused();
+      await expect(page.getByText("Step 2 of 3")).toBeVisible();
+      await page.getByLabel("Name", { exact: true }).fill(name);
+      await expect(page.getByText("Tick “Accept the EULA.” to continue.")).toBeVisible();
+      await expect(next).toBeDisabled();
+      // The checkbox's label holds its input, so clicking the words ticks it as a person would.
+      await page.locator("label").filter({ hasText: "Accept the EULA." }).click();
+      await expect(next).toBeEnabled();
+      await next.click();
+      await expect(page.getByText("Step 3 of 3")).toBeVisible();
+      await expect(page.getByText(/^25565\/tcp, public port 4500\d$/u)).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Customize resources & network" }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Create server", exact: true }).click();
+      await page.getByRole("button", { name: "Open server", exact: true }).click();
+      await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: /^Copy 203\.0\.113\.7:4500\d, public port$/u }).first(),
+      ).toBeVisible();
+      // The Variables tab edits a recipe's typed variable through its typed control.
+      const listed = await node.call<{ units: Array<{ id: string; name: string }> }>(
+        "GET",
+        `/v1/projects/${node.project}/units`,
+      );
+      const server = listed.units.find((unit) => unit.name === name);
+      await page.goto(`/o/${node.org}/servers/${server?.id ?? ""}/variables`);
+      await page.getByRole("button", { name: "Actions for SLOTS" }).click();
+      await page.getByRole("menuitem", { name: "Edit…", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Edit SLOTS" });
+      await expect(dialog.getByText("Recipe whole number, 1 to 20")).toBeVisible();
+      await expect(dialog.getByRole("checkbox", { name: /Secret/u })).toHaveCount(0);
+      const slots = dialog.getByRole("spinbutton", { name: "Value" });
+      await slots.fill("30");
+      await expect(dialog.getByText("SLOTS must be between 1 and 20.")).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+      await slots.fill("12");
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(dialog).toBeHidden();
+      const vars = await node.call<{ variables: Array<{ key: string; value: string | null }> }>(
+        "GET",
+        `/v1/units/${server?.id ?? ""}/variables`,
+      );
+      expect(vars.variables.find((each) => each.key === "SLOTS")?.value).toBe("12");
+    } finally {
+      await page.goto("about:blank");
+      const units = await node.call<{ units: Array<{ id: string; name: string }> }>(
+        "GET",
+        `/v1/projects/${node.project}/units`,
+      );
+      const made = units.units.find((unit) => unit.name === name);
+      if (made !== undefined) {
+        const deleting = await node.call<{ operationId: string }>("DELETE", `/v1/units/${made.id}`);
+        await node.wait(deleting.operationId);
+      }
+      const volumes = await node.call<{ volumes: Array<{ id: string; name: string }> }>(
+        "GET",
+        `/v1/projects/${node.project}/volumes`,
+      );
+      const data = volumes.volumes.find((volume) => volume.name === `${name}_data`);
+      if (data !== undefined)
+        await node.call("DELETE", `/v1/volumes/${data.id}?deleteBackups=true`);
+      await node.call("DELETE", `/v1/recipes/${recipe.id}`);
+      await node.call("DELETE", `/v1/orgs/${node.org}/port-ranges/${range.id}`);
     }
-    if (volumeId !== undefined) {
-      await node.call("DELETE", `/v1/volumes/${volumeId}?deleteBackups=true`);
-    }
-    if (rangeId !== undefined && orgId !== undefined) {
-      await node.call("DELETE", `/v1/orgs/${orgId}/port-ranges/${rangeId}`);
-    }
-    if (projectId !== undefined) await node.call("DELETE", `/v1/projects/${projectId}`);
-    if (orgId !== undefined) await node.call("DELETE", `/v1/orgs/${orgId}`);
-  }
-});
-
-test("creates a game server through the quick path, its port published", async ({
-  page,
-  request,
-}) => {
-  const node = await other(request);
-  const stamp = Date.now().toString(36);
-  const slug = `smoke-quick-${stamp}`;
-  const name = `quick-${stamp}`;
-  const recipe = await node.call<{ id: string }>("POST", "/v1/recipes", {
-    slug,
-    name: `Quick ${stamp}`,
-    yaml: [
-      `slug: ${slug}`,
-      `name: Quick ${stamp}`,
-      "runtime:",
-      "  image: registry.example/paper@sha256:fake",
-      "  user: { uid: 1000, gid: 1000 }",
-      '  cmd: ["java", "-jar", "paper.jar"]',
-      "  workingDir: /data",
-      "  console: true",
-      "limits: { cpuMillis: 500, memoryMiB: 512 }",
-      "ports:",
-      "  - { name: game, containerPort: 25565 }",
-      "volumes:",
-      "  - { name: data, target: /data, sizeGiB: 1 }",
-      "variables:",
-      "  ACCEPT_EULA:",
-      "    description: Accept the EULA.",
-      "    type: boolean",
-      "    required: true",
-      '  SLOTS: { type: integer, min: 1, max: 20, default: "10" }',
-      "install:",
-      "  - name: Download",
-      '    shell: { script: "echo downloading" }',
-    ].join("\n"),
-  });
-  const range = await node.call<{ id: string }>("POST", `/v1/orgs/${node.org}/port-ranges`, {
-    fromPort: 45000,
-    toPort: 45009,
-  });
-  try {
-    await signIn(page);
-    await page.goto(`/o/${node.org}/projects/${node.project}/new`);
-    await page.getByRole("radio", { name: new RegExp(`Quick ${stamp}`, "u") }).click();
-    const next = page.getByRole("button", { name: "Next", exact: true });
-    await next.click();
-    // Recipes skip resources and network: three steps, the new one announced by its heading.
-    await expect(page.getByRole("heading", { name: "Basics", level: 2 })).toBeFocused();
-    await expect(page.getByText("Step 2 of 3")).toBeVisible();
-    await page.getByLabel("Name", { exact: true }).fill(name);
-    await expect(page.getByText("Tick “Accept the EULA.” to continue.")).toBeVisible();
-    await expect(next).toBeDisabled();
-    // The checkbox's label holds its input, so clicking the words ticks it as a person would.
-    await page.locator("label").filter({ hasText: "Accept the EULA." }).click();
-    await expect(next).toBeEnabled();
-    await next.click();
-    await expect(page.getByText("Step 3 of 3")).toBeVisible();
-    await expect(page.getByText(/^25565\/tcp, public port 4500\d$/u)).toBeVisible();
-    await expect(page.getByRole("button", { name: "Customize resources & network" })).toBeVisible();
-    await page.getByRole("button", { name: "Create server", exact: true }).click();
-    await page.getByRole("button", { name: "Open server", exact: true }).click();
-    await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: /^Copy 203\.0\.113\.7:4500\d, public port$/u }).first(),
-    ).toBeVisible();
-    // The Variables tab edits a recipe's typed variable through its typed control.
-    const listed = await node.call<{ units: Array<{ id: string; name: string }> }>(
-      "GET",
-      `/v1/projects/${node.project}/units`,
-    );
-    const server = listed.units.find((unit) => unit.name === name);
-    await page.goto(`/o/${node.org}/servers/${server?.id ?? ""}/variables`);
-    await page.getByRole("button", { name: "Actions for SLOTS" }).click();
-    await page.getByRole("menuitem", { name: "Edit…", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "Edit SLOTS" });
-    await expect(dialog.getByText("Recipe whole number, 1 to 20")).toBeVisible();
-    await expect(dialog.getByRole("checkbox", { name: /Secret/u })).toHaveCount(0);
-    const slots = dialog.getByRole("spinbutton", { name: "Value" });
-    await slots.fill("30");
-    await expect(dialog.getByText("SLOTS must be between 1 and 20.")).toBeVisible();
-    await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
-    await slots.fill("12");
-    await dialog.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(dialog).toBeHidden();
-    const vars = await node.call<{ variables: Array<{ key: string; value: string | null }> }>(
-      "GET",
-      `/v1/units/${server?.id ?? ""}/variables`,
-    );
-    expect(vars.variables.find((each) => each.key === "SLOTS")?.value).toBe("12");
-  } finally {
-    await page.goto("about:blank");
-    const units = await node.call<{ units: Array<{ id: string; name: string }> }>(
-      "GET",
-      `/v1/projects/${node.project}/units`,
-    );
-    const made = units.units.find((unit) => unit.name === name);
-    if (made !== undefined) {
-      const deleting = await node.call<{ operationId: string }>("DELETE", `/v1/units/${made.id}`);
-      await node.wait(deleting.operationId);
-    }
-    const volumes = await node.call<{ volumes: Array<{ id: string; name: string }> }>(
-      "GET",
-      `/v1/projects/${node.project}/volumes`,
-    );
-    const data = volumes.volumes.find((volume) => volume.name === `${name}_data`);
-    if (data !== undefined) await node.call("DELETE", `/v1/volumes/${data.id}?deleteBackups=true`);
-    await node.call("DELETE", `/v1/recipes/${recipe.id}`);
-    await node.call("DELETE", `/v1/orgs/${node.org}/port-ranges/${range.id}`);
-  }
-});
+  },
+);
 
 test("lands a friend invited to one server on that server", async ({ page, request }) => {
   const node = await other(request);
+  await page.context().clearCookies();
   const roles = await node.call<{ roles: Array<{ id: string; name: string }> }>(
     "GET",
     `/v1/orgs/${node.org}/roles`,
@@ -1234,7 +1285,7 @@ test("runs only the recipes a node admin allows an organisation", async ({ page,
     name: "lobby",
   });
   try {
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${org.id}/settings`);
     await page.getByRole("button", { name: "Edit recipes", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Edit recipes" });
@@ -1272,6 +1323,7 @@ test("lets a friend invited as Host run a recipe server, and offers them nothing
   request,
 }) => {
   const node = await other(request);
+  await page.context().clearCookies();
   const roles = await node.call<{ roles: Array<{ id: string; name: string }> }>(
     "GET",
     `/v1/orgs/${node.org}/roles`,
@@ -1335,7 +1387,7 @@ test("checks for an alloco release on Node › System, and follows the update it
 }) => {
   // The fake node answers ready; a 503 would only say it is not yet, and the card shows its version.
   refusals.push({ method: "GET", path: "/v1/readyz", status: 503 });
-  await signIn(page);
+  await openHome(page);
   await page.goto("/node/system");
   const card = page
     .locator('[data-slot="card"]')
@@ -1438,7 +1490,7 @@ test("claims a domain whose DNS records alloco keeps at Cloudflare", async ({ pa
   );
   const map = units.units.find((unit) => unit.name === "map")?.id ?? "";
   try {
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${node.org}/servers/${map}/network`);
     await page.getByRole("button", { name: "Claim domain", exact: true }).click();
     await expect(page.getByRole("dialog").getByLabel("Port", { exact: true })).toContainText(
@@ -1479,7 +1531,7 @@ test("names a published game port through Cloudflare, shows it as its address, t
   const server = await gameServer(node, stamp);
   const named = page.getByRole("button", { name: `Copy ${hostname}:${GAME_PORT}, public port` });
   try {
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${node.org}/servers/${server.unit}/network`);
     const claim = page.getByRole("button", { name: "Claim domain", exact: true });
     await claim.click();
@@ -1529,7 +1581,7 @@ test("shows the records to add by hand for a game port's domain without an integ
     if (each.method() === "POST" && pathOf(each.url()).endsWith("/domains")) sent.push(each.url());
   });
   try {
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${node.org}/servers/${server.unit}/network`);
     await page.getByRole("button", { name: "Claim domain", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Claim domain" });
@@ -1557,7 +1609,7 @@ test("adds a Git integration that builds fetch private repositories with", async
   const node = await other(request);
   const name = `Repos ${Date.now().toString(36)}`;
   try {
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${node.org}/integrations`);
     await page.getByRole("button", { name: "Add integration", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Add integration" });
@@ -1596,7 +1648,7 @@ test("keeps a new backup policy's backups in an S3 bucket", async ({ page, reque
   });
   const policy = `offsite-${stamp}`;
   try {
-    await signIn(page);
+    await openHome(page);
     await page.goto(`/o/${node.org}/settings`);
     await page.getByRole("button", { name: "New policy", exact: true }).click();
     const create = page.getByRole("button", { name: "Create policy", exact: true });
@@ -1692,7 +1744,7 @@ test("edits an app's whole process, and a custom game's, after creating them", a
   );
   if (game.operationId !== null) await node.wait(game.operationId);
   try {
-    await signIn(page);
+    await openHome(page);
     for (const unit of [map, game.unit.id]) {
       await editProcess(page, node.org, unit);
       const after = (await read(unit)).unit.config.process;
@@ -1727,7 +1779,7 @@ test("invites a new node admin from the node's people, who joins with the link",
   const node = await other(request);
   const username = `admin-${Date.now().toString(36)}`;
   const password = "second-admin-password-123";
-  await signIn(page);
+  await openHome(page);
   await page.goto("/node/people");
   await page.getByRole("button", { name: "Invite person", exact: true }).click();
   const form = page.getByRole("dialog", { name: "Invite to this node" });
@@ -1743,7 +1795,10 @@ test("invites a new node admin from the node's people, who joins with the link",
     /Node Admin\s*on\s*the whole node/u,
   );
 
-  const context = await browser.newContext();
+  const context = await browser.newContext({
+    baseURL: nodeOf(test.info().parallelIndex).url,
+    storageState: SIGNED_OUT,
+  });
   try {
     const guest = await context.newPage();
     await guest.goto(link);

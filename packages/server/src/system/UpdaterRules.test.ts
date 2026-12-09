@@ -15,7 +15,7 @@ import { FakeSelfContainersControl } from "#engine/FakeSelfContainers.ts";
 import { ContainerId } from "#engine/Objects.ts";
 import { SelfContainers } from "#engine/SelfContainers.ts";
 
-import { drive, layer as world, POLL, TARGET, UpdateWorld } from "./TestUpdater.ts";
+import { drive, liveUntil, layer as world, POLL, TARGET, UpdateWorld } from "./TestUpdater.ts";
 import { sha256Of } from "./UpdateParts.ts";
 import * as Updater from "./Updater.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
@@ -45,11 +45,7 @@ const runOnce = (target: Updater.Target | undefined) => drive(runOf(target));
 const runPolling = Effect.fn("runPolling")(function* (target: Updater.Target | undefined) {
   const fiber = yield* Effect.forkChild(runOf(target));
   const asleep = TestClock.testClockWith((clock) =>
-    clock.withLive(
-      Effect.repeat(Effect.sleep("1 millis"), {
-        until: () => fiber.pollUnsafe() !== undefined || clock.stateUnsafe().sleeps.length > 0,
-      }),
-    ),
+    liveUntil(() => fiber.pollUnsafe() !== undefined || clock.stateUnsafe().sleeps.length > 0),
   );
   while (fiber.pollUnsafe() === undefined) {
     yield* asleep;

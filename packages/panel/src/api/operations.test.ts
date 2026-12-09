@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "./client.ts";
 import { followed } from "./operations.ts";
@@ -46,7 +46,22 @@ const node = (answers: ReadonlyArray<Answer>) => {
 
 const accepted = Promise.resolve({ operationId: OPERATION });
 
+/** Follows the change on fake time, so each wait between reads passes at once. */
+const follow = async () => {
+  const [outcome] = await Promise.all([
+    Promise.allSettled([followed(accepted)]),
+    vi.runAllTimersAsync(),
+  ]);
+  const [result] = outcome;
+  if (result.status === "rejected") throw result.reason;
+  return result.value;
+};
+
 describe("following an accepted change", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -54,7 +69,7 @@ describe("following an accepted change", () => {
 
   it("resolves only once its operation is done", async () => {
     const reads = node([operation("running"), operation("running"), operation("done")]);
-    await expect(followed(accepted)).resolves.toEqual({ operationId: OPERATION });
+    await expect(follow()).resolves.toEqual({ operationId: OPERATION });
     expect(reads).toEqual(Array.from({ length: 3 }, () => `/v1/operations/${OPERATION}`));
   });
 
@@ -67,33 +82,31 @@ describe("following an accepted change", () => {
       entries: 2,
     };
     node([operation("failed", { problem })]);
-    const error: unknown = await followed(accepted).catch((thrown: unknown) => thrown);
+    const error: unknown = await follow().catch((thrown: unknown) => thrown);
     expect(error).toBeInstanceOf(ProblemError);
     expect(error).toMatchObject({ status: 409, code: "already_exists", problem: { entries: 2 } });
   });
 
   it("throws the operation's error when it failed without a problem, or needs attention", async () => {
     node([operation("failed", { error: "the helper container exited 137" })]);
-    await expect(followed(accepted)).rejects.toThrow("the helper container exited 137");
+    await expect(follow()).rejects.toThrow("the helper container exited 137");
     node([operation("needs_attention")]);
-    await expect(followed(accepted)).rejects.toThrow("The operation ended needs attention.");
+    await expect(follow()).rejects.toThrow("The operation ended needs attention.");
   });
 
   it("keeps following through a node restart and a network switch", async () => {
     const reads = node([operation("running"), 502, "offline", 503, operation("done")]);
-    await expect(followed(accepted)).resolves.toEqual({ operationId: OPERATION });
+    await expect(follow()).resolves.toEqual({ operationId: OPERATION });
     expect(reads).toHaveLength(5);
   });
 
   it("gives up on a node gone for over a minute, and at once on a refused read", async () => {
-    vi.useFakeTimers();
     node([operation("running"), 504]);
     const gone = followed(accepted).catch((thrown: unknown) => thrown);
     await vi.advanceTimersByTimeAsync(61_000);
     expect(await gone).toMatchObject({ status: 504 });
-    vi.useRealTimers();
     const reads = node([operation("running"), 404]);
-    await expect(followed(accepted)).rejects.toMatchObject({ status: 404 });
+    await expect(follow()).rejects.toMatchObject({ status: 404 });
     expect(reads).toHaveLength(2);
   });
 });
