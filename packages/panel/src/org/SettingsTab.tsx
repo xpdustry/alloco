@@ -14,6 +14,7 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
+import { DomainVerificationCard } from "./DomainVerificationCard.tsx";
 import { RecipePolicyCard } from "./RecipePolicy.tsx";
 
 type Organisation = Schemas["Organisation"];
@@ -125,6 +126,7 @@ export function SettingsTab({ organisation }: { readonly organisation: Organisat
     <div className="flex flex-col gap-5">
       <NameCard organisation={organisation} />
       <RecipePolicyCard organisation={organisation} />
+      <DomainVerificationCard org={organisation.id} />
       <BackupPolicies org={organisation.id} />
       <DeleteCard organisation={organisation} />
     </div>

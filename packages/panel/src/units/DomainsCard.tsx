@@ -14,7 +14,7 @@ import {
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
-import { Table, Td, Tr } from "../ui/DataTable.tsx";
+import { Table, TableDetail, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Select } from "../ui/Field.tsx";
@@ -47,6 +47,7 @@ import {
   useCloudflare,
 } from "./DnsFields.tsx";
 import { DnsRecordList, useNodeAddresses } from "./DnsRecordList.tsx";
+import { DomainDiagnostics } from "./DomainDiagnostics.tsx";
 import {
   directAddress,
   directProblem,
@@ -506,7 +507,7 @@ function EditDirectDomain({
 function DomainActions({
   unit,
   domain,
-  facts,
+  check,
   write,
   editable,
   onEdit,
@@ -514,7 +515,7 @@ function DomainActions({
 }: {
   readonly unit: Unit;
   readonly domain: Domain;
-  readonly facts: DomainFacts;
+  readonly check: DomainFacts["check"];
   readonly write: Capability;
   readonly editable: boolean;
   readonly onEdit: () => void;
@@ -525,7 +526,7 @@ function DomainActions({
   const busy = release.isPending || retry.isPending;
   return (
     <div className="flex justify-end gap-1">
-      {facts.check === null ? null : (
+      {check === null ? null : (
         <GatedButton
           gate={write}
           size="sm"
@@ -533,7 +534,7 @@ function DomainActions({
           disabled={busy}
           onClick={() => retry.mutate(domain.id)}
         >
-          {facts.check}
+          {check}
         </GatedButton>
       )}
       {editable ? (
@@ -611,6 +612,7 @@ function DomainDetail({ domain, facts }: { readonly domain: Domain; readonly fac
 
 function DomainRow({
   unit,
+  org,
   domain,
   ports,
   write,
@@ -619,6 +621,7 @@ function DomainRow({
   onReleased,
 }: {
   readonly unit: Unit;
+  readonly org: string | undefined;
   readonly domain: Domain;
   readonly ports: ReadonlyArray<UnitPort>;
   readonly write: Capability;
@@ -627,7 +630,8 @@ function DomainRow({
   readonly onReleased: () => void;
 }) {
   const facts = factsOf(domain, ports);
-  const detail = hasDetail(facts);
+  const http = domain.kind === "http" ? domain : null;
+  const detail = hasDetail(facts) || http !== null;
   return (
     <>
       <Tr className={detail ? "border-b-0" : undefined}>
@@ -645,7 +649,7 @@ function DomainRow({
           <DomainActions
             unit={unit}
             domain={domain}
-            facts={facts}
+            check={http === null ? facts.check : null}
             write={write}
             editable={editable}
             onEdit={onEdit}
@@ -654,11 +658,20 @@ function DomainRow({
         </Td>
       </Tr>
       {detail ? (
-        <Tr className="hover:bg-transparent">
-          <Td colSpan={5} className="h-auto pb-3">
-            <DomainDetail domain={domain} facts={facts} />
-          </Td>
-        </Tr>
+        <TableDetail columns={5} className="pb-3">
+          <div className="flex flex-col gap-3">
+            {hasDetail(facts) ? <DomainDetail domain={domain} facts={facts} /> : null}
+            {http === null ? null : (
+              <DomainDiagnostics
+                unit={unit.id}
+                org={org}
+                domain={http}
+                manual={facts.manual}
+                write={write}
+              />
+            )}
+          </div>
+        </TableDetail>
       ) : null}
     </>
   );
@@ -748,6 +761,7 @@ export function DomainsCard({
                 <DomainRow
                   key={domain.id}
                   unit={unit}
+                  org={org}
                   domain={domain}
                   ports={list}
                   write={write}
