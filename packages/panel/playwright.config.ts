@@ -25,10 +25,14 @@ export default defineConfig({
   // The built panel served by the node over fakes (`pnpm serve:fake`), on loopback only. Started
   // one after another: the first builds the panel the others serve.
   webServer: Array.from({ length: WORKERS }, (_, index) => ({
-    command: index === 0 ? "pnpm --dir ../.. serve:fake" : "node ../server/src/app/ServeFake.ts",
+    command:
+      index === 0
+        ? "pnpm build && exec node ../server/src/app/ServeFake.ts"
+        : "exec node ../server/src/app/ServeFake.ts",
     url: `${nodeOf(index).url}/v1/healthz`,
     timeout: 180_000,
-    reuseExistingServer: process.env["CI"] === undefined,
+    reuseExistingServer: false,
+    gracefulShutdown: { signal: "SIGTERM", timeout: 5_000 },
     env: { ALLOCO_PORT: String(nodeOf(index).port), ALLOCO_FAKE_SLOW: SLOW },
   })),
 });
