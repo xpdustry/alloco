@@ -7,12 +7,6 @@ import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { RenameServerDialog } from "./RenameServerDialog.tsx";
 
-declare global {
-  // React reads this global to know it runs under a test.
-  var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
-}
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
 const unit = (name: string, revision: number): Schemas["Unit"] => ({
   id: "unt_1",
   projectId: "prj_1",

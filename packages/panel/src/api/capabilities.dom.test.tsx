@@ -7,12 +7,6 @@ import { useCapability, type Capability } from "./capabilities.ts";
 import type { Schemas } from "./client.ts";
 import { createQueryClient } from "./queryClient.ts";
 
-declare global {
-  // React reads this global to know it runs under a test.
-  var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
-}
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
     status,

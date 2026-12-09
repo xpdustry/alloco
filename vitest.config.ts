@@ -140,6 +140,7 @@ export default defineConfig(({ mode }) => {
             name: "dom",
             // The panel's hooks, mounted in an emulated DOM with the one `fetch` each test stubs.
             include: ["packages/panel/src/**/*.dom.test.{ts,tsx}"],
+            setupFiles: ["packages/panel/src/domTestSetup.ts"],
             environment: "happy-dom",
             isolate: true,
           },

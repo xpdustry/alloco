@@ -5,12 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RecipeVariable } from "../projects/recipeFacts.ts";
 import { RecipeValueInput } from "./RecipeValueInput.tsx";
 
-declare global {
-  // React reads this global to know it runs under a test.
-  var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
-}
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
 const FLAG: RecipeVariable = {
   key: "ACCEPT_EULA",
   description: "Accept the EULA.",
