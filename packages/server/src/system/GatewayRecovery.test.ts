@@ -288,6 +288,8 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
           const answering = yield* caddySync.status;
           assert.strictEqual(stateOf(answering), "rejected");
           assert.deepStrictEqual(answering.lastError, refused.lastError);
+          // Answered again, it checks at its usual pace instead of retrying every 200 ms.
+          assert.strictEqual(answering.failures, 0);
         }),
       ),
     ),

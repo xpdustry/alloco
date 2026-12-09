@@ -432,6 +432,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       Ref.update(state, (current) => ({
         ...current,
         lastError: { tag: "CaddyRejected", detail, at },
+        failures: 0,
         ...answered(current, now),
       })),
     );
