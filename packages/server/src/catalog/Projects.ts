@@ -1,4 +1,5 @@
 import { Access, type Catalog, type Events, Ids } from "@alloco/contract";
+import type { HistoryVerbs } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -37,7 +38,7 @@ const encodeDetail = Schema.encodeEffect(
 const appendHistory = Effect.fn("Projects.appendHistory")(function* (entry: {
   readonly project: Pick<Catalog.Project, "id" | "organisationId">;
   readonly actor: PrincipalLoader.Actor;
-  readonly verb: string;
+  readonly verb: HistoryVerbs.Verb;
   readonly detail: Readonly<Record<string, string>>;
   readonly scope: Events.EventScope;
   readonly at: number;

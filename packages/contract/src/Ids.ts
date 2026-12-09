@@ -4,6 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 
+import type * as IdPrefixes from "./pure/IdPrefixes.ts";
+
 // ES2025 lib omits Web Crypto's global typing.
 declare const crypto: { getRandomValues<T extends Uint8Array<ArrayBuffer>>(array: T): T };
 
@@ -203,9 +205,9 @@ const idSchemas = {
   val: AllocationId,
   var: VariableId,
   vol: VolumeId,
-} as const;
+} as const satisfies { readonly [P in IdPrefixes.Prefix]: unknown };
 
-export type Prefix = keyof typeof idSchemas;
+export type Prefix = IdPrefixes.Prefix;
 export type Id<P extends Prefix> = (typeof idSchemas)[P]["Type"];
 
 export const prefixes = Record.keys(idSchemas);

@@ -9,6 +9,7 @@ import * as Str from "effect/String";
 import { Cursor } from "./Events.ts";
 import * as Ids from "./Ids.ts";
 import { MAX_MIB, MiB } from "./pure/Bytes.ts";
+import type * as IdPrefixes from "./pure/IdPrefixes.ts";
 import { Name, Port, Revision } from "./Scalars.ts";
 
 export const Category = Schema.Literals([
@@ -120,10 +121,15 @@ export const Actor = Schema.Union([
 });
 export type Actor = typeof Actor.Type;
 
-export type ScopeRef =
-  | { readonly kind: "org"; readonly id: Ids.OrgId }
-  | { readonly kind: "project"; readonly id: Ids.ProjectId }
-  | { readonly kind: "unit"; readonly id: Ids.UnitId };
+interface ScopeIds {
+  readonly org: Ids.OrgId;
+  readonly project: Ids.ProjectId;
+  readonly unit: Ids.UnitId;
+}
+
+export type ScopeRef = {
+  readonly [K in IdPrefixes.ScopeKind]: { readonly kind: K; readonly id: ScopeIds[K] };
+}[IdPrefixes.ScopeKind];
 
 export const orgScope = (id: Ids.OrgId): Scope => `org:${id}`;
 export const projectScope = (id: Ids.ProjectId): Scope => `project:${id}`;

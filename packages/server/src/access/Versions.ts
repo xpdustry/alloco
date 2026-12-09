@@ -5,6 +5,7 @@
  * from raw request payloads.
  */
 import { Access, type Ids } from "@alloco/contract";
+import { IdPrefixes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -38,9 +39,12 @@ export const PINS: { readonly [P in Ids.Prefix]?: readonly [table: string, colum
   op: ["operation", "state, finished_at"],
 };
 
-const BY_PREFIX: Readonly<Record<string, readonly [string, string] | undefined>> = PINS;
+const isPinned = (prefix: string): prefix is keyof typeof PINS => Object.hasOwn(PINS, prefix);
 
-const pinOf = (id: string) => BY_PREFIX[id.slice(0, id.lastIndexOf("_"))];
+const pinOf = (id: string) => {
+  const prefix = IdPrefixes.prefixOf(id);
+  return isPinned(prefix) ? PINS[prefix] : undefined;
+};
 
 const scopeId = (scope: Access.Scope | undefined) =>
   scope === undefined ? undefined : Access.parseScope(scope).id;

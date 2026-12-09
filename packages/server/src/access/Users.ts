@@ -1,4 +1,5 @@
 import { type Events, Ids, type System, type Access } from "@alloco/contract";
+import type { HistoryVerbs } from "@alloco/contract/pure";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -157,7 +158,7 @@ const activeAdmins = SqlClient.SqlClient.use(
 /** Appends a node-scoped history entry without an organisation ID. */
 export const appendNodeHistory = Effect.fn("Users.appendNodeHistory")(function* (entry: {
   readonly actor: PrincipalLoader.Actor;
-  readonly verb: string;
+  readonly verb: HistoryVerbs.Verb;
   readonly detail: Readonly<Record<string, string | boolean>>;
   readonly at: number;
 }) {
@@ -181,7 +182,7 @@ export const appendNodeHistory = Effect.fn("Users.appendNodeHistory")(function* 
 
 const appendHistory = (entry: {
   readonly actor: PrincipalLoader.Actor;
-  readonly verb: string;
+  readonly verb: HistoryVerbs.Verb;
   readonly person: Ids.PersonId;
   readonly detail: Readonly<Record<string, string | boolean>>;
   readonly at: number;

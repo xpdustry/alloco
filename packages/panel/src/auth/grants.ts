@@ -1,3 +1,5 @@
+import type { IdPrefixes } from "@alloco/contract/pure";
+
 import { inRoleOrder } from "../org/grid.ts";
 import type { Option, Options } from "../ui/options.ts";
 
@@ -58,17 +60,19 @@ export const placesOf = (
     }),
   ]);
 
-const KINDS: Readonly<Record<string, string>> = {
+const KINDS: Readonly<Record<IdPrefixes.ScopeKind, string>> = {
   org: "organisation",
   project: "project",
   unit: "server",
 };
 
+const isScopeKind = (kind: string): kind is IdPrefixes.ScopeKind => Object.hasOwn(KINDS, kind);
+
 export const placeLabel = (places: ReadonlyArray<Place>, scope: string) => {
   const place = places.find((each) => each.scope === scope);
   if (place !== undefined) return place.label;
-  const kind = KINDS[scope.slice(0, scope.indexOf(":"))];
-  return kind === undefined ? scope : `Unknown ${kind}`;
+  const kind = scope.slice(0, scope.indexOf(":"));
+  return isScopeKind(kind) ? `Unknown ${KINDS[kind]}` : scope;
 };
 
 export const takenBy = (rows: ReadonlyArray<Grant>, index: number): ReadonlySet<string> =>

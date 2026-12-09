@@ -23,7 +23,7 @@ interface Shape {
 
 export class Logger extends Context.Service<Logger, Shape>()("alloco/observability/Logger") {}
 
-const MINIMUM_LEVELS: Readonly<Record<string, LogLevel.LogLevel>> = {
+const MINIMUM_LEVELS = {
   trace: "Trace",
   debug: "Debug",
   info: "Info",
@@ -32,14 +32,16 @@ const MINIMUM_LEVELS: Readonly<Record<string, LogLevel.LogLevel>> = {
   error: "Error",
   fatal: "Fatal",
   none: "None",
-};
+} as const satisfies Readonly<Record<string, LogLevel.LogLevel>>;
+
+const isMinimumLevel = (text: string): text is keyof typeof MINIMUM_LEVELS =>
+  Object.hasOwn(MINIMUM_LEVELS, text);
 
 export const parseMinimumLevel = (text: string): Result.Result<LogLevel.LogLevel, string> => {
   const normalized = Str.toLowerCase(Str.trim(text));
-  const parsed = MINIMUM_LEVELS[normalized];
-  return parsed === undefined
-    ? Result.fail("expected one of trace, debug, info, warn, error, fatal, none")
-    : Result.succeed(parsed);
+  return isMinimumLevel(normalized)
+    ? Result.succeed(MINIMUM_LEVELS[normalized])
+    : Result.fail("expected one of trace, debug, info, warn, error, fatal, none");
 };
 
 export const minimumLevelConfig = (name: string) =>

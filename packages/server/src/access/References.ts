@@ -3,6 +3,7 @@
  * integrations, policies, ports). Unreachable IDs fail identically to nonexistent IDs.
  */
 import { Access, type Errors, Ids } from "@alloco/contract";
+import { IdPrefixes } from "@alloco/contract/pure";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -38,7 +39,7 @@ export interface Reference {
 type Place = (sql: SqlClient.SqlClient, id: string) => Statement.Statement<unknown>;
 
 /** Extra read check required beyond scope reachability (builds require `build.list`). */
-const READS: Readonly<Record<string, (scope: Access.Scope) => Policy.Check | undefined>> = {
+const READS: { readonly [P in Prefix]?: (scope: Access.Scope) => Policy.Check | undefined } = {
   bld: (scope) => {
     const place = Access.parseScope(scope);
     return place.kind === "project"
@@ -63,7 +64,7 @@ const PLACES: { readonly [P in Prefix]: Place } = {
   prt: (sql, id) => sql`SELECT 'unit:' || unit_id AS scope FROM unit_port WHERE id = ${id}`,
 };
 
-const BY_PREFIX: Readonly<Record<string, Place | undefined>> = PLACES;
+const isPrefix = (prefix: string): prefix is Prefix => Object.hasOwn(PLACES, prefix);
 
 const ScopeRow = Schema.Struct({ scope: Access.Scope });
 
@@ -77,10 +78,11 @@ export const seen = Effect.fn("References.seen")(function* (
   { id, code }: Reference,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const place = BY_PREFIX[id.slice(0, id.lastIndexOf("_"))];
-  const found =
-    place === undefined ? Option.none() : yield* place(sql, id).pipe(Rows.oneOption(ScopeRow));
-  const read = Option.isNone(found) ? undefined : READS[id.slice(0, id.lastIndexOf("_"))];
+  const prefix = IdPrefixes.prefixOf(id);
+  const found = isPrefix(prefix)
+    ? yield* PLACES[prefix](sql, id).pipe(Rows.oneOption(ScopeRow))
+    : Option.none();
+  const read = isPrefix(prefix) ? READS[prefix] : undefined;
   const readable =
     Option.isSome(found) &&
     (yield* viewer.reach(found.value.scope)) !== "none" &&

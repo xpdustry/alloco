@@ -3,6 +3,7 @@
  * and history).
  */
 import { Access, Catalog, Events, Ids } from "@alloco/contract";
+import type { HistoryVerbs } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -407,7 +408,7 @@ const encodeDetail = Schema.encodeEffect(
 export const appendHistory = Effect.fn("ReconcileRows.appendHistory")(function* (entry: {
   readonly unitId: Ids.UnitId;
   readonly actor: string;
-  readonly verb: string;
+  readonly verb: HistoryVerbs.Verb;
   readonly detail: Readonly<Record<string, string | number | boolean | null>>;
   readonly at: number;
   readonly operationId?: Ids.OperationId | null | undefined;
@@ -492,8 +493,13 @@ export interface Recording {
   }) => RunSpan | null;
 }
 
+interface Note {
+  readonly verb: HistoryVerbs.Verb;
+  readonly detail: Readonly<Record<string, string | number | boolean | null>>;
+}
+
 const notesOf = ({ plan, read }: Recording) =>
-  Arr.flatten([
+  Arr.flatten<ReadonlyArray<ReadonlyArray<Note>>>([
     plan.close?.cause === "unknown"
       ? [
           {

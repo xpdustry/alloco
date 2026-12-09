@@ -1,3 +1,5 @@
+import type { HistoryVerbs } from "@alloco/contract/pure";
+
 import type { ServerTab } from "../navigation/router.ts";
 import { humanize } from "../operations/words.ts";
 
@@ -43,7 +45,7 @@ const standaloneEnding = (detail: Detail) => {
   return summary === null ? null : summary.charAt(0).toUpperCase() + summary.slice(1);
 };
 
-const READINGS: Readonly<Record<string, (detail: Detail) => Reading>> = {
+const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>> = {
   "unit.created": () => ({
     before: "Created",
     after: "",
@@ -72,13 +74,6 @@ const READINGS: Readonly<Record<string, (detail: Detail) => Reading>> = {
     glyph: "lost",
     tone: "down",
     note: text(detail["reason"]),
-  }),
-  "unit.start.cancelled": () => ({
-    before: "Cancelled start of",
-    after: "",
-    glyph: "stop",
-    tone: "plain",
-    note: null,
   }),
   "unit.stop": (detail) => ({
     before: "Stopped",
@@ -249,16 +244,21 @@ const detailLine = (detail: Detail) => {
   return parts.length === 0 ? null : parts.join(", ");
 };
 
-export const readVerb = (verb: string, detail: Detail): Reading =>
-  READINGS[verb]?.(detail) ?? {
-    before: humanize(verb),
-    after: "",
-    glyph: "other",
-    tone: "plain",
-    note: detailLine(detail),
-  };
+/** Rows filed by an older or newer node may hold verbs this panel has no reading for. */
+const isKnown = (verb: string): verb is HistoryVerbs.Verb => Object.hasOwn(READINGS, verb);
 
-export const namesServer = (verb: string) => verb.startsWith("unit.") && verb in READINGS;
+export const readVerb = (verb: string, detail: Detail): Reading =>
+  isKnown(verb)
+    ? READINGS[verb](detail)
+    : {
+        before: humanize(verb),
+        after: "",
+        glyph: "other",
+        tone: "plain",
+        note: detailLine(detail),
+      };
+
+export const namesServer = (verb: string) => verb.startsWith("unit.") && isKnown(verb);
 
 const GLYPH_TAB: Readonly<Partial<Record<Glyph, ServerTab>>> = {
   halt: "console",

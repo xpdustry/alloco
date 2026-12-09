@@ -224,11 +224,17 @@ function Facts({
   );
 }
 
-const ERROR_TITLES: Readonly<Record<string, string>> = {
+/** The tags the gateway files its own failures under; any other failure reads as a failed push. */
+type GatewayFailure = "CaddyOffline" | "CaddyRejected" | "CaddyError" | "GatewayNotOurs";
+
+const ERROR_TITLES: Readonly<Record<GatewayFailure, string>> = {
   CaddyOffline: "Gateway unreachable",
   CaddyRejected: "Gateway rejected the configuration",
   CaddyError: "Gateway error",
+  GatewayNotOurs: "Another installation's gateway answered",
 };
+
+const isGatewayFailure = (tag: string): tag is GatewayFailure => Object.hasOwn(ERROR_TITLES, tag);
 
 const sentence = (detail: string) => {
   const trimmed = detail.trim();
@@ -242,7 +248,7 @@ function LastError({ error }: { readonly error: Schemas["GatewayStatus"]["lastEr
   return (
     <div className="flex flex-col gap-0.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs">
       <p className="font-medium text-destructive-foreground">
-        {ERROR_TITLES[error.tag] ?? "Gateway push failed"}
+        {isGatewayFailure(error.tag) ? ERROR_TITLES[error.tag] : "Gateway push failed"}
       </p>
       <p className="break-words">{sentence(error.detail)}</p>
       <p className="text-muted-foreground">

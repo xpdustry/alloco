@@ -63,11 +63,20 @@ const requestOf = (entry: Entry): Request | null => {
   };
 };
 
-const STATUS_TONES: Readonly<Record<string, string>> = {
+type StatusClass = "2" | "3" | "4" | "5";
+
+const STATUS_TONES: Readonly<Record<StatusClass, string>> = {
   "2": "text-success-foreground",
   "3": "text-info-foreground",
   "4": "text-warning-foreground",
   "5": "text-destructive-foreground",
+};
+
+const isStatusClass = (digit: string): digit is StatusClass => Object.hasOwn(STATUS_TONES, digit);
+
+const statusTone = (status: number) => {
+  const digit = String(status).charAt(0);
+  return isStatusClass(digit) ? STATUS_TONES[digit] : "";
 };
 
 /** `text` with every case-blind match of `needle` marked, as the server matched it. */
@@ -247,9 +256,7 @@ function Outcome({ entry }: { readonly entry: Entry }) {
   return (
     <span className="shrink-0 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
       {request.status === null ? null : (
-        <span className={cn("font-semibold", STATUS_TONES[String(request.status).charAt(0)] ?? "")}>
-          {request.status}
-        </span>
+        <span className={cn("font-semibold", statusTone(request.status))}>{request.status}</span>
       )}
       {request.durationMs === null ? null : ` ${request.durationMs}ms`}
     </span>
