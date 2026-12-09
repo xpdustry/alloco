@@ -9,15 +9,21 @@
  * | `3`  | unauthenticated or forbidden (`401`, `403`)                   |
  * | `4`  | not found or hidden (`404`)                                   |
  * | `5`  | state conflict: stale revision, busy, or budget (`409`)       |
+ * | `7`  | what was waited on failed: an operation, a start or a stop    |
+ * | `8`  | `--timeout` passed; what was waited on keeps going            |
+ * | `130`| interrupted; what was waited on keeps going                   |
+ *
+ * An operation refused with a problem exits as that problem's status would.
  */
 import { VERSION } from "@alloco/contract";
 import { CliError, Command } from "effect/cli";
-import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Logger from "effect/Logger";
 import * as Predicate from "effect/Predicate";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
+
+import * as Render from "./Render.ts";
 
 export const EXIT = {
   ok: 0,
@@ -26,6 +32,8 @@ export const EXIT = {
   denied: 3,
   notFound: 4,
   conflict: 5,
+  operationFailed: 7,
+  waitTimedOut: 8,
 } as const;
 
 export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
@@ -39,7 +47,7 @@ export class CliExit extends Schema.TaggedError<CliExit>()("CliExit", { code: Sc
 }
 
 export const stop = (code: ExitCode, message: string) =>
-  Console.error(message).pipe(Effect.andThen(CliExit.make({ code })));
+  Render.err(message).pipe(Effect.andThen(CliExit.make({ code })));
 
 export const usage = (message: string) => stop(EXIT.invalid, `error: ${message}`);
 

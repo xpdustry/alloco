@@ -85,7 +85,9 @@ const fileRead = Command.make(
       if (text.encoding === "base64") {
         return yield* usage(`${at} is binary (not UTF-8); use --out FILE or --json`);
       }
-      yield* Console.log(text.content);
+      // A file's text is passed on as it is unless a terminal would be the one to read it.
+      const interactive = yield* Render.Interactive;
+      yield* interactive ? Render.out(Render.program(text.content)) : Console.log(text.content);
     }),
 ).pipe(Command.withDescription("Read a file from a unit's volumes"));
 

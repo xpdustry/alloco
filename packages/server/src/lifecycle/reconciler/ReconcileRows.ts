@@ -12,12 +12,19 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
+import * as Deps from "#catalog/Deps.ts";
+import { checkedBy } from "#catalog/RecipeRevisions.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
+import { edges } from "#catalog/UnitRows.ts";
+import { resourceChanged } from "#events/Drafts.ts";
+import * as Alerts from "#ops/Alerts.ts";
 import * as Holds from "#ops/Holds.ts";
 import * as Locks from "#ops/Locks.ts";
 import * as Rows from "#store/Rows.ts";
 
+import * as StartSettings from "../StartSettings.ts";
 import * as Decisions from "./Decisions.ts";
+import type * as Supervision from "./Supervision.ts";
 
 export interface UnitFacts {
   readonly unitId: Ids.UnitId;
@@ -96,6 +103,12 @@ export const publishedPorts = (unitId: Ids.UnitId) =>
     `.pipe(Rows.all(PublishedRow)),
   );
 
+/** What a spec says of its runs' readiness: the check it names, and the recipe it was made from. */
+const SpecReadiness = {
+  readiness: Schema.NullOr(Schema.fromJsonString(Catalog.UnitReadiness)),
+  recipe_revision_id: Schema.NullOr(Ids.RecipeRevisionId),
+};
+
 const PassRow = Schema.Struct({
   wanted_state: Catalog.WantedState,
   observed_state: Schema.NullOr(Events.UnitState),
@@ -103,9 +116,17 @@ const PassRow = Schema.Struct({
   observed_unconfirmed: Schema.Int,
   applied_container_id: Schema.NullOr(Schema.String),
   applied_config: Schema.NullOr(Schema.String),
+  bridge_ip: Schema.String,
   generation: Schema.Int,
-  waiting_on: Schema.Int,
+  ...SpecReadiness,
+  /** The saved spec, where it is not the applied one read above: `saves` says whether. */
+  saves: Schema.Literals([0, 1]),
+  saved_readiness: SpecReadiness.readiness,
+  saved_recipe_revision_id: SpecReadiness.recipe_revision_id,
 });
+
+const ProbeRow = Schema.Struct({ at: Schema.Int, ok: Schema.Boolean, detail: Schema.String });
+const encodeProbe = Schema.encodeEffect(Schema.fromJsonString(ProbeRow));
 
 const OpenRunRow = Schema.Struct({
   id: Ids.RunId,
@@ -114,6 +135,10 @@ const OpenRunRow = Schema.Struct({
   started_at: Schema.Int,
   /** Docker `StartedAt` in nanoseconds as decimal text (exceeds JS safe integer precision). */
   engine_started_at: Schema.String,
+  ready_at: Schema.NullOr(Schema.Int),
+  ready_by: Schema.NullOr(Schema.Int),
+  ready_probe_json: Schema.NullOr(Schema.fromJsonString(ProbeRow)),
+  first_seq: Schema.NullOr(Schema.Int),
 });
 
 const ClosedRunRow = Schema.Struct({
@@ -137,25 +162,116 @@ export interface Read {
   readonly appliedContainerId: string | null;
   /** True when SQLite reported the unit running at boot and no pass has inspected Docker yet. */
   readonly unconfirmed: boolean;
+  /** What the unit's runs are checked by, and where: its own address on its project's bridge. */
+  readonly readiness: Catalog.UnitReadiness;
+  readonly bridgeIp: string;
+  /** The open run's first console line, if the run row knows it. */
+  readonly firstSeq: number | null;
 }
 
-const waitingOn = (sql: SqlClient.SqlClient) => sql`
-  SELECT count(*) FROM unit_dependency d
-  JOIN unit a ON a.id = d.starts_after_unit_id AND a.deleted_at IS NULL
-  JOIN project ap ON ap.id = a.project_id AND ap.deleted_at IS NULL
-  WHERE d.unit_id = u.id AND coalesce(a.observed_state, 'new') <> 'running' AND (
-    ap.organisation_id = p.organisation_id OR EXISTS (
-      SELECT 1 FROM share s
-      WHERE s.revoked_at IS NULL AND s.receiving_organisation_id = p.organisation_id
-        AND s.scope = 'unit:' || a.id
-    )
-  )
-`;
+/** `docker inspect` is read by every pass anyway: this is how often one is made to look. */
+const DOCKER_HEALTH_EVERY_MS = 5000;
+const CONSOLE_EVERY_MS = 2000;
+
+/** How a readiness is checked and paced, with the node's wait where it names none. */
+const pacingOf = (
+  readiness: Catalog.UnitReadiness,
+  settings: { readonly readyTimeoutSeconds: number },
+): Decisions.Readiness => {
+  const timeoutMs =
+    1000 *
+    (readiness.type === "running"
+      ? settings.readyTimeoutSeconds
+      : (readiness.timeoutSeconds ?? settings.readyTimeoutSeconds));
+  switch (readiness.type) {
+    case "running":
+      return { kind: "running", intervalMs: 0, timeoutMs };
+    case "docker":
+      return { kind: "docker", intervalMs: DOCKER_HEALTH_EVERY_MS, timeoutMs };
+    case "console":
+      return { kind: "probe", intervalMs: CONSOLE_EVERY_MS, timeoutMs };
+    case "tcp":
+    case "http":
+      return {
+        kind: "probe",
+        intervalMs:
+          1000 * (readiness.intervalSeconds ?? Catalog.READINESS_DEFAULTS.intervalSeconds),
+        timeoutMs,
+      };
+  }
+};
+
+const DependencyRow = Schema.Struct({
+  id: Ids.UnitId,
+  wanted_state: Catalog.WantedState,
+  observed_state: Schema.NullOr(Events.UnitState),
+  ready_by: Schema.NullOr(Schema.Int),
+});
+
+/**
+ * The units `unitId` starts after that have no ready run, each with the deadline its open run
+ * recorded: those of its own organisation, and those shared with it.
+ */
+const unready = (unitId: Ids.UnitId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT a.id, a.wanted_state, a.observed_state, (
+          SELECT r.ready_by FROM run r WHERE r.unit_id = a.id AND r.exited_at IS NULL
+          ORDER BY r.generation DESC LIMIT 1
+        ) AS ready_by
+      FROM unit_dependency d
+      JOIN unit u ON u.id = d.unit_id
+      JOIN project p ON p.id = u.project_id
+      JOIN unit a ON a.id = d.starts_after_unit_id AND a.deleted_at IS NULL
+      JOIN project ap ON ap.id = a.project_id AND ap.deleted_at IS NULL
+      WHERE d.unit_id = ${unitId} AND NOT (
+        coalesce(a.observed_state, 'new') = 'running' AND EXISTS (
+          SELECT 1 FROM run r
+          WHERE r.unit_id = a.id AND r.exited_at IS NULL AND r.ready_at IS NOT NULL
+        )
+      ) AND (
+        ap.organisation_id = p.organisation_id OR EXISTS (
+          SELECT 1 FROM share s
+          WHERE s.revoked_at IS NULL AND s.receiving_organisation_id = p.organisation_id
+            AND s.scope = 'unit:' || a.id
+        )
+      )
+      ORDER BY a.id
+    `.pipe(Rows.all(DependencyRow)),
+  );
+
+/** What the reconciler remembers of a unit's start, as a pass over a unit that starts after it sees it. */
+export type StartOf = (unitId: Ids.UnitId) => Pick<Supervision.Memory, "readyBy">;
+
+/**
+ * Why each unready dependency still counts. One whose start has its turn is given up on at the
+ * deadline that turn set: the one this process remembers, else the one its open run recorded. One
+ * that already starts after `unitId` is left out: the catalog refuses such a cycle, and a
+ * corrupted one must not keep both from starting.
+ */
+const blockersOf = Effect.fn("ReconcileRows.blockersOf")(function* (
+  unitId: Ids.UnitId,
+  startOf: StartOf,
+  now: Decisions.Now,
+) {
+  const waited = yield* unready(unitId);
+  if (waited.length === 0) return [];
+  const all = yield* edges;
+  return Arr.filterMap(waited, (dependency): Result.Result<Decisions.Blocker, void> => {
+    if (Deps.wouldCreateCycle(all, unitId, [dependency.id]) !== undefined) return Result.failVoid;
+    const recorded =
+      dependency.ready_by === null ? null : now.mono + dependency.ready_by - now.wall;
+    const readyBy = startOf(dependency.id).readyBy ?? recorded;
+    if (readyBy !== null) {
+      return Result.succeed({ _tag: "starting", unitId: dependency.id, readyBy });
+    }
+    const queued = dependency.wanted_state === "running" && dependency.observed_state === "waiting";
+    return Result.succeed({ _tag: queued ? "queued" : "idle", unitId: dependency.id });
+  });
+});
 
 const configPending = (unitId: Ids.UnitId, applied: string | null, wanted: boolean) =>
-  wanted
-    ? Effect.map(UnitConfig.fingerprint(unitId), (now) => UnitConfig.behind(applied, now))
-    : Effect.succeed(false);
+  wanted ? UnitConfig.behind(unitId, applied) : Effect.succeed(false);
 
 export const waiting = (unitId: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
@@ -177,21 +293,62 @@ export const stoppedAs = (unitId: Ids.UnitId, wanted: "running" | "stopped" | nu
     ),
   );
 
-export const read = Effect.fn("ReconcileRows.read")(function* (unitId: Ids.UnitId) {
+/** What the unit's runs are checked by: the spec its container was made from, else the saved one. */
+export const readinessOf = (unitId: Ids.UnitId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT json_extract(s.spec_json, '$.readiness') AS readiness, s.recipe_revision_id
+      FROM unit u
+      LEFT JOIN effective_spec s ON s.id = coalesce(u.applied_spec_id, u.desired_spec_id)
+      WHERE u.id = ${unitId}
+    `.pipe(
+      Rows.oneOption(Schema.Struct(SpecReadiness)),
+      Effect.flatMap((spec) =>
+        checkedBy({
+          readiness: Option.getOrNull(Option.map(spec, (row) => row.readiness)),
+          recipeRevisionId: Option.getOrNull(Option.map(spec, (row) => row.recipe_revision_id)),
+        }),
+      ),
+    ),
+  );
+
+export const read = Effect.fn("ReconcileRows.read")(function* (
+  unitId: Ids.UnitId,
+  startOf: StartOf,
+  now: Decisions.Now,
+) {
   const sql = yield* SqlClient.SqlClient;
   const found = yield* sql`
     SELECT u.wanted_state, u.observed_state, u.observed_cause, u.observed_unconfirmed,
-      u.applied_container_id, u.applied_config,
+      u.applied_container_id, u.applied_config, u.bridge_ip,
       coalesce((SELECT max(generation) FROM run r WHERE r.unit_id = u.id), 0) AS generation,
-      (${waitingOn(sql)}) AS waiting_on
+      json_extract(s.spec_json, '$.readiness') AS readiness, s.recipe_revision_id,
+      d.id IS NOT NULL AS saves, json_extract(d.spec_json, '$.readiness') AS saved_readiness,
+      d.recipe_revision_id AS saved_recipe_revision_id
     FROM unit u
     JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
+    LEFT JOIN effective_spec s ON s.id = coalesce(u.applied_spec_id, u.desired_spec_id)
+    LEFT JOIN effective_spec d ON d.id = u.desired_spec_id AND d.id IS NOT s.id
     WHERE u.id = ${unitId} AND u.deleted_at IS NULL
   `.pipe(Rows.oneOption(PassRow));
   if (Option.isNone(found)) return Option.none<Read>();
   const row = found.value;
+  const settings = yield* StartSettings.read;
+  const readiness = yield* checkedBy({
+    readiness: row.readiness,
+    recipeRevisionId: row.recipe_revision_id,
+  });
+  const saved =
+    row.saves === 1
+      ? yield* checkedBy({
+          readiness: row.saved_readiness,
+          recipeRevisionId: row.saved_recipe_revision_id,
+        })
+      : readiness;
   const open = yield* sql`
-    SELECT id, container_id, generation, started_at, engine_started_at FROM run
+    SELECT id, container_id, generation, started_at, engine_started_at, ready_at, ready_by,
+      ready_probe_json, first_seq
+    FROM run
     WHERE unit_id = ${unitId} AND exited_at IS NULL
     ORDER BY generation DESC LIMIT 1
   `.pipe(Rows.oneOption(OpenRunRow));
@@ -222,6 +379,12 @@ export const read = Effect.fn("ReconcileRows.read")(function* (unitId: Ids.UnitI
           generation: run.generation,
           engineStartedAt: BigInt(run.engine_started_at),
           startedAt: run.started_at,
+          readyAt: run.ready_at,
+          probe:
+            run.ready_probe_json === null
+              ? null
+              : { ok: run.ready_probe_json.ok, detail: run.ready_probe_json.detail },
+          readyBy: run.ready_by,
         }),
       }),
       lastRun: Option.getOrNull(
@@ -235,11 +398,17 @@ export const read = Effect.fn("ReconcileRows.read")(function* (unitId: Ids.UnitI
         })),
       ),
       held: holder !== null,
-      dependenciesRunning: row.waiting_on === 0,
+      readiness: pacingOf(readiness, settings),
+      savedReadiness: pacingOf(saved, settings),
+      blockers: yield* blockersOf(unitId, startOf, now),
+      dependencyWaitMs: 1000 * settings.readyTimeoutSeconds,
       configPending: yield* configPending(unitId, row.applied_config, crashed),
     },
     appliedContainerId: row.applied_container_id,
     unconfirmed: row.observed_unconfirmed === 1,
+    readiness,
+    bridgeIp: row.bridge_ip,
+    firstSeq: Option.getOrNull(Option.flatMapNullishOr(open, (run) => run.first_seq)),
   });
 });
 
@@ -256,6 +425,10 @@ export interface Opening {
   readonly generation: number;
   readonly engineStartedAt: bigint;
   readonly span: RunSpan | null;
+  /** The run is ready as it opens: its readiness asks only that it runs. */
+  readonly ready: boolean;
+  /** When its readiness wait runs out, in epoch milliseconds; `null` for a ready one. */
+  readonly readyBy: number | null;
 }
 
 const millisOf = (nanos: bigint) => Number(nanos / 1_000_000n);
@@ -275,12 +448,47 @@ export const openRun = Effect.fn("ReconcileRows.openRun")(function* (run: Openin
   yield* sql`
     INSERT INTO run
       (id, unit_id, container_id, generation, started_at, engine_started_at, exited_at,
-        exit_code, oom_killed, cause, first_seq, last_seq)
+        exit_code, oom_killed, cause, first_seq, last_seq, ready_at, ready_by)
     VALUES (${run.runId}, ${run.unitId}, ${run.containerId}, ${run.generation},
       ${millisOf(run.engineStartedAt)}, ${started}, NULL, NULL, 0, NULL,
-      ${run.span?.firstSeq ?? null}, ${run.span?.lastSeq ?? null})
+      ${run.span?.firstSeq ?? null}, ${run.span?.lastSeq ?? null}, ${run.ready ? at : null},
+      ${run.ready ? null : run.readyBy})
     ON CONFLICT (container_id, engine_started_at) DO NOTHING
   `;
+});
+
+const unitChanged = (unitId: Ids.UnitId, at: number) =>
+  resourceChanged({
+    scope: Access.unitScope(unitId),
+    resourceId: unitId,
+    revision: null,
+    kind: "unit",
+    now: at,
+  });
+
+/**
+ * Keeps what the open run's readiness check answered, and counts the run ready on a yes. Nothing
+ * is written, and nobody told, when the run has ended or is ready already.
+ */
+export const recordReadiness = Effect.fn("ReconcileRows.recordReadiness")(function* (
+  unitId: Ids.UnitId,
+  runId: Ids.RunId,
+  seen: { readonly ready: boolean; readonly probe: Decisions.ProbeAnswer | null },
+  at: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const probe =
+    seen.probe === null ? null : yield* Effect.orDie(encodeProbe({ at, ...seen.probe }));
+  const written = yield* sql`
+    UPDATE run SET ready_at = ${seen.ready ? at : null},
+      ready_probe_json = coalesce(${probe}, ready_probe_json)
+    WHERE id = ${runId} AND unit_id = ${unitId} AND exited_at IS NULL AND ready_at IS NULL
+    RETURNING id
+  `;
+  if (written.length === 0) return [];
+  // A run now ready may be the last a unit that started without it was missing.
+  const settled = seen.ready ? yield* Alerts.settleWaits(at) : [];
+  return [unitChanged(unitId, at), ...settled];
 });
 
 const closeRun = (close: Decisions.Closing, span: RunSpan | null) =>
@@ -516,8 +724,11 @@ const notesOf = ({ plan, read }: Recording) =>
       ? [{ verb: "unit.halted", detail: { crashes: plan.memory.crashes.length } }]
       : [],
     plan.row === "restartedOutside" ? [{ verb: "unit.restarted.outside", detail: {} }] : [],
-    plan.waitedOut
-      ? [{ verb: "unit.start.waitTimedOut", detail: { waitedMs: Decisions.DEPENDENCY_WAIT_MS } }]
+    plan.waitedOutFor.length > 0
+      ? [{ verb: "unit.start.waitTimedOut", detail: { dependencies: plan.waitedOutFor.length } }]
+      : [],
+    plan.readyLate
+      ? [{ verb: "unit.ready.timedOut", detail: { waitedMs: read.rows.readiness.timeoutMs } }]
       : [],
     plan.row === "stoppedOutside" ? [{ verb: "unit.stopped.outside", detail: {} }] : [],
     plan.drift && plan.action._tag === "stop"
@@ -548,6 +759,8 @@ export const record = Effect.fn("ReconcileRows.record")(function* (recording: Re
         generation: plan.adopt.generation,
         engineStartedAt: plan.adopt.engineStartedAt,
         span: recording.spanOf(plan.adopt),
+        ready: plan.adopt.ready,
+        readyBy: plan.adopt.readyBy,
       },
       at,
     );
@@ -564,12 +777,74 @@ export const record = Effect.fn("ReconcileRows.record")(function* (recording: Re
   }
   if (plan.wanted !== null) yield* setWanted(unitId, plan.wanted, at);
   if (plan.closeIntent) yield* endStopIntents(unitId, at);
+  const open = before.rows.openRun;
+  if (open !== null && plan.close === null && (plan.ready || plan.probe !== null)) {
+    events.push(...(yield* recordReadiness(unitId, open.runId, plan, at)));
+  }
   for (const note of notesOf(recording)) {
     const history = yield* appendHistory({ unitId, actor: SYSTEM, ...note, at });
     events.push(history);
   }
+  events.push(...(yield* alertsOf(recording)));
   return events;
 });
+
+const NameRow = Schema.Struct({ name: Schema.String });
+
+const nameOf = (unitId: Ids.UnitId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`SELECT name FROM unit WHERE id = ${unitId}`.pipe(
+      Rows.oneOption(NameRow),
+      Effect.map((row) =>
+        Option.match(row, { onNone: () => unitId, onSome: (found) => found.name }),
+      ),
+    ),
+  );
+
+/** `dependency_ready_timeout` and `crash_loop_halted`, about the unit itself, on its own scope. */
+const alertsOf = Effect.fn("ReconcileRows.alertsOf")(function* ({ plan, read, at }: Recording) {
+  const unitId = read.rows.unitId;
+  const scope = Access.unitScope(unitId);
+  const about = yield* nameOf(unitId);
+  const events: Array<Events.EventDraft> = [];
+  if (plan.waitedOutFor.length > 0) {
+    // The late units may be another scope's: the alert counts them, its readers see their names.
+    const late = plan.waitedOutFor.length;
+    const raised = yield* Alerts.raise({
+      kind: "dependency_ready_timeout",
+      severity: "warning",
+      scope,
+      subject: scope,
+      summary: Alerts.waitedOutSummary(about, [], late),
+      detail: { unit: about, dependencies: late },
+      related: plan.waitedOutFor,
+      at,
+    });
+    events.push(raised);
+  }
+  // Whatever this pass changed may be what an earlier alert's unit was still held back by.
+  events.push(...(yield* Alerts.settleWaits(at)));
+  if (plan.state?.state === "halted" && read.rows.state !== "halted") {
+    const raised = yield* Alerts.raise({
+      kind: "crash_loop_halted",
+      severity: "critical",
+      scope,
+      subject: scope,
+      summary: `${about} keeps crashing: alloco stopped restarting it.`,
+      detail: { unit: about, crashes: plan.memory.crashes.length },
+      at,
+    });
+    events.push(raised);
+  }
+  return events;
+});
+
+/** A run that has lasted ends the alert its unit's crash loop raised. */
+export const resolveHalt = (unitId: Ids.UnitId, at: number) =>
+  Alerts.resolve("crash_loop_halted", Access.unitScope(unitId), at);
+
+export const haltAlerted = (unitId: Ids.UnitId) =>
+  Alerts.isOpen(["crash_loop_halted"], Access.unitScope(unitId));
 
 const ViewRow = Schema.Struct({
   id: Ids.UnitId,
@@ -582,6 +857,7 @@ const ViewRow = Schema.Struct({
   run_container_id: Schema.NullOr(Schema.String),
   run_generation: Schema.NullOr(Schema.Int),
   run_engine_started_at: Schema.NullOr(Schema.String),
+  run_ready_at: Schema.NullOr(Schema.Int),
 });
 export type ViewRow = typeof ViewRow.Type;
 
@@ -590,7 +866,8 @@ export const viewRows = (unitId?: Ids.UnitId) =>
     sql`
       SELECT u.id, u.wanted_state, u.observed_state, u.observed_cause, u.observed_at,
         u.applied_container_id, r.id AS run_id, r.container_id AS run_container_id,
-        r.generation AS run_generation, r.engine_started_at AS run_engine_started_at
+        r.generation AS run_generation, r.engine_started_at AS run_engine_started_at,
+        r.ready_at AS run_ready_at
       FROM unit u
       JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
       LEFT JOIN run r ON r.id = (

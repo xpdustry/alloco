@@ -15,6 +15,7 @@ import * as Crypto from "#crypto/Crypto.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { EngineFailure } from "#engine/Errors.ts";
+import { repositoryOf } from "#engine/ImageRef.ts";
 import { Label } from "#engine/Labels.ts";
 import type { HostFsError, SymlinkRefused } from "#host/Errors.ts";
 import type { StepFailed, StepRefused } from "#ops/Errors.ts";
@@ -25,10 +26,12 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
+import { ImageUnresolved } from "./Errors.ts";
 import * as ImageUser from "./ImageUser.ts";
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 import * as VolumeMounters from "./VolumeMounters.ts";
 
+const IMAGE_ID = /^(?:sha256:)?[0-9a-f]{64}$/u;
 const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(ContainerSpec.UnitSpec));
 const IdRow = Schema.Struct({ id: Ids.SpecId });
 
@@ -60,8 +63,11 @@ export const writeDesired = Effect.fn("UnitContainers.writeDesired")(function* (
 });
 
 interface Shape {
-  /** Resolves `image` to an immutable digest, pulling first if missing. */
-  readonly pin: (image: string) => Effect.Effect<string, EngineFailure>;
+  /**
+   * Resolves `image` to an immutable digest. A tag is asked of its registry, whatever copy the
+   * engine holds, and pulled if the engine lacks that digest; a digest or image id is as given.
+   */
+  readonly pin: (image: string) => Effect.Effect<string, EngineFailure | ImageUnresolved>;
   /** Resolves the pinned image's non-root `USER`, using a contained worker for named users/groups. */
   readonly userOf: (
     context: Steps.StepContext,
@@ -89,12 +95,36 @@ const make = Effect.gen(function* () {
   const managed = yield* ManagedFiles;
   const { runtimeOf } = yield* VolumeMounters.make;
 
+  const present = (ref: string) =>
+    engine
+      .inspectImage(ref)
+      .pipe(Effect.catchTags({ EngineNotFound: () => engine.pullImage(ref) }));
+
+  /** Reports the registry's refusal as such; an engine that is away stays an engine fault. */
+  const atRegistry = <A>(image: string, effect: Effect.Effect<A, EngineFailure>) => {
+    const refused = (error: { readonly message: string }) =>
+      Effect.fail(ImageUnresolved.make({ image, detail: error.message }));
+    return effect.pipe(
+      Effect.catchTags({
+        EngineNotFound: refused,
+        EngineBadRequest: refused,
+        EngineConflict: refused,
+        EngineError: refused,
+      }),
+    );
+  };
+
   const pin: Shape["pin"] = Effect.fn("UnitContainers.pin")(function* (image) {
     if (Str.includes("@sha256:")(image)) return image;
-    const found = yield* engine
-      .inspectImage(image)
-      .pipe(Effect.catchTags({ EngineNotFound: () => engine.pullImage(image) }));
-    return found.repoDigests[0] ?? found.id;
+    // An image id names one image of this engine: there is no registry to ask about it.
+    if (IMAGE_ID.test(image)) {
+      const found = yield* present(image);
+      return found.repoDigests[0] ?? found.id;
+    }
+    const digest = yield* atRegistry(image, engine.resolveImage(image));
+    const pinned = `${repositoryOf(image)}@${digest}`;
+    yield* atRegistry(image, present(pinned));
+    return pinned;
   });
 
   const applyLimits: Shape["applyLimits"] = Effect.fn("UnitContainers.applyLimits")(

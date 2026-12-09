@@ -1,4 +1,8 @@
-import { Flag, GlobalFlag } from "effect/cli";
+import { CliError, Flag, GlobalFlag } from "effect/cli";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+
+import * as Seconds from "./Seconds.ts";
 
 export const Server = GlobalFlag.Setting("server")({
   flag: Flag.String("server").pipe(
@@ -23,4 +27,35 @@ export const Json = GlobalFlag.Setting("json")({
   ),
 });
 
-export const all = [Server, Token, Json] as const;
+export const Wait = GlobalFlag.Setting("wait")({
+  flag: Flag.Boolean("wait").pipe(
+    Flag.withDescription(
+      "Wait for the operation a command starts to end, or for a unit start, restart or stop to land",
+    ),
+    Flag.withDefault(false),
+  ),
+});
+
+const spanOf = (given: string) => {
+  const seconds = Seconds.parse(given);
+  return seconds !== undefined
+    ? Effect.succeed(Duration.seconds(seconds))
+    : Effect.fail(
+        CliError.ValidationError.make({
+          message: `invalid --timeout "${given}": expected ${Seconds.EXAMPLES}`,
+        }),
+      );
+};
+
+export const Timeout = GlobalFlag.Setting("timeout")({
+  flag: Flag.String("timeout").pipe(
+    Flag.withMetavar("DURATION"),
+    Flag.withDescription(
+      "Stop waiting after this long, such as 30s, 5m or 1h30m (implies --wait; what is waited on keeps going)",
+    ),
+    Flag.mapEffect(spanOf),
+    Flag.optional,
+  ),
+});
+
+export const all = [Server, Token, Json, Wait, Timeout] as const;

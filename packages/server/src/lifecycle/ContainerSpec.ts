@@ -56,7 +56,7 @@ export const UnitSpec = Schema.Struct({
   shmSizeBytes: Schema.optionalKey(Id),
   console: Schema.optionalKey(Schema.Boolean),
   stopGraceSeconds: Schema.optionalKey(Id),
-  readiness: Schema.optionalKey(Schema.Literal("running")),
+  readiness: Schema.optionalKey(Catalog.UnitReadiness),
 });
 export type UnitSpec = typeof UnitSpec.Type;
 

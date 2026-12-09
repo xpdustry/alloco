@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
 import * as Environment from "#catalog/Environment.ts";
+import { recipeAt } from "#catalog/RecipeRevisions.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { EnvValue } from "#engine/Objects.ts";
 import { Host } from "#host/Host.ts";
@@ -37,7 +38,6 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { Secrets } from "#store/Secrets.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
-import { recipeAt } from "./RecipeRevisions.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
 import * as VolumeMounters from "./VolumeMounters.ts";
 

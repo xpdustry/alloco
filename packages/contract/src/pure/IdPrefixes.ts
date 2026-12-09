@@ -1,6 +1,7 @@
 /** Entity ID prefixes (`unt_…`) and scope kinds (`unit:…`), panel-safe. */
 
 export type Prefix =
+  | "alr"
   | "aud"
   | "bak"
   | "bld"

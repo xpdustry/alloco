@@ -4,9 +4,9 @@
  * change is refused, fails before it is saved, or is saved: one that fails before it is saved
  * leaves the server exactly as the model had it, its files and saved configuration both; one that
  * is saved (even when Docker then refuses its live limits) removes what it stopped managing, and
- * only that. "Restart needed" says exactly whether a restart makes another container: checked
- * at every restart, and for every server before each run ends. An answered request did what it
- * asked.
+ * only that. "Restart needed" says exactly whether a restart makes another container, the sizes of
+ * `/tmp` and `/dev/shm` aside, which follow the memory limit and are noted instead: checked at every
+ * restart, and for every server before each run ends. An answered request did what it asked.
  */
 import { Access, Catalog, type Ids, Runtime } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
@@ -375,7 +375,10 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes, at random", (
                 yield* TestAccess.select`SELECT applied_container_id FROM unit WHERE id = ${server.id}`;
               return row?.[0] ?? null;
             });
-            /** What `server`'s container was made of but its limits, and the limits it runs. */
+            /**
+             * What `server`'s container was made of, but its limits and what is sized from them; those
+             * sizes; and the limits it runs.
+             */
             const madeOf = Effect.fn("madeOf")(function* (server: Server) {
               const id = yield* containerOf(server);
               const created = yield* control.created;
@@ -383,7 +386,10 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes, at random", (
               if (made._tag === "None") return null;
               const { Labels: _labels, HostConfig, ...rest } = made.value.body;
               const shape = Object.fromEntries(
-                Object.entries(HostConfig).filter(([field]) => !RESOURCE_FIELDS.includes(field)),
+                Object.entries(HostConfig).filter(
+                  ([field]) =>
+                    !RESOURCE_FIELDS.includes(field) && field !== "Tmpfs" && field !== "ShmSize",
+                ),
               );
               const binds = Arr.filter(HostConfig.Mounts, (mount) => mount.Type === "bind");
               const sources = yield* Effect.forEach(binds, (mount) => fileAt(mount.Source), {
@@ -394,6 +400,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes, at random", (
               return {
                 container: id,
                 made: canonicalJson({ rest, shape, sources, inVolumes }),
+                tmp: canonicalJson([HostConfig.Tmpfs, HostConfig.ShmSize ?? null]),
                 runs: canonicalJson(resources),
               };
             });
@@ -601,6 +608,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes, at random", (
               if (server.started === null) return "skipped";
               const read = yield* unitOf(node, server.id);
               const said = read.config?.pendingRestart;
+              const noted = (read.config?.restartNotes.length ?? 0) > 0;
               // What runs now, files in its volumes as they lie now: a managed file dropped since its
               // start stays as it lies, and a restart writes nothing back.
               const was = yield* madeOf(server);
@@ -608,8 +616,16 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes, at random", (
               assert.strictEqual(sent.status, 200, `${label}: ${Formatter.format(sent.json)}`);
               yield* remember(server, label);
               const now = yield* madeOf(server);
-              const differs = was?.made !== now?.made || was?.runs !== now?.runs;
+              const limits = was?.runs !== now?.runs;
+              const differs = was?.made !== now?.made || limits;
               assert.strictEqual(said, differs, `${label}: restart needed said ${String(said)}`);
+              // Limits still to apply already ask for the restart that resizes them.
+              const stale = !limits && was?.tmp !== now?.tmp;
+              assert.strictEqual(
+                noted,
+                stale,
+                `${label}: a stale /tmp was noted: ${String(noted)}`,
+              );
               const after = yield* unitOf(node, server.id);
               assert.isFalse(after.config?.pendingRestart, label);
               return "done";

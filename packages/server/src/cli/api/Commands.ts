@@ -1,11 +1,13 @@
 import { Command } from "effect/cli";
 
 import { invite, member, role, share } from "./Access.ts";
+import { alert } from "./Alerts.ts";
 import { auth, check } from "./Auth.ts";
 import { backup } from "./Backups.ts";
 import { build } from "./Builds.ts";
+import { domain } from "./Domains.ts";
 import { file } from "./Files.ts";
-import { domain, gateway, port } from "./Gateway.ts";
+import { gateway, port } from "./Gateway.ts";
 import { health } from "./Health.ts";
 import { integration } from "./Integrations.ts";
 import { keyPatch, managed } from "./Managed.ts";
@@ -43,6 +45,7 @@ const commands = [
   system,
   build,
   operation,
+  alert,
   history,
   token,
   check,
@@ -58,7 +61,7 @@ export const root = <
 ) =>
   Command.make("alloco").pipe(
     Command.withDescription(
-      "Control an alloco node over /v1. Exit codes: 0 ok, 1 error, 2 usage, 3 denied, 4 not found, 5 conflict.",
+      "Control an alloco node over /v1. Add --wait (or --timeout 5m) to any command that starts an operation. Exit codes: 0 ok, 1 error, 2 usage, 3 denied, 4 not found, 5 conflict, 7 operation failed, 8 wait timed out (the operation keeps running), 130 interrupted.",
     ),
     Command.withSubcommands([...commands, recipe(recipeExtras ?? []), ...others]),
     Command.withGlobalFlags(Settings.all),

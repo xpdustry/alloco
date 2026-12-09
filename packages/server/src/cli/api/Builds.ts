@@ -2,7 +2,6 @@ import { Builds as Wire, Ids, System } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Command, Flag } from "effect/cli";
-import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -57,9 +56,14 @@ const buildLines = (build: Wire.Build) =>
 const showBuild = Render.answer(Wire.BuildSnapshot, (snapshot) => buildLines(snapshot.build));
 const showCancelled = Render.answer(Wire.Build, buildLines);
 
-const showStarted = Render.answer(Wire.BuildAccepted, ({ operationId, buildId }) => [
+const showQueued = Render.answer(Wire.BuildAccepted, ({ operationId, buildId }) => [
   `started ${buildId} (${operationId}); stream logs with: alloco build log ${buildId} --follow`,
 ]);
+const showBuilt = Render.answer(Wire.BuildAccepted, ({ operationId, buildId }) => [
+  `built ${buildId} (${operationId})`,
+]);
+const showStarted = (accepted: Wire.BuildAccepted) =>
+  Effect.flatMap(Calls.waiting, (waited) => (waited ? showBuilt : showQueued)(accepted));
 
 const buildId = Args.argument("build", Ids.BuildId, "Build ID (bld_...)");
 
@@ -143,15 +147,16 @@ const follow = Effect.fn("Builds.follow")(function* (
       }
     } else {
       if (log.reset) {
-        yield* Console.error(`== log renumbered for ${id}; replaying from the start`);
+        yield* Render.err(`== log renumbered for ${id}; replaying from the start`);
       }
-      for (const entry of log.entries) yield* printed(Console.log(entry.text), entry.seq);
+      for (const entry of log.entries)
+        yield* printed(Render.out(Render.program(entry.text)), entry.seq);
     }
     yield* Ref.set(next, Option.some(log.next));
     return log;
   });
   const stopped = Effect.flatMap(Ref.get(next), (at) =>
-    Console.error(
+    Render.err(
       `stopped following ${id}${Option.match(at, {
         onNone: () => "",
         onSome: (seq) => `; resume with: alloco build log ${id} --after ${seq}`,
@@ -166,9 +171,7 @@ const follow = Effect.fn("Builds.follow")(function* (
     }
     const { build: ended } = yield* Calls.call(api.builds.getBuild({ params: { buildId: id } }));
     if (!json) {
-      yield* Console.log(
-        `== ${id} ${ended.state}${ended.error === null ? "" : `: ${ended.error}`}`,
-      );
+      yield* Render.out(`== ${id} ${ended.state}${ended.error === null ? "" : `: ${ended.error}`}`);
     }
     if (ended.state !== "succeeded") return yield* CliExit.make({ code: EXIT.failed });
   }).pipe(
@@ -203,9 +206,11 @@ const buildLog = Command.make(
 ).pipe(Command.withDescription("Show build logs (or stream live with --follow)"));
 
 const buildCancel = Command.make("cancel", { id: buildId }, ({ id }) =>
-  Calls.send((api) => api.builds.cancelBuild({ params: { buildId: id } })).pipe(
-    Effect.flatMap(showCancelled),
-  ),
+  Calls.send((api) => api.builds.cancelBuild({ params: { buildId: id } }), {
+    until: "stopped",
+    reread: (api) =>
+      Effect.map(api.builds.getBuild({ params: { buildId: id } }), (read) => read.build),
+  }).pipe(Effect.flatMap(showCancelled)),
 ).pipe(Command.withDescription("Cancel a running build"));
 
 const showSettings = Render.answer(System.RevisedBuildSettings, (settings) =>

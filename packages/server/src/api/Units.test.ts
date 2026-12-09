@@ -2,13 +2,16 @@ import { Access, Catalog, Runtime } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Formatter from "effect/Formatter";
 import * as PubSub from "effect/PubSub";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 
+import * as TestAccess from "#access/TestAccess.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import { type Activity, UnitReconciler } from "#lifecycle/UnitReconciler.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -19,14 +22,19 @@ import {
   harness,
   inviteBob,
   makeVolume,
+  refused,
   seed,
+  type Send,
   signIn,
 } from "./TestHttp.ts";
 
 const decodeSnapshot = as(Catalog.UnitSnapshot);
+const decodeChange = as(Catalog.UnitChange);
+
 const decodeList = as(Catalog.UnitList);
 const decodeRuns = as(Runtime.UnitRunList);
 const decodeLogs = as(Runtime.RunLogs);
+const decodePower = as(Runtime.PowerActionResult);
 
 const awaitActivity = (
   subscription: PubSub.Subscription<Activity>,
@@ -66,7 +74,212 @@ const CONSOLE_ONLY = {
   },
 };
 
+const NEXT_IMAGE = "registry.example/paper@sha256:def";
+
+/** A recipe whose console says when the server is up. */
+const DONE_RECIPE = `
+slug: paper
+name: Paper
+runtime:
+  image: registry.example/paper@sha256:abc
+  user: { uid: 1000, gid: 1000 }
+  cmd: [java, -jar, paper.jar]
+  workingDir: /data
+  console: true
+volumes:
+  - { name: world, target: /data }
+install:
+  - name: Download
+    shell: { script: "echo installing" }
+readiness:
+  doneLine: "Done ("
+  timeoutMs: 600000
+`;
+
+/** Saves a process edit against the server as it is now, and returns it once its operation ends. */
+const editProcess = Effect.fn("editProcess")(function* (
+  send: Send,
+  cookie: string,
+  unitId: string,
+  process: object,
+) {
+  const read = send(`/v1/units/${unitId}`, { cookie }).pipe(
+    Effect.flatMap((sent) => decodeSnapshot(sent.json)),
+  );
+  const { unit } = yield* read;
+  const sent = yield* send(`/v1/units/${unitId}`, {
+    method: "PATCH",
+    cookie,
+    json: { revision: unit.revision, process },
+  });
+  assert.strictEqual(sent.status, 200, Formatter.format(sent.json));
+  const { operationId } = yield* decodeChange(sent.json);
+  if (operationId !== null) {
+    const runner = yield* OperationRunner;
+    yield* Effect.orDie(runner.awaitOperation(operationId));
+    const ended = yield* send(`/v1/operations/${operationId}`, { cookie }).pipe(
+      Effect.flatMap((answer) => as(Runtime.OperationSnapshot)(answer.json)),
+    );
+    assert.deepStrictEqual([ended.operation.state, ended.operation.error], ["done", null]);
+  }
+  const { unit: after } = yield* read;
+  return { process: after.config?.process, operationId };
+});
+
 layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
+  describe("PATCH /v1/units/:unitId process", () => {
+    it.effect("keeps what the edit leaves out, replaces what it names, and resets null", () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const { first } = yield* seed(send, cookie, org);
+          yield* TestLifecycle.desire(first.id);
+          yield* TestLifecycle.addImage(NEXT_IMAGE);
+          const edit = (process: object) => editProcess(send, cookie, first.id, process);
+
+          const saved = {
+            buildId: null,
+            user: { uid: 1000, gid: 1000 },
+            runsAs: { uid: 1000, gid: 1000 },
+            entrypoint: null,
+            cmd: ["java", "-jar", "paper.jar"],
+            workingDir: "/data",
+            console: true,
+            stopGraceSeconds: 30,
+            tmpfs: [],
+            capAdd: [],
+            shmSizeBytes: null,
+            readiness: { type: "running" },
+          };
+          const moved = yield* edit({ image: NEXT_IMAGE });
+          assert.notStrictEqual(moved.operationId, null);
+          assert.deepStrictEqual<unknown>(moved.process, {
+            ...saved,
+            image: NEXT_IMAGE,
+            imageDigest: NEXT_IMAGE,
+          });
+
+          const scratch = {
+            tmpfs: [{ path: "/run/paper", sizeMiB: 16, mode: "1777" }],
+            capAdd: ["CHOWN"],
+            shmSizeBytes: 8_388_608,
+          };
+          const added = yield* edit({
+            ...scratch,
+            tmpfs: [{ path: "/run/paper", sizeMiB: 16 }],
+          });
+          const kept = { ...saved, ...scratch };
+          assert.deepStrictEqual<unknown>(added.process, {
+            ...kept,
+            image: NEXT_IMAGE,
+            imageDigest: NEXT_IMAGE,
+          });
+
+          const replaced = yield* edit({ cmd: ["sh"] });
+          assert.deepStrictEqual(replaced.process?.cmd, ["sh"]);
+          assert.deepStrictEqual<unknown>(replaced.process?.tmpfs, kept.tmpfs);
+
+          const same = yield* edit({ image: NEXT_IMAGE, cmd: ["sh"] });
+          assert.strictEqual(same.operationId, null, "nothing to pin again");
+          const none = yield* edit({});
+          assert.strictEqual(none.operationId, null);
+
+          const reset = yield* edit({
+            cmd: null,
+            workingDir: null,
+            console: null,
+            stopGraceSeconds: null,
+            tmpfs: null,
+            capAdd: null,
+            shmSizeBytes: null,
+          });
+          assert.deepStrictEqual<unknown>(reset.process, {
+            ...kept,
+            image: NEXT_IMAGE,
+            imageDigest: NEXT_IMAGE,
+            cmd: null,
+            workingDir: null,
+            console: false,
+            stopGraceSeconds: null,
+            tmpfs: [],
+            capAdd: [],
+            shmSizeBytes: null,
+          });
+        }),
+      ),
+    );
+
+    it.effect(
+      "shows a recipe server saved before recipes named a readiness the line its runs are checked by",
+      () =>
+        TestLifecycle.world(({ org }) =>
+          Effect.gen(function* () {
+            const { send } = yield* harness;
+            const cookie = yield* signIn(send);
+            const { first } = yield* seed(send, cookie, org);
+            const revision = yield* TestLifecycle.recipeRevision(DONE_RECIPE);
+            yield* TestLifecycle.desire(first.id, revision);
+            const saved = TestAccess.select`
+              SELECT spec_json, hash FROM effective_spec WHERE unit_id = ${first.id}
+            `;
+            const before = yield* saved;
+            const line = { type: "console", doneLine: "Done (", timeoutSeconds: 600 };
+
+            const shown = yield* editProcess(send, cookie, first.id, {});
+            assert.deepStrictEqual<unknown>(shown.process?.readiness, line);
+
+            // What it shows, and the `running` it showed before, both name what is saved.
+            for (const readiness of [line, { type: "running" }, null]) {
+              const same = yield* editProcess(send, cookie, first.id, {
+                ...shown.process,
+                readiness,
+              });
+              assert.strictEqual(same.operationId, null);
+              assert.deepStrictEqual<unknown>(same.process?.readiness, line);
+            }
+            const after = yield* saved;
+            assert.deepStrictEqual(after, before, "its spec is as it was");
+
+            const { unit } = yield* send(`/v1/units/${first.id}`, { cookie }).pipe(
+              Effect.flatMap((sent) => decodeSnapshot(sent.json)),
+            );
+            // Any other check is not its recipe's.
+            yield* refused(
+              send(`/v1/units/${first.id}`, {
+                method: "PATCH",
+                cookie,
+                json: {
+                  revision: unit.revision,
+                  process: { readiness: { type: "tcp", port: 25565 } },
+                },
+              }),
+              422,
+            );
+          }),
+        ),
+    );
+
+    it.effect("asks a server without a process for its image", () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const { first } = yield* seed(send, cookie, org);
+          const answer = yield* refused(
+            send(`/v1/units/${first.id}`, {
+              method: "PATCH",
+              cookie,
+              json: { revision: first.revision, process: { cmd: ["sh"] } },
+            }),
+            422,
+          );
+          assert.include(answer.detail, "registry image");
+        }),
+      ),
+    );
+  });
+
   describe("GET /v1/units/:unitId", () => {
     it.effect("reads back the saved process, pinned image, mounts and the last run", () =>
       TestLifecycle.world(({ org }) =>
@@ -83,12 +296,17 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
             pinnedRecipeRevisionId: null,
             mounts: [],
             pendingRestart: false,
+            pendingRestartReasons: [],
+            restartNotes: [],
           });
           assert.deepStrictEqual(bare.unit.runtime, {
             cause: null,
             runId: null,
             startedAt: null,
             observedAt: null,
+            ready: false,
+            readyAt: null,
+            readinessProbe: null,
           });
 
           const volume = yield* makeVolume(send, cookie, project.id, "world");
@@ -112,34 +330,40 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
             tmpfs: [],
             capAdd: [],
             shmSizeBytes: null,
+            readiness: { type: "running" },
           });
           assert.deepStrictEqual(unit.config?.mounts, [
             { volumeId: volume.id, volumeName: "world", target: "/data", readOnly: false },
           ]);
 
-          yield* answers(
-            send(`/v1/units/${first.id}/actions/start`, { method: "POST", cookie }),
-            200,
-          );
+          const power = (action: string) =>
+            send(`/v1/units/${first.id}/actions/${action}`, { method: "POST", cookie }).pipe(
+              Effect.flatMap((sent) => decodePower(sent.json)),
+            );
+          const admitted = yield* power("start");
+          assert.match(admitted.runId ?? "", /^run_/u, "a start names the run it admitted");
           yield* TestLifecycle.started(first.id);
           const ran = yield* send(`/v1/units/${first.id}`, { cookie }).pipe(
             Effect.flatMap((sent) => decodeSnapshot(sent.json)),
           );
           assert.strictEqual(ran.unit.observedState, "running");
-          assert.match(ran.unit.runtime.runId ?? "", /^run_/u);
+          assert.strictEqual(ran.unit.runtime.runId, admitted.runId);
           assert.isNotNull(ran.unit.runtime.observedAt);
           assert.isNotNull(ran.unit.runtime.startedAt);
           assert.isFalse(ran.unit.config?.pendingRestart);
 
-          yield* answers(
-            send(`/v1/units/${first.id}/actions/restart`, { method: "POST", cookie }),
-            200,
-          );
+          const already = yield* power("start");
+          assert.strictEqual(already.runId, ran.unit.runtime.runId);
+
+          const restarted = yield* power("restart");
           yield* TestLifecycle.started(first.id);
           const again = yield* send(`/v1/units/${first.id}`, { cookie }).pipe(
             Effect.flatMap((sent) => decodeSnapshot(sent.json)),
           );
           assert.notStrictEqual(again.unit.runtime.runId, ran.unit.runtime.runId);
+          assert.strictEqual(restarted.runId, again.unit.runtime.runId);
+          const stopped = yield* power("stop");
+          assert.notProperty(stopped, "runId");
           assert.isNotNull(again.unit.runtime.startedAt);
         }),
       ),

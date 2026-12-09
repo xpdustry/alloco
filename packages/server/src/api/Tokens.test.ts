@@ -230,7 +230,10 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
         const full = yield* mint(send, cookie, [
           { scope: Access.NODE_SCOPE, category: "node", level: "full" },
         ]);
+        const settings = { maxConcurrentStarts: 2, readyTimeoutSeconds: 90, revision: 1 };
         const adminOnly = (bearer: string) => [
+          send("/v1/system/starts", { bearer }),
+          send("/v1/system/starts", { method: "PUT", bearer, json: settings }),
           send("/v1/system/backups", { method: "POST", bearer }),
         ];
         for (const call of adminOnly(writer.secret)) {
@@ -243,8 +246,8 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
         const done = yield* Effect.all(adminOnly(full.secret), { concurrency: 1 });
         assert.deepStrictEqual(
           Arr.map(done, (sent) => sent.status),
-          [201],
-          "alloco.db backed up",
+          [200, 200, 201],
+          "start settings read and saved, alloco.db backed up",
         );
       }),
     ),

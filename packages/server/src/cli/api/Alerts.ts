@@ -1,0 +1,141 @@
+import { Alerts, Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import { Command, Flag } from "effect/cli";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Order from "effect/Order";
+import * as Schema from "effect/Schema";
+
+import * as Args from "./Args.ts";
+import * as Calls from "./Calls.ts";
+import * as Render from "./Render.ts";
+
+const SEVERITY_RANK = { critical: 0, warning: 1 } as const;
+
+const mostUrgent = Order.combine(
+  Order.mapInput(Order.Number, (alert: Alerts.Alert) => SEVERITY_RANK[alert.severity]),
+  Order.mapInput(Order.flip(Order.Number), (alert: Alerts.Alert) =>
+    DateTime.toEpochMillis(alert.lastRaisedAt),
+  ),
+);
+
+const aboutOf = (alert: Alerts.Alert) =>
+  alert.scope === alert.subject ? alert.subject : `${alert.subject} in ${alert.scope}`;
+
+const stateOf = (alert: Alerts.Alert, now: DateTime.DateTime) => {
+  if (alert.resolvedAt !== null) return `resolved ${Render.age(alert.resolvedAt, now)} ago`;
+  return alert.acknowledgedBy === null ? "open" : `acknowledged by ${alert.acknowledgedBy}`;
+};
+
+const HEADERS = ["ALERT", "SEVERITY", "KIND", "ABOUT", "COUNT", "AGE", "STATE", "SUMMARY"];
+
+const alertRow = (alert: Alerts.Alert, now: DateTime.DateTime) => [
+  alert.id,
+  alert.severity,
+  alert.kind,
+  aboutOf(alert),
+  String(alert.occurrences),
+  Render.age(alert.lastRaisedAt, now),
+  stateOf(alert, now),
+  alert.summary,
+];
+
+const showAlerts = (empty: string) =>
+  Render.answer(Alerts.AlertList, (list, now) => [
+    ...Render.table(
+      HEADERS,
+      Arr.map(Arr.sort(list.alerts, mostUrgent), (alert) => alertRow(alert, now)),
+      empty,
+    ),
+    ...(list.nextBefore === null ? [] : [`(older: --before ${list.nextBefore})`]),
+  ]);
+
+const detailOf = (alert: Alerts.Alert) =>
+  Arr.join(
+    Arr.map(Object.entries(alert.detail), ([key, value]) => `${key}=${String(value)}`),
+    ", ",
+  );
+
+const showAlert = Render.answer(Alerts.Alert, (alert, now) =>
+  Render.fields([
+    ["alert", alert.id],
+    ["kind", alert.kind],
+    ["severity", alert.severity],
+    ["scope", alert.scope],
+    ["subject", alert.subject],
+    ["summary", alert.summary],
+    ["detail", Render.orDash(detailOf(alert))],
+    ["occurrences", `${alert.occurrences} (last ${Render.age(alert.lastRaisedAt, now)} ago)`],
+    ["raised", Render.when(alert.raisedAt)],
+    [
+      "acknowledged",
+      alert.acknowledgedAt === null
+        ? "-"
+        : `${Render.when(alert.acknowledgedAt)} by ${Render.orDash(alert.acknowledgedBy)}`,
+    ],
+    ["resolved", Render.when(alert.resolvedAt)],
+  ]),
+);
+
+const StateFilter = Schema.Literals(["open", "resolved", "all"]);
+
+const alertArgument = Args.argument("alert", Ids.AlertId, "Alert ID (alr_...)");
+
+const alertList = Command.make(
+  "list",
+  {
+    ...Args.placeFlags,
+    state: Args.flag("state", StateFilter, "open (default), resolved or all").pipe(Flag.optional),
+    before: Args.flag("before", Ids.AlertId, "Pagination cursor (alr_...)").pipe(Flag.optional),
+    limit: Args.limit,
+  },
+  ({ state, before, limit, ...given }) =>
+    Effect.gen(function* () {
+      const scope = yield* Args.maybePlace(given);
+      const chosen = Option.getOrElse(state, () => "open" as const);
+      return yield* Calls.read(
+        (api) =>
+          api.alerts.listAlerts({
+            query: {
+              ...Args.some("scope", scope),
+              ...(chosen === "all" ? {} : { state: chosen }),
+              ...Args.some("before", before),
+              ...Args.some("limit", limit),
+            },
+          }),
+        showAlerts(chosen === "all" ? "no alerts" : `no ${chosen} alerts`),
+      );
+    }),
+).pipe(
+  Command.withDescription(
+    "List alerts (what alloco gave up on: a dependency that never became ready, a crash loop, a failed backup or certificate), most severe then most recent first; open ones unless --state says otherwise. Narrow with --org, --project, --unit or --node. AGE is since the alert last happened",
+  ),
+);
+
+const WRITES = "Needs Power write where the alert is filed; an alert about the node, Node write";
+
+const alertAcknowledge = Command.make("acknowledge", { alert: alertArgument }, ({ alert }) =>
+  Calls.send((api) => api.alerts.acknowledgeAlert({ params: { alertId: alert } })).pipe(
+    Effect.flatMap(showAlert),
+  ),
+).pipe(
+  Command.withDescription(
+    `Mark an alert seen by you; it stays open until its cause ends. ${WRITES}`,
+  ),
+);
+
+const alertResolve = Command.make("resolve", { alert: alertArgument }, ({ alert }) =>
+  Calls.send((api) => api.alerts.resolveAlert({ params: { alertId: alert } })).pipe(
+    Effect.flatMap(showAlert),
+  ),
+).pipe(
+  Command.withDescription(
+    `Close an alert by hand; if its condition happens again, that raises a new one. ${WRITES}`,
+  ),
+);
+
+export const alert = Command.make("alert").pipe(
+  Command.withDescription("Read, acknowledge and resolve alerts"),
+  Command.withSubcommands([alertList, alertAcknowledge, alertResolve]),
+);

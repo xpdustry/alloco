@@ -16,6 +16,8 @@ export interface FakeZone {
   readonly name: string;
   /** Tokens that may read and edit the zone; every token may when omitted. */
   readonly tokens?: ReadonlyArray<string>;
+  /** `active` when omitted; `pending` is a zone someone added without delegating the name to Cloudflare. */
+  readonly status?: string;
 }
 
 export interface FakeCloudflareDnsOptions {
@@ -50,12 +52,16 @@ interface Shape {
     operation: Operation,
     options?: { readonly status?: number; readonly applied?: boolean },
   ) => Effect.Effect<void>;
+  /** Sets the status Cloudflare holds `zone` in from now on; `null` hides the zone from every token. */
+  readonly zone: (zone: string, status: string | null) => Effect.Effect<void>;
   /** While down, every call fails as if Cloudflare could not be reached. */
   readonly down: (down: boolean) => Effect.Effect<void>;
   /** How many calls of any kind alloco has made. */
   readonly calls: Effect.Effect<number>;
   /** Runs `effect` once, just before the next `operation` is answered. */
   readonly before: (operation: Operation, effect: Effect.Effect<void>) => Effect.Effect<void>;
+  /** Runs `effect` once, once the next `operation` is answered and before alloco hears the answer. */
+  readonly after: (operation: Operation, effect: Effect.Effect<void>) => Effect.Effect<void>;
   /** Every mutating call, in order: `createRecord <name>`, `updateRecord <id>`, `deleteRecord <id>`. */
   readonly writes: Effect.Effect<ReadonlyArray<string>>;
 }
@@ -76,6 +82,8 @@ const make = (options: FakeCloudflareDnsOptions) =>
     const records = new Map<string, FakeRecord>();
     const failures = new Map<Operation, Failure>();
     const hooks = new Map<Operation, Effect.Effect<void>>();
+    const afterHooks = new Map<Operation, Effect.Effect<void>>();
+    const statuses = new Map<string, string | null>();
     let unreachable = false;
     let calls = 0;
     const writes: Array<string> = [];
@@ -110,17 +118,21 @@ const make = (options: FakeCloudflareDnsOptions) =>
       return Effect.succeed(failed);
     };
 
-    const findZone: CloudflareDns["Service"]["findZone"] = (token, zone) => {
+    const readZone: CloudflareDns["Service"]["readZone"] = (token, zone) => {
       const failed = failure("findZone");
       if (failed !== undefined) return refused("findZone", failed.status, "scripted failure");
-      const known =
+      const known: FakeZone | undefined =
         options.zones === undefined
           ? { name: zone }
           : options.zones.find((candidate) => candidate.name === zone);
-      return admitted(token, known)
-        ? Effect.succeed(zoneIdOf(zone))
+      const status = statuses.get(zone);
+      return admitted(token, known) && status !== null
+        ? Effect.succeed({ id: zoneIdOf(zone), status: status ?? known?.status ?? "active" })
         : refused("findZone", 404, `the token sees no zone named ${zone}`);
     };
+
+    const findZone: CloudflareDns["Service"]["findZone"] = (token, zone) =>
+      Effect.map(readZone(token, zone), (found) => found.id);
 
     const listRecords: CloudflareDns["Service"]["listRecords"] = (token, zoneId, name) =>
       Effect.map(guard("listRecords", token, zoneId), () =>
@@ -195,9 +207,11 @@ const make = (options: FakeCloudflareDnsOptions) =>
               applied: failed.applied ?? false,
             }),
         ),
+      zone: (zone, status) => Effect.sync(() => void statuses.set(zone, status)),
       down: (down) => Effect.sync(() => void (unreachable = down)),
       calls: Effect.sync(() => calls),
       before: (operation, effect) => Effect.sync(() => void hooks.set(operation, effect)),
+      after: (operation, effect) => Effect.sync(() => void afterHooks.set(operation, effect)),
       writes: Effect.sync(() => [...writes]),
     });
 
@@ -211,17 +225,21 @@ const make = (options: FakeCloudflareDnsOptions) =>
           calls += 1;
           const hook = hooks.get(operation);
           hooks.delete(operation);
-          const answer = Effect.suspend(() =>
+          const afterHook = afterHooks.get(operation);
+          afterHooks.delete(operation);
+          const called = Effect.suspend(() =>
             unreachable
               ? Effect.fail(CloudflareDnsError.make({ operation, detail: "connection refused" }))
               : call(...args),
           );
+          const answer = afterHook === undefined ? called : Effect.ensuring(called, afterHook);
           return hook === undefined ? answer : Effect.andThen(hook, answer);
         });
 
     return {
       client: CloudflareDns.of({
         findZone: hooked("findZone", findZone),
+        readZone: hooked("findZone", readZone),
         listRecords: hooked("listRecords", listRecords),
         readRecord: hooked("readRecord", readRecord),
         createRecord: hooked("createRecord", createRecord),

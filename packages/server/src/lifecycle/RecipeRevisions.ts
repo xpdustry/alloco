@@ -4,27 +4,11 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
-import { RecipeInvalid } from "#recipe-format/Errors.ts";
-import * as Parser from "#recipe-format/Parser.ts";
+import { recipeAt } from "#catalog/RecipeRevisions.ts";
 import { stepsOf, type Phase, type Recipe } from "#recipe-format/Schema.ts";
 import * as Rows from "#store/Rows.ts";
 
-const YamlRow = Schema.Struct({ yaml: Schema.String });
 const RevisionRow = Schema.Struct({ recipe_revision_id: Schema.NullOr(Ids.RecipeRevisionId) });
-
-export const recipeAt = Effect.fn("RecipeRevisions.recipeAt")(function* (
-  revision: Ids.RecipeRevisionId,
-) {
-  const sql = yield* SqlClient.SqlClient;
-  const row = yield* sql`SELECT yaml FROM recipe_revision WHERE id = ${revision}`.pipe(
-    Rows.oneOr(YamlRow, () =>
-      RecipeInvalid.make({ issues: [`recipe revision ${revision} does not exist`] }),
-    ),
-  );
-  return yield* Effect.fromResult(Parser.parse(row.yaml)).pipe(
-    Effect.map((parsed) => parsed.recipe),
-  );
-});
 
 const revisionOfSpec = (spec: Ids.SpecId) =>
   SqlClient.SqlClient.use((sql) =>

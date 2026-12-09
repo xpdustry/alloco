@@ -23,6 +23,7 @@ import { Engine } from "#engine/Engine.ts";
 import type { EngineFailure } from "#engine/Errors.ts";
 import { objectName } from "#engine/Labels.ts";
 import { resourceDeleted } from "#events/Drafts.ts";
+import * as EndedAlerts from "#events/EndedAlerts.ts";
 import type { HostFsError, QuotaError } from "#host/Errors.ts";
 import { Host } from "#host/Host.ts";
 import { inodeCapOf } from "#host/ProjectQuota.ts";
@@ -607,13 +608,14 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
         const current = yield* fetchVolume(proof.targets.volume);
         const now = yield* Clock.currentTimeMillis;
         const claims = yield* claimForDelete(current, input.deleteBackups, now);
-        yield* sql`
+        const [, alerts] = yield* EndedAlerts.during(sql`
             UPDATE volume SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${current.id}
-          `;
+          `);
         return {
           result: claims.ids,
           events: [
             ...claims.events,
+            ...alerts,
             resourceDeleted({
               scope: Access.projectScope(current.projectId),
               resourceId: current.id,

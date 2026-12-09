@@ -49,6 +49,9 @@ const OPERATIONS_DAYS = 30;
 const RUNS_DAYS = 90;
 const HISTORY_DAYS = 365;
 const LAPSED_DAYS = 30;
+const ALERTS_DAYS = 90;
+/** Resolved alerts kept however recent: a condition flapping all season cannot outgrow the node. */
+export const ALERTS_KEPT = 10_000;
 
 export const RULES: ReadonlyArray<Rule> = [
   {
@@ -67,6 +70,12 @@ export const RULES: ReadonlyArray<Rule> = [
     what: "Runs of a unit",
     keep: `${RUNS_DAYS} days after they exit; never an open run, the one a unit shows, or a unit's newest`,
     why: "A season of crash and restart history; their console lines go after 7 days anyway.",
+    by: "retention",
+  },
+  {
+    what: "Alerts",
+    keep: `${ALERTS_DAYS} days after they are resolved, and only the newest ${ALERTS_KEPT.toLocaleString("en")} resolved ones; never an open one`,
+    why: "A season of what went wrong and when it ended; an open alert is still somebody's to read, and there is at most one per condition on something that still exists.",
     by: "retention",
   },
   {
@@ -284,6 +293,19 @@ const ROW_RULES: ReadonlyArray<RowRule> = [
       ORDER BY r.exited_at LIMIT ${limit}
     `,
     remove: deleteFrom("run"),
+  },
+  {
+    name: "alert",
+    days: ALERTS_DAYS,
+    due: (sql, cutoff, limit) => sql`
+      SELECT id FROM alert
+      WHERE resolved_at < ${cutoff} OR resolved_at < (
+        SELECT resolved_at FROM alert WHERE resolved_at IS NOT NULL
+        ORDER BY resolved_at DESC LIMIT 1 OFFSET ${ALERTS_KEPT - 1}
+      )
+      ORDER BY resolved_at LIMIT ${limit}
+    `,
+    remove: deleteFrom("alert"),
   },
   {
     name: "stop_intent",

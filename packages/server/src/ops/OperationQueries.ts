@@ -58,7 +58,8 @@ const isTenantScope = Schema.is(Access.TenantScope);
 const ProjectRow = Schema.Struct({ project_id: Ids.ProjectId });
 const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
 
-const deletedUnitProject = (unit: Ids.UnitId) =>
+/** The project of a deleted unit: what stands in for it wherever its own rights are weighed. */
+export const deletedUnitProject = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`SELECT project_id FROM unit WHERE id = ${unit} AND deleted_at IS NOT NULL`.pipe(
       Rows.oneOption(ProjectRow),
@@ -96,7 +97,7 @@ const readsProjectOperations = (
  * for deleted units), and `config.read` for projects (falling back to the parent organisation once
  * deleted) and organisations.
  */
-const readsOperationsOn = (
+export const readsOperationsOn = (
   viewer: Viewer,
   scope: string,
 ): Effect.Effect<boolean, SqlError.SqlError, SqlClient.SqlClient> => {
@@ -194,9 +195,9 @@ export const scopedPage = Effect.fn("OperationQueries.scopedPage")(function* <
 });
 
 export interface Filed {
-  readonly table: "operation" | "history_entry";
+  readonly table: "operation" | "history_entry" | "alert";
   readonly scope: "scope" | "place";
-  readonly at: "created_at" | "at";
+  readonly at: "created_at" | "at" | "raised_at";
 }
 
 const OPERATIONS: Filed = { table: "operation", scope: "scope", at: "created_at" };

@@ -20,6 +20,7 @@ export type ActionTargets = {
   readonly "node.settings.update": None;
   readonly "node.health.read": None;
   readonly "node.operations.read": None;
+  readonly "node.alerts.update": Row<Ids.AlertId>;
   readonly "recipe.write": None;
   readonly "org.create": None;
   readonly "org.read": Org;
@@ -30,6 +31,7 @@ export type ActionTargets = {
   readonly "org.releasePortRange": Org & Row<Ids.PortRangeId>;
   readonly "org.setPortRanges": Org;
   readonly "org.setRecipePolicy": Org;
+  readonly "org.setDomainVerification": Org;
   readonly "role.list": RoleHome;
   readonly "role.create": RoleHome;
   readonly "role.update": RoleHome & Role & { readonly levels: Access.Levels };
@@ -86,6 +88,8 @@ export type ActionTargets = {
   readonly "power.update": Unit;
   /** Targets the parent project because the unit does not exist yet when creation starts it. */
   readonly "power.startNew": Project;
+  /** Where the alert is filed, or the project of a deleted unit it was filed on. */
+  readonly "alert.update": InTenant & Row<Ids.AlertId>;
   readonly "files.read": Unit;
   readonly "files.write": Unit;
   /** Checked alongside `files.write` when the change removes a file or a folder with all in it. */

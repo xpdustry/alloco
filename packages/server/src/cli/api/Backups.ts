@@ -13,6 +13,7 @@ import * as Client from "./Client.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
 import { showAccepted } from "./Operations.ts";
+import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
 import * as Transfers from "./Transfers.ts";
 
@@ -267,17 +268,12 @@ const policyUpdate = Command.make(
   "update",
   {
     policy: policyId,
-    org: Args.flag(
-      "org",
-      Ids.OrgId,
-      "The policy's organisation (org_...), to read its revision when --revision is not given",
-    ).pipe(Flag.optional),
     name: Args.name("New policy name").pipe(Flag.optional),
     tiers,
     ...destinationFlags,
     revision: Args.revision,
   },
-  ({ policy, org, name, tiers: kept, revision, ...destination }) =>
+  ({ policy, name, tiers: kept, revision, ...destination }) =>
     Effect.gen(function* () {
       const where = yield* destinationOf(destination);
       if (Option.isNone(name) && Option.isNone(kept) && Option.isNone(where)) {
@@ -285,7 +281,8 @@ const policyUpdate = Command.make(
       }
       const updated = yield* Calls.revise(
         revision,
-        (api) => policyRevision(api, org, policy),
+        (api) =>
+          Effect.flatMap(Parents.orgOf(api, policy), (org) => listedRevision(api, org, policy)),
         (api, based) =>
           api.backups.updateBackupPolicy({
             params: { policyId: policy },
@@ -300,16 +297,6 @@ const policyUpdate = Command.make(
       yield* showPolicy(updated);
     }),
 ).pipe(Command.withDescription("Rename a backup policy, or replace its tiers or destination"));
-
-const policyRevision = (
-  api: Client.V1,
-  org: Option.Option<Ids.OrgId>,
-  policy: Ids.BackupPolicyId,
-) =>
-  Option.match(org, {
-    onNone: () => usage("pass --revision, or --org to read the policy's revision"),
-    onSome: (orgId) => listedRevision(api, orgId, policy),
-  });
 
 const listedRevision = (api: Client.V1, org: Ids.OrgId, policy: Ids.BackupPolicyId) =>
   api.backups.listBackupPolicies({ params: { orgId: org } }).pipe(

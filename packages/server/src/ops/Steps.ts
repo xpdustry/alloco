@@ -153,6 +153,17 @@ export interface CleanupContext {
 
 type Cleanup = (context: CleanupContext) => Effect.Effect<void, StepError>;
 
+/** An operation one of whose steps had this tag, as it ends `failed`. */
+export interface Ending {
+  readonly operationId: Ids.OperationId;
+  readonly input: unknown;
+  readonly at: number;
+}
+
+type Failed = (
+  ending: Ending,
+) => Effect.Effect<ReadonlyArray<Events.EventDraft>, SqlError.SqlError, SqlClient.SqlClient>;
+
 export interface StepHandler {
   readonly run: (context: StepContext, state: JournaledState) => Effect.Effect<void, StepError>;
   /**
@@ -161,6 +172,11 @@ export interface StepHandler {
    */
   readonly destructive?: boolean;
   readonly cleanup?: Cleanup;
+  /**
+   * Writes what the operation's failure leaves behind (an alert), in the commit that ends it
+   * `failed`, once for each of its steps with this tag. Never for a cancelled operation.
+   */
+  readonly failed?: Failed;
   /**
    * Verifies that the step's effect still holds after completion and before retries/resumes;
    * if it fails, the runner resets the step to `waiting` and re-runs it (so `run` must be idempotent).
@@ -255,6 +271,7 @@ interface Defined<Body> {
   readonly run: Body;
   readonly destructive?: boolean;
   readonly cleanup?: Cleanup;
+  readonly failed?: Failed;
   readonly postcondition?: Body;
 }
 
@@ -283,11 +300,12 @@ export const define: Define = <A, I, S, SI>(
       ),
       Effect.flatMap((value) => body(context, value, typedCheckpoint(journaled))),
     );
-  const { cleanup, postcondition, destructive } = handler;
+  const { cleanup, failed, postcondition, destructive } = handler;
   return {
     run: decoded(handler.run),
     ...(destructive === true ? { destructive } : {}),
     ...(cleanup === undefined ? {} : { cleanup }),
+    ...(failed === undefined ? {} : { failed }),
     ...(postcondition === undefined ? {} : { postcondition: decoded(postcondition) }),
   };
 };

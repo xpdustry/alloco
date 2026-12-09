@@ -43,18 +43,29 @@ const answer = <A>(hostname: string, found: ReadonlyArray<A>) =>
 const resolverOf = (
   records: Map<string, ReadonlyArray<string>>,
   txt: TxtRecords,
+  failing: ReadonlySet<string>,
+  hanging: ReadonlySet<string>,
 ): DnsCheck.Resolver => {
+  const heard = <A>(hostname: string, found: ReadonlyArray<A>) =>
+    hanging.has(hostname) ? Effect.runPromise(Effect.never) : answer(hostname, found);
+  const asked = <A>(hostname: string, found: ReadonlyArray<A>) =>
+    failing.has(hostname)
+      ? Promise.reject(Object.assign(new Error(hostname), { code: "ESERVFAIL" }))
+      : heard(hostname, found);
   const lookup = (family: "v4" | "v6") => (hostname: string) =>
-    answer(
+    asked(
       hostname,
       Arr.filter(records.get(hostname) ?? [], (address) =>
         family === "v6" ? address.includes(":") : !address.includes(":"),
       ),
     );
+  // No name here has a nameserver, so every answer comes from the first recursive resolver.
   return {
     resolve4: lookup("v4"),
     resolve6: lookup("v6"),
-    resolveTxt: (hostname) => answer(hostname, txt.get(hostname) ?? []),
+    resolveTxt: (hostname) => asked(hostname, txt.get(hostname) ?? []),
+    resolveNs: (hostname) => heard(hostname, []),
+    resolveCname: (hostname) => heard(hostname, []),
   };
 };
 
@@ -94,6 +105,10 @@ export const gateway = (options: {
   readonly panelPort: number;
   readonly records: Map<string, ReadonlyArray<string>>;
   readonly txt?: TxtRecords;
+  /** Names whose lookups fail, as a resolver that cannot be reached would have them. */
+  readonly failing?: ReadonlySet<string>;
+  /** Names nobody ever answers a question about. */
+  readonly hanging?: ReadonlySet<string>;
   readonly caddy?: FakeCaddy.FakeCaddyOptions;
   readonly panelHostnames?: ReadonlyArray<string>;
   readonly lookEvery?: Duration.Duration | null;
@@ -111,7 +126,13 @@ export const gateway = (options: {
     Layer.provideMerge(
       DnsCheck.layer({
         nodeAddresses: [NODE_IP],
-        resolver: resolverOf(options.records, options.txt ?? new Map()),
+        connect: () =>
+          resolverOf(
+            options.records,
+            options.txt ?? new Map(),
+            options.failing ?? new Set(),
+            options.hanging ?? new Set(),
+          ),
       }),
     ),
     Layer.provideMerge(NodeIdentity.layer({ name: NODE_NAME, addresses: [NODE_IP] })),

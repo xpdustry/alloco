@@ -19,6 +19,7 @@ import { NodePorts } from "#access/Organisations.ts";
 import * as PermissionMatrix from "#access/PermissionMatrix.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
+import * as EndedAlerts from "#events/EndedAlerts.ts";
 import { RouteSignal } from "#gateway/RouteSignal.ts";
 import type { OperationBusy } from "#ops/Errors.ts";
 import * as Locks from "#ops/Locks.ts";
@@ -417,15 +418,17 @@ export const retireUnit = Effect.fn("Units.retireUnit")(function* (located: Loca
     WHERE p.unit_id = ${located.unit.id}
   `.pipe(Rows.all(ReleasedRow));
   const routed = Arr.filter(released, (row) => row.kind === "http").length;
-  yield* sql`
-    UPDATE unit SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${located.unit.id}
-  `;
-  const rights = yield* endScope(
-    { scope: Access.unitScope(located.unit.id), id: located.unit.id },
-    now,
+  const [rights, alerts] = yield* EndedAlerts.during(
+    Effect.andThen(
+      sql`
+        UPDATE unit SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${located.unit.id}
+      `,
+      endScope({ scope: Access.unitScope(located.unit.id), id: located.unit.id }, now),
+    ),
   );
   const events = [
     ...rights,
+    ...alerts,
     ...domainsGone(located.unit.id, released, now),
     resourceDeleted({
       scope: Access.projectScope(located.unit.projectId),

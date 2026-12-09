@@ -228,6 +228,7 @@ describe("access/PermissionMatrix", () => {
       "data:volume.setBackupPolicy",
       "node:node.settings.update",
       "node:org.delete",
+      "node:org.setDomainVerification",
       "node:system.update",
       "node:systemBackup.create",
       "node:systemBackup.delete",
@@ -530,12 +531,14 @@ describe("access/PermissionMatrix", () => {
         "recipe.write",
         "system.builds.update",
         "gateway.reconcile",
+        "node.alerts.update",
       ]),
       "node:full": byString([
         "node.settings.update",
         "system.update",
         "systemBackup.create",
         "systemBackup.delete",
+        "org.setDomainVerification",
         "org.delete",
       ]),
       "access:read": ["person.list"],
@@ -658,6 +661,52 @@ describe("access/PermissionMatrix", () => {
       resets(token(holding([NODE, NODE_ADMIN]), holding([inA, OWNER])), ADMIN),
       beyondOwner([level("access", "full", NODE)]),
       "beyond its owner, a token is told only the call's own right",
+    );
+  });
+
+  it("leaves changing an alert to whoever operates where it is filed", () => {
+    const viewer = person(holding([inGames, VIEWER]));
+    const operator = person(holding([inGames, OPERATOR]));
+    for (const place of [onPaper, inGames]) {
+      assert.strictEqual(statusOf(operator, "alert.update", { place }), "allow");
+      assert.deepStrictEqual(decide(viewer, "alert.update", { place }), {
+        status: "deny",
+        reason: "Missing rights.",
+        missing: [level("power", "write", place)],
+        cause: "rights",
+      });
+    }
+    assert.strictEqual(decide(operator, "alert.update", { place: onFar }).cause, "target");
+    assert.deepStrictEqual(
+      decide(token(holding([inGames, VIEWER]), holding([inGames, OPERATOR])), "alert.update", {
+        place: onPaper,
+      }),
+      beyondToken([{ kind: "level", category: "power", level: "write", scope: `unit:${paper}` }]),
+    );
+    assert.deepStrictEqual(
+      decide(token(holding([inGames, VIEWER]), holding([inGames, VIEWER])), "alert.update", {
+        place: onPaper,
+      }),
+      beyondOwner([level("power", "write", onPaper)]),
+      "its owner only reads the alert too",
+    );
+
+    const nodeAlert = (subject: PermissionMatrix.Subject) =>
+      statusOf(subject, "node.alerts.update", {});
+    assert.deepStrictEqual(
+      Arr.map(
+        [
+          operator,
+          person(ADMIN),
+          person(holding([NODE, NODE_OPERATOR])),
+          person(holding([NODE, NODE_VIEWER])),
+          token(holding([NODE, only("node", "write")]), ADMIN),
+          token(holding([NODE, only("node", "read")]), ADMIN),
+        ],
+        nodeAlert,
+      ),
+      ["deny", "allow", "allow", "deny", "allow", "deny"],
+      "an alert about the node: whoever holds Node write, a token too",
     );
   });
 

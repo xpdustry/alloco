@@ -16,6 +16,7 @@ import type { Forbidden } from "#access/Errors.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
+import * as EndedAlerts from "#events/EndedAlerts.ts";
 import { NotFound, Conflict, type StoreFailure } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
@@ -394,7 +395,12 @@ const make = Effect.gen(function* () {
           });
         }
         const now = yield* Clock.currentTimeMillis;
-        yield* sql`UPDATE project SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${target.id}`;
+        const [rights, alerts] = yield* EndedAlerts.during(
+          Effect.andThen(
+            sql`UPDATE project SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${target.id}`,
+            endScope({ scope: Access.projectScope(target.id), id: target.id }, now),
+          ),
+        );
         // Mark succeeded build images eligible for cleanup now that no unit in the project remains.
         yield* sql`
           UPDATE build SET image_removed_at = ${now}
@@ -408,14 +414,11 @@ const make = Effect.gen(function* () {
           scope: Access.orgScope(target.organisationId),
           at: now,
         });
-        const rights = yield* endScope(
-          { scope: Access.projectScope(target.id), id: target.id },
-          now,
-        );
         return {
           result: undefined,
           events: [
             ...rights,
+            ...alerts,
             resourceDeleted({
               scope: Access.orgScope(target.organisationId),
               resourceId: target.id,

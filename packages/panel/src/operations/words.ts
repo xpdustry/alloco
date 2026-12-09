@@ -16,6 +16,8 @@ const STEP_LABELS: Readonly<Record<OperationSteps.Tag, string>> = {
   "lifecycle.unit.resolve": "Resolve the new image and claim its volumes",
   "lifecycle.unit.commitEdit": "Save the changes",
   "lifecycle.unit.limits": "Apply resource limits to the running server",
+  "lifecycle.unit.repin": "Resolve the server's image again",
+  "lifecycle.unit.repinned": "Save the resolved image",
   "lifecycle.unit.delete": "Delete the server and its container",
   "lifecycle.unit.restart": "Start the server",
   "lifecycle.recipe.check": "Check the recipe's values",

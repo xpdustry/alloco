@@ -170,6 +170,36 @@ export const DEFAULT_BUILD_SETTINGS: BuildSettings = {
   timeoutMinutes: 30,
 };
 
+export const StartSettings = Schema.Struct({
+  maxConcurrentStarts: bounded(1, 64).annotate({
+    description:
+      "How many servers alloco starts on its own at once: after a reboot, after a crash, or when it finds one stopped that should run. Each holds its turn until it is ready. A start a person or a token asks for never waits for a turn.",
+  }),
+  readyTimeoutSeconds: bounded(5, 3600).annotate({
+    description:
+      "How long a start may take to become ready once it has its turn, unless its own readiness says otherwise. After that its turn goes to the next server, and the servers that start after it start anyway, with an alert.",
+  }),
+}).annotate({
+  identifier: "StartSettings",
+  description: "How alloco paces the starts it makes on its own.",
+});
+export type StartSettings = typeof StartSettings.Type;
+
+export const RevisedStartSettings = Schema.Struct({
+  ...StartSettings.fields,
+  revision: Revision,
+}).annotate({
+  identifier: "RevisedStartSettings",
+  description:
+    "How alloco paces the starts it makes on its own. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
+});
+export type RevisedStartSettings = typeof RevisedStartSettings.Type;
+
+export const DEFAULT_START_SETTINGS: StartSettings = {
+  maxConcurrentStarts: 4,
+  readyTimeoutSeconds: 300,
+};
+
 export const DEFAULT_SYSTEM_LOG_LIMIT = 100;
 export const MAX_SYSTEM_LOG_LIMIT = 500;
 

@@ -132,7 +132,13 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
           assert.isTrue(locked.kind === "http" && locked.originLock);
           const retried = yield* send(`${base}/${domain.id}/retry`, { method: "POST", cookie });
           assert.strictEqual(retried.status, 200);
-          assert.strictEqual((yield* decodeDomain(retried.json)).id, domain.id);
+          const checked = yield* decodeDomain(retried.json);
+          assert.strictEqual(checked.id, domain.id);
+          assert.deepStrictEqual(
+            checked.kind === "http" && checked.lastCheck?.checks.map((check) => check.status),
+            ["missing", "missing", "missing"],
+            "a retry answers with what its check found",
+          );
 
           const other = yield* elsewhere(send, cookie);
           yield* inviteBob(send, cookie, Access.orgScope(other.org.id));
@@ -152,6 +158,127 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
           yield* answersProblem(
             send(`${base}/${domain.id}/retry`, { method: "POST", cookie }),
             404,
+          );
+        }),
+      ),
+    );
+  });
+
+  describe("domain verification", () => {
+    it.effect("lets a node admin verify a claim, exempt an organisation and set the policy", () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const { first } = yield* seed(send, cookie, org);
+          const port = yield* send(`/v1/units/${first.id}/ports`, {
+            method: "POST",
+            cookie,
+            json: { containerPort: 8080, protocol: "tcp", http: true },
+          }).pipe(Effect.flatMap((sent) => as(Catalog.UnitPort)(sent.json)));
+          const base = `/v1/units/${first.id}/domains`;
+          const domain = yield* send(base, {
+            method: "POST",
+            cookie,
+            json: { portId: port.id, hostname: "internal.example.com" },
+          }).pipe(Effect.flatMap((sent) => decodeDomain(sent.json)));
+
+          const verified = yield* send(`${base}/${domain.id}/verify`, { method: "POST", cookie });
+          assert.strictEqual(verified.status, 200);
+          const served = yield* decodeDomain(verified.json);
+          assert.deepInclude(served.kind === "http" ? served.verification : {}, {
+            method: "manual",
+            zone: null,
+          });
+          assert.match(String(served.kind === "http" && served.verification.by), /^person:/u);
+
+          const own = `/v1/orgs/${org}/domain-verification`;
+          const decodeOrg = as(Gateway.OrgDomainVerification);
+          const standing = yield* send(own, { cookie }).pipe(
+            Effect.flatMap((sent) => decodeOrg(sent.json)),
+          );
+          assert.deepInclude(standing, { exempt: "none", exemptHostnames: [], revision: 0 });
+          assert.match(standing.zoneRecordValue, /^alloco-verify=[0-9a-f]{32}$/u);
+          const listed = yield* send(own, {
+            method: "PUT",
+            cookie,
+            json: { exempt: "listed", exemptHostnames: ["example.org"], revision: 0 },
+          }).pipe(Effect.flatMap((sent) => decodeOrg(sent.json)));
+          assert.deepInclude(listed, {
+            exempt: "listed",
+            exemptHostnames: ["example.org"],
+            revision: 1,
+          });
+          yield* refused(
+            send(own, {
+              method: "PUT",
+              cookie,
+              json: { exempt: "listed", exemptHostnames: ["co.uk"], revision: 1 },
+            }),
+            422,
+          );
+          yield* answersProblem(
+            send(`${own}/zones/example.net`, { method: "DELETE", cookie }),
+            404,
+          );
+
+          const node = "/v1/node/gateway/domains";
+          const decodeSettings = as(Gateway.DomainSettings);
+          const defaults = yield* send(node, { cookie }).pipe(
+            Effect.flatMap((sent) => decodeSettings(sent.json)),
+          );
+          assert.deepStrictEqual(defaults, {
+            domainVerification: "required",
+            dnsResolvers: ["1.1.1.1", "8.8.8.8"],
+            revision: 1,
+          });
+          const changed = yield* send(node, {
+            method: "PUT",
+            cookie,
+            json: { domainVerification: "first_claim_wins", revision: 1 },
+          }).pipe(Effect.flatMap((sent) => decodeSettings(sent.json)));
+          assert.deepInclude(changed, { domainVerification: "first_claim_wins", revision: 2 });
+
+          const other = yield* elsewhere(send, cookie);
+          const joined = yield* inviteBob(
+            send,
+            cookie,
+            Access.orgScope(other.org.id),
+            Access.OWNER_ROLE_ID,
+          );
+          const bob = yield* signIn(send, "bob");
+          yield* answersProblem(send(node, { cookie: bob }), 403);
+          yield* answersProblem(
+            send(`/v1/orgs/${other.org.id}/domain-verification`, {
+              method: "PUT",
+              cookie: bob,
+              json: { exempt: "all", revision: 0 },
+            }),
+            403,
+          );
+          yield* answersProblem(send(own, { cookie: bob }), 404);
+
+          const granted = yield* send("/v1/memberships", {
+            method: "POST",
+            cookie,
+            json: {
+              personId: joined.person.id,
+              scope: Access.NODE_SCOPE,
+              roleId: Access.NODE_VIEWER_ROLE_ID,
+            },
+          });
+          assert.strictEqual(granted.status, 201);
+          const read = yield* send(node, { cookie: bob }).pipe(
+            Effect.flatMap((sent) => decodeSettings(sent.json)),
+          );
+          assert.deepInclude(read, { domainVerification: "first_claim_wins", revision: 2 });
+          yield* answersProblem(
+            send(node, {
+              method: "PUT",
+              cookie: bob,
+              json: { domainVerification: "required", revision: 2 },
+            }),
+            403,
           );
         }),
       ),
@@ -277,6 +404,23 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
           yield* answersProblem(
             send("/v1/node/gateway/reconcile", { method: "POST", cookie: bob }),
             403,
+          );
+          const mayReconcile = (who: { readonly cookie?: string; readonly bearer?: string }) =>
+            send("/v1/checks", {
+              ...who,
+              method: "POST",
+              json: { checks: [{ action: "gateway.reconcile", targets: {} }] },
+            }).pipe(
+              Effect.flatMap((sent) => as(Access.CheckResult)(sent.json)),
+              Effect.map(({ decisions }) => decisions.map((decision) => decision.status)),
+            );
+          const admins = yield* mayReconcile({ cookie });
+          const owners = yield* mayReconcile({ cookie: bob });
+          assert.deepStrictEqual(admins, ["allow"]);
+          assert.deepStrictEqual(
+            owners,
+            ["deny"],
+            "reconciling is its own action, never what reading the node's settings allows",
           );
         }),
       ),

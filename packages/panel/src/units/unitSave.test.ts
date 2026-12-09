@@ -110,7 +110,15 @@ describe("rebase", () => {
     limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
     wantedState: "running",
     observedState: "running",
-    runtime: { cause: null, runId: null, observedAt: null, startedAt: null },
+    runtime: {
+      cause: null,
+      runId: null,
+      observedAt: null,
+      startedAt: null,
+      ready: false,
+      readyAt: null,
+      readinessProbe: null,
+    },
     setup: null,
     config: null,
     startsAfter: [],
@@ -162,6 +170,8 @@ describe("rebase", () => {
       pinnedRecipeRevisionId: null,
       mounts: mounts.map((each) => ({ ...each, volumeName: each.volumeId })),
       pendingRestart: false,
+      pendingRestartReasons: [],
+      restartNotes: [],
     });
     const before = server({ config: config(mount("vol_a", "/data"), mount("vol_d", "/old")) });
     const now = server({
@@ -191,12 +201,15 @@ describe("rebase", () => {
       tmpfs: [],
       capAdd: [],
       shmSizeBytes: null,
+      readiness: { type: "running" as const },
     };
     const config = (over: Partial<typeof process>) => ({
       process: { ...process, ...over },
       pinnedRecipeRevisionId: null,
       mounts: [],
       pendingRestart: false,
+      pendingRestartReasons: [],
+      restartNotes: [],
     });
     const before = server({ config: config({}) });
     const now = server({ config: config({ image: "nextcloud:32" }), revision: 4 });

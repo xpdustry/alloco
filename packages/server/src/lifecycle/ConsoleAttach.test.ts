@@ -54,6 +54,7 @@ const running = Effect.fn("running")(function* (containerId: ContainerId) {
     since: 0,
     containerId,
     run: { runId: yield* Ids.make("run"), containerId, generation: 1, engineStartedAt: 0n },
+    readyAt: 0,
     starting: false,
   };
   return view;
@@ -85,6 +86,8 @@ const viewsOf = (ref: Views) => {
       reconcile: () => unused,
       wake: () => unused,
       strays: unused,
+      dispatch: unused,
+      startsPending: unused,
       oomSample: () => Effect.void,
       view: (unitId) =>
         Effect.map(SubscriptionRef.get(ref), (found) => Option.fromNullishOr(found.get(unitId))),

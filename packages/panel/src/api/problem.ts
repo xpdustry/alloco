@@ -184,6 +184,7 @@ const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   start_safety_failed: "This server failed the pre-start safety check.",
   subnet_exhausted: "No available project subnets remain on this node.",
   unit_not_startable: "This server cannot start in its current state.",
+  image_unresolved: "The image could not be read from its registry. Nothing was changed.",
   unit_not_waiting: "The server is not waiting on its dependencies.",
   update_in_progress: "An update is already under way. Wait for it to finish or roll back.",
   update_unavailable: "There is no newer release to update to. Check for updates first.",

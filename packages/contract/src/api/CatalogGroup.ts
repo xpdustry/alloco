@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 
 import * as Catalog from "../Catalog.ts";
 import * as Ids from "../Ids.ts";
+import * as Resources from "../Resources.ts";
 import { Authentication } from "./Authentication.ts";
 import {
   EngineRefusals,
@@ -176,6 +177,11 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
     HttpApiEndpoint.delete("deleteRecipe", "/recipes/:recipeId", {
       params: RecipeParams,
       success: removed,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.get("getResourceParent", "/resources/:resourceId/parent", {
+      params: { resourceId: Resources.ChildId },
+      success: Resources.ResourceParent,
       error: Refusals,
     }),
     HttpApiEndpoint.get("getNode", "/node", {

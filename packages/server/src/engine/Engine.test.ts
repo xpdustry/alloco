@@ -358,6 +358,28 @@ layer(FakeEngine.layer({ installation: "inst1" }), { buildPerTest: true })(
       }),
     );
 
+    it.effect(
+      "reports the tmpfs sizes a container was created with, whatever it is resized to",
+      () =>
+        Effect.gen(function* () {
+          const engine = yield* Engine.Engine;
+          const control = yield* FakeEngine.FakeEngineControl;
+          yield* control.addImage("nginx:1.27");
+          const id = yield* engine.createContainer({
+            ...spec,
+            resources: { cpuMillis: 1000, memoryBytes: 1500 * MiB },
+          });
+          yield* engine.updateContainer(id, {
+            cpuMillis: 1000,
+            memoryBytes: 2048 * MiB,
+            pidsLimit: 256,
+          });
+          const { hostConfig } = yield* engine.inspectContainer(id);
+          assert.strictEqual(hostConfig.shmSize, 375 * MiB);
+          assert.include(hostConfig.tmpfs["/tmp"], `size=${375 * MiB}`);
+        }),
+    );
+
     it.effect("goes offline and comes back, and refuses a rootless daemon", () =>
       Effect.gen(function* () {
         const engine = yield* Engine.Engine;
@@ -1085,6 +1107,78 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("engine/Live", (it) => {
       assert.deepNestedPropertyVal(body, "HostConfig.CapDrop", ["ALL"]);
       assert.nestedPropertyVal(body, "HostConfig.ReadonlyRootfs", true);
       assert.nestedPropertyVal(body, "HostConfig.Privileged", false);
+    }),
+  );
+
+  it.effect("asks the registry what a tag names, passing its refusal on", () =>
+    Effect.gen(function* () {
+      const { engine, seen } = yield* against(
+        either(rootful, (call) => {
+          if (call.path === "/v1.54/distribution/registry.example%2Fapp%3A1/json") {
+            return {
+              json: {
+                Descriptor: {
+                  mediaType: "application/vnd.oci.image.index.v1+json",
+                  digest: "sha256:abc",
+                  size: 1609,
+                },
+                Platforms: [{ architecture: "amd64", os: "linux" }],
+              },
+            };
+          }
+          return { status: 401, json: { message: "unauthorized" } };
+        }),
+      );
+      const digest = yield* engine.resolveImage("registry.example/app:1");
+      assert.strictEqual(digest, "sha256:abc");
+      assert.notInclude(
+        paths(seen),
+        "POST /v1.54/images/create?fromImage=registry.example%2Fapp%3A1",
+      );
+      const refused = yield* Effect.flip(engine.resolveImage("registry.example/private:1"));
+      assert.include(refused, { _tag: "EngineError", status: 401 });
+    }),
+  );
+
+  it.effect(
+    "blames a registry that outlasts the lookup's deadline, not an engine that answers",
+    () =>
+      Effect.gen(function* () {
+        const { engine } = yield* against(
+          either(rootful, (call) =>
+            call.path.startsWith("/v1.54/distribution/") ? { hang: true } : undefined,
+          ),
+        );
+        yield* engine.info;
+        const lookup = yield* engine
+          .resolveImage("registry.example/slow:1")
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* TestClock.adjust("2 minutes");
+        const failure = yield* Fiber.join(lookup);
+        assert.include(failure, { _tag: "EngineError", operation: "resolve image" });
+        assert.include(failure.message, "the registry did not answer within 2 minutes");
+      }),
+  );
+
+  it.effect("still blames the engine when it too stops answering during a lookup", () =>
+    Effect.gen(function* () {
+      const { engine } = yield* against(
+        either(
+          (call) =>
+            call.path.startsWith("/v1.54/distribution/") || call.path === "/v1.54/_ping"
+              ? { hang: true }
+              : undefined,
+          rootful,
+        ),
+      );
+      yield* engine.info;
+      const lookup = yield* engine
+        .resolveImage("registry.example/slow:1")
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust("2 minutes");
+      yield* TestClock.adjust("30 seconds");
+      const failure = yield* Fiber.join(lookup);
+      assert.include(failure, { _tag: "EngineOffline", operation: "ping" });
     }),
   );
 

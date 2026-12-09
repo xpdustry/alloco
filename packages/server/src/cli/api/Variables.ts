@@ -182,12 +182,14 @@ const variableReveal = Command.make(
   "reveal",
   { ...holderFlags, key },
   ({ project, unit, key: name }) =>
-    Effect.flatMap(holderOf({ project, unit }), (holder) =>
-      Calls.read((api) => revealOf(api, holder, name), showRevealed),
-    ),
+    Effect.gen(function* () {
+      const holder = yield* holderOf({ project, unit });
+      const revealed = yield* Calls.send((api) => revealOf(api, holder, name));
+      yield* showRevealed(revealed);
+    }),
 ).pipe(
   Command.withDescription(
-    "Print a secret's value; recorded in History, and only for a signed-in person, never a token",
+    "Print a secret's value; recorded in History (Config write where it is set)",
   ),
 );
 

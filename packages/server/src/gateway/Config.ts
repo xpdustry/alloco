@@ -90,6 +90,13 @@ const accessEncoder: Json = {
     ]),
   ),
 };
+/**
+ * Caddy's JSON file writer takes whole days (`roll_keep_days`); `roll_keep_for` exists only in the
+ * Caddyfile, and an unknown JSON field fails the whole config load. Unset, Caddy keeps ten 100 MiB
+ * files for 90 days.
+ */
+const ACCESS_ROLL = { roll_size_mb: 25, roll_keep: 5, roll_keep_days: 7 };
+const TLS_ROLL = { roll_size_mb: 1, roll_keep: 1 };
 /** Grace period before Caddy closes open WebSockets after a config reload. */
 const STREAM_CLOSE_DELAY = "24h";
 
@@ -376,7 +383,12 @@ export const render = (desired: Desired): Rendered => {
       logs: {
         default: { exclude: [ACCESS_LOGGER] },
         [SERVER]: {
-          writer: { output: "file", filename: desired.accessLog, mode: LOG_MODE },
+          writer: {
+            output: "file",
+            filename: desired.accessLog,
+            mode: LOG_MODE,
+            ...ACCESS_ROLL,
+          },
           encoder: accessEncoder,
           include: [ACCESS_LOGGER],
         },
@@ -385,8 +397,7 @@ export const render = (desired: Desired): Rendered => {
             output: "file",
             filename: desired.tlsLog,
             mode: LOG_MODE,
-            roll_size_mb: 1,
-            roll_keep: 1,
+            ...TLS_ROLL,
           },
           encoder: { format: "json" },
           include: [TLS_LOGGER],
@@ -404,3 +415,80 @@ export const hashOf = (running: string): string | undefined =>
   Option.getOrUndefined(
     Option.map(decodeJson(running), (parsed) => Crypto.sha256Hex(canonical(parsed))),
   );
+
+/** The file writers of `logging.logs` in a config as Caddy holds it, by log name. */
+const fileLogsOf = (
+  config: unknown,
+): ReadonlyArray<{ readonly name: string; readonly writer: Json }> => {
+  const logs =
+    isObject(config) && isObject(config["logging"]) ? config["logging"]["logs"] : undefined;
+  return Arr.flatMap(isObject(logs) ? Record.toEntries(logs) : [], ([name, log]) => {
+    const writer = isObject(log) ? log["writer"] : undefined;
+    return isObject(writer) && writer["output"] === "file" && typeof writer["filename"] === "string"
+      ? [{ name, writer }]
+      : [];
+  });
+};
+
+/** The log files a config opens, each with the policy it asks for: its writer, canonically. */
+export const logFilesOf = (
+  config: string,
+): ReadonlyArray<readonly [file: string, policy: string]> =>
+  Option.match(decodeJson(config), {
+    onNone: () => [],
+    onSome: (parsed) =>
+      Arr.map(fileLogsOf(parsed), ({ writer }) => [String(writer["filename"]), canonical(writer)]),
+  });
+
+/**
+ * The log files `running` holds open under a policy other than `desired`'s. Caddy pools file
+ * writers by filename and reuses an open one across a config reload, with the policy it was
+ * opened with: only a reload that leaves the file out lets the next one reopen it.
+ */
+export const staleLogFiles = (running: string, desired: string): ReadonlyArray<string> => {
+  const held = new Map(logFilesOf(running));
+  return Arr.map(
+    Arr.filter(logFilesOf(desired), ([file, policy]) => {
+      const was = held.get(file);
+      return was !== undefined && was !== policy;
+    }),
+    ([file]) => file,
+  );
+};
+
+/**
+ * `config` without the logs that write to `files`: Caddy then closes those files when it loads
+ * it. Caddy does not save it for a restart to resume.
+ */
+export const withoutLogFiles = (config: string, files: ReadonlyArray<string>): string =>
+  Option.match(decodeJson(config), {
+    onNone: () => config,
+    onSome: (parsed) => {
+      if (
+        !isObject(parsed) ||
+        !isObject(parsed["logging"]) ||
+        !isObject(parsed["logging"]["logs"])
+      ) {
+        return config;
+      }
+      const released = new Set(
+        Arr.map(
+          Arr.filter(fileLogsOf(parsed), ({ writer }) =>
+            files.includes(String(writer["filename"])),
+          ),
+          ({ name }) => name,
+        ),
+      );
+      const admin = isObject(parsed["admin"]) ? parsed["admin"] : {};
+      const adminConfig = isObject(admin["config"]) ? admin["config"] : {};
+      return canonical({
+        ...parsed,
+        // Caddy autosaves what it loads, unless told not to: this is a step, not a config to resume.
+        admin: { ...admin, config: { ...adminConfig, persist: false } },
+        logging: {
+          ...parsed["logging"],
+          logs: Record.filter(parsed["logging"]["logs"], (_, name) => !released.has(name)),
+        },
+      });
+    },
+  });

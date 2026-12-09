@@ -195,6 +195,46 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
       }),
     ),
   );
+  it.effect(
+    "stores how the node paces its automatic starts for the node admin, refusing a stale save",
+    () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const read = () =>
+            send("/v1/system/starts", { cookie }).pipe(
+              Effect.flatMap((sent) => as(System.RevisedStartSettings)(sent.json)),
+            );
+          const defaults = yield* read();
+          assert.deepStrictEqual(defaults, { ...System.DEFAULT_START_SETTINGS, revision: 1 });
+          assert.deepInclude(defaults, { maxConcurrentStarts: 4, readyTimeoutSeconds: 300 });
+          const settings = { maxConcurrentStarts: 2, readyTimeoutSeconds: 90, revision: 1 };
+          const update = (json: unknown = settings, who = cookie) =>
+            send("/v1/system/starts", { method: "PUT", cookie: who, json });
+          const saved = yield* update().pipe(
+            Effect.flatMap((sent) => as(System.RevisedStartSettings)(sent.json)),
+          );
+          assert.deepStrictEqual(saved, { ...settings, revision: 2 });
+          const replayed = yield* refused(update(), 409);
+          assert.strictEqual(replayed.code, "stale_revision");
+          const kept = yield* read();
+          assert.deepStrictEqual(kept, { ...settings, revision: 2 });
+          for (const out of [
+            { maxConcurrentStarts: 0 },
+            { maxConcurrentStarts: 65 },
+            { readyTimeoutSeconds: 4 },
+            { readyTimeoutSeconds: 3601 },
+          ]) {
+            yield* answersProblem(update({ ...settings, revision: 2, ...out }), 400);
+          }
+          yield* createBob(send, cookie);
+          const bob = yield* signIn(send, "bob");
+          yield* answersProblem(send("/v1/system/starts", { cookie: bob }), 403);
+          yield* answersProblem(update({ ...settings, revision: 2 }, bob), 403);
+        }),
+      ),
+  );
   describe("people", () => {
     it.effect("lists people with active session counts and refuses duplicate usernames", () =>
       TestLifecycle.world(() =>

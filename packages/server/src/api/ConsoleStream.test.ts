@@ -329,6 +329,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
         revision: null,
         data: {},
       },
+      commit: 0,
     });
 
     /** A session served straight over an in-memory socket, its signals and standing in hand. */

@@ -34,6 +34,9 @@ const LOGS = {
 const ran = (runs: ReadonlyArray<ReturnType<typeof run>>) =>
   node(({ method, path }) => {
     if (method !== "GET") return undefined;
+    if (path === `/v1/resources/${OLDEST}/parent`) {
+      return { status: 200, json: { id: OLDEST, parentId: UNIT } };
+    }
     if (path === `/v1/units/${UNIT}/runs`) {
       return { status: 200, json: { cursor: CURSOR, runs, nextBefore: null } };
     }
@@ -60,10 +63,11 @@ describe("cli/api/Runs unit logs", () => {
     Effect.gen(function* () {
       const fake = ran([run(RUNNING, 9, false)]);
       const alias = yield* alloco(["unit", "logs", UNIT, OLDEST], fake);
-      const full = yield* alloco(["unit", "run", "logs", UNIT, OLDEST], fake);
+      const full = yield* alloco(["unit", "run", "logs", OLDEST], fake);
       assert.deepStrictEqual(alias.out, full.out);
       assert.deepStrictEqual(paths(fake), [
         `/v1/units/${UNIT}/runs/${OLDEST}/logs`,
+        `/v1/resources/${OLDEST}/parent`,
         `/v1/units/${UNIT}/runs/${OLDEST}/logs`,
       ]);
     }),

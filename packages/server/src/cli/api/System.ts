@@ -13,6 +13,7 @@ import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
 import * as Render from "./Render.ts";
+import { starts } from "./Starts.ts";
 
 const yesNo = (value: boolean) => (value ? "yes" : "no");
 
@@ -424,5 +425,5 @@ const systemNode = Command.make("node", {}, () =>
 
 export const system = Command.make("system").pipe(
   Command.withDescription("Inspect the node, its logs, database backups, and updates"),
-  Command.withSubcommands([systemStatus, systemNode, systemLogs, backups, update]),
+  Command.withSubcommands([systemStatus, systemNode, systemLogs, starts, backups, update]),
 );

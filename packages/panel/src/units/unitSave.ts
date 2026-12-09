@@ -3,7 +3,10 @@ import { isStale } from "../api/problem.ts";
 import { same } from "../api/seen.ts";
 
 type Unit = Schemas["Unit"];
-export type Edit = Omit<Schemas["UnitUpdate"], "revision">;
+/** The panel always sends a whole process, which the server merges like any other patch. */
+export type Edit = Omit<Schemas["UnitUpdate"], "revision" | "process"> & {
+  readonly process?: Schemas["ProcessInput"];
+};
 
 export type Outcome =
   | { readonly kind: "saved" }

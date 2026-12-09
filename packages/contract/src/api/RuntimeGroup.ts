@@ -26,6 +26,8 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime")
       error: EngineRefusals,
     }),
     // Runs the unit's recipe install steps onto prepared volumes while stopping other writers.
+    // The server's image tag is asked at its registry again, and the server restarts on what it
+    // names; the same holds for update and reinstall.
     HttpApiEndpoint.post("runInstall", "/units/:unitId/actions/install", {
       params: UnitParams,
       success: accepted,

@@ -829,6 +829,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway runtime", (it) => {
         startedAt: null,
         finishedAt: null,
         pid: 0,
+        health: null,
       });
     assert.strictEqual(state("restarting", true), "restarting");
     assert.strictEqual(state("running", true), "running");

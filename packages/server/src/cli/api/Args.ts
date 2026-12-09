@@ -1,4 +1,4 @@
-import { Access, Console, Ids, Runtime } from "@alloco/contract";
+import { Access, Catalog, Console, Ids, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
@@ -166,12 +166,6 @@ export const pairs = <A>(
   );
 };
 
-export const place = flag(
-  "scope",
-  Runtime.Place,
-  "Scope filter: org:<id>, project:<id>, unit:<id>, or node",
-);
-
 const Positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
 /** A schema's value, or `null` spelled `none`. */
@@ -183,6 +177,13 @@ export const orNone = <T>(schema: Schema.Codec<T, unknown>) => {
 export const revision = Flag.Int("revision").pipe(
   Flag.withDescription("The revision you read; omit to fetch the current revision"),
   Flag.mapEffect(parse(Positive)),
+  Flag.optional,
+);
+
+/** `--revision` of something whose revision starts at 0, as an organisation's domain verification. */
+export const revisionFromZero = Flag.Int("revision").pipe(
+  Flag.withDescription("The revision you read; omit to fetch the current revision"),
+  Flag.mapEffect(parse(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))),
   Flag.optional,
 );
 
@@ -231,6 +232,62 @@ export const name = (description: string) =>
 export const newName = Argument.String("name").pipe(
   Argument.withDescription("New name"),
   Argument.mapEffect(parse(Name)),
+);
+
+const quantity = (
+  name: string,
+  metavar: string,
+  description: string,
+  read: (given: string) => number,
+  schema: Schema.Codec<number, number>,
+) => {
+  const decode = Schema.decodeUnknownEffect(schema);
+  return Flag.String(name).pipe(
+    Flag.withMetavar(metavar),
+    Flag.withDescription(description),
+    Flag.mapEffect((given) =>
+      Effect.mapError(decode(read(given)), () =>
+        CliError.ValidationError.make({
+          message: `invalid --${name} "${given}": expected ${description}`,
+        }),
+      ),
+    ),
+  );
+};
+
+const CPU = /^(?:(?<millis>\d+)m|(?<cores>\d+(?:\.\d+)?))$/u;
+
+const cpuMillisOf = (given: string) => {
+  const { millis, cores } = CPU.exec(given)?.groups ?? {};
+  return millis === undefined ? Number(cores) * 1000 : Number(millis);
+};
+
+export const cpu = quantity(
+  "cpu",
+  "CPU",
+  "CPU as cores (2, 0.5) or millicores (500m)",
+  cpuMillisOf,
+  Catalog.UnitLimits.fields.cpuMillis,
+);
+
+const SIZE = /^(?<amount>\d+(?:\.\d+)?)(?<unit>[mgt])(?:i?b)?$/iu;
+const MIB_PER = new Map([
+  ["m", 1],
+  ["g", 1024],
+  ["t", 1024 * 1024],
+]);
+
+const mibOf = (given: string) => {
+  const { amount, unit: letter = "" } = SIZE.exec(given)?.groups ?? {};
+  return Number(amount) * (MIB_PER.get(Str.toLowerCase(letter)) ?? Number.NaN);
+};
+
+export const memory = quantity(
+  "memory",
+  "SIZE",
+  "a size with its unit, such as 512M, 2GiB or 1.5G (powers of 1024)",
+  mibOf,
+  Catalog.UnitLimits.fields.memoryMiB,
 );
 
 export const some = <const K extends string, A>(key: K, value: Option.Option<A>) =>

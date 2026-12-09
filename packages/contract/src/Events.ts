@@ -146,6 +146,27 @@ export const BackupChangedEvent = committed("backup.changed", {
   sizeBytes: Schema.NullOr(Count),
 }).annotate({ identifier: "BackupChangedEvent" });
 
+export const AlertKind = Schema.Literals([
+  "dependency_ready_timeout",
+  "crash_loop_halted",
+  "backup_failed",
+  "certificate_failed",
+]).annotate({
+  identifier: "AlertKind",
+  description:
+    "`dependency_ready_timeout`: a server started without a server it starts after being ready in time. `crash_loop_halted`: alloco stopped restarting a server that kept crashing. `backup_failed`: a volume's backup failed. `certificate_failed`: a domain's certificate could not be issued or renewed.",
+});
+export type AlertKind = typeof AlertKind.Type;
+
+export const AlertChangedEvent = committed("alert.changed", {
+  kind: AlertKind,
+  state: Schema.Literals(["open", "acknowledged", "resolved"]),
+}).annotate({
+  identifier: "AlertChangedEvent",
+  description:
+    "An alert was raised, raised again, acknowledged or resolved: `resourceId` is the alert. Refetch `/v1/alerts`.",
+});
+
 export const CapabilitiesInvalidatedEvent = committed("capabilities.invalidated", {}).annotate({
   identifier: "CapabilitiesInvalidatedEvent",
 });
@@ -228,6 +249,7 @@ export const CommittedEvent = Schema.Union([
   HistoryAppendedEvent,
   DomainChangedEvent,
   BackupChangedEvent,
+  AlertChangedEvent,
   CapabilitiesInvalidatedEvent,
   ResourceChangedEvent,
   ResourceDeletedEvent,

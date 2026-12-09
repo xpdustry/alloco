@@ -3,6 +3,7 @@
  * - create: pin and record a new server's process;
  * - edit: pin the process and claim volumes, then save the whole edit in one commit;
  * - apply limits to the running container;
+ * - ask the registry for the image again when a recipe run asks for it;
  * - start or restart;
  * - delete.
  * Each step is idempotent and checks the current state when it runs, not what the request saw.
@@ -23,6 +24,7 @@ import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { fetchUnit, type Located } from "#catalog/UnitRows.ts";
 import { refuseDependants, retireUnit } from "#catalog/Units.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
+import * as EndedAlerts from "#events/EndedAlerts.ts";
 import { RouteSignal } from "#gateway/RouteSignal.ts";
 import { StepFailed, StepRefused } from "#ops/Errors.ts";
 import * as Journal from "#ops/Journal.ts";
@@ -40,7 +42,7 @@ import * as ImagePins from "./ImagePins.ts";
 import { UnitContainers, writeDesired } from "./UnitContainers.ts";
 import * as UnitEdits from "./UnitEdits.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
-import { AskedSpec, recordedProcess } from "./UnitSpecs.ts";
+import { AskedSpec, heldDigest, recordedProcess } from "./UnitSpecs.ts";
 import * as VolumeMounters from "./VolumeMounters.ts";
 
 export const UNIT_STEPS = OperationSteps.UNIT;
@@ -99,6 +101,8 @@ const RestartInput = Schema.Struct({
 });
 
 const RestartCheckpoint = Schema.Struct({ running: Schema.Boolean });
+
+const isRefused = Schema.is(StepRefused);
 
 /** Maps a refusal to `StepRefused`: the step wrote nothing, and retrying would not help. */
 const refuse = (refused: { readonly message: string }) =>
@@ -174,16 +178,20 @@ const make = Effect.gen(function* () {
     const located = yield* fetchUnit(unitId);
     const { events } = yield* retireUnit(located, now);
     const project = Access.projectScope(located.unit.projectId);
-    for (const volume of made) {
-      yield* sql`
-        UPDATE volume SET deleted_at = ${now}, updated_at = ${now}
-        WHERE id = ${volume} AND deleted_at IS NULL
-      `;
-    }
+    const [, alerts] = yield* EndedAlerts.during(
+      Effect.forEach(
+        made,
+        (volume) => sql`
+          UPDATE volume SET deleted_at = ${now}, updated_at = ${now}
+          WHERE id = ${volume} AND deleted_at IS NULL
+        `,
+        { concurrency: 1, discard: true },
+      ),
+    );
     const gone = Arr.map(made, (resourceId) =>
       resourceDeleted({ scope: project, resourceId, now }),
     );
-    return { result: undefined, events: [...events, ...gone] };
+    return { result: undefined, events: [...events, ...gone, ...alerts] };
   });
 
   /** Undoes a create whose process could not be recorded; the failure is reported to the caller. */
@@ -201,7 +209,7 @@ const make = Effect.gen(function* () {
     yield* managedFiles.removeSources(input.unitId).pipe(Effect.ignore);
     // The volumes never reached the disk; free their allocations now instead of on the next sweep.
     if (made.length > 0) yield* volumes.finishDeletes.pipe(Effect.ignore);
-    return yield* StepRefused.make({ reason: failure.message });
+    return yield* isRefused(failure) ? failure : StepRefused.make({ reason: failure.message });
   });
 
   const recordProcess = Effect.fn("UnitSteps.recordProcess")(function* (
@@ -246,7 +254,14 @@ const make = Effect.gen(function* () {
     const saved = yield* checkpoint.read;
     if (Option.isSome(saved) && saved.value.spec !== undefined) return saved.value.spec;
     const located = yield* readDb.read(fetchUnit(unitId));
-    const imageDigest = yield* pinOnce(saved, checkpoint.write, located.unit.projectId, spec.image);
+    const held = yield* readDb.read(heldDigest(unitId, spec.image));
+    const imageDigest = yield* pinOnce(
+      saved,
+      checkpoint.write,
+      located.unit.projectId,
+      spec.image,
+      held,
+    );
     const resolved = yield* concrete(context, spec, imageDigest, workerImage);
     yield* checkpoint.write({ imageDigest, spec: resolved });
     return resolved;
@@ -369,6 +384,65 @@ const make = Effect.gen(function* () {
   });
 
   /**
+   * Resolves the image the unit's process names afresh, before a recipe run changes anything. Its
+   * checkpoint holds the digest for `repinned`.
+   */
+  const repin = Steps.define(UnitInput, {
+    state: ImagePins.PinnedImage,
+    run: Effect.fn("UnitSteps.repin")(function* (_context, input, checkpoint) {
+      const located = yield* readDb.read(fetchUnit(input.unitId));
+      const { before } = yield* readDb.read(recordedProcess(input.unitId));
+      if (before === null) return;
+      const saved = yield* checkpoint.read;
+      yield* pinOnce(saved, checkpoint.write, located.unit.projectId, before.image);
+    }),
+  });
+
+  const repinnedBody = Effect.fn("UnitSteps.repinnedBody")(function* (
+    operationId: Ids.OperationId,
+    unitId: Ids.UnitId,
+    now: number,
+  ) {
+    const state = yield* Journal.stepStateByTag(operationId, UNIT_STEPS.repin);
+    const { before, from } = yield* recordedProcess(unitId);
+    if (Option.isNone(state) || before === null) return { result: undefined };
+    const { imageDigest } = yield* decodeResolved(state.value).pipe(
+      Effect.mapError((error) =>
+        StepFailed.make({ reason: `Cannot read the resolved image. ${error.message}` }),
+      ),
+    );
+    const located = yield* fetchUnit(unitId);
+    yield* writeDesired({
+      unitId,
+      recipeRevisionId: from,
+      imageDigest,
+      spec: before,
+      specId: yield* Ids.make("spc"),
+      now,
+    });
+    return {
+      result: undefined,
+      events: [
+        resourceChanged({
+          scope: Access.unitScope(unitId),
+          resourceId: unitId,
+          revision: located.unit.revision,
+          kind: "unit",
+          now,
+        }),
+      ],
+    };
+  });
+
+  /** Saves what `repin` resolved, once the recipe's steps are through and before its restart. */
+  const repinned = Steps.define(UnitInput, {
+    run: Effect.fn("UnitSteps.repinned")(function* (context, input) {
+      const now = yield* Clock.currentTimeMillis;
+      yield* context.commitStepData(repinnedBody(context.operationId, input.unitId, now));
+    }),
+  });
+
+  /**
    * Applies the unit's recorded limits to its running container, then records them as applied.
    * Until Docker confirms, the server shows as needing a restart.
    */
@@ -414,16 +488,17 @@ const make = Effect.gen(function* () {
       if (Option.isNone(volume) || volume.value.mounters.length > 0) continue;
       const backups = yield* backupsHolding(id);
       if (Arr.some(backups, (backup) => backup.state !== "failed")) continue;
-      yield* sql`
+      const [, alerts] = yield* EndedAlerts.during(sql`
         UPDATE volume SET deleted_at = ${now}, updated_at = ${now}
         WHERE id = ${id} AND deleted_at IS NULL
-      `;
+      `);
       events.push(
         resourceDeleted({
           scope: Access.projectScope(volume.value.projectId),
           resourceId: id,
           now,
         }),
+        ...alerts,
       );
     }
     return events;
@@ -529,6 +604,8 @@ const make = Effect.gen(function* () {
       [UNIT_STEPS.resolve]: resolve,
       [UNIT_STEPS.commitEdit]: commitEdit,
       [UNIT_STEPS.limits]: limits,
+      [UNIT_STEPS.repin]: repin,
+      [UNIT_STEPS.repinned]: repinned,
       [UNIT_STEPS.delete]: remove,
       [UNIT_STEPS.restart]: restart,
     },

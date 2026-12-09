@@ -402,6 +402,25 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
       }),
     ).pipe(Effect.tap(logStopped), Effect.tap(countEnded));
 
+  /** What each step's `failed` hook writes as the operation ends `failed`. */
+  const leftByFailure = (operation: Journal.OperationRecord, at: number) =>
+    Effect.map(
+      Effect.forEach(
+        operation.steps,
+        (step) =>
+          Option.match(
+            Option.flatMap(handlerOf(step.tag), (handler) => Option.fromNullishOr(handler.failed)),
+            {
+              onNone: () => Effect.succeed([]),
+              onSome: (failed) =>
+                failed({ operationId: operation.id, input: step.checkpoint.input, at }),
+            },
+          ),
+        { concurrency: 1 },
+      ),
+      Arr.flatten,
+    );
+
   const cleanupStep = Effect.fn("OperationRunner.cleanup")(function* (
     operationId: Ids.OperationId,
     stepIdx: number,
@@ -563,7 +582,12 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
       state: failure === undefined ? "cancelled" : "failed",
       error: failure ?? operation.error,
     };
-    yield* transition(id, (now) => stateEnded(id, ending, now));
+    yield* transition(id, (now) =>
+      Effect.andThen(
+        stateEnded(id, ending, now),
+        ending.state === "failed" ? leftByFailure(operation, now) : Effect.succeed([]),
+      ),
+    );
   });
 
   /** Unknown step tags count as destructive so an older/mismatched build never auto-abandons them. */

@@ -8625,6 +8625,121 @@
         }
       }
     },
+    "/v1/resources/{resourceId}/parent": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "catalog.getResourceParent",
+        "parameters": [
+          {
+            "name": "resourceId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/ChildId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`parentId` is the unit of a port, domain, managed file or run, and the organisation of an integration, backup policy, role or port range. Answered only to who may list the resource under it; a hidden one is `404`, as a missing one is.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceParent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/node": {
       "get": {
         "tags": [
@@ -10563,7 +10678,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The action was taken. A start is admitted and goes on in the background: follow `unit.state` events.",
+            "description": "The action was taken. A start is admitted and goes on in the background: follow `unit.state` events. `runId`, on a start or restart, names the run it leads to: the run a restart opened, or the one a start found running; `null` when that run opens later. A later run of the unit replaced it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10688,7 +10803,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The action was taken. A start is admitted and goes on in the background: follow `unit.state` events.",
+            "description": "The action was taken. A start is admitted and goes on in the background: follow `unit.state` events. `runId`, on a start or restart, names the run it leads to: the run a restart opened, or the one a start found running; `null` when that run opens later. A later run of the unit replaced it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10813,7 +10928,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The action was taken. A start is admitted and goes on in the background: follow `unit.state` events.",
+            "description": "The action was taken. A start is admitted and goes on in the background: follow `unit.state` events. `runId`, on a start or restart, names the run it leads to: the run a restart opened, or the one a start found running; `null` when that run opens later. A later run of the unit replaced it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11313,7 +11428,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The action was taken. A start is admitted and goes on in the background: follow `unit.state` events.",
+            "description": "The action was taken. A start is admitted and goes on in the background: follow `unit.state` events. `runId`, on a start or restart, names the run it leads to: the run a restart opened, or the one a start found running; `null` when that run opens later. A later run of the unit replaced it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12651,6 +12766,375 @@
         }
       }
     },
+    "/v1/alerts": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "alerts.listAlerts",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Place"
+            },
+            "required": false
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/AlertState"
+            },
+            "required": false
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/AlertId"
+            },
+            "required": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Newest first, only what the caller may read. `nextBefore`, passed as `before`, reads on; `null` when nothing older is left.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/alerts/{alertId}/acknowledge": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "alerts.acknowledgeAlert",
+        "parameters": [
+          {
+            "name": "alertId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/AlertId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One condition on `scope`, about `subject` (a `unit:…`, `volume:…` or `domain:…`). While it stays open, the same condition raised again updates it: `summary`, `detail` and `lastRaisedAt` are the latest, `occurrences` counts them. `acknowledgedAt` says someone has seen it; `resolvedAt` that it ended, by itself or by hand. `summary` names another unit only to a caller who may see it right now, and counts the rest; `detail` names nothing outside `scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Alert"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/alerts/{alertId}/resolve": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "alerts.resolveAlert",
+        "parameters": [
+          {
+            "name": "alertId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/AlertId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One condition on `scope`, about `subject` (a `unit:…`, `volume:…` or `domain:…`). While it stays open, the same condition raised again updates it: `summary`, `detail` and `lastRaisedAt` are the latest, `occurrences` counts them. `acknowledgedAt` says someone has seen it; `resolvedAt` that it ended, by itself or by hand. `summary` names another unit only to a caller who may see it right now, and counts the rest; `detail` names nothing outside `scope`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Alert"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/units/{unitId}/console/commands": {
       "post": {
         "tags": [
@@ -13531,7 +14015,7 @@
         ],
         "responses": {
           "201": {
-            "description": "A hostname attached to a unit port, discriminated by `kind`: `http` for an HTTP port served over HTTPS by the gateway, or `direct` for a published TCP/UDP port. Each hostname is unique across all domains and the panel hostname.",
+            "description": "A hostname attached to a unit port, discriminated by `kind`: `http` for an HTTP port served over HTTPS by the gateway, or `direct` for a published TCP/UDP port. One domain holds a hostname across the node, beside the panel hostname: an `http` domain once verified, a `direct` one once its zone was active.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13664,7 +14148,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A hostname attached to a unit port, discriminated by `kind`: `http` for an HTTP port served over HTTPS by the gateway, or `direct` for a published TCP/UDP port. Each hostname is unique across all domains and the panel hostname.",
+            "description": "A hostname attached to a unit port, discriminated by `kind`: `http` for an HTTP port served over HTTPS by the gateway, or `direct` for a published TCP/UDP port. One domain holds a hostname across the node, beside the panel hostname: an `http` domain once verified, a `direct` one once its zone was active.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13911,7 +14395,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A hostname attached to a unit port, discriminated by `kind`: `http` for an HTTP port served over HTTPS by the gateway, or `direct` for a published TCP/UDP port. Each hostname is unique across all domains and the panel hostname.",
+            "description": "A hostname attached to a unit port, discriminated by `kind`: `http` for an HTTP port served over HTTPS by the gateway, or `direct` for a published TCP/UDP port. One domain holds a hostname across the node, beside the panel hostname: an `http` domain once verified, a `direct` one once its zone was active.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13997,6 +14481,703 @@
               }
             }
           }
+        }
+      }
+    },
+    "/v1/units/{unitId}/domains/{domainId}/verify": {
+      "post": {
+        "tags": [
+          "gateway"
+        ],
+        "operationId": "gateway.verifyDomain",
+        "parameters": [
+          {
+            "name": "unitId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/UnitId"
+            },
+            "required": true
+          },
+          {
+            "name": "domainId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/DomainClaimId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A hostname attached to a unit port, discriminated by `kind`: `http` for an HTTP port served over HTTPS by the gateway, or `direct` for a published TCP/UDP port. One domain holds a hostname across the node, beside the panel hostname: an `http` domain once verified, a `direct` one once its zone was active.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Domain"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orgs/{orgId}/domain-verification": {
+      "get": {
+        "tags": [
+          "gateway"
+        ],
+        "operationId": "gateway.getOrgDomainVerification",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/OrgId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How an organisation's domain claims are verified: the exemption a node admin granted it, and the `zones` it has proven, whose names need no further proof. No exemption lets it take a name another organisation holds, or a name in a zone another organisation has proven or holds active at Cloudflare through an integration. A zone merely added to a Cloudflare account, which Cloudflare does not call `active`, stops nothing, but it may become active at any moment: alloco keeps the status Cloudflare last gave each integration's zone, asks again when a claim depends on an `active` older than five minutes or on any other answer older than a minute, and lets the claim go without proof only once Cloudflare has answered for every such zone. `revision` is `0` until an exemption was first set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgDomainVerification"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "gateway"
+        ],
+        "operationId": "gateway.setOrgDomainVerification",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/OrgId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How an organisation's domain claims are verified: the exemption a node admin granted it, and the `zones` it has proven, whose names need no further proof. No exemption lets it take a name another organisation holds, or a name in a zone another organisation has proven or holds active at Cloudflare through an integration. A zone merely added to a Cloudflare account, which Cloudflare does not call `active`, stops nothing, but it may become active at any moment: alloco keeps the status Cloudflare last gave each integration's zone, asks again when a claim depends on an `active` older than five minutes or on any other answer older than a minute, and lets the claim go without proof only once Cloudflare has answered for every such zone. `revision` is `0` until an exemption was first set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgDomainVerification"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrgDomainVerificationUpdate"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/orgs/{orgId}/domain-verification/zones/{zone}": {
+      "delete": {
+        "tags": [
+          "gateway"
+        ],
+        "operationId": "gateway.revokeProvenZone",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/OrgId"
+            },
+            "required": true
+          },
+          {
+            "name": "zone",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/ZoneName"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/node/gateway/domains": {
+      "get": {
+        "tags": [
+          "gateway"
+        ],
+        "operationId": "gateway.getDomainSettings",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How this node verifies domain claims and looks up their DNS.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "gateway"
+        ],
+        "operationId": "gateway.updateDomainSettings",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How this node verifies domain claims and looks up their DNS.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DomainSettingsUpdate"
+              }
+            }
+          },
+          "required": true
         }
       }
     },
@@ -19332,6 +20513,226 @@
         }
       }
     },
+    "/v1/system/starts": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "system.getStartSettings",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How alloco paces the starts it makes on its own. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisedStartSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "system.updateStartSettings",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How alloco paces the starts it makes on its own. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisedStartSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevisedStartSettings"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/v1/system/backups": {
       "get": {
         "tags": [
@@ -19900,7 +21301,7 @@
       },
       "AnyId": {
         "type": "string",
-        "pattern": "^(?:aud|bak|bld|bpl|dnr|dom|ins|int|inv|mem|mfl|op|org|per|prj|prt|rcp|rcv|rng|rol|run|sbk|scv|ses|shr|spc|tok|unt|upl|val|var|vol)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^(?:alr|aud|bak|bld|bpl|dnr|dom|ins|int|inv|mem|mfl|op|org|per|prj|prt|rcp|rcv|rng|rol|run|sbk|scv|ses|shr|spc|tok|unt|upl|val|var|vol)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "UnitState": {
         "type": "string",
@@ -20404,6 +21805,90 @@
         ],
         "additionalProperties": false
       },
+      "AlertKind": {
+        "type": "string",
+        "enum": [
+          "dependency_ready_timeout",
+          "crash_loop_halted",
+          "backup_failed",
+          "certificate_failed"
+        ],
+        "description": "`dependency_ready_timeout`: a server started without a server it starts after being ready in time. `crash_loop_halted`: alloco stopped restarting a server that kept crashing. `backup_failed`: a volume's backup failed. `certificate_failed`: a domain's certificate could not be issued or renewed."
+      },
+      "AlertChangedEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Cursor"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "alert.changed"
+            ]
+          },
+          "at": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/EventScope"
+          },
+          "resourceId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnyId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "$ref": "#/components/schemas/AlertKind"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "acknowledged",
+                  "resolved"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "state"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "at",
+          "scope",
+          "resourceId",
+          "revision",
+          "data"
+        ],
+        "additionalProperties": false,
+        "description": "An alert was raised, raised again, acknowledged or resolved: `resourceId` is the alert. Refetch `/v1/alerts`."
+      },
       "CapabilitiesInvalidatedEvent": {
         "type": "object",
         "properties": {
@@ -20808,6 +22293,9 @@
           },
           {
             "$ref": "#/components/schemas/BackupChangedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AlertChangedEvent"
           },
           {
             "$ref": "#/components/schemas/CapabilitiesInvalidatedEvent"
@@ -21374,6 +22862,7 @@
           "console_write_failed",
           "disk_limit_exceeded",
           "hostname_taken",
+          "image_unresolved",
           "integration_in_use",
           "key_patch_conflict",
           "last_node_admin",
@@ -21406,7 +22895,7 @@
           "volume_in_use",
           "volume_unmeasurable"
         ],
-        "description": "Reason for a conflict. For `stale_revision`, read the latest value before retrying. `budget_exceeded` and `disk_limit_exceeded` include `capacity`."
+        "description": "Reason for a conflict. For `stale_revision`, read the latest value before retrying. `budget_exceeded` and `disk_limit_exceeded` include `capacity`. `image_unresolved`: the image's registry did not give its digest, so nothing was changed."
       },
       "NotFoundEncoded": {
         "type": "object",
@@ -21702,6 +23191,39 @@
         "additionalProperties": false,
         "description": "Newest first."
       },
+      "RevisedStartSettings": {
+        "type": "object",
+        "properties": {
+          "maxConcurrentStarts": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64,
+            "description": "How many servers alloco starts on its own at once: after a reboot, after a crash, or when it finds one stopped that should run. Each holds its turn until it is ready. A start a person or a token asks for never waits for a turn."
+          },
+          "readyTimeoutSeconds": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 3600,
+            "description": "How long a start may take to become ready once it has its turn, unless its own readiness says otherwise. After that its turn goes to the next server, and the servers that start after it start anyway, with an alert."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          }
+        },
+        "required": [
+          "maxConcurrentStarts",
+          "readyTimeoutSeconds",
+          "revision"
+        ],
+        "additionalProperties": false,
+        "description": "How alloco paces the starts it makes on its own. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read."
+      },
+      "Revision": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9007199254740991,
+        "description": "Bumped by every change; send it back to refuse a change to a stale copy."
+      },
       "RevisedBuildSettings": {
         "type": "object",
         "properties": {
@@ -21739,12 +23261,6 @@
         ],
         "additionalProperties": false,
         "description": "What each build gets, one build at a time: CPU in millicores and memory in bytes for its builder, which count against the organisation's budget while it runs, and its disk. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read."
-      },
-      "Revision": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 9007199254740991,
-        "description": "Bumped by every change; send it back to refuse a change to a stale copy."
       },
       "SystemLogsResponse": {
         "type": "object",
@@ -23581,6 +25097,179 @@
         "additionalProperties": false,
         "description": "The hostname the panel is served at; no unit may claim it. `dnsIntegrationId` issues its certificate through DNS-01 with any organisation's Cloudflare integration whose zone holds it, so the panel can sit behind Cloudflare's proxy; `originLock` then refuses requests from outside Cloudflare's edge. Both are left as they are when omitted, and cleared with `hostname: null`."
       },
+      "DomainSettings": {
+        "type": "object",
+        "properties": {
+          "domainVerification": {
+            "$ref": "#/components/schemas/DomainVerificationPolicy"
+          },
+          "dnsResolvers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 45
+            },
+            "minItems": 1,
+            "maxItems": 4,
+            "description": "IP addresses of the recursive resolvers a domain check falls back to, in order, when a zone's own nameservers cannot be asked. Never the host's own resolver. Any address a resolver can listen on is taken, a private one included; the unspecified address, a multicast address and the IPv4 broadcast address are refused."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          }
+        },
+        "required": [
+          "domainVerification",
+          "dnsResolvers",
+          "revision"
+        ],
+        "additionalProperties": false,
+        "description": "How this node verifies domain claims and looks up their DNS."
+      },
+      "DomainVerificationPolicy": {
+        "type": "string",
+        "enum": [
+          "required",
+          "first_claim_wins"
+        ],
+        "description": "`required`: a claim is served once its ownership is established. `first_claim_wins`: the first claim of a hostname is served without proof, unless another organisation holds the name, has proven its zone, or holds that zone active at Cloudflare through an integration; a later claim of the same name still needs proof. Meant for a node whose organisations trust one another: whoever claims a name first is served as soon as its DNS points here."
+      },
+      "DomainSettingsUpdate": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "domainVerification": {
+            "$ref": "#/components/schemas/DomainVerificationPolicy"
+          },
+          "dnsResolvers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 45
+            },
+            "minItems": 1,
+            "maxItems": 4
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "additionalProperties": false,
+        "description": "Fields left out keep their value."
+      },
+      "ZoneName": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9.-]{0,252}$",
+        "description": "A zone as alloco names one: a lowercase registrable domain such as `example.com`."
+      },
+      "OrgDomainVerification": {
+        "type": "object",
+        "properties": {
+          "organisationId": {
+            "$ref": "#/components/schemas/OrgId"
+          },
+          "exempt": {
+            "$ref": "#/components/schemas/DomainExemption"
+          },
+          "exemptHostnames": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "zoneRecordValue": {
+            "type": "string",
+            "description": "The value of the organisation's own TXT record. Published at `_alloco-verify.` in front of a zone's apex, it proves that zone for every claim of the organisation."
+          },
+          "zones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProvenZone"
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "updatedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "organisationId",
+          "exempt",
+          "exemptHostnames",
+          "zoneRecordValue",
+          "zones",
+          "revision",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "description": "How an organisation's domain claims are verified: the exemption a node admin granted it, and the `zones` it has proven, whose names need no further proof. No exemption lets it take a name another organisation holds, or a name in a zone another organisation has proven or holds active at Cloudflare through an integration. A zone merely added to a Cloudflare account, which Cloudflare does not call `active`, stops nothing, but it may become active at any moment: alloco keeps the status Cloudflare last gave each integration's zone, asks again when a claim depends on an `active` older than five minutes or on any other answer older than a minute, and lets the claim go without proof only once Cloudflare has answered for every such zone. `revision` is `0` until an exemption was first set."
+      },
+      "ProvenZone": {
+        "type": "object",
+        "properties": {
+          "zone": {
+            "type": "string"
+          },
+          "verifiedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "zone",
+          "verifiedAt"
+        ],
+        "additionalProperties": false
+      },
+      "DomainExemption": {
+        "type": "string",
+        "enum": [
+          "none",
+          "all",
+          "listed"
+        ],
+        "description": "`none`: the organisation's claims are verified like anyone's. `all`: every claim of the organisation counts as verified. `listed`: claims of the listed names, and of names beneath them, do."
+      },
+      "OrgDomainVerificationUpdate": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "exempt": {
+            "$ref": "#/components/schemas/DomainExemption"
+          },
+          "exemptHostnames": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253,
+              "description": "A DNS hostname. Prefix with `*.` to claim a wildcard (requires an HTTP port and a Cloudflare DNS integration)."
+            },
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "revision",
+          "exempt"
+        ],
+        "additionalProperties": false,
+        "description": "Takes Node full on the node. `exemptHostnames` is required, and only taken, with `listed`: exact hostnames, each standing for itself and every name beneath it; a public suffix is refused."
+      },
       "Domain": {
         "anyOf": [
           {
@@ -23590,7 +25279,7 @@
             "$ref": "#/components/schemas/DirectDomain"
           }
         ],
-        "description": "A hostname attached to a unit port, discriminated by `kind`: `http` for an HTTP port served over HTTPS by the gateway, or `direct` for a published TCP/UDP port. Each hostname is unique across all domains and the panel hostname."
+        "description": "A hostname attached to a unit port, discriminated by `kind`: `http` for an HTTP port served over HTTPS by the gateway, or `direct` for a published TCP/UDP port. One domain holds a hostname across the node, beside the panel hostname: an `http` domain once verified, a `direct` one once its zone was active."
       },
       "DirectDomain": {
         "type": "object",
@@ -23638,7 +25327,7 @@
           "updatedAt"
         ],
         "additionalProperties": false,
-        "description": "A hostname attached to a unit's published TCP or UDP port, reached at `hostname:hostPort`. alloco manages DNS-only `A`/`AAAA` records pointing at the node's public addresses through the Cloudflare integration (`dns` reports their status). Changing the public port keeps the domain attached; unpublishing or deleting the port, or deleting the unit, deletes the domain and any records alloco created."
+        "description": "A hostname attached to a unit's published TCP or UDP port, reached at `hostname:hostPort`. alloco manages DNS-only `A`/`AAAA` records pointing at the node's public addresses through the Cloudflare integration (`dns` reports their status). The domain holds its hostname, and alloco writes its records, once Cloudflare has called the integration's zone `active`: a zone merely added to a Cloudflare account shows nothing. Until then it waits, `dns` says what for, it keeps no other domain off the hostname, and it is deleted once another project's domain of an overlapping name is verified. What it holds it keeps, whatever becomes of the zone. Changing the public port keeps the domain attached; unpublishing or deleting the port, or deleting the unit, deletes the domain and any records alloco created."
       },
       "DnsProvisioning": {
         "type": "object",
@@ -23672,7 +25361,7 @@
           "conflict",
           "failed"
         ],
-        "description": "`pending` until alloco writes the records, `synced` while Cloudflare matches desired state, `conflict` when a pre-existing record not created by alloco occupies the name (alloco never modifies it), or `failed` when Cloudflare refused or was unreachable (retried automatically)."
+        "description": "`pending` until alloco writes the records, `synced` while Cloudflare matches desired state, `conflict` when a pre-existing record not created by alloco occupies the name (alloco never modifies it), or `failed` when Cloudflare refused or was unreachable (retried automatically). A `direct` domain that does not hold its hostname yet reports `failed` until Cloudflare calls its integration's zone `active` (asked again every minute), and `conflict` while another organisation's proven zone or another project's domain holds the name."
       },
       "PortId": {
         "type": "string",
@@ -23756,6 +25445,17 @@
               }
             ]
           },
+          "lastCheck": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DomainLastCheck"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`null` until the domain's DNS was first checked."
+          },
           "createdAt": {
             "type": "string"
           },
@@ -23779,11 +25479,230 @@
           "verification",
           "certificate",
           "dnsWarning",
+          "lastCheck",
           "createdAt",
           "updatedAt"
         ],
         "additionalProperties": false,
         "description": "An HTTPS hostname routed by the gateway to one of a unit's HTTP ports. The unit's first `http` domain is its primary domain (`ALLOCO_DOMAIN` and `ALLOCO_URL`). `routeRevision` increments when gateway routing changes. When `provisionDns` is enabled, alloco manages the `A`/`AAAA` records (optionally `proxied` through Cloudflare's edge) and verification `TXT` record at Cloudflare; `dns` reports their status (`null` when disabled)."
+      },
+      "DomainLastCheck": {
+        "type": "object",
+        "properties": {
+          "checkedAt": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DomainCheck"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DomainCheckWarning"
+            }
+          }
+        },
+        "required": [
+          "checkedAt",
+          "summary",
+          "checks",
+          "warnings"
+        ],
+        "additionalProperties": false,
+        "description": "What the latest DNS check of the domain looked at and found. `summary` says in one sentence where the domain stands and what it still waits for; control and text-direction characters in what it quotes are spelled `\\u{hex}`."
+      },
+      "DomainCheckWarning": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "origin_lock_unproxied"
+                ]
+              }
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "provider",
+              "dns"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "source",
+          "detail"
+        ],
+        "additionalProperties": false,
+        "description": "Something a check noticed that serves visitors badly without stopping the claim. `origin_lock_unproxied`: origin lock is on, yet the hostname resolves straight to this node, so visitors are refused with 403. `source` says how it is known: `provider` when the record alloco itself keeps at Cloudflare is DNS-only, `dns` when it is inferred from what the hostname resolved to."
+      },
+      "DomainCheck": {
+        "type": "object",
+        "properties": {
+          "check": {
+            "type": "string",
+            "enum": [
+              "address",
+              "txt",
+              "zone_txt",
+              "cloudflare"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "missing",
+              "wrong_value",
+              "points_elsewhere",
+              "lookup_failed"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "expected": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "found": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DomainCheckRecord"
+            }
+          },
+          "resolver": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DnsResolver"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "omitted": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "check",
+          "status",
+          "name",
+          "expected",
+          "found",
+          "resolver",
+          "error"
+        ],
+        "additionalProperties": false,
+        "description": "One thing a domain check looked at. `address`: the hostname's `A`/`AAAA` records, which must all be this node's or Cloudflare's edge (`points_elsewhere` names each one that is not in `found`). `txt`: the claim's verification record. `zone_txt`: the organisation's record at the zone apex. `cloudflare`: the zone as the organisation's Cloudflare integration sees it. `missing`: nothing is published at `name`. `wrong_value`: records are there, none of them `expected`. `lookup_failed`: nobody could be asked, and `error` says why; `resolver` is who answered otherwise. `found` keeps at most 32 of the records published at `name`, those that do not match first, each value cut to 512 characters and ended with `…`; `omitted` counts the records left out. Record values, `error` and the resolver's `name` are what DNS or the provider said, character for character: escape control and text-direction characters before showing them on a terminal."
+      },
+      "DnsResolver": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "authoritative",
+              "recursive"
+            ]
+          },
+          "server": {
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "server",
+          "name",
+          "zone"
+        ],
+        "additionalProperties": false,
+        "description": "The DNS server at IP address `server` that gave an answer. `authoritative`: one of the nameservers of `zone`, named `name`, asked directly, so the answer is what the zone holds now. `recursive`: one of the node's fallback resolvers, whose answer may be minutes old; `reason` says why no nameserver of the zone answered in its stead (`null` otherwise). A nameserver is only ever asked at a globally routable address: one whose name resolves into a private, loopback, link-local or reserved range is never contacted, and `reason` names it."
+      },
+      "DomainCheckRecord": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "A",
+              "AAAA",
+              "TXT",
+              "zone"
+            ]
+          },
+          "value": {
+            "type": "string"
+          },
+          "matches": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "type",
+          "value",
+          "matches"
+        ],
+        "additionalProperties": false,
+        "description": "One record a check found, and whether it is one the check expected. An `A` or `AAAA` record that does not match points somewhere other than this node or Cloudflare's edge. `zone` is a Cloudflare zone's status."
       },
       "DomainDnsWarning": {
         "type": "object",
@@ -23800,7 +25719,7 @@
           "detail"
         ],
         "additionalProperties": false,
-        "description": "An active domain whose DNS moved away, or whose verification TXT record was deleted. The route stays, so a brief DNS change does not take the site down; the claim is not revoked."
+        "description": "An active domain whose DNS moved away. The route stays, so a brief DNS change does not take the site down; the claim is not revoked."
       },
       "DomainCertificate": {
         "type": "object",
@@ -23886,15 +25805,90 @@
                 "type": "null"
               }
             ]
+          },
+          "method": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VerificationMethod"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "zone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the method rested on: the proven zone (`zone`), the Cloudflare zone (`cloudflare`), or the exempt name covering the hostname (`org_override`); `null` otherwise."
+          },
+          "by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The node admin who verified the claim without proof; `null` unless `manual`."
+          },
+          "zoneRecord": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DnsTxtRecord"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The organisation's own TXT record at the apex of the hostname's zone: publishing it once proves the whole zone, for this claim and every later one of the organisation beneath it. `null` when the hostname is itself a public suffix."
           }
         },
         "required": [
           "name",
           "value",
-          "verifiedAt"
+          "verifiedAt",
+          "method",
+          "zone",
+          "by",
+          "zoneRecord"
         ],
         "additionalProperties": false,
-        "description": "The TXT record at `name` reading `value` that proves the claim's DNS is its owner's: `_alloco-verify.` in front of the hostname, without its `*.`. Until `verifiedAt`, the claim holds nothing: another project may claim the same name, and the first to prove it keeps it and drops the others."
+        "description": "How the claim's DNS is shown to be its owner's. The TXT record at `name` reading `value` proves this one claim: `_alloco-verify.` in front of the hostname, without its `*.`. `zoneRecord` proves its whole zone instead. Neither is needed when `method` could be established another way. Until `verifiedAt`, the claim holds nothing: another project may claim the same name, and the first verified keeps it and drops the others. Once verified, a claim stays verified: its records may be deleted."
+      },
+      "DnsTxtRecord": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "VerificationMethod": {
+        "type": "string",
+        "enum": [
+          "txt",
+          "cloudflare",
+          "zone",
+          "org_override",
+          "first_claim",
+          "manual"
+        ],
+        "description": "Why a claim counts as its owner's. `txt`: its own TXT record was published. `cloudflare`: a Cloudflare integration of the claim's organisation holds the hostname in an active zone. `zone`: the organisation proved the hostname's zone at its apex. `org_override`: a node admin lifted verification for the organisation, or for a name covering this one. `first_claim`: the node runs `first_claim_wins` and this was the first claim of the name. `manual`: a node admin verified this one claim without proof, which only a name another project holds or a zone another organisation proved refuses."
       },
       "AcmeState": {
         "type": "string",
@@ -23902,7 +25896,7 @@
           "waiting_for_dns",
           "active"
         ],
-        "description": "`waiting_for_dns` until the name resolves to this node and its verification TXT record is published, then `active`."
+        "description": "`waiting_for_dns` until the name resolves to this node and its ownership is established (see `DomainVerification`), then `active`."
       },
       "DomainUpdate": {
         "type": "object",
@@ -23967,7 +25961,7 @@
           "hostname"
         ],
         "additionalProperties": false,
-        "description": "Claims a hostname on `portId`; the port determines the domain kind. On an HTTP port (`http`): `dnsIntegrationId` enables DNS-01 certificate issuance via an organisation Cloudflare integration, `originLock` restricts traffic to Cloudflare's edge, `provisionDns` (requires `dnsIntegrationId`) lets alloco manage DNS records, and `proxied` (requires `provisionDns`) enables Cloudflare proxying; all default to off. On a published TCP/UDP port (`direct`): the hostname must be exact (no `*.`) inside the zone of the required Cloudflare `dnsIntegrationId`; `originLock`, `proxied`, and `provisionDns: false` are rejected."
+        "description": "Claims a hostname on `portId`; the port determines the domain kind. On an HTTP port (`http`): `dnsIntegrationId` enables DNS-01 certificate issuance via an organisation Cloudflare integration, `originLock` restricts traffic to Cloudflare's edge, `provisionDns` (requires `dnsIntegrationId`) lets alloco manage DNS records, and `proxied` (requires `provisionDns`) enables Cloudflare proxying; all default to off. `originLock` with `provisionDns` requires `proxied`: a DNS-only record sends visitors straight to the node, which the lock refuses. On a published TCP/UDP port (`direct`): the hostname must be exact (no `*.`) inside the zone of the required Cloudflare `dnsIntegrationId`, and outside any zone another organisation proved; `originLock`, `proxied`, and `provisionDns: false` are rejected. Cloudflare is asked at once whether that zone is `active`, and the answer is in the returned domain's `dns`."
       },
       "DomainList": {
         "type": "object",
@@ -24237,6 +26231,169 @@
         ],
         "additionalProperties": false
       },
+      "Alert": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/AlertId"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AlertKind"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/AlertSeverity"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Place"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "object",
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "occurrences": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "raisedAt": {
+            "type": "string"
+          },
+          "lastRaisedAt": {
+            "type": "string"
+          },
+          "acknowledgedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "acknowledgedBy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resolvedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "severity",
+          "scope",
+          "subject",
+          "summary",
+          "detail",
+          "occurrences",
+          "raisedAt",
+          "lastRaisedAt",
+          "acknowledgedAt",
+          "acknowledgedBy",
+          "resolvedAt"
+        ],
+        "additionalProperties": false,
+        "description": "One condition on `scope`, about `subject` (a `unit:…`, `volume:…` or `domain:…`). While it stays open, the same condition raised again updates it: `summary`, `detail` and `lastRaisedAt` are the latest, `occurrences` counts them. `acknowledgedAt` says someone has seen it; `resolvedAt` that it ended, by itself or by hand. `summary` names another unit only to a caller who may see it right now, and counts the rest; `detail` names nothing outside `scope`."
+      },
+      "Place": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Scope"
+          },
+          {
+            "type": "string",
+            "enum": [
+              "node"
+            ]
+          }
+        ],
+        "description": "`org:<id>` takes in its projects and units, `project:<id>` its units; `node` is what belongs to no organisation."
+      },
+      "AlertSeverity": {
+        "type": "string",
+        "enum": [
+          "warning",
+          "critical"
+        ]
+      },
+      "AlertId": {
+        "type": "string",
+        "pattern": "^alr_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "AlertList": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "$ref": "#/components/schemas/Cursor"
+          },
+          "alerts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Alert"
+            }
+          },
+          "nextBefore": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AlertId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "cursor",
+          "alerts",
+          "nextBefore"
+        ],
+        "additionalProperties": false,
+        "description": "Newest first, only what the caller may read. `nextBefore`, passed as `before`, reads on; `null` when nothing older is left."
+      },
+      "AlertState": {
+        "type": "string",
+        "enum": [
+          "open",
+          "resolved"
+        ]
+      },
       "HistoryPage": {
         "type": "object",
         "properties": {
@@ -24392,20 +26549,6 @@
         ],
         "additionalProperties": false,
         "description": "Who `actor` names, as people read it: a person's username, or a token's name with its owner's username in `ownerName`."
-      },
-      "Place": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/Scope"
-          },
-          {
-            "type": "string",
-            "enum": [
-              "node"
-            ]
-          }
-        ],
-        "description": "`org:<id>` takes in its projects and units, `project:<id>` its units; `node` is what belongs to no organisation."
       },
       "Operation": {
         "type": "object",
@@ -25348,6 +27491,16 @@
                 "type": "null"
               }
             ]
+          },
+          "runId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -25356,7 +27509,7 @@
           "state"
         ],
         "additionalProperties": false,
-        "description": "The action was taken. A start is admitted and goes on in the background: follow `unit.state` events."
+        "description": "The action was taken. A start is admitted and goes on in the background: follow `unit.state` events. `runId`, on a start or restart, names the run it leads to: the run a restart opened, or the one a start found running; `null` when that run opens later. A later run of the unit replaced it."
       },
       "PowerAction": {
         "type": "string",
@@ -26064,6 +28217,62 @@
         ],
         "additionalProperties": false,
         "description": "The node every unit runs on: its name, and the public addresses a published `hostPort` is reached at, IPv4 before IPv6 as the node admin listed them. Empty until one is configured."
+      },
+      "ResourceParent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ChildId"
+          },
+          "parentId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnitId"
+              },
+              {
+                "$ref": "#/components/schemas/OrgId"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "parentId"
+        ],
+        "additionalProperties": false,
+        "description": "`parentId` is the unit of a port, domain, managed file or run, and the organisation of an integration, backup policy, role or port range. Answered only to who may list the resource under it; a hidden one is `404`, as a missing one is."
+      },
+      "ChildId": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/PortId"
+          },
+          {
+            "$ref": "#/components/schemas/DomainClaimId"
+          },
+          {
+            "$ref": "#/components/schemas/ManagedFileId"
+          },
+          {
+            "$ref": "#/components/schemas/RunId"
+          },
+          {
+            "$ref": "#/components/schemas/IntegrationId"
+          },
+          {
+            "$ref": "#/components/schemas/BackupPolicyId"
+          },
+          {
+            "$ref": "#/components/schemas/RoleId"
+          },
+          {
+            "$ref": "#/components/schemas/PortRangeId"
+          }
+        ]
+      },
+      "PortRangeId": {
+        "type": "string",
+        "pattern": "^rng_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "RecipeId": {
         "type": "string",
@@ -26803,16 +29012,79 @@
           },
           "pendingRestart": {
             "type": "boolean"
+          },
+          "pendingRestartReasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingRestartReason"
+            }
+          },
+          "restartNotes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RestartNote"
+            }
           }
         },
         "required": [
           "process",
           "pinnedRecipeRevisionId",
           "mounts",
-          "pendingRestart"
+          "pendingRestart",
+          "pendingRestartReasons",
+          "restartNotes"
         ],
         "additionalProperties": false,
-        "description": "Configuration edited by `PATCH /v1/units/:unitId`. `process` is `null` until a process is saved and its image pinned. `pendingRestart` means the running server differs from its saved configuration: process, mounts, ports, referenced variables, files or limits Docker has not applied. Stopped servers start with the saved configuration."
+        "description": "Configuration edited by `PATCH /v1/units/:unitId`. `process` is `null` until a process is saved and its image pinned. `pendingRestart` means the running server differs from its saved configuration, and `pendingRestartReasons` says how; it is empty exactly when `pendingRestart` is false. `restartNotes` are advisories that do not set it. Stopped servers start with the saved configuration."
+      },
+      "RestartNote": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "tmp_size_stale"
+            ]
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sizeMiB": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "nextSizeMiB": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "code",
+          "paths",
+          "sizeMiB",
+          "nextSizeMiB"
+        ],
+        "additionalProperties": false,
+        "description": "Something the next restart changes that does not call for one. `tmp_size_stale`: limits were applied live, but `paths` (`/tmp`, `/var/tmp` and `/dev/shm`, where the process does not size them) keep their `sizeMiB` until the next restart gives them `nextSizeMiB`."
+      },
+      "PendingRestartReason": {
+        "type": "string",
+        "enum": [
+          "image",
+          "process",
+          "variables",
+          "mounts",
+          "ports",
+          "files",
+          "limits_live_failed",
+          "startup_memory_flags"
+        ],
+        "description": "What a restart would apply. `image`: the image reference, build or digest. `process`: command, user, tmpfs, shared memory, capabilities, other process settings and the server's name; it also stands for any change to a server an earlier alloco started that cannot be told apart. `variables`, `mounts`, published `ports`, managed `files`. `limits_live_failed`: Docker did not take the saved limits on the running server. `startup_memory_flags`: start settings rendered from the memory limit changed; reserved, as no setting is rendered from it today."
       },
       "UnitProcess": {
         "type": "object",
@@ -26950,6 +29222,9 @@
                 "type": "null"
               }
             ]
+          },
+          "readiness": {
+            "$ref": "#/components/schemas/UnitReadiness"
           }
         },
         "required": [
@@ -26965,10 +29240,157 @@
           "stopGraceSeconds",
           "tmpfs",
           "capAdd",
-          "shmSizeBytes"
+          "shmSizeBytes",
+          "readiness"
         ],
         "additionalProperties": false,
-        "description": "What the unit runs, as last saved: `image` as given (a build's own image for `buildId`), `imageDigest` what it was pinned to. `user` is `null` when the image's `USER` applies; `runsAs` is who it runs as. `null` lists keep the image's own. `shmSizeBytes` is `null` when `/dev/shm` takes its default size. Sent back as `ProcessInput`, it changes nothing."
+        "description": "What the unit runs, as last saved: `image` as given (a build's own image for `buildId`), `imageDigest` what it was pinned to. `user` is `null` when the image's `USER` applies; `runsAs` is who it runs as. `null` lists keep the image's own. `shmSizeBytes` is `null` when `/dev/shm` takes its default size. `readiness` is what its runs are checked by: `running` unless one was saved, and for a server made from a recipe before recipes named one, its recipe's console line. Sent back as an edit's `process`, it changes nothing."
+      },
+      "UnitReadiness": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "running"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tcp"
+                ]
+              },
+              "port": {
+                "$ref": "#/components/schemas/Port"
+              },
+              "intervalSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 60
+              },
+              "probeTimeoutSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 30
+              },
+              "timeoutSeconds": {
+                "type": "integer",
+                "minimum": 5,
+                "maximum": 3600
+              }
+            },
+            "required": [
+              "type",
+              "port"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "http"
+                ]
+              },
+              "port": {
+                "$ref": "#/components/schemas/Port"
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^\\/[\\x21-\\x7e]*$",
+                "maxLength": 2048
+              },
+              "expectedStatus": {
+                "type": "integer",
+                "minimum": 200,
+                "maximum": 599,
+                "description": "A final status, 200 to 599. The check reads only the final response, never an interim 1xx, and follows no redirect."
+              },
+              "intervalSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 60
+              },
+              "probeTimeoutSeconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 30
+              },
+              "timeoutSeconds": {
+                "type": "integer",
+                "minimum": 5,
+                "maximum": 3600
+              }
+            },
+            "required": [
+              "type",
+              "port",
+              "path"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "docker"
+                ]
+              },
+              "timeoutSeconds": {
+                "type": "integer",
+                "minimum": 5,
+                "maximum": 3600
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "console"
+                ]
+              },
+              "doneLine": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "timeoutSeconds": {
+                "type": "integer",
+                "minimum": 5,
+                "maximum": 3600
+              }
+            },
+            "required": [
+              "type",
+              "doneLine"
+            ],
+            "additionalProperties": false
+          }
+        ],
+        "description": "When a run counts as ready, which is what servers that start after this one wait for. `running`: as soon as its container runs. `tcp`: once `port` accepts a connection on the server's own address. `http`: once a GET of `path` on `port` answers `expectedStatus`, or any 2xx or 3xx without one. `docker`: once the image's `HEALTHCHECK` reports healthy. `console`: once a line of its output holds `doneLine`. A check is tried every `intervalSeconds` (default 2) and given `probeTimeoutSeconds` (default 2) to answer. `timeoutSeconds` after the start got its turn, alloco stops waiting: the servers after it start anyway and an alert says so, while the run is still checked, less often, and is ready if it passes. Left out, the node's start settings decide. Readiness is decided once per run and is not a health check: a run that passed stays ready until it ends and is not checked again, so a check that would fail later neither stops the server nor holds back one that starts after it. Each new run starts unready."
       },
       "UnitCapability": {
         "type": "string",
@@ -27087,16 +29509,63 @@
                 "type": "null"
               }
             ]
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "readyAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "readinessProbe": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnitReadinessProbe"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "cause",
           "runId",
           "startedAt",
-          "observedAt"
+          "observedAt",
+          "ready",
+          "readyAt",
+          "readinessProbe"
         ],
         "additionalProperties": false,
-        "description": "Beside `observedState`, what the supervisor last saw: `cause` explains a halt or stop, `runId` names the run it belongs to and `startedAt` when that run started, so a running unit has been up since then. `observedAt` is when it entered `observedState`."
+        "description": "Beside `observedState`, what the supervisor last saw: `cause` explains a halt, a stop or a wait, `runId` names the run it belongs to and `startedAt` when that run started, so a running unit has been up since then. `observedAt` is when it entered `observedState`. `ready` says the current run passed its `config.process.readiness` check, once, at `readyAt`: it stays `true` until that run ends, whatever the check would answer later, and a new run starts unready. `readinessProbe` is the last answer the check gave, up to the one that made the run ready: nothing is checked after `readyAt`, so neither says the server is healthy now. It is `null` when the run needs no check or has had none."
+      },
+      "UnitReadinessProbe": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "ok",
+          "detail"
+        ],
+        "additionalProperties": false,
+        "description": "What the run's readiness check last answered, kept when the answer changes. No check is made once the run is ready, so a passing answer dates from then."
       },
       "WantedState": {
         "type": "string",
@@ -27152,7 +29621,7 @@
             "$ref": "#/components/schemas/UnitLimits"
           },
           "process": {
-            "$ref": "#/components/schemas/ProcessInput"
+            "$ref": "#/components/schemas/ProcessPatch"
           },
           "recipeRevisionId": {
             "$ref": "#/components/schemas/RecipeRevisionId"
@@ -27175,7 +29644,7 @@
           "revision"
         ],
         "additionalProperties": false,
-        "description": "Replaces each supplied field. `mounts` replaces the full mount list; omitted volumes are detached without deleting their data. Returns `stale_revision` without changes if the server changed since `revision`. Values from `config.process` and `config.mounts` can be sent back unchanged. A game's process must match its recipe. An unchanged save writes nothing and starts no operation. Limits apply to running servers immediately (if Docker refuses live limits, the new limits stay saved and `config.pendingRestart` is true). Process, recipe and mount changes apply on the next restart (`config.pendingRestart`); saving does not restart the server. When an edit needs image pinning or volume preparation, the catalog changes commit atomically once preparation finishes; follow `operationId` to see when the edit lands. While an operation runs, an identical request returns that operation; other requests return `busy` with its ID. Use start and stop actions for power, and `DELETE` for deletion."
+        "description": "Replaces each supplied field, except `process`, which merges field by field (`ProcessPatch`). `mounts` replaces the full mount list; omitted volumes are detached without deleting their data. Returns `stale_revision` without changes if the server changed since `revision`. Values from `config.process` and `config.mounts` can be sent back unchanged. A game's process must match its recipe. An unchanged save writes nothing and starts no operation. Limits apply to running servers immediately (if Docker refuses live limits, the new limits stay saved and `config.pendingRestart` is true). Process, recipe and mount changes apply on the next restart (`config.pendingRestart`); saving does not restart the server. When an edit needs image pinning or volume preparation, the catalog changes commit atomically once preparation finishes; follow `operationId` to see when the edit lands. While an operation runs, an identical request returns that operation; other requests return `busy` with its ID. Use start and stop actions for power, and `DELETE` for deletion."
       },
       "MountInput": {
         "type": "object",
@@ -27209,7 +29678,7 @@
         "maxLength": 64,
         "description": "Ignored."
       },
-      "ProcessInput": {
+      "ProcessPatch": {
         "type": "object",
         "properties": {
           "image": {
@@ -27229,7 +29698,7 @@
           },
           "imageDigest": {
             "type": "string",
-            "description": "Ignored: a process is pinned again only when it changes."
+            "description": "Ignored: a saved digest is kept for as long as `image` stays the same."
           },
           "user": {
             "anyOf": [
@@ -27314,7 +29783,14 @@
             ]
           },
           "console": {
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "stopGraceSeconds": {
             "anyOf": [
@@ -27329,18 +29805,32 @@
             ]
           },
           "tmpfs": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/ProcessTmpfs"
-            },
-            "maxItems": 16
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ProcessTmpfs"
+                },
+                "maxItems": 16
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "capAdd": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/UnitCapability"
-            },
-            "description": "Capabilities added back over the dropped default set, for images whose entrypoint chowns its data and drops to its own user (`CHOWN`, `SETUID`, `SETGID`, often `DAC_OVERRIDE` and `FOWNER`) or binds a port below 1024 in host networking. Left out, none."
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/UnitCapability"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Replaces the added capabilities; `null` or `[]` adds none."
           },
           "shmSizeBytes": {
             "anyOf": [
@@ -27354,6 +29844,17 @@
               }
             ],
             "description": "Size of `/dev/shm` in bytes, at most the server's memory limit: the container's memory is charged for what it holds. Left out or `null`, a quarter of the memory limit, and at least 64 MiB."
+          },
+          "readiness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnitReadiness"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When a run counts as ready. Left out or `null`, as soon as its container runs. It applies from the server's next start."
           }
         },
         "additionalProperties": false
@@ -27531,6 +30032,166 @@
         },
         "additionalProperties": false,
         "description": "Recipe variables by name. Variables marked secret by the recipe are encrypted. Values use `VariableValue` escaping."
+      },
+      "ProcessInput": {
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "buildId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "imageDigest": {
+            "type": "string",
+            "description": "Ignored: a saved digest is kept for as long as `image` stays the same."
+          },
+          "user": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "uid": {
+                    "$ref": "#/components/schemas/ContainerUid"
+                  },
+                  "gid": {
+                    "$ref": "#/components/schemas/ContainerGid"
+                  }
+                },
+                "required": [
+                  "uid",
+                  "gid"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "runsAs": {
+            "type": "object",
+            "properties": {
+              "uid": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "gid": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "uid",
+              "gid"
+            ],
+            "additionalProperties": false,
+            "description": "Ignored."
+          },
+          "entrypoint": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cmd": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workingDir": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "console": {
+            "type": "boolean"
+          },
+          "stopGraceSeconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 600
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tmpfs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProcessTmpfs"
+            },
+            "maxItems": 16
+          },
+          "capAdd": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnitCapability"
+            },
+            "description": "Capabilities added back over the dropped default set, for images whose entrypoint chowns its data and drops to its own user (`CHOWN`, `SETUID`, `SETGID`, often `DAC_OVERRIDE` and `FOWNER`) or binds a port below 1024 in host networking. Left out, none."
+          },
+          "shmSizeBytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1048576,
+                "maximum": 1125899906842624
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Size of `/dev/shm` in bytes, at most the server's memory limit: the container's memory is charged for what it holds. Left out or `null`, a quarter of the memory limit, and at least 64 MiB."
+          },
+          "readiness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnitReadiness"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When a run counts as ready. Left out or `null`, as soon as its container runs. It applies from the server's next start."
+          }
+        },
+        "additionalProperties": false
       },
       "UnitList": {
         "type": "object",
@@ -27884,6 +30545,7 @@
           "node.settings.update",
           "node.health.read",
           "node.operations.read",
+          "node.alerts.update",
           "recipe.write",
           "org.create",
           "org.read",
@@ -27894,6 +30556,7 @@
           "org.releasePortRange",
           "org.setPortRanges",
           "org.setRecipePolicy",
+          "org.setDomainVerification",
           "role.list",
           "role.create",
           "role.update",
@@ -27944,6 +30607,7 @@
           "power.redeploy",
           "power.update",
           "power.startNew",
+          "alert.update",
           "files.read",
           "files.write",
           "files.remove",
@@ -28525,10 +31189,6 @@
           "roles"
         ],
         "additionalProperties": false
-      },
-      "PortRangeId": {
-        "type": "string",
-        "pattern": "^rng_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "Organisation": {
         "type": "object",
@@ -29456,6 +32116,9 @@
     },
     {
       "name": "history"
+    },
+    {
+      "name": "alerts"
     },
     {
       "name": "console"

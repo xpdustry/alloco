@@ -1171,12 +1171,11 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             TestCatalog.asHttp(wildcard).verification.name,
             "_alloco-verify.example.com",
           );
+          const unpointed = yield* domains.checkDns(wildcard.id);
+          assert.strictEqual(unpointed, "waiting_for_dns");
           scene.records.set("alloco-dns-check.example.com", [NODE_IP]);
-          const unproved = yield* domains.checkDns(wildcard.id);
-          assert.strictEqual(unproved, "waiting_for_dns");
-          TestCatalog.pointHere(scene, wildcard);
           const proved = yield* domains.checkDns(wildcard.id);
-          assert.strictEqual(proved, "active");
+          assert.strictEqual(proved, "active", "the organisation's own Cloudflare zone proves it");
 
           const left = yield* domains.list(scene.admin, other.unit.id);
           assert.notInclude(
@@ -1949,6 +1948,356 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           assert.strictEqual(afterAttempts, beforeAttempts + 2);
           const applied = yield* control.applied;
           assert.isAbove(applied.length, 0);
+        }),
+      ),
+    );
+  });
+
+  describe("gateway/CaddySync log rotation", () => {
+    /** The config as an alloco that set no rotation rendered it. */
+    const unrolled = (config: unknown) => {
+      const logs = at(config, "logging", "logs");
+      return GatewayConfig.canonical({
+        ...Object(config),
+        logging: {
+          logs: Object.fromEntries(
+            Object.entries(Object(logs)).map(([name, log]) => [
+              name,
+              {
+                ...Object(log),
+                writer: Object.fromEntries(
+                  Object.entries(Object(at(log, "writer"))).filter(
+                    ([key]) => !key.startsWith("roll_"),
+                  ),
+                ),
+              },
+            ]),
+          ),
+        },
+      });
+    };
+
+    const openNow = Effect.flatMap(FakeCaddy.FakeCaddyControl, (control) =>
+      Effect.map(control.openLogs, (held) => Object.fromEntries(held)),
+    );
+
+    const wanted = Effect.gen(function* () {
+      const control = yield* FakeCaddy.FakeCaddyControl;
+      return yield* Effect.map(control.applied, (all) => all.at(-1));
+    });
+
+    const policies = (config: unknown) =>
+      Object.fromEntries(
+        GatewayConfig.logFilesOf(GatewayConfig.canonical(config)).map(([file, policy]) => [
+          file,
+          policy,
+        ]),
+      );
+
+    it.effect("reopens the log files a gateway opened under another rotation, once", () =>
+      onGateway(() =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const current = yield* wanted;
+          const asked = policies(current);
+          assert.lengthOf(Object.keys(asked), 2, "an access log and a TLS log");
+          const opened = yield* openNow;
+          assert.deepStrictEqual(opened, asked);
+
+          // A gateway that outlived an upgrade: running its old config, with its writers open.
+          yield* control.tamper(unrolled(current));
+          const stale = yield* openNow;
+          assert.notDeepEqual(stale, asked);
+          const before = (yield* control.applied).length;
+
+          const status = yield* caddySync.reconcileNow;
+          assert.strictEqual(stateOf(status), "synced");
+          const reopened = yield* openNow;
+          assert.deepStrictEqual(
+            reopened,
+            asked,
+            "the rotation in the config is the one the writers run",
+          );
+          const pushed = (yield* control.applied).slice(before);
+          assert.lengthOf(pushed, 2, "one load to let the files go, one to bring them back");
+          assert.deepStrictEqual(policies(pushed[0]), {}, "the first leaves them out");
+          assert.deepStrictEqual(pushed[1], current);
+
+          // Nothing is left to do: no load, whoever asks.
+          const attempts = yield* control.attempts;
+          yield* caddySync.resync;
+          yield* caddySync.reconcileNow;
+          const after = yield* control.attempts;
+          assert.strictEqual(after, attempts);
+        }),
+      ),
+    );
+
+    it.effect("pushes a changed route once, leaving writers that already agree open", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const before = (yield* control.applied).length;
+          const target = yield* httpUnit(scene.admin, scene.org);
+          yield* served(scene, target, "plain.example.com");
+          yield* caddySync.reconcileNow;
+          assert.lengthOf((yield* control.applied).slice(before), 1);
+        }),
+      ),
+    );
+
+    it.effect("takes a gateway restarted half-way straight to the config", () =>
+      onGateway(() =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const current = yield* wanted;
+          // The gateway holds the config without log files (the first of the two loads) and is
+          // told nothing of the second.
+          yield* control.tamper(
+            GatewayConfig.withoutLogFiles(unrolled(current), Object.keys(policies(current))),
+          );
+          const before = (yield* control.applied).length;
+          yield* caddySync.reconcileNow;
+          assert.lengthOf((yield* control.applied).slice(before), 1);
+          const held = yield* openNow;
+          assert.deepStrictEqual(held, policies(current));
+        }),
+      ),
+    );
+
+    const logsOpen = (expected: unknown, message?: string) =>
+      Effect.map(openNow, (held) => assert.deepStrictEqual(held, expected, message));
+
+    const becomes = (pass: Effect.Effect<Parameters<typeof stateOf>[0]>, state: string) =>
+      Effect.map(pass, (status) => assert.strictEqual(stateOf(status), state));
+
+    /** A config Caddy cannot start: the one the gateway is meant to run, whatever else it holds. */
+    const refusesDesired = (desired: unknown, reason: string) =>
+      Effect.flatMap(FakeCaddy.FakeCaddyControl, (control) =>
+        control.rejectWhen((config) =>
+          GatewayConfig.canonical(config) === GatewayConfig.canonical(desired) ? reason : undefined,
+        ),
+      );
+
+    it.effect(
+      "puts the running config back when Caddy refuses the new one after letting the files go",
+      () =>
+        onGateway(() =>
+          Effect.gen(function* () {
+            const caddySync = yield* CaddySync;
+            const control = yield* FakeCaddy.FakeCaddyControl;
+            const current = yield* wanted;
+            yield* control.tamper(unrolled(current));
+            const stale = yield* openNow;
+            yield* refusesDesired(current, "cannot open the access log");
+
+            const status = yield* caddySync.reconcileNow;
+            assert.strictEqual(stateOf(status), "rejected");
+            yield* logsOpen(stale, "the files keep the rotation they had, not none");
+
+            // Refused with its logs intact: nothing more is loaded, whoever asks.
+            const attempts = yield* control.attempts;
+            yield* caddySync.reconcileNow;
+            const after = yield* control.attempts;
+            assert.strictEqual(after, attempts);
+
+            // An operator's resync, once the cause is gone, takes the config through.
+            yield* control.rejectWhen(() => undefined);
+            yield* becomes(caddySync.resync, "synced");
+            yield* logsOpen(policies(current));
+          }),
+        ),
+    );
+
+    /** Caddy takes the load that lets the files go, and the reply to it never arrives. */
+    const losesRelease = (also: (config: unknown) => boolean = () => false) =>
+      Effect.flatMap(FakeCaddy.FakeCaddyControl, (control) =>
+        control.loseReplyWhen((config) =>
+          GatewayConfig.logFilesOf(GatewayConfig.canonical(config)).length === 0 || also(config)
+            ? "the connection broke"
+            : undefined,
+        ),
+      );
+
+    /** Caddy refused the config and runs `stale` with its logs; a changed one then goes through. */
+    const backOnStale = Effect.fn("GatewayTest.backOnStale")(function* (
+      scene: Scene,
+      stale: string,
+      opened: unknown,
+    ) {
+      const caddySync = yield* CaddySync;
+      const control = yield* FakeCaddy.FakeCaddyControl;
+      yield* becomes(caddySync.reconcileNow, "rejected");
+      const running = yield* wanted;
+      assert.strictEqual(GatewayConfig.canonical(running), stale, "the config from before");
+      yield* logsOpen(opened, "the files keep the rotation they had, not none");
+
+      // Refused with its logs intact: nothing more is loaded, whoever asks.
+      const attempts = yield* control.attempts;
+      yield* caddySync.reconcileNow;
+      const after = yield* control.attempts;
+      assert.strictEqual(after, attempts);
+
+      yield* control.rejectWhen(undefined);
+      yield* control.loseReplyWhen(undefined);
+      const target = yield* httpUnit(scene.admin, scene.org);
+      yield* served(scene, target, "plain.example.com");
+      yield* becomes(caddySync.reconcileNow, "synced");
+      const next = yield* wanted;
+      assert.deepStrictEqual(
+        Arr.flatMap(routesOf(next), (route) => listOf(hostsOf(route))),
+        ["plain.example.com"],
+      );
+      yield* logsOpen(policies(next));
+    });
+
+    it.effect("puts the running config back when the reply letting the files go was lost", () =>
+      onGateway((scene) =>
+        Effect.gen(function* () {
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const current = yield* wanted;
+          const stale = unrolled(current);
+          yield* control.tamper(stale);
+          const opened = yield* openNow;
+          yield* losesRelease();
+          yield* refusesDesired(current, "cannot open the access log");
+          yield* backOnStale(scene, stale, opened);
+        }),
+      ),
+    );
+
+    it.effect(
+      "puts the running config back when the replies letting the files go and back were lost",
+      () =>
+        onGateway((scene) =>
+          Effect.gen(function* () {
+            const control = yield* FakeCaddy.FakeCaddyControl;
+            const current = yield* wanted;
+            const stale = unrolled(current);
+            yield* control.tamper(stale);
+            const opened = yield* openNow;
+            yield* losesRelease((config) => GatewayConfig.canonical(config) === stale);
+            yield* refusesDesired(current, "cannot open the access log");
+            yield* backOnStale(scene, stale, opened);
+          }),
+        ),
+    );
+
+    it.effect("takes the config Caddy ran although the replies to both loads were lost", () =>
+      onGateway(() =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const current = yield* wanted;
+          yield* control.tamper(unrolled(current));
+          yield* losesRelease(
+            (config) => GatewayConfig.canonical(config) === GatewayConfig.canonical(current),
+          );
+          yield* becomes(caddySync.reconcileNow, "synced");
+          yield* logsOpen(policies(current));
+          const attempts = yield* control.attempts;
+          yield* caddySync.reconcileNow;
+          const after = yield* control.attempts;
+          assert.strictEqual(after, attempts);
+        }),
+      ),
+    );
+
+    it.effect(
+      "keeps trying the config while the files are released and could not be put back",
+      () =>
+        onGateway(() =>
+          Effect.gen(function* () {
+            const caddySync = yield* CaddySync;
+            const control = yield* FakeCaddy.FakeCaddyControl;
+            const current = yield* wanted;
+            yield* control.tamper(unrolled(current));
+            yield* control.rejectWhen((config) =>
+              GatewayConfig.logFilesOf(GatewayConfig.canonical(config)).length > 0
+                ? "cannot open the log directory"
+                : undefined,
+            );
+
+            const failed = yield* caddySync.reconcileNow;
+            assert.notStrictEqual(stateOf(failed), "synced");
+            yield* logsOpen({}, "Caddy runs without logs for now");
+
+            // The cause goes: the next pass brings the config, not an answer remembered from before.
+            yield* control.rejectWhen(() => undefined);
+            yield* becomes(caddySync.reconcileNow, "synced");
+            yield* logsOpen(policies(current));
+          }),
+        ),
+    );
+
+    it.effect(
+      "brings the config on the next pass after a failure that leaves the files released",
+      () =>
+        onGateway(() =>
+          Effect.gen(function* () {
+            const caddySync = yield* CaddySync;
+            const control = yield* FakeCaddy.FakeCaddyControl;
+            const current = yield* wanted;
+            yield* control.tamper(unrolled(current));
+            yield* control.failWhen((config) =>
+              GatewayConfig.canonical(config) === GatewayConfig.canonical(current)
+                ? "boom"
+                : undefined,
+            );
+            const failed = yield* caddySync.reconcileNow;
+            assert.strictEqual(stateOf(failed), "pending");
+            yield* logsOpen({});
+
+            yield* control.failWhen(() => undefined);
+            yield* becomes(caddySync.reconcileNow, "synced");
+            yield* logsOpen(policies(current));
+          }),
+        ),
+    );
+
+    it.effect("leaves the last good config for a Caddy restarted between the two loads", () =>
+      onGateway(() =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const current = yield* wanted;
+          yield* control.tamper(unrolled(current));
+          yield* control.failWhen((config) =>
+            GatewayConfig.canonical(config) === GatewayConfig.canonical(current)
+              ? "boom"
+              : undefined,
+          );
+          yield* caddySync.reconcileNow;
+          yield* logsOpen({});
+
+          // Caddy, restarted with --resume, boots what it saved last: not the config without logs.
+          yield* control.resume;
+          yield* logsOpen(policies(current));
+          yield* control.failWhen(() => undefined);
+          yield* becomes(caddySync.reconcileNow, "synced");
+        }),
+      ),
+    );
+
+    it.effect("still brings the config when Caddy refuses to let the files go", () =>
+      onGateway(() =>
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const current = yield* wanted;
+          yield* control.tamper(unrolled(current));
+          yield* control.rejectWhen((config) =>
+            GatewayConfig.logFilesOf(GatewayConfig.canonical(config)).length === 0
+              ? "no logs, no config"
+              : undefined,
+          );
+          const status = yield* caddySync.reconcileNow;
+          assert.strictEqual(stateOf(status), "synced");
+          const pushed = yield* wanted;
+          assert.deepStrictEqual(pushed, current);
         }),
       ),
     );
