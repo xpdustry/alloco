@@ -74,8 +74,10 @@ interface Node {
 
 const mount = async ({ alerts, allowed, runs = [] }: Node) => {
   const posted: Array<string> = [];
+  const requested: Array<string> = [];
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
+    requested.push(path);
     if (request.method === "POST" && path.startsWith("/v1/alerts/")) {
       posted.push(path);
       return json(alerts[0]);
@@ -89,6 +91,12 @@ const mount = async ({ alerts, allowed, runs = [] }: Node) => {
     }
     if (path === "/v1/alerts") return json({ cursor: "c1", alerts, nextBefore: null });
     if (path === "/v1/operations") return json({ cursor: "c1", operations: [], nextBefore: null });
+    if (path.startsWith("/v1/operations/")) {
+      return new Response(JSON.stringify({ title: "Not found", status: 404 }), {
+        status: 404,
+        headers: { "content-type": "application/problem+json" },
+      });
+    }
     if (path === `/v1/orgs/${ORG}/projects`)
       return json({ cursor: "c1", projects: [{ id: PROJECT, name: "mindustry-hub" }] });
     if (path === `/v1/projects/${PROJECT}/units`) {
@@ -128,6 +136,7 @@ const mount = async ({ alerts, allowed, runs = [] }: Node) => {
   await until(() => expect(bell()?.getAttribute("aria-label")).not.toBeNull());
   return {
     posted,
+    requested,
     bell,
     rows,
     row,
@@ -223,9 +232,12 @@ describe("AlertsBell", () => {
       runs: [OOM_RUN],
     });
     await bell.open();
-    await until(() => expect(bell.row("hub-eu-1")?.textContent).toContain("out of memory"));
+    await until(() => expect(bell.row("hub-eu-1")).toBeDefined());
+    // Collapsed crash rows do not fan out run requests until expanded.
+    expect(bell.requested.filter((path) => path.endsWith("/runs"))).toEqual([]);
     await press(bell.row("hub-eu-1"));
     expect(bell.row("hub-eu-1")?.getAttribute("aria-expanded")).toBe("true");
+    await until(() => expect(bell.row("hub-eu-1")?.textContent).toContain("out of memory"));
     await until(() =>
       expect(document.body.textContent).toContain(
         "Hit its 2 GiB memory limit 5 times. Auto-restart is paused.",
@@ -237,6 +249,24 @@ describe("AlertsBell", () => {
     await until(() => expect(bell.posted).toEqual([`/v1/alerts/${HALTED.id}/acknowledge`]));
     await press(bell.row("hub-eu-1"));
     expect(bell.row("hub-eu-1")?.getAttribute("aria-expanded")).toBe("false");
+    await bell.unmount();
+  });
+
+  it("gates backup reads on backup.list and explains expired backup operations", async () => {
+    const withExpiredOp = {
+      ...BACKUP,
+      detail: { ...BACKUP.detail, operation: "op_01m83gn9e8ef7bz15dxksj99s9" },
+    };
+    const bell = await mount({ alerts: [withExpiredOp], allowed: [] });
+    await bell.open();
+    await until(() => expect(bell.row("world")).toBeDefined());
+    await press(bell.row("world"));
+    await until(() =>
+      expect(document.body.textContent).toContain(
+        "Scheduled backup failed (operation details expired).",
+      ),
+    );
+    expect(bell.requested.filter((path) => path.endsWith("/backups"))).toEqual([]);
     await bell.unmount();
   });
 

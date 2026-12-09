@@ -9,7 +9,7 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { useAcknowledgeAlert, useResolveAlert } from "../api/alerts.ts";
 import { useCapability } from "../api/capabilities.ts";
@@ -63,11 +63,11 @@ const countOf = (fault: Fault) => {
   return typeof crashes === "number" ? crashes : (fault.alert?.occurrences ?? 1);
 };
 
-/** A crash loop reads as out of memory once the server's latest runs say so. */
-const useKind = (fault: Fault): FaultKind => {
+/** A crash loop reads as out of memory once its drawer opens and the latest runs say so. */
+const useKind = (fault: Fault, open: boolean): FaultKind => {
   const runs = useInfiniteQuery({
     ...unitRunsQuery(fault.unit ?? ""),
-    enabled: fault.kind === "crash" && fault.unit !== null,
+    enabled: open && fault.kind === "crash" && fault.unit !== null,
   }).data?.pages[0]?.runs;
   return fault.kind === "crash" && runs !== undefined && outOfMemory(runs) ? "oom" : fault.kind;
 };
@@ -218,11 +218,20 @@ function BackupText({ fault }: { readonly fault: Fault }) {
   const alert = fault.alert;
   const operation = text(alert?.detail["operation"]);
   const volume = alert?.subject.replace(/^volume:/u, "") ?? null;
-  const reason = useQuery({ ...operationQuery(operation ?? ""), enabled: operation !== null }).data
-    ?.operation.error;
+  const op = useQuery({
+    ...operationQuery(operation ?? ""),
+    enabled: operation !== null,
+    retry: false,
+  });
+  const reason = op.data?.operation.error;
+  const canListBackups = useCapability(
+    fault.project === null
+      ? null
+      : { action: "backup.list", targets: { scope: `project:${fault.project}` } },
+  );
   const backups = useQuery({
     ...backupsQuery(fault.project ?? ""),
-    enabled: fault.project !== null,
+    enabled: fault.project !== null && canListBackups.allowed,
   }).data?.backups;
   const now = useNow();
   const good = backups
@@ -233,7 +242,11 @@ function BackupText({ fault }: { readonly fault: Fault }) {
   const what = BACKUP_KINDS[text(alert?.detail["kind"]) ?? ""] ?? "Backup";
   return (
     <>
-      {reason === undefined || reason === null ? `${what} failed.` : `${what} failed (${reason}).`}
+      {reason !== undefined && reason !== null
+        ? `${what} failed (${reason}).`
+        : op.isError
+          ? `${what} failed (operation details expired).`
+          : `${what} failed.`}
       {backups === undefined
         ? null
         : ` Last good backup: ${good === undefined ? "none" : formatRelative(good, now)}.`}
@@ -346,9 +359,10 @@ const TONES: Readonly<Record<FaultGroup, string>> = {
 function FaultRow({
   org,
   fault,
+  open,
   onNavigate,
-}: Act & { readonly org: string; readonly fault: Fault }) {
-  const kind = useKind(fault);
+}: Act & { readonly org: string; readonly fault: Fault; readonly open: boolean }) {
+  const kind = useKind(fault, open);
   const now = useNow();
   const tile = TILES[kind];
   const Glyph = tile.icon;
@@ -405,8 +419,9 @@ export function AlertList({
   faults,
   onNavigate,
 }: Act & { readonly org: string; readonly faults: ReadonlyArray<Fault> }) {
+  const [openKeys, setOpenKeys] = useState<ReadonlyArray<unknown>>([]);
   return (
-    <Accordion>
+    <Accordion value={[...openKeys]} onValueChange={setOpenKeys}>
       {grouped(faults).map(({ group, rows }) => {
         const Glyph = GROUP_ICONS[group];
         return (
@@ -416,7 +431,13 @@ export function AlertList({
               {GROUP_LABELS[group]}
             </h4>
             {rows.map((fault) => (
-              <FaultRow key={fault.key} org={org} fault={fault} onNavigate={onNavigate} />
+              <FaultRow
+                key={fault.key}
+                org={org}
+                fault={fault}
+                open={openKeys.includes(fault.key)}
+                onNavigate={onNavigate}
+              />
             ))}
           </section>
         );
