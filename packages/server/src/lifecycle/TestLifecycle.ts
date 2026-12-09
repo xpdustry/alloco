@@ -87,6 +87,8 @@ export interface Options {
   /** What `tcp` and `http` readiness checks answer; every port accepts unless given. */
   readonly readiness?: UnitProbes.Probe;
   readonly readOverlay?: CaddySync.CaddySyncOptions["readOverlay"];
+  /** The gateway's periodic pass, off unless a test watches for it. */
+  readonly checkEvery?: CaddySync.CaddySyncOptions["checkEvery"];
 }
 
 const workersOf = (helpers: Helpers | undefined) =>
@@ -153,6 +155,7 @@ const zone = (directory: string, options: Options) => {
         panelPort: PANEL_PORT,
         records: options.records ?? new Map(),
         ...(options.readOverlay === undefined ? {} : { readOverlay: options.readOverlay }),
+        ...(options.checkEvery === undefined ? {} : { checkEvery: options.checkEvery }),
       }),
     ),
     Layer.provideMerge(TestCatalog.zone(directory, options.ring ?? {})),

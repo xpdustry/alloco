@@ -3,6 +3,7 @@ import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -75,6 +76,8 @@ const stack = (directory: string, dns: Dns, caddy: FakeCaddy.FakeCaddyOptions = 
     txt: dns.txt,
     caddy,
     panelHostnames: Arr.map(ORIGINS, (origin) => new URL(origin).hostname),
+    // The gateway's own tests keep its periodic pass, which brings back what nobody asked for.
+    checkEvery: Duration.seconds(30),
     readOverlay: Effect.suspend(() => {
       const { current } = dns.overlay;
       return "unreadable" in current

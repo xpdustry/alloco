@@ -7,6 +7,7 @@
 import { assert, layer } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -93,9 +94,13 @@ const watchRestarts = Effect.gen(function* () {
   return { restarts: Ref.get(restartedAt), minutes };
 });
 
+/** A node whose gateway checks Caddy every 30 seconds, as a real one does: recovery hangs off it. */
+const onGateway = <A, E, R>(test: (world: TestLifecycle.World) => Effect.Effect<A, E, R>) =>
+  TestLifecycle.world(test, { checkEvery: Duration.seconds(30) });
+
 layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
   it.effect("unpauses a gateway a snapshot left paused, and checks its config again", () =>
-    TestLifecycle.world(() =>
+    onGateway(() =>
       managed(
         Effect.gen(function* () {
           const caddyContainer = yield* CaddyContainer;
@@ -126,7 +131,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
   it.effect(
     "restarts a running gateway whose admin socket stopped answering, once, and says so",
     () =>
-      TestLifecycle.world(() =>
+      onGateway(() =>
         managed(
           Effect.gen(function* () {
             const caddyContainer = yield* CaddyContainer;
@@ -175,7 +180,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
   );
 
   it.effect("stops restarting a gateway three restarts did not bring back, until asked", () =>
-    TestLifecycle.world(() =>
+    onGateway(() =>
       managed(
         Effect.gen(function* () {
           const caddyContainer = yield* CaddyContainer;
@@ -230,7 +235,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
   it.effect(
     "holds after three restarts when every restart answers for a minute, then goes deaf",
     () =>
-      TestLifecycle.world(() =>
+      onGateway(() =>
         managed(
           Effect.gen(function* () {
             const caddyContainer = yield* CaddyContainer;
@@ -264,7 +269,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
   );
 
   it.effect("leaves a gateway that refused its config alone after one read went unanswered", () =>
-    TestLifecycle.world(() =>
+    onGateway(() =>
       managed(
         Effect.gen(function* () {
           const caddy = yield* FakeCaddyControl;
@@ -296,7 +301,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
   );
 
   it.effect("restarts a gateway whose socket reads but never takes a config, three times", () =>
-    TestLifecycle.world(() =>
+    onGateway(() =>
       managed(
         Effect.gen(function* () {
           const caddyContainer = yield* CaddyContainer;
