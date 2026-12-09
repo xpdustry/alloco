@@ -12,7 +12,7 @@ export type Listing =
   | { readonly state: "failed"; readonly reason: string };
 
 export interface Row {
-  readonly status: "entry" | "loading" | "failed";
+  readonly status: "entry" | "failed";
   readonly path: string;
   readonly name: string;
   readonly folder: boolean;
@@ -24,6 +24,8 @@ export interface Row {
   readonly position: number;
   readonly parent: string | null;
   readonly root: number | null;
+  /** An open, listed folder with no visible children: 0, or the dotfiles held back. Otherwise null. */
+  readonly empty: number | null;
 }
 
 export const joinPath = (directory: string, name: string) =>
@@ -35,10 +37,10 @@ export const isBelowRow = (path: string, folder: string) =>
 const byKind = (a: Child, b: Child) =>
   a.folder === b.folder ? a.name.localeCompare(b.name) : a.folder ? -1 : 1;
 
-const statusRow = (directory: string, level: number, listing: Listing | undefined): Row => ({
-  status: listing?.state === "failed" ? "failed" : "loading",
+const failedRow = (directory: string, level: number, reason: string): Row => ({
+  status: "failed",
   path: `${directory}\n`,
-  name: listing?.state === "failed" ? listing.reason : "Loading…",
+  name: reason,
   folder: false,
   link: false,
   bytes: 0,
@@ -48,6 +50,7 @@ const statusRow = (directory: string, level: number, listing: Listing | undefine
   position: 1,
   parent: directory,
   root: null,
+  empty: null,
 });
 
 export interface View {
@@ -98,16 +101,19 @@ export const rowsOf = (
   const rows: Row[] = [];
   const kept = [...roots, ...view.extra];
   const unfolded = (path: string) => open.has(path) || view.keep?.has(path) === true;
-  const walk = (directory: string, level: number) => {
+  const unfoldInto = (row: Row) => {
+    const at = rows.push(row) - 1;
+    if (row.folder && unfolded(row.path))
+      rows[at] = { ...row, empty: walk(row.path, row.level + 1) };
+  };
+  const walk = (directory: string, level: number): number | null => {
     const listing = listings.get(directory);
-    if (listing?.state !== "listed") {
-      rows.push(statusRow(directory, level, listing));
-      return;
-    }
+    if (listing?.state === "failed") rows.push(failedRow(directory, level, listing.reason));
+    if (listing?.state !== "listed") return null;
     const children = childrenOf(listing.children, directory, view, kept);
     children.forEach((child, index) => {
       const path = joinPath(directory, child.name);
-      rows.push({
+      unfoldInto({
         status: "entry",
         path,
         name: child.name,
@@ -120,9 +126,11 @@ export const rowsOf = (
         position: index + 1,
         parent: directory,
         root: null,
+        empty: null,
       });
-      if (child.folder && unfolded(path)) walk(path, level + 1);
     });
+    if (children.length > 0) return null;
+    return childrenOf(listing.children, directory, { ...view, dotted: true }, kept).length;
   };
   const outside = view.extra.filter((path) => !isInside(roots, path)).toSorted();
   const tops: ReadonlyArray<{
@@ -134,7 +142,7 @@ export const rowsOf = (
     ...outside.map((path) => ({ path, root: null, folder: false })),
   ].filter((top) => view.keep === null || view.keep.has(top.path));
   tops.forEach((top, index) => {
-    rows.push({
+    unfoldInto({
       status: "entry",
       path: top.path,
       name: top.path,
@@ -147,8 +155,8 @@ export const rowsOf = (
       position: index + 1,
       parent: null,
       root: top.root,
+      empty: null,
     });
-    if (top.folder && unfolded(top.path)) walk(top.path, 2);
   });
   return rows;
 };
