@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
 import { useOrgUsageIfReadable } from "../api/catalog.ts";
-import { isApprovalPending, type Schemas } from "../api/client.ts";
+import type { Schemas } from "../api/client.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import { usePinned } from "../api/seen.ts";
 import {
@@ -201,7 +201,7 @@ export function NewVolume({
             { name: name.trim(), capBytes, ...owner },
             {
               onSuccess: (volume) => {
-                if (volume !== undefined && !isApprovalPending(volume)) onCreated?.(volume);
+                if (volume !== undefined) onCreated?.(volume);
                 onClose();
               },
             },

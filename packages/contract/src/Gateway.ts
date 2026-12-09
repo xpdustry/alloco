@@ -259,7 +259,7 @@ export const GatewayStatus = Schema.Struct({
 }).annotate({
   identifier: "GatewayStatus",
   description:
-    "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config.",
+    "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding Node write but not Node full) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are.",
 });
 export type GatewayStatus = typeof GatewayStatus.Type;
 

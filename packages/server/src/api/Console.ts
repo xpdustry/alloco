@@ -8,8 +8,8 @@ import { Authorizer } from "#access/Authorizer.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import type * as Ring from "#console/Ring.ts";
 
-import { asCaller, approved } from "./Callers.ts";
-import { concealed, problems, settled } from "./ProblemMap.ts";
+import { asCaller } from "./Callers.ts";
+import { concealed, problems } from "./ProblemMap.ts";
 
 const DEFAULT_LIMIT = 200;
 
@@ -44,17 +44,12 @@ export const layer = HttpApiBuilder.group(
       Effect.map(broker.write(unitId, command), (seq): Console.ConsoleCommandSent => ({ seq }));
 
     return handlers
-      .handle("sendConsoleCommand", ({ headers, params, payload }) =>
+      .handle("sendConsoleCommand", ({ params, payload }) =>
         asCaller((principal) =>
-          settled(
+          problems(
             Effect.flatMap(
-              authorizer.run(
-                principal,
-                "console.write",
-                { unit: params.unitId },
-                payload,
-                () => Effect.succeed({ result: undefined }),
-                approved(headers),
+              authorizer.run(principal, "console.write", { unit: params.unitId }, () =>
+                Effect.succeed({ result: undefined }),
               ),
               sendAfter(params.unitId, payload.command),
             ),

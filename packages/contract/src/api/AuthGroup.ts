@@ -6,7 +6,7 @@ import * as Access from "../Access.ts";
 import { TooManyRequests } from "../Errors.ts";
 import * as Ids from "../Ids.ts";
 import { Authentication } from "./Authentication.ts";
-import { Approved, Refusals, created, removed } from "./Endpoints.ts";
+import { Refusals, created, removed } from "./Endpoints.ts";
 
 const CodeQuery = { code: Schema.String.check(Schema.isMinLength(1)) };
 
@@ -23,12 +23,10 @@ export class AuthGroup extends HttpApiGroup.make("auth")
     }),
     HttpApiEndpoint.delete("revokeSession", "/me/sessions/:sessionId", {
       params: { sessionId: Ids.SessionId },
-      headers: Approved,
       success: removed,
       error: Refusals,
     }),
     HttpApiEndpoint.post("acceptInvite", "/me/invites/accept", {
-      headers: Approved,
       payload: Access.InviteCode,
       success: created(Access.Membership),
       error: Refusals,

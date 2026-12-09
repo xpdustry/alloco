@@ -327,7 +327,7 @@ describe("panel SSE cache refresh", () => {
   it("tells a failed start to the person who asked for it only, and refreshes the server", () => {
     const client = new QueryClient();
     const unit = "unt_01";
-    client.setQueryData(keys.me, { person: { id: "per_01", username: "ada", nodeAdmin: false } });
+    client.setQueryData(keys.me, { person: { id: "per_01", username: "ada" } });
     client.setQueryData(keys.unit(unit), { cursor: "1:1", unit: { id: unit, name: "paper" } });
     const failed = (actor: string) =>
       ({

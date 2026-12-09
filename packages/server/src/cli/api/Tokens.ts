@@ -1,0 +1,273 @@
+import { Access, Ids } from "@alloco/contract";
+import { TokenExtension } from "@alloco/contract/pure";
+import * as Arr from "effect/Array";
+import { Argument, CliError, Command, Flag } from "effect/cli";
+import * as Console from "effect/Console";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import * as Args from "./Args.ts";
+import * as Calls from "./Calls.ts";
+import * as Client from "./Client.ts";
+import * as Credentials from "./Credentials.ts";
+import { usage } from "./Exit.ts";
+import * as Render from "./Render.ts";
+import * as Settings from "./Settings.ts";
+
+const isRoleGrant = Schema.is(Access.TokenRoleGrant);
+const isLevelGrant = Schema.is(Access.TokenLevelGrant);
+const isScope = Schema.is(Access.Scope);
+
+/** A grant as `--grant` spells it: `SCOPE=ROLE`, or `CATEGORY:LEVEL[:ID]`. */
+const grantText = (grant: Access.TokenGrant) =>
+  "roleId" in grant
+    ? `${grant.scope}=${Args.roleName(grant.roleId)}`
+    : TokenExtension.formatAddition(grant);
+
+const grantsText = (grants: ReadonlyArray<Access.TokenGrant>) =>
+  Arr.join(Arr.map(grants, grantText), ", ");
+
+const showMinted = Render.answer(Access.AgentTokenCreated, (created) => [
+  `minted ${created.token.id} (${created.token.name}): ${grantsText(created.token.grants)}`,
+  `secret (shown once): ${created.secret}`,
+]);
+
+const showToken = Render.answer(Access.AgentToken, (token) => [
+  `${token.id} (${token.name}): ${grantsText(token.grants)}`,
+]);
+
+const showTokens = Render.answer(Access.TokenList, (list) =>
+  Render.table(
+    ["TOKEN", "NAME", "GRANTS", "LAST USED", "EXPIRES", "REVOKED"],
+    Arr.map(list.tokens, (token) => [
+      token.id,
+      token.name,
+      grantsText(token.grants),
+      Render.when(token.lastUsedAt),
+      Render.when(token.expiresAt),
+      Render.when(token.revokedAt),
+    ]),
+  ),
+);
+
+const ADDITION = "CATEGORY:LEVEL[:ID]";
+const ADDITION_HELP = `categories: ${Arr.join(TokenExtension.CATEGORIES, ", ")}; levels: ${Arr.join(TokenExtension.LEVELS, ", ")}; ID: org_..., prj_... or unt_..., left out for the whole node`;
+
+const roleGrantOf = (pair: string): Access.TokenGrant | undefined => {
+  const at = pair.lastIndexOf("=");
+  const scope = pair.slice(0, at);
+  const roleId = Args.roleIdOf(pair.slice(at + 1));
+  if (at <= 0 || !isScope(scope) || Option.isNone(roleId)) return undefined;
+  const grant = { scope, roleId: roleId.value };
+  return isRoleGrant(grant) ? grant : undefined;
+};
+
+const levelGrantOf = (text: string): Access.TokenGrant | undefined => {
+  const addition = TokenExtension.parseAddition(text);
+  return isLevelGrant(addition) ? addition : undefined;
+};
+
+const grantOf = (given: string) => {
+  const grant = given.includes("=") ? roleGrantOf(given) : levelGrantOf(given);
+  return grant === undefined
+    ? Effect.fail(
+        `invalid --grant "${given}": expected SCOPE=ROLE (project:prj_...=viewer) or ${ADDITION} (power:write:unt_..., node:read)`,
+      )
+    : Effect.succeed(grant);
+};
+
+const grantsFlag = (least: number, description: string) =>
+  Flag.String("grant").pipe(
+    Flag.withMetavar("GRANT"),
+    Flag.withDescription(
+      `${description}: SCOPE=ROLE (a built-in role name or rol_..., on node, org:..., project:... or unit:...) or ${ADDITION} (${ADDITION_HELP}) (repeatable)`,
+    ),
+    Flag.atLeast(least),
+    Flag.mapEffect((given) =>
+      Effect.mapError(Effect.forEach(given, grantOf, { concurrency: 1 }), (message) =>
+        CliError.ValidationError.make({ message }),
+      ),
+    ),
+  );
+
+const tokenId = Args.argument("token", Ids.TokenId, "Token ID (tok_...)");
+
+const tokensMint = Command.make(
+  "mint",
+  {
+    name: Args.name("Token label"),
+    grants: grantsFlag(1, "What the token may do, within what you hold"),
+    expiresAt: Flag.String("expires-at").pipe(
+      Flag.withMetavar("ISO"),
+      Flag.withDescription("Expiration timestamp in ISO-8601 UTC"),
+      Flag.mapEffect(Args.parse(Schema.DateTimeUtcFromString)),
+      Flag.optional,
+    ),
+    store: Flag.Boolean("store").pipe(
+      Flag.withDescription("Save the new token as the local CLI credential"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ name, grants, expiresAt, store }) =>
+    Effect.gen(function* () {
+      const connection = yield* Credentials.resolve;
+      const created = yield* Calls.send((api) =>
+        api.access.mintToken({
+          payload: { name, grants, ...Args.some("expiresAt", expiresAt) },
+        }),
+      );
+      if (store) {
+        yield* Credentials.write({
+          server: connection.server.origin,
+          credential: { kind: "token", secret: created.secret },
+        });
+      }
+      yield* showMinted(created);
+    }),
+).pipe(
+  Command.withDescription(
+    "Mint an agent token (the secret is shown once). It is allowed only what both it and you hold.",
+  ),
+);
+
+const tokensList = Command.make("list", {}, () =>
+  Calls.read((api) => api.access.listTokens(), showTokens),
+).pipe(Command.withDescription("List your agent tokens and their grants"));
+
+const tokensShow = Command.make("show", { token: tokenId }, ({ token }) =>
+  Effect.gen(function* () {
+    const api = yield* Client.connect;
+    const { tokens } = yield* Calls.call(api.access.listTokens());
+    const found = Arr.findFirst(tokens, (candidate) => candidate.id === token);
+    if (Option.isNone(found)) return yield* usage(`no token ${token} among your tokens`);
+    yield* showToken(found.value);
+  }),
+).pipe(Command.withDescription("Show one token's grants"));
+
+const tokensUpdate = Command.make(
+  "update",
+  {
+    token: tokenId,
+    name: Args.name("New token label").pipe(Flag.optional),
+    grants: grantsFlag(0, "Replace every grant with these"),
+  },
+  ({ token, name, grants }) =>
+    Effect.gen(function* () {
+      if (Option.isNone(name) && grants.length === 0) {
+        return yield* usage("pass --name, --grant, or both");
+      }
+      const updated = yield* Calls.send((api) =>
+        api.access.updateToken({
+          params: { tokenId: token },
+          payload: { ...Args.some("name", name), ...(grants.length === 0 ? {} : { grants }) },
+        }),
+      );
+      yield* showToken(updated);
+    }),
+).pipe(Command.withDescription("Rename a live token, or replace all its grants"));
+
+const tokensRevoke = Command.make("revoke", { token: tokenId }, ({ token }) =>
+  Calls.send((api) => api.access.revokeToken({ params: { tokenId: token } })).pipe(
+    Effect.andThen(Render.done(`revoked ${token}`, { tokenId: token })),
+  ),
+).pipe(Command.withDescription("Revoke an agent token and any tokens it minted"));
+
+/** Whitespace runs count as one character, as `TokenExtension.cleanReason` folds them. */
+const reasonLength = (text: string) => Array.from(text.replace(/\s+/gu, " ").trim()).length;
+
+const reasonOf = (given: Option.Option<string>) => {
+  if (Option.isNone(given)) return Effect.succeed(null);
+  if (reasonLength(given.value) > TokenExtension.MAX_REASON_LENGTH) {
+    return usage(
+      `--reason is ${reasonLength(given.value)} characters long: keep it to ${TokenExtension.MAX_REASON_LENGTH}`,
+    );
+  }
+  const cleaned = TokenExtension.cleanReason(given.value);
+  return cleaned === null
+    ? usage(`invalid --reason "${given.value}": nothing printable in it`)
+    : Effect.succeed(cleaned);
+};
+
+const additionsOf = (given: ReadonlyArray<string>) =>
+  Effect.forEach(
+    given,
+    (text) => {
+      const addition = TokenExtension.parseAddition(text);
+      return addition === undefined
+        ? usage(`invalid --add "${text}": expected ${ADDITION} (${ADDITION_HELP})`)
+        : Effect.succeed(addition);
+    },
+    { concurrency: 1 },
+  );
+
+/** The token named, or the one the CLI is signed in with. */
+const extendedToken = Effect.fn("Tokens.extendedToken")(function* (
+  connection: Credentials.Connection,
+  given: Option.Option<Ids.TokenId>,
+) {
+  if (Option.isSome(given)) return given.value;
+  const api = yield* Client.make(connection);
+  const me = yield* Calls.call(api.auth.me());
+  if (me.tokenId === null) {
+    return yield* usage("signed in as a person, not a token: name the token to extend (tok_...)");
+  }
+  return me.tokenId;
+});
+
+const tokensExtendUrl = Command.make(
+  "extend-url",
+  {
+    token: Argument.String("token").pipe(
+      Argument.withDescription("Token ID (tok_...); left out, the token the CLI signs in with"),
+      Argument.mapEffect(Args.parse(Ids.TokenId)),
+      Argument.optional,
+    ),
+    add: Flag.String("add").pipe(
+      Flag.withMetavar(ADDITION),
+      Flag.withDescription(`A level to ask for: ${ADDITION_HELP} (repeatable)`),
+      Flag.atLeast(1),
+    ),
+    reason: Flag.String("reason").pipe(
+      Flag.withMetavar("TEXT"),
+      Flag.withDescription(
+        `Why it is needed, shown to the token's owner (one line, at most ${TokenExtension.MAX_REASON_LENGTH} characters)`,
+      ),
+      Flag.optional,
+    ),
+  },
+  ({ token, add, reason }) =>
+    Effect.gen(function* () {
+      const additions = yield* additionsOf(add);
+      const why = yield* reasonOf(reason);
+      const connection = yield* Credentials.resolve;
+      const tokenId = yield* extendedToken(connection, token);
+      const url = TokenExtension.build(
+        { tokenId, add: additions, reason: why },
+        connection.server.origin,
+      );
+      if (url === undefined) {
+        return yield* usage(
+          `ask for at most ${TokenExtension.MAX_ADDITIONS} levels at once (${additions.length} given)`,
+        );
+      }
+      if (yield* Settings.Json) return yield* Render.json({ url });
+      yield* Console.log(url);
+    }),
+).pipe(
+  Command.withDescription(
+    "Print the link a token's owner opens to add levels to it; nothing is granted until they confirm",
+  ),
+);
+
+export const token = Command.make("token").pipe(
+  Command.withDescription("Manage your agent tokens and ask for more on them"),
+  Command.withSubcommands([
+    tokensList,
+    tokensShow,
+    tokensMint,
+    tokensUpdate,
+    tokensRevoke,
+    tokensExtendUrl,
+  ]),
+);

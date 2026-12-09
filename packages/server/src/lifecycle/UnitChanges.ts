@@ -17,7 +17,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 import * as Struct from "effect/Struct";
 
-import { type Check, Authorizer, type Refusal, type RunOptions } from "#access/Authorizer.ts";
+import { type Check, Authorizer, type Refusal } from "#access/Authorizer.ts";
 import { NodePorts, refuseUnallowedRecipe } from "#access/Organisations.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { ActionTargets } from "#access/Targets.ts";
@@ -92,7 +92,7 @@ interface AskedMount {
 interface Change<A extends Access.Action, E> {
   readonly action: A;
   readonly targets: ActionTargets[A];
-  /** What an approval pins: the caller's request, never ids generated per attempt. */
+  /** What makes a repeat: the caller's request, never ids generated per attempt. */
   readonly request: unknown;
   readonly kind: string;
   readonly unitId: Ids.UnitId;
@@ -257,7 +257,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
   const commit = <A extends Access.Action, E>(
     principal: PrincipalLoader.Principal,
     change: Change<A, E>,
-    runOptions: RunOptions | undefined,
     ready: Ready,
   ) => {
     const key = Crypto.sha256Hex(canonicalJson([change.kind, change.unitId, change.request]));
@@ -267,7 +266,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
             principal,
             change.action,
             change.targets,
-            change.request,
             () =>
               Repeats.answerRepeat(key).pipe(
                 Effect.andThen(Locks.assertUnlocked(change.locks)),
@@ -277,7 +275,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
                   return { result, events };
                 }),
               ),
-            { ...runOptions, additionalChecks: change.checks },
+            { additionalChecks: change.checks },
           )
           .pipe(Repeats.orRunning)
       : ready(change.checks).pipe(
@@ -292,13 +290,11 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
                 steps: change.steps,
                 locks: change.locks,
                 requiredChecks: change.checks,
-                request: change.request,
                 refs: { requestKey: key },
                 input: change.input,
                 beforeInsert: () => Repeats.answerRepeat(key),
                 afterInsert: (operationId) => change.write(operationId),
               },
-              runOptions,
             ),
           ),
           Repeats.orRunning,
@@ -489,7 +485,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     principal: PrincipalLoader.Principal,
     projectId: Ids.ProjectId,
     input: Catalog.UnitCreate,
-    runOptions?: RunOptions,
     ready: Ready = () => Effect.void,
   ) {
     const process = yield* createdProcess(projectId, input);
@@ -566,10 +561,9 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
             },
           ),
       },
-      runOptions,
       ready,
     );
-    // No commit of our own (approved elsewhere, or a repeat of a running request): read it.
+    // No commit of our own (a repeat of a running request): read it.
     if (made === undefined) return yield* answer(unitId, operationId);
     const change: Catalog.UnitChange = { unit: made, operationId };
     return change;
@@ -602,7 +596,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
     input: Catalog.UnitUpdate,
-    runOptions?: RunOptions,
     ready: Ready = () => Effect.void,
   ) {
     const located = yield* readDb.read(fetchUnit(unitId));
@@ -676,7 +669,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
                 applyFresh(principal, unitId, input),
               ),
       },
-      runOptions,
       ready,
     );
     // Already saved: redact secret files it stopped managing now (or on the watcher's next pass).
@@ -694,7 +686,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
   const remove = Effect.fn("UnitChanges.remove")(function* (
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
-    runOptions?: RunOptions,
   ) {
     const located = yield* readDb.read(fetchUnit(unitId));
     const operationId = yield* commit(
@@ -716,7 +707,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
         steps: [{ tag: UNIT_STEPS.delete, input: { unitId } }],
         write: () => Effect.as(Effect.flatMap(fetchUnit(unitId), refuseDependants), []),
       },
-      runOptions,
       // The API already refuses this while the engine is down.
       () => Effect.void,
     );
@@ -750,7 +740,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
     phase: RecipePhase,
-    runOptions?: RunOptions,
   ) {
     const plan = yield* readDb.read(
       Effect.gen(function* () {
@@ -828,7 +817,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
           return none;
         }),
       },
-      runOptions,
       // The API already refuses this while the engine is down.
       () => Effect.void,
     );

@@ -19,13 +19,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-  type Seen,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as Environment from "#catalog/Environment.ts";
@@ -187,14 +181,12 @@ interface Shape {
     principal: Principal,
     unit: Ids.UnitId,
     input: ManagedFileCreate,
-    options?: RunOptions,
   ) => Effect.Effect<ManagedFile, RunFailure<WriteFailure>>;
   readonly update: (
     principal: Principal,
     unit: Ids.UnitId,
     file: Ids.ManagedFileId,
     input: ManagedFileUpdate,
-    options?: RunOptions,
   ) => Effect.Effect<ManagedFile, RunFailure<WriteFailure>>;
   /**
    * Deletes the managed file's row. If its rendering in a volume contained a secret, the file is
@@ -206,7 +198,6 @@ interface Shape {
     principal: Principal,
     unit: Ids.UnitId,
     file: Ids.ManagedFileId,
-    options?: RunOptions,
     /** The revision the caller read; the delete is refused if the file has changed since. */
     revision?: number,
   ) => Effect.Effect<
@@ -640,12 +631,11 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
   const list: Shape["list"] = (principal, unit) =>
     readUnitConfig(authorizer, principal, unit, selectFiles(unit));
 
-  const create: Shape["create"] = (principal, unit, input, runOptions) =>
+  const create: Shape["create"] = (principal, unit, input) =>
     authorizer.run(
       principal,
       "config.write",
       { scope: Access.unitScope(unit) },
-      input,
       Effect.fn("ManagedFiles.create")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const unit = yield* unitOfScope(proof.targets.scope);
@@ -668,15 +658,13 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
           events: [unitChanged(unit, now)],
         };
       }),
-      runOptions,
     );
 
-  const update: Shape["update"] = (principal, unit, file, input, runOptions) =>
+  const update: Shape["update"] = (principal, unit, file, input) =>
     authorizer.run(
       principal,
       "config.write",
       { scope: Access.unitScope(unit) },
-      { file, input },
       Effect.fn("ManagedFiles.update")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const unit = yield* unitOfScope(proof.targets.scope);
@@ -702,7 +690,6 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
           events: [unitChanged(unit, now)],
         };
       }),
-      runOptions,
     );
 
   const pruneSources: Shape["pruneSources"] = Effect.fn("ManagedFiles.pruneSources")(
@@ -850,12 +837,11 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
   );
 
   const remove: Shape["delete"] = Effect.fn("ManagedFiles.delete")(
-    function* (principal, unit, file, runOptions, revision) {
+    function* (principal, unit, file, revision) {
       const ran = yield* authorizer.run(
         principal,
         "config.write",
         { scope: Access.unitScope(unit) },
-        { file, delete: true, ...(revision === undefined ? {} : { revision }) },
         Effect.fn("ManagedFiles.deleteBody")(function* (proof) {
           const sql = yield* SqlClient.SqlClient;
           const unit = yield* unitOfScope(proof.targets.scope);
@@ -872,7 +858,6 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
           const now = yield* Clock.currentTimeMillis;
           return { result: current, events: [unitChanged(unit, now)] };
         }),
-        runOptions,
       );
       // The row is deleted as requested; if redaction fails, the secret on disk waits for the next
       // pass.

@@ -132,10 +132,6 @@ export const HistoryAppendedEvent = committed("history.appended", {
   entryId: Ids.HistoryEntryId,
 }).annotate({ identifier: "HistoryAppendedEvent" });
 
-export const RequestChangedEvent = committed("request.changed", {
-  state: Schema.Literals(["asked", "allowed", "rejected", "expired"]),
-}).annotate({ identifier: "RequestChangedEvent" });
-
 export const DomainChangedEvent = committed("domain.changed", {
   hostname: Schema.String,
   state: Schema.Literals(["waiting_for_dns", "active"]),
@@ -230,7 +226,6 @@ export const CommittedEvent = Schema.Union([
   UnitStartFailedEvent,
   OperationChangedEvent,
   HistoryAppendedEvent,
-  RequestChangedEvent,
   DomainChangedEvent,
   BackupChangedEvent,
   CapabilitiesInvalidatedEvent,

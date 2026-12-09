@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
-import { isApprovalPending, type Schemas } from "../api/client.ts";
+import type { Schemas } from "../api/client.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import {
   backupArchiveHref,
@@ -166,8 +166,6 @@ function RestoreDialog({
           )}
           <ProblemBanner error={restore.error} />
         </div>
-      ) : isApprovalPending(accepted) ? (
-        <p className="text-sm text-muted-foreground">Waiting for the token owner’s approval.</p>
       ) : (
         <OperationDetail operation={accepted.operationId} />
       )}

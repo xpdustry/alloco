@@ -31,7 +31,7 @@ import { NodeBuild } from "#system/NodeBuild.ts";
 import { problems } from "./ProblemMap.ts";
 import { EVENTS_PATH } from "./RouteNames.ts";
 import { problemResponse } from "./Security.ts";
-import { authenticate, expiryOf, queryOf, untilExpiry } from "./StreamAdmission.ts";
+import { authenticate, queryOf, untilExpiry } from "./StreamAdmission.ts";
 import { strayKeys } from "./Undeclared.ts";
 
 const HEARTBEAT = Duration.seconds(15);
@@ -54,9 +54,10 @@ interface Standing {
   /** Parent scopes whose full descendant tree the caller can see, including deleted children. */
   readonly covered: ReadonlySet<string>;
   readonly target: StreamTarget;
+  /** When the stream's credential ends by the clock; `null` for never. */
   readonly expiresAt: number | null;
   readonly personId: Ids.PersonId;
-  /** `"all"` for node admins, or the set of organisations where the caller holds any access. */
+  /** `"all"` for a caller holding something on the node, or the organisations where it holds any access. */
   readonly organisations: "all" | ReadonlySet<Ids.OrgId>;
   readonly streamOrg: Ids.OrgId | null;
   /** `<family>@<scope>` keys for guarded event families the caller may read. */
@@ -65,7 +66,7 @@ interface Standing {
 
 type Family = "backups" | "network" | "operations";
 
-const checkOf = (family: Family, scope: Access.Scope): Check => {
+const checkOf = (family: Family, scope: Access.TenantScope): Check => {
   switch (family) {
     case "backups":
       return { action: "backup.list", targets: { scope } };
@@ -76,8 +77,10 @@ const checkOf = (family: Family, scope: Access.Scope): Check => {
   }
 };
 
-const familiesOn = (scope: Access.Scope): ReadonlyArray<Family> => {
+const familiesOn = (scope: Access.TenantScope): ReadonlyArray<Family> => {
   switch (Access.parseScope(scope).kind) {
+    case "node":
+      return [];
     case "project":
       return ["backups", "operations"];
     case "unit":
@@ -124,7 +127,7 @@ const reads = (standing: Standing, event: Events.CommittedEvent) => {
 const readsOf = (viewer: Viewer, scopes: ReadonlyArray<string>) =>
   Effect.map(
     Effect.forEach(
-      Arr.flatMap(scopes, (scope): ReadonlyArray<readonly [Family, Access.Scope]> =>
+      Arr.flatMap(scopes, (scope): ReadonlyArray<readonly [Family, Access.TenantScope]> =>
         isScope(scope) ? Arr.map(familiesOn(scope), (family) => [family, scope] as const) : [],
       ),
       ([family, scope]) =>
@@ -136,7 +139,7 @@ const readsOf = (viewer: Viewer, scopes: ReadonlyArray<string>) =>
     (granted) => new Set(Arr.flatten(granted)),
   );
 
-const isScope = Schema.is(Access.Scope);
+const isScope = Schema.is(Access.TenantScope);
 const IdRow = Schema.Struct({ id: Schema.String });
 const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
 const encodeEvent = Schema.encodeEffect(Schema.fromJsonString(Events.Event));
@@ -152,6 +155,8 @@ const orgOfScope = (scope: string) =>
     if (!isScope(scope)) return Effect.succeed(null);
     const ref = Access.parseScope(scope);
     switch (ref.kind) {
+      case "node":
+        return Effect.succeed(null);
       case "org":
         return Effect.succeed(ref.id);
       case "project":
@@ -204,7 +209,7 @@ const hiddenDeletion = (event: Events.CommittedEvent, standing: Standing) => {
   );
 };
 
-const readsChild = (viewer: Viewer, child: Access.Scope) => {
+const readsChild = (viewer: Viewer, child: Access.TenantScope) => {
   const ref = Access.parseScope(child);
   const decision =
     ref.kind === "unit"
@@ -239,7 +244,7 @@ const childScopes = (scope: Extract<StreamScope, { readonly kind: "org" | "proje
 const withChildren = Effect.fn("EventsStream.withChildren")(function* (
   viewer: Viewer,
   scope: Extract<StreamScope, { readonly kind: "org" | "project" }>,
-  own: Access.Scope,
+  own: Access.TenantScope,
 ) {
   const candidates = yield* childScopes(scope);
   const children = yield* Effect.filter(candidates, (child) => readsChild(viewer, child));
@@ -359,13 +364,12 @@ export const layer = HttpRouter.use(
       eventScopes: ReadonlyArray<string> = [],
     ) =>
       Effect.map(
-        authorizer.read(principal, (viewer) =>
+        authorizer.watch(principal, (viewer) =>
           Effect.all(
             {
               view: Effect.flatMap(visible(viewer, scope), (seen) =>
                 Effect.map(readsOf(viewer, seen.scopes), (granted) => ({ ...seen, granted })),
               ),
-              expiresAt: expiryOf(principal),
               streamOrg:
                 scope.kind === "node" || scope.kind === "me"
                   ? Effect.succeed(null)
@@ -381,14 +385,14 @@ export const layer = HttpRouter.use(
             { concurrency: 1 },
           ),
         ),
-        ({ value }) => {
+        ({ expiresAt, value }) => {
           const scopes = new Set(value.view.scopes);
           const standing: Standing = {
             scopes,
             deletable: scopes,
             covered: new Set(value.view.covered),
             target: value.view.target,
-            expiresAt: value.expiresAt,
+            expiresAt,
             personId: value.viewer.actor.personId,
             organisations: value.viewer.organisations,
             streamOrg: value.streamOrg,
@@ -518,7 +522,6 @@ export const layer = HttpRouter.use(
         return Option.none();
       });
 
-      const expiresAt = first.expiresAt;
       return Stream.fromPull(
         Effect.map(Clock.currentTimeMillis, (opened) => {
           let carried: ReadonlyArray<Signal> = [];
@@ -526,7 +529,7 @@ export const layer = HttpRouter.use(
           let beatAt = opened + Duration.toMillis(HEARTBEAT);
           const expired = Effect.map(
             Clock.currentTimeMillis,
-            (now) => expiresAt !== null && now >= expiresAt,
+            (now) => standing.expiresAt !== null && now >= standing.expiresAt,
           );
           const wake = Effect.flatMap(Clock.currentTimeMillis, (now) =>
             carried.length > 0
@@ -568,7 +571,9 @@ export const layer = HttpRouter.use(
             }
             return yield* Cause.done();
           });
-          return Effect.raceFirst(pull, Effect.andThen(untilExpiry(expiresAt), Cause.done()));
+          return Effect.suspend(() =>
+            Effect.raceFirst(pull, Effect.andThen(untilExpiry(standing.expiresAt), Cause.done())),
+          );
         }),
       );
     };

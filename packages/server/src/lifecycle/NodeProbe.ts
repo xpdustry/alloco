@@ -19,17 +19,11 @@ import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-} from "#access/Authorizer.ts";
-import type { Forbidden } from "#access/Errors.ts";
+import { Authorizer, type RunFailure } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { BuildKit, type Probe } from "#builds/BuildKit.ts";
 import * as AddressPool from "#catalog/AddressPool.ts";
-import { NodeHealth, unknownBecause } from "#catalog/NodeHealth.ts";
+import { unknownBecause } from "#catalog/NodeHealth.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { EngineError, EngineOffline } from "#engine/Errors.ts";
 import { lsmOf } from "#engine/Hardening.ts";
@@ -46,7 +40,6 @@ import { QuotaGuard } from "#host/QuotaGuard.ts";
 import { hasPublicIpv6, type NodeProbe as HostProbe } from "#host/Results.ts";
 import { DEFAULT_VOLUMES_DIR } from "#storage/VolumeRows.ts";
 import type { CommitFailure } from "#store/Commit.ts";
-import type { NotFound } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
@@ -75,14 +68,13 @@ interface Shape {
   readonly runSystem: Effect.Effect<Catalog.NodeHealthReport, ProbeFailure | CommitFailure>;
   /** Marks all stored health verdicts `unknown` when the engine stops answering. */
   readonly engineDown: (at: number) => Effect.Effect<void, CommitFailure>;
-  /** Re-runs probes on demand for a node admin (`Check again` in Node Health). */
+  /**
+   * Re-runs probes on demand (`Check again` in Node Health). Nothing is probed for a caller who
+   * is refused.
+   */
   readonly recheck: (
     principal: Principal,
-    options?: RunOptions,
-  ) => Effect.Effect<
-    Catalog.NodeHealthReport,
-    RunFailure | ReadFailure<Forbidden | NotFound> | ProbeFailure
-  >;
+  ) => Effect.Effect<Catalog.NodeHealthReport, RunFailure | ProbeFailure>;
   /** Latest detected capabilities, or `None` before the first probe completes. */
   readonly capabilities: Effect.Effect<Option.Option<Capabilities>>;
 }
@@ -939,7 +931,6 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
   const engine = yield* Engine;
   const authorizer = yield* Authorizer;
   const readDb = yield* ReadDb;
-  const health = yield* NodeHealth;
   const gateway = yield* CaddySync;
   const buildKit = yield* BuildKit;
   const quotaGuard = yield* QuotaGuard;
@@ -1179,12 +1170,8 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     return { report, now };
   });
 
-  const store = Effect.fn("NodeProbe.store")(function* (
-    report: Catalog.NodeHealthReport,
-    now: number,
-  ) {
-    const json = yield* Effect.orDie(encodeChecks(report.checks));
-    return yield* authorizer.runSystem("node health checks", "node.settings.update", {}, () =>
+  const save = (report: Catalog.NodeHealthReport, now: number) =>
+    Effect.flatMap(Effect.orDie(encodeChecks(report.checks)), (json) =>
       SqlClient.SqlClient.use((sql) =>
         Effect.as(sql`UPDATE installation SET health_checks_json = ${json} WHERE singleton = 1`, {
           result: report,
@@ -1200,7 +1187,9 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
         }),
       ),
     );
-  });
+
+  const store = (report: Catalog.NodeHealthReport, now: number) =>
+    authorizer.runSystem("node health checks", "node.settings.update", {}, () => save(report, now));
 
   const runSystem: Shape["runSystem"] = Effect.flatMap(probe, ({ report, now }) =>
     store(report, now),
@@ -1222,12 +1211,16 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     yield* store({ checks }, at).pipe(Effect.asVoid);
   });
 
-  const recheck: Shape["recheck"] = (principal, runOptions) =>
+  /** Settles the write before the node is probed: a refused caller costs no Docker or disk work. */
+  const recheck: Shape["recheck"] = (principal) =>
     authorizer
-      .read(principal, (viewer) => viewer.require("node.settings.update", {}))
+      .authorize(principal, "node.settings.update", {})
       .pipe(
-        Effect.andThen(probe),
-        Effect.flatMap(({ report }) => health.write(principal, report, runOptions)),
+        Effect.flatMap((proof) =>
+          Effect.flatMap(probe, ({ report, now }) =>
+            authorizer.record(proof, () => save(report, now)),
+          ),
+        ),
       );
 
   // Wire on-demand probing so volume preparation waits for a real verdict instead of guessing.

@@ -70,7 +70,6 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
           assert.deepStrictEqual(kinds, ["test", "volume.prepare"]);
           for (const operation of all.operations) {
             assert.match(operation.actor, /^person:per_/u);
-            assert.strictEqual(operation.requestId, null);
           }
 
           const page = yield* list(`scope=${Access.orgScope(org)}&limit=1`);

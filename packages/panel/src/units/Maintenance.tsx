@@ -10,7 +10,7 @@ import {
   useRecipeRun,
   type RecipeVerb,
 } from "../api/catalog.ts";
-import { isApprovalPending, type Schemas } from "../api/client.ts";
+import type { Schemas } from "../api/client.ts";
 import { answered, remoteOf } from "../api/remote.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { navigate, paths } from "../navigation/router.ts";
@@ -97,8 +97,6 @@ export function RecipeRunDialog({
           </Remote>
           <ProblemBanner error={run.error} />
         </div>
-      ) : isApprovalPending(accepted) ? (
-        <p className="text-sm text-muted-foreground">Waiting for the token owner’s approval.</p>
       ) : (
         <OperationDetail operation={accepted.operationId} />
       )}
@@ -132,13 +130,7 @@ export function DeleteServerDialog({
       pending={remove.isPending}
       error={remove.error}
       onClose={onClose}
-      onConfirm={() =>
-        remove.mutate(undefined, {
-          onSuccess: (answer) => {
-            if (isApprovalPending(answer)) onClose();
-          },
-        })
-      }
+      onConfirm={() => remove.mutate(undefined)}
     >
       <Sentences lines={deleteWords(unit)} />
       {freed === null ? null : <BudgetPreview org={org} delta={freed} className="mt-1" />}

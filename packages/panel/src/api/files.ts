@@ -4,15 +4,7 @@
  */
 import { queryOptions } from "@tanstack/react-query";
 
-import {
-  api,
-  isApprovalPending,
-  read,
-  readBytes,
-  send,
-  useAction,
-  type Schemas,
-} from "./client.ts";
+import { api, read, readBytes, send, useAction, type Schemas } from "./client.ts";
 import { keys } from "./keys.ts";
 import { failureOf, followed, operationEnd } from "./operations.ts";
 import { ProblemError } from "./problem.ts";
@@ -312,7 +304,6 @@ export const uploadFile = async (
     await abort();
     throw error;
   }
-  if (isApprovalPending(accepted)) return accepted;
   // Once accepted, the node owns the upload until its operation ends: a failed read of that
   // operation says nothing about the upload, and the node refuses to abort it meanwhile.
   const operation = await operationEnd(accepted.operationId).catch((error: unknown) => {

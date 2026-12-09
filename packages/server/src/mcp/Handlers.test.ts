@@ -6,8 +6,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
-import * as Predicate from "effect/Predicate";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
@@ -19,7 +17,7 @@ const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
 const UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
 const BUILD = "bld_01m83gn9e8ef7bz15dxksj99sv";
 const OPERATION = "op_01m83gn9e8ef7bz15dxksj99sv";
-const REQUEST = "req_01m83gn9e8ef7bz15dxksj99sv";
+const TOKEN = "tok_01m83gn9e8ef7bz15dxksj99sv";
 const REPOSITORY = "https://github.com/acme/app";
 const SOURCE = { repository: REPOSITORY, ref: "main" };
 
@@ -78,7 +76,6 @@ const line = (seq: number, text: string) => ({ seq, at: AT, stream: "stdout", te
 
 interface Request {
   readonly route: string;
-  readonly approval: string | undefined;
   readonly body: unknown;
 }
 
@@ -90,7 +87,6 @@ const decoder = new TextDecoder();
 const Json = Schema.fromJsonString(Schema.Unknown);
 const decodeJson = Schema.decodeUnknownEffect(Json);
 const encodeJson = Schema.encodeEffect(Json);
-const decodeAsked = Schema.decodeUnknownEffect(Schema.Struct({ next: Schema.String }));
 
 /** The problem a tool answered with; failing to call it at all is a defect here. */
 const refusal = (failure: Refused | AiError.AiError) =>
@@ -117,7 +113,7 @@ const over = (routes: Readonly<Record<string, Answer>>) => {
       const text = request.body._tag === "Uint8Array" ? decoder.decode(request.body.body) : "";
       const json = request.headers["content-type"] === "application/json";
       const body = text === "" ? undefined : json ? yield* decodeJson(text) : text;
-      sent.push({ route, approval: request.headers["x-alloco-approval"], body });
+      sent.push({ route, body });
       const [status, answered] = routes[route] ?? [
         404,
         {
@@ -147,7 +143,7 @@ const over = (routes: Readonly<Record<string, Answer>>) => {
     const api = yield* HttpApiClient.make(Api, { baseUrl: ORIGIN }).pipe(
       Effect.provideService(HttpClient.HttpClient, http),
     );
-    const kit = yield* tools.pipe(Effect.provide(Handlers.layer(api)));
+    const kit = yield* tools.pipe(Effect.provide(Handlers.layer(api, ORIGIN)));
     const stream = yield* kit.handle(name, params);
     const results = yield* Stream.runCollect(stream);
     return Arr.map(results, (result) => result.encodedResult);
@@ -161,6 +157,23 @@ const calling = <N extends keyof Tools>(name: N, params: Tool.ParametersEncoded<
   run: (node: ReturnType<typeof over>) => node.handle(name, params),
 });
 
+const forbidden = (missing: ReadonlyArray<unknown>, extendUrl?: string) => ({
+  type: "https://alloco.dev/problems/forbidden",
+  title: "Permission denied",
+  status: 403,
+  missing,
+  ...(extendUrl === undefined ? {} : { extendUrl }),
+});
+const POWER_WRITE = {
+  kind: "level",
+  category: "power",
+  level: "write",
+  scope: `unit:${UNIT}`,
+} as const;
+const NODE_READ = { kind: "level", category: "node", level: "read", scope: "node" } as const;
+const NODE_WRITE = { kind: "level", category: "node", level: "write", scope: "node" } as const;
+const EXTEND_URL = `${ORIGIN}/account/tokens/${TOKEN}?add=power%3Awrite%3A${UNIT}`;
+
 describe("mcp/Handlers", () => {
   describe("files", () => {
     it.effect("answers an extract with the operation that runs it", () =>
@@ -171,9 +184,8 @@ describe("mcp/Handlers", () => {
         const answered = yield* node.handle("alloco_files_edit", {
           unitId: UNIT,
           edit: { op: "extract", archive: "/data/world.zip", into: "/data", replace: false },
-          approval: REQUEST,
         });
-        assert.deepStrictEqual(answered, [{ status: "done", result: { operationId: OPERATION } }]);
+        assert.deepStrictEqual(answered, [{ result: { operationId: OPERATION } }]);
       }),
     );
   });
@@ -184,7 +196,7 @@ describe("mcp/Handlers", () => {
         [`POST /v1/projects/${PROJECT}/builds`]: answer,
       });
 
-    it.effect("starts a build under its approval and answers the build it runs", () =>
+    it.effect("starts a build and answers the build it runs", () =>
       Effect.gen(function* () {
         const node = created([202, { operationId: OPERATION, buildId: BUILD }]);
         const answered = yield* node.handle("alloco_build_create", {
@@ -192,36 +204,12 @@ describe("mcp/Handlers", () => {
           repository: REPOSITORY,
           ref: "v1.2",
           dockerfile: "Dockerfile.prod",
-          approval: REQUEST,
         });
-        assert.deepStrictEqual(answered, [
-          { status: "done", result: { operationId: OPERATION, buildId: BUILD } },
-        ]);
+        assert.deepStrictEqual(answered, [{ result: { operationId: OPERATION, buildId: BUILD } }]);
         assert.deepStrictEqual(node.sent[0], {
           route: `POST /v1/projects/${PROJECT}/builds`,
-          approval: REQUEST,
           body: { repository: REPOSITORY, ref: "v1.2", dockerfile: "Dockerfile.prod" },
         });
-      }),
-    );
-
-    it.effect("answers approval_required with the request to repeat under", () =>
-      Effect.gen(function* () {
-        const node = created([202, { status: "approval_required", requestId: REQUEST }]);
-        const [answered] = yield* node.handle("alloco_build_create", {
-          projectId: PROJECT,
-          ...SOURCE,
-        });
-        assert.deepInclude(answered, {
-          status: "approval_required",
-          requestId: REQUEST,
-        });
-        const { next } = yield* decodeAsked(answered);
-        assert.include(next, `approval "${REQUEST}"`);
-        assert.deepStrictEqual(
-          Arr.map(node.sent, (request) => request.route),
-          [`POST /v1/projects/${PROJECT}/builds`],
-        );
       }),
     );
 
@@ -306,7 +294,6 @@ describe("mcp/Handlers", () => {
         assert.deepStrictEqual(node.sent, [
           {
             route: `POST /v1/projects/${PROJECT}/units`,
-            approval: undefined,
             body: { name: "web", kind: "app", process },
           },
         ]);
@@ -357,97 +344,219 @@ describe("mcp/Handlers", () => {
     );
   });
 
-  describe("boundaries", () => {
-    /** One valid call of every tool that changes something; each must carry its approval. */
-    const changes = [
-      calling("alloco_project_create", { orgId: ORG, name: "survival", approval: REQUEST }),
-      calling("alloco_unit_power", { unitId: UNIT, action: "restart", approval: REQUEST }),
-      calling("alloco_console_send", { unitId: UNIT, command: "say hi", approval: REQUEST }),
-      calling("alloco_files_write", {
-        unitId: UNIT,
-        path: "/data/a.txt",
-        version: "*",
-        content: "a",
-        approval: REQUEST,
-      }),
-      calling("alloco_files_edit", {
-        unitId: UNIT,
-        edit: { op: "mkdir", path: "/data/world" },
-        approval: REQUEST,
-      }),
-      calling("alloco_unit_create", {
-        projectId: PROJECT,
-        name: "web",
-        kind: "app",
-        process: { image: "nginx:1" },
-        approval: REQUEST,
-      }),
-      calling("alloco_unit_edit", { unitId: UNIT, revision: 3, name: "web", approval: REQUEST }),
-      calling("alloco_unit_delete", { unitId: UNIT, approval: REQUEST }),
-      calling("alloco_unit_recipe", { unitId: UNIT, phase: "update", approval: REQUEST }),
-      calling("alloco_variables_edit", {
-        unitId: UNIT,
-        edits: [{ op: "keep", key: "MOTD" }],
-        approval: REQUEST,
-      }),
-      calling("alloco_ports_edit", {
-        unitId: UNIT,
-        edit: { op: "remove", portId: PORT },
-        approval: REQUEST,
-      }),
-      calling("alloco_domains_edit", {
-        unitId: UNIT,
-        edit: { op: "retry", domainId: DOMAIN },
-        approval: REQUEST,
-      }),
-      calling("alloco_domains_edit", {
-        unitId: UNIT,
-        edit: {
-          op: "claim",
-          portId: PORT,
-          hostname: "mc.example.com",
-          dnsIntegrationId: INTEGRATION,
-        },
-        approval: REQUEST,
-      }),
-      calling("alloco_volume_edit", {
-        edit: { op: "delete", volumeId: VOLUME },
-        approval: REQUEST,
-      }),
-      calling("alloco_operation_recover", {
-        operationId: OPERATION,
-        decision: "retry",
-        approval: REQUEST,
-      }),
-      calling("alloco_backup_create", { volumeId: VOLUME, approval: REQUEST }),
-      calling("alloco_backup_restore", { backupId: BACKUP, approval: REQUEST }),
-      calling("alloco_backup_delete", { backupId: BACKUP, approval: REQUEST }),
-      calling("alloco_build_create", { projectId: PROJECT, ...SOURCE, approval: REQUEST }),
-      calling("alloco_build_cancel", { buildId: BUILD, approval: REQUEST }),
-      calling("alloco_node_health", { approval: REQUEST }),
-    ];
+  describe("node status", () => {
+    const STATUS = {
+      cursor: "boot1:7",
+      status: {
+        engineUp: true,
+        gatewayUp: true,
+        degraded: false,
+        headroom: { cpuMillis: 3200, memoryMiB: 8192, diskMiB: null },
+        checkedAt: AT,
+        observedAt: AT,
+      },
+    };
 
-    it.effect("forwards an approval on every request a change sends", () =>
+    it.effect("answers the redacted status as the node gave it", () =>
       Effect.gen(function* () {
-        const approvable = Arr.filterMap(Object.values(tools.tools), (tool) => {
-          const schema: unknown = tool.parametersSchema;
-          return Predicate.hasProperty(schema, "fields") &&
-            Predicate.hasProperty(schema.fields, "approval")
-            ? Result.succeed(tool.name)
-            : Result.failVoid;
-        });
-        assert.sameMembers(approvable, Arr.dedupe(Arr.map(changes, (change) => change.name)));
-        for (const change of changes) {
-          const node = over({});
-          yield* Effect.flip(change.run(node));
-          assert.isNotEmpty(node.sent, change.name);
-          for (const request of node.sent) {
-            assert.strictEqual(request.approval, REQUEST, request.route);
-          }
-        }
+        const node = over({ "GET /v1/node/status": [200, STATUS] });
+        const answered = yield* node.handle("alloco_node_status", {});
+        assert.deepStrictEqual(answered, [STATUS]);
+        assert.deepStrictEqual(
+          Arr.map(node.sent, (request) => request.route),
+          ["GET /v1/node/status"],
+        );
       }),
     );
 
+    it.effect("tells a caller refused the full report that the status stays readable", () =>
+      Effect.gen(function* () {
+        const node = over({ "GET /v1/node/health": [403, forbidden([NODE_READ], EXTEND_URL)] });
+        const refused = yield* node
+          .handle("alloco_node_health", {})
+          .pipe(Effect.flip, Effect.flatMap(refusal));
+        assert.strictEqual(refused.status, 403);
+        assert.strictEqual(refused.extendUrl, EXTEND_URL);
+        assert.include(refused.hint, "alloco_node_status");
+      }),
+    );
+
+    it.effect("keeps other refusals of the report as they were", () =>
+      Effect.gen(function* () {
+        const node = over({});
+        const refused = yield* node
+          .handle("alloco_node_health", {})
+          .pipe(Effect.flip, Effect.flatMap(refusal));
+        assert.strictEqual(refused.status, 404);
+        assert.notInclude(refused.hint, "alloco_node_status");
+      }),
+    );
+  });
+
+  describe("permissions", () => {
+    it.effect("tells an agent what is missing and the link its token's owner opens", () =>
+      Effect.gen(function* () {
+        const node = over({
+          [`POST /v1/units/${UNIT}/actions/restart`]: [403, forbidden([POWER_WRITE], EXTEND_URL)],
+        });
+        const refused = yield* node
+          .handle("alloco_unit_power", { unitId: UNIT, action: "restart" })
+          .pipe(Effect.flip, Effect.flatMap(refusal));
+        assert.strictEqual(refused.status, 403);
+        assert.deepStrictEqual(refused.missing, [POWER_WRITE]);
+        assert.strictEqual(refused.extendUrl, EXTEND_URL);
+        assert.include(refused.hint, `power:write on unit:${UNIT}`);
+        assert.include(refused.hint, "token's owner");
+        assert.include(refused.hint, "Retrying before they have is pointless");
+        assert.notProperty(refused.problem, "missing");
+        assert.notProperty(refused.problem, "extendUrl");
+        assert.strictEqual(node.sent.length, 1, "the tool does not retry");
+      }),
+    );
+
+    it.effect("says no link can help when there is none to hand on", () =>
+      Effect.gen(function* () {
+        const ownerLacks = yield* over({ "GET /v1/node/health": [403, forbidden([NODE_READ])] })
+          .handle("alloco_node_health", {})
+          .pipe(Effect.flip, Effect.flatMap(refusal));
+        assert.deepStrictEqual(ownerLacks.missing, [NODE_READ]);
+        assert.isUndefined(ownerLacks.extendUrl);
+        assert.include(ownerLacks.hint, "node:read on node");
+        assert.include(ownerLacks.hint, "no link can help");
+        const personOnly = yield* over({
+          [`POST /v1/orgs/${ORG}/projects`]: [403, forbidden([{ kind: "person" }])],
+        })
+          .handle("alloco_project_create", { orgId: ORG, name: "survival" })
+          .pipe(Effect.flip, Effect.flatMap(refusal));
+        assert.include(personOnly.hint, "Only a person signed in");
+        assert.include(personOnly.hint, "no link can help");
+      }),
+    );
+
+    it.effect("answers each check with allow or deny, its missing rights and link", () =>
+      Effect.gen(function* () {
+        const checks = [
+          { action: "power.restart", targets: { unit: UNIT } },
+          { action: "org.create", targets: {} },
+        ] as const;
+        const decisions = [
+          { status: "allow", reason: null, missing: [], extendUrl: null },
+          {
+            status: "deny",
+            reason: "The token does not hold Node write on the node.",
+            missing: [NODE_WRITE],
+            extendUrl: EXTEND_URL,
+          },
+        ];
+        const node = over({ "POST /v1/checks": [200, { cursor: "boot1:7", decisions }] });
+        const answered = yield* node.handle("alloco_capabilities_check", { checks });
+        assert.deepStrictEqual(answered, [{ cursor: "boot1:7", decisions }]);
+        assert.deepStrictEqual(node.sent, [{ route: "POST /v1/checks", body: { checks } }]);
+        assert.notInclude(tools.tools.alloco_capabilities_check.description, "`ask`");
+      }),
+    );
+
+    it("says which Node level the full health report needs", () => {
+      assert.include(tools.tools.alloco_node_health.description, "`node:read`");
+    });
+  });
+
+  describe("token extension links", () => {
+    const ME = (tokenId: string | null) => ({
+      cursor: "boot1:7",
+      person: {
+        id: "per_01m83gn9e8ef7bz15dxksj99sv",
+        username: "phinner",
+        disabled: false,
+        createdAt: AT,
+      },
+      sessionId: tokenId === null ? "ses_01m83gn9e8ef7bz15dxksj99sv" : null,
+      tokenId,
+      node: {
+        console: "none",
+        power: "none",
+        data: "none",
+        config: "none",
+        network: "none",
+        access: "none",
+        node: "none",
+      },
+    });
+    const decodeLink = Schema.decodeUnknownEffect(
+      Schema.Struct({ url: Schema.String, next: Schema.String }),
+    );
+
+    it.effect("links the calling token by default, with each grant and the reason cleaned", () =>
+      Effect.gen(function* () {
+        const node = over({ "GET /v1/me": [200, ME(TOKEN)] });
+        const [answered] = yield* node.handle("alloco_token_extend_url", {
+          add: [`console:write:${UNIT}`, "node:read", `power:read:${UNIT}`, `power:write:${UNIT}`],
+          reason: "  Restart\nthe\u202e server  ",
+        });
+        const { url, next } = yield* decodeLink(answered);
+        const link = new URL(url);
+        assert.strictEqual(link.origin, ORIGIN);
+        assert.strictEqual(link.pathname, `/account/tokens/${TOKEN}`);
+        assert.deepStrictEqual(link.searchParams.getAll("add"), [
+          `console:write:${UNIT}`,
+          "node:read",
+          `power:write:${UNIT}`,
+        ]);
+        assert.strictEqual(link.searchParams.get("reason"), "Restart the server");
+        assert.include(next, "token's owner");
+        assert.deepStrictEqual(
+          Arr.map(node.sent, (request) => request.route),
+          ["GET /v1/me"],
+        );
+      }),
+    );
+
+    it.effect("links a named token without asking who calls, and leaves out an empty reason", () =>
+      Effect.gen(function* () {
+        const node = over({});
+        const [answered] = yield* node.handle("alloco_token_extend_url", {
+          add: [`data:full:${PROJECT}`],
+          reason: " \n ",
+          tokenId: TOKEN,
+        });
+        const { url } = yield* decodeLink(answered);
+        assert.strictEqual(url, `${ORIGIN}/account/tokens/${TOKEN}?add=data%3Afull%3A${PROJECT}`);
+        assert.deepStrictEqual(node.sent, []);
+      }),
+    );
+
+    it.effect("refuses a grant it cannot read, naming it, before asking the node", () =>
+      Effect.gen(function* () {
+        for (const bad of ["console:admin", `node:read:${UNIT}`, "power:write:srv_1", "data"]) {
+          const node = over({ "GET /v1/me": [200, ME(TOKEN)] });
+          const refused = yield* node
+            .handle("alloco_token_extend_url", { add: ["console:read", bad] })
+            .pipe(Effect.flip, Effect.flatMap(refusal));
+          assert.strictEqual(refused.status, 400, bad);
+          assert.include(refused.title, bad);
+          assert.deepStrictEqual(node.sent, [], bad);
+        }
+        const decode = Schema.decodeUnknownExit(
+          tools.tools.alloco_token_extend_url.parametersSchema,
+        );
+        assert.isTrue(Exit.isFailure(decode({ add: [] })));
+      }),
+    );
+
+    it.effect("asks for a tokenId when it serves on a person's session", () =>
+      Effect.gen(function* () {
+        const refused = yield* over({ "GET /v1/me": [200, ME(null)] })
+          .handle("alloco_token_extend_url", { add: ["console:read"] })
+          .pipe(Effect.flip, Effect.flatMap(refusal));
+        assert.strictEqual(refused.status, 400);
+        assert.include(refused.title, "person's session");
+        const problem = yield* encodeJson(refused.problem);
+        assert.include(problem, "tokenId");
+      }),
+    );
+  });
+
+  describe("boundaries", () => {
     it.effect("never returns a secret value, whatever the node answers", () =>
       Effect.gen(function* () {
         const leaked = [variable("MOTD", "value", "hi"), variable("RCON", "secret", "hunter2")];
@@ -497,7 +606,8 @@ describe("mcp/Handlers", () => {
               title: "Request conflicts with the current state",
               status: 409,
               code: "recipe_not_allowed",
-              detail: "This organisation does not run this recipe. Ask the node admin to allow it.",
+              detail:
+                "This organisation does not run this recipe. Ask someone holding Node write to allow it.",
             },
           ],
         });
@@ -515,7 +625,7 @@ describe("mcp/Handlers", () => {
           .handle("alloco_unit_edit", { unitId: UNIT, revision: 3, recipeRevisionId: REVISION })
           .pipe(Effect.flip, Effect.flatMap(refusal));
         assert.include(unallowed.hint, "alloco_recipes_list");
-        assert.include(unallowed.hint, "node admin");
+        assert.include(unallowed.hint, "Node write");
       }),
     );
 
@@ -568,7 +678,6 @@ describe("mcp/Handlers", () => {
           content: "bye",
         });
         assert.deepStrictEqual(written, {
-          status: "done",
           result: { path: "/data/motd.txt", bytes: 3, version: '"v3"' },
         });
       }),
@@ -811,7 +920,7 @@ describe("mcp/Handlers", () => {
           unitId: UNIT,
           edit: { op: "remove", portId: PORT },
         });
-        assert.deepStrictEqual(answered, [{ status: "done", result: null }]);
+        assert.deepStrictEqual(answered, [{ result: null }]);
         const direct = {
           id: DOMAIN,
           unitId: UNIT,
@@ -833,7 +942,7 @@ describe("mcp/Handlers", () => {
             dnsIntegrationId: INTEGRATION,
           },
         });
-        assert.deepStrictEqual(added, [{ status: "done", result: direct }]);
+        assert.deepStrictEqual(added, [{ result: direct }]);
       }),
     );
   });

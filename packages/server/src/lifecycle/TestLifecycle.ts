@@ -191,6 +191,12 @@ export const engineUp = (rootless: boolean) =>
     enginePass,
   );
 
+/** Gives the engine's host `cpus` CPUs and `memoryMiB` of memory. */
+export const engineHost = (cpus: number, memoryMiB: number) =>
+  Effect.flatMap(FakeEngineControl, (control) =>
+    control.setCapacity({ ncpu: cpus, memTotalBytes: memoryMiB * 1024 * 1024 }),
+  );
+
 const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(ContainerSpec.UnitSpec));
 
 export const desire = Effect.fn("TestLifecycle.desire")(function* (

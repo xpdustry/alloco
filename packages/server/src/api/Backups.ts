@@ -8,10 +8,10 @@ import { Authorizer } from "#access/Authorizer.ts";
 import { BackupPolicies } from "#lifecycle/BackupPolicies.ts";
 import { Backups } from "#lifecycle/Backups.ts";
 
-import { asCaller, approved } from "./Callers.ts";
+import { asCaller } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";
 import { referenced } from "./Named.ts";
-import { concealed, problems, problemsUpstream, settled, settledUpstream } from "./ProblemMap.ts";
+import { concealed, problems, problemsUpstream } from "./ProblemMap.ts";
 
 type Record = Effect.Success<ReturnType<Backups["Service"]["get"]>>["value"];
 
@@ -36,46 +36,41 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("createBackupPolicy", ({ headers, params, payload }) =>
+      .handle("createBackupPolicy", ({ params, payload }) =>
         asCaller((principal) =>
-          settled(
+          problems(
             Effect.andThen(
               authorizer.sees(principal, [
                 { id: params.orgId },
                 ...referenced("backups.createBackupPolicy", { body: payload }),
               ]),
-              policies.create(principal, params.orgId, payload, approved(headers)),
+              policies.create(principal, params.orgId, payload),
             ),
           ),
         ),
       )
-      .handle("updateBackupPolicy", ({ headers, params, payload }) =>
+      .handle("updateBackupPolicy", ({ params, payload }) =>
         asCaller((principal) =>
-          settled(
+          problems(
             Effect.andThen(
               authorizer.sees(principal, [
                 { id: params.policyId },
                 ...referenced("backups.updateBackupPolicy", { body: payload }),
               ]),
-              policies.update(principal, params.policyId, payload, approved(headers)),
+              policies.update(principal, params.policyId, payload),
             ),
           ).pipe(concealed(params.policyId)),
         ),
       )
-      .handle("deleteBackupPolicy", ({ headers, params, query }) =>
+      .handle("deleteBackupPolicy", ({ params, query }) =>
         asCaller((principal) =>
-          settled(
+          problems(
             Effect.andThen(
               authorizer.sees(principal, [
                 { id: params.policyId },
                 ...referenced("backups.deleteBackupPolicy", { query }),
               ]),
-              policies.delete(
-                principal,
-                params.policyId,
-                query.replacement ?? null,
-                approved(headers),
-              ),
+              policies.delete(principal, params.policyId, query.replacement ?? null),
             ).pipe(Effect.asVoid),
           ).pipe(concealed(params.policyId)),
         ),
@@ -95,20 +90,20 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("deleteBackup", ({ headers, params }) =>
+      .handle("deleteBackup", ({ params }) =>
         asCaller((principal) =>
-          settledUpstream(backups.delete(principal, params.backupId, approved(headers))).pipe(
+          problemsUpstream(backups.delete(principal, params.backupId)).pipe(
             concealed(params.backupId),
           ),
         ),
       )
-      .handle("backUpVolume", ({ headers, params }) =>
+      .handle("backUpVolume", ({ params }) =>
         asCaller((principal) =>
           engine
             .gated(
               principal,
               [{ action: "backup.create", targets: { volume: params.volumeId } }],
-              Effect.map(backups.backup(principal, params.volumeId, approved(headers)), accepted),
+              Effect.map(backups.backup(principal, params.volumeId), accepted),
             )
             .pipe(concealed(params.volumeId)),
         ),
@@ -132,19 +127,17 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("restoreBackup", ({ headers, params, payload }) =>
+      .handle("restoreBackup", ({ params, payload }) =>
         asCaller((principal) =>
           engine
             .gated(
               principal,
               backups.restoreChecks(params.backupId, payload.volumeId),
               Effect.map(
-                backups.restore(
-                  principal,
-                  params.backupId,
-                  { keepStopped: payload.keepStopped ?? false, volumeId: payload.volumeId },
-                  approved(headers),
-                ),
+                backups.restore(principal, params.backupId, {
+                  keepStopped: payload.keepStopped ?? false,
+                  volumeId: payload.volumeId,
+                }),
                 accepted,
               ),
             )

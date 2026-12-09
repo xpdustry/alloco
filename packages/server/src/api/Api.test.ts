@@ -20,7 +20,7 @@ import * as Str from "effect/String";
 import { TestClock } from "effect/testing";
 
 import { Authenticator } from "#access/Authenticator.ts";
-import { Authorizer } from "#access/Authorizer.ts";
+import { Authorizer, rightsChanged } from "#access/Authorizer.ts";
 import { ADMIN, NOWHERE, select } from "#access/TestAccess.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { recipeYaml } from "#catalog/TestRecipes.ts";
@@ -106,6 +106,10 @@ const pausedReads = Effect.gen(function* () {
           real.read(principal, (viewer) =>
             Effect.andThen(hold(viewer.actor.personId), body(viewer)),
           ),
+        watch: (principal, body) =>
+          real.watch(principal, (viewer) =>
+            Effect.andThen(hold(viewer.actor.personId), body(viewer)),
+          ),
       }),
     ),
   );
@@ -122,7 +126,6 @@ const removeHeld = Effect.fn("Api.removeHeld")(function* (
   membership: Access.Membership,
   scope: Access.Scope,
 ) {
-  const authorizer = yield* Authorizer;
   const commits = yield* CommitCoordinator;
   const durable = yield* Deferred.make<void>();
   const published = yield* Deferred.make<void>();
@@ -131,11 +134,7 @@ const removeHeld = Effect.fn("Api.removeHeld")(function* (
       SqlClient.SqlClient.use((sql) =>
         Effect.gen(function* () {
           yield* sql`DELETE FROM membership WHERE id = ${membership.id}`;
-          const rights = yield* authorizer.invalidateAllowances({
-            scope,
-            resourceId: membership.id,
-            personId: membership.person.id,
-          });
+          const rights = yield* rightsChanged({ scope, resourceId: membership.id });
           return {
             result: undefined,
             events: [rights],
@@ -262,8 +261,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           };
           const made = yield* send("/v1/auth/bootstrap", { method: "POST", json: bootstrap });
           assert.strictEqual(made.status, 201);
-          const { person } = yield* as(Access.Bootstrapped)(made.json);
-          assert.isTrue(person.nodeAdmin);
+          yield* as(Access.Bootstrapped)(made.json);
           const again = yield* send("/v1/auth/bootstrap", { method: "POST", json: bootstrap });
           assert.strictEqual(again.status, 409);
 
@@ -283,6 +281,10 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           const read = yield* as(Access.Me)(me.json);
           assert.strictEqual(read.person.username, ADMIN.username);
           assert.isTrue(isCursor(read.cursor));
+          assert.deepStrictEqual(
+            read.node,
+            Access.BUILT_IN_ROLES.find((role) => role.id === Access.NODE_ADMIN_ROLE_ID)?.levels,
+          );
 
           const out = yield* send("/v1/auth/logout", { method: "POST", cookie: session.value });
           assert.strictEqual(out.status, 204);
@@ -687,6 +689,90 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           assert.strictEqual(typeOf(meFrame), "capabilities.invalidated");
         }),
       ),
+    );
+
+    it.effect(
+      "invalidates a person's me stream when their node membership or node role changes",
+      () =>
+        TestLifecycle.world(({ org }) =>
+          Effect.gen(function* () {
+            const { send } = yield* harness;
+            const cookie = yield* signIn(send);
+            const bobMembership = yield* inviteBob(
+              send,
+              cookie,
+              Access.orgScope(org),
+              Access.VIEWER_ROLE_ID,
+            );
+            const bob = yield* signIn(send, "bob");
+            const meStream = yield* Effect.flatMap(
+              send("/v1/events?scope=me", { cookie: bob }),
+              (opened) => Effect.tap(watch(opened), (live) => live.next),
+            );
+
+            const custom = yield* send("/v1/node/roles", {
+              method: "POST",
+              cookie,
+              json: {
+                name: "Node helper",
+                levels: {
+                  console: "none",
+                  power: "none",
+                  data: "none",
+                  config: "none",
+                  network: "none",
+                  access: "read",
+                  node: "none",
+                },
+              },
+            }).pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));
+
+            const granted = yield* send("/v1/memberships", {
+              method: "POST",
+              cookie,
+              json: {
+                personId: bobMembership.person.id,
+                scope: Access.NODE_SCOPE,
+                roleId: custom.id,
+              },
+            }).pipe(Effect.flatMap((sent) => as(Access.Membership)(sent.json)));
+            const afterGrant = yield* meStream.next;
+            assert.strictEqual(typeOf(afterGrant), "capabilities.invalidated");
+
+            yield* answers(
+              send(`/v1/node/roles/${custom.id}`, {
+                method: "PATCH",
+                cookie,
+                json: {
+                  name: custom.name,
+                  levels: { ...custom.levels, node: "read" },
+                  revision: custom.revision,
+                },
+              }),
+              200,
+            );
+            const afterRoleEdit = yield* meStream.next;
+            assert.strictEqual(typeOf(afterRoleEdit), "capabilities.invalidated");
+
+            yield* answers(
+              send(`/v1/memberships/${granted.id}`, {
+                method: "PATCH",
+                cookie,
+                json: { roleId: Access.NODE_VIEWER_ROLE_ID },
+              }),
+              200,
+            );
+            const afterMove = yield* meStream.next;
+            assert.strictEqual(typeOf(afterMove), "capabilities.invalidated");
+
+            yield* answers(
+              send(`/v1/memberships/${granted.id}`, { method: "DELETE", cookie }),
+              204,
+            );
+            const afterRemove = yield* meStream.next;
+            assert.strictEqual(typeOf(afterRemove), "capabilities.invalidated");
+          }),
+        ),
     );
   });
 
@@ -1410,6 +1496,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
                 config: "none",
                 network: "none",
                 access: "none",
+                node: "none",
               },
             },
           }).pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));
@@ -1568,6 +1655,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
                 config: "none",
                 network: "none",
                 access: "none",
+                node: "none",
               },
             },
           }).pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));
@@ -1853,15 +1941,10 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
             200,
           );
           const rest = yield* pull.pipe(restOf, Effect.forkScoped);
-          const authorizer = yield* Authorizer;
           const commits = yield* CommitCoordinator;
           const changeRights = commits.commit(
             Effect.map(
-              authorizer.invalidateAllowances({
-                scope: Access.orgScope(org),
-                resourceId: membership.id,
-                personId: membership.person.id,
-              }),
+              rightsChanged({ scope: Access.orgScope(org), resourceId: membership.id }),
               (rights) => ({ result: undefined, events: [rights] }),
             ),
           );
@@ -1894,6 +1977,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
                 config: "none",
                 network: "none",
                 access: "none",
+                node: "none",
               },
             },
           }).pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));
@@ -2151,6 +2235,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
                   config: "none",
                   network: "none",
                   access: "none",
+                  node: "none",
                 },
               },
             }).pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));

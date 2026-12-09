@@ -16,7 +16,6 @@ const operation = (
   id: OPERATION,
   kind: "files.extract",
   actor: "system",
-  requestId: null,
   state,
   scope: "unit:unt_1",
   error: extra.error ?? null,
@@ -96,12 +95,5 @@ describe("following an accepted change", () => {
     const reads = node([operation("running"), 404]);
     await expect(followed(accepted)).rejects.toMatchObject({ status: 404 });
     expect(reads).toHaveLength(2);
-  });
-
-  it("answers a change waiting on approval as it is, reading nothing", async () => {
-    const reads = node([]);
-    const pending = { status: "approval_required" as const, requestId: "req_1" };
-    await expect(followed(Promise.resolve(pending))).resolves.toEqual(pending);
-    expect(reads).toEqual([]);
   });
 });

@@ -2,15 +2,7 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import { showing } from "../navigation/router.ts";
-import {
-  api,
-  dropListed,
-  isApprovalPending,
-  read,
-  send,
-  useAction,
-  type Schemas,
-} from "./client.ts";
+import { api, dropListed, read, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import type { Based } from "./seen.ts";
 
@@ -38,8 +30,7 @@ export const useDeleteOrg = (org: string, leave: () => void) =>
     success: "Organisation deleted",
     deletes: () => org,
     invalidates: () => [keys.orgs],
-    leave: (answer, _, client) => {
-      if (isApprovalPending(answer)) return;
+    leave: (_answer, _, client) => {
       dropListed(client, keys.orgs, "organisations", org);
       if (showing(org)) leave();
     },
@@ -91,12 +82,12 @@ export const membershipsQuery = (scope: string) =>
       read(api.GET("/v1/memberships", { params: { query: { scope } }, signal })),
   });
 
-const RIGHTS = [roots.memberships, roots.roles, roots.checks] as const;
+const RIGHTS = [roots.memberships, roots.roles, roots.checks, roots.people] as const;
 
 export const useGrantMembership = () =>
   useAction(
     (grant: Schemas["MembershipGrant"]) => send(api.POST("/v1/memberships", { body: grant })),
-    { inline: true, success: "Member added", invalidates: () => RIGHTS },
+    { inline: true, success: "Member added", invalidates: () => [...RIGHTS, keys.me] },
   );
 
 export const useUpdateMembership = () =>
@@ -125,24 +116,35 @@ export const useRemoveMembership = () =>
           params: { path: { membershipId: membership } },
         }),
       ),
-    { inline: true, success: "Member removed", invalidates: () => [...RIGHTS, roots.orgs] },
+    {
+      inline: true,
+      success: "Member removed",
+      invalidates: () => [...RIGHTS, roots.orgs, keys.me],
+    },
   );
 
-export const invitesQuery = (org: string) =>
+/** Role and invite hooks take a home: an organisation's id, or `"node"` for the node's own. */
+const ON_NODE = "node";
+
+export const invitesQuery = (home: string) =>
   queryOptions({
-    queryKey: keys.invites(org),
+    queryKey: keys.invites(home),
     queryFn: ({ signal }) =>
-      read(api.GET("/v1/orgs/{orgId}/invites", { params: { path: { orgId: org } }, signal })),
+      read(
+        home === ON_NODE
+          ? api.GET("/v1/node/invites", { signal })
+          : api.GET("/v1/orgs/{orgId}/invites", { params: { path: { orgId: home } }, signal }),
+      ),
   });
 
 /** Returns the one-time invite code once; the node stores only its hash. */
-export const useCreateInvite = (org: string) =>
+export const useCreateInvite = (home: string) =>
   useAction((invite: Schemas["InviteCreate"]) => send(api.POST("/v1/invites", { body: invite })), {
     inline: true,
-    invalidates: () => [keys.invites(org)],
+    invalidates: () => [keys.invites(home)],
   });
 
-export const useWithdrawInvite = (org: string) =>
+export const useWithdrawInvite = (home: string) =>
   useAction(
     (invite: string) =>
       send(
@@ -150,52 +152,63 @@ export const useWithdrawInvite = (org: string) =>
           params: { path: { inviteId: invite } },
         }),
       ),
-    { inline: true, success: "Invite withdrawn", invalidates: () => [keys.invites(org)] },
+    { inline: true, success: "Invite withdrawn", invalidates: () => [keys.invites(home)] },
   );
 
-export const useCreateRole = (org: string) =>
+export const useCreateRole = (home: string) =>
   useAction(
     (role: Schemas["RoleInput"]) =>
       send(
-        api.POST("/v1/orgs/{orgId}/roles", {
-          params: { path: { orgId: org } },
-          body: role,
-        }),
+        home === ON_NODE
+          ? api.POST("/v1/node/roles", { body: role })
+          : api.POST("/v1/orgs/{orgId}/roles", { params: { path: { orgId: home } }, body: role }),
       ),
-    { inline: true, success: "Role created", invalidates: () => [keys.roles(org)] },
+    { inline: true, success: "Role created", invalidates: () => [keys.roles(home)] },
   );
 
-export const useDuplicateRole = (org: string) =>
+export const useDuplicateRole = (home: string) =>
   useAction(
     ({ role, name }: { readonly role: string; readonly name: string }) =>
       send(
-        api.POST("/v1/orgs/{orgId}/roles/{roleId}/duplicate", {
-          params: { path: { orgId: org, roleId: role } },
-          body: { name },
-        }),
+        home === ON_NODE
+          ? api.POST("/v1/node/roles/{roleId}/duplicate", {
+              params: { path: { roleId: role } },
+              body: { name },
+            })
+          : api.POST("/v1/orgs/{orgId}/roles/{roleId}/duplicate", {
+              params: { path: { orgId: home, roleId: role } },
+              body: { name },
+            }),
       ),
-    { inline: true, success: "Role duplicated", invalidates: () => [keys.roles(org)] },
+    { inline: true, success: "Role duplicated", invalidates: () => [keys.roles(home)] },
   );
 
-export const useUpdateRole = (org: string) =>
+export const useUpdateRole = (home: string) =>
   useAction(
     ({ role, update }: { readonly role: string; readonly update: Based<Schemas["RoleUpdate"]> }) =>
       send(
-        api.PATCH("/v1/orgs/{orgId}/roles/{roleId}", {
-          params: { path: { orgId: org, roleId: role } },
-          body: update,
-        }),
+        home === ON_NODE
+          ? api.PATCH("/v1/node/roles/{roleId}", {
+              params: { path: { roleId: role } },
+              body: update,
+            })
+          : api.PATCH("/v1/orgs/{orgId}/roles/{roleId}", {
+              params: { path: { orgId: home, roleId: role } },
+              body: update,
+            }),
       ),
     { inline: true, success: "Role saved", invalidates: () => [...RIGHTS, keys.me] },
   );
 
-export const useDeleteRole = (org: string) =>
+export const useDeleteRole = (home: string) =>
   useAction(
     (role: string) =>
       send(
-        api.DELETE("/v1/orgs/{orgId}/roles/{roleId}", {
-          params: { path: { orgId: org, roleId: role } },
-        }),
+        home === ON_NODE
+          ? api.DELETE("/v1/node/roles/{roleId}", { params: { path: { roleId: role } } })
+          : api.DELETE("/v1/orgs/{orgId}/roles/{roleId}", {
+              params: { path: { orgId: home, roleId: role } },
+            }),
       ),
     { inline: true, success: "Role deleted", invalidates: () => RIGHTS },
   );
@@ -341,8 +354,7 @@ export const useDeleteRecipe = (leave?: () => void) =>
       success: "Recipe deleted",
       deletes: (recipe) => recipe,
       invalidates: () => [keys.recipes],
-      leave: (answer, recipe, client) => {
-        if (isApprovalPending(answer)) return;
+      leave: (_answer, recipe, client) => {
         dropListed(client, keys.recipes, "recipes", recipe);
         if (showing(recipe)) leave?.();
       },

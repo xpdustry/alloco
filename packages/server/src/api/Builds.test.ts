@@ -3,9 +3,7 @@ import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Ref from "effect/Ref";
 
-import { ApprovalRequired } from "#access/Errors.ts";
 import { BuildKit } from "#builds/BuildKit.ts";
 import * as Builds from "#builds/Builds.ts";
 import { FakeBuildKitControl } from "#builds/FakeBuildKit.ts";
@@ -23,7 +21,6 @@ import {
   harness,
   harnessOf,
   inviteBob,
-  Pending,
   refused,
   ROUTER_OPTIONS,
   seed,
@@ -37,30 +34,23 @@ const decodeLog = as(Wire.BuildLog);
 const decodeAccepted = as(Wire.BuildAccepted);
 
 const SOURCE = { repository: REPOSITORY, ref: "main" };
-const ASKED = Ids.RequestId.make(`req_${"0".repeat(26)}`);
 
 /**
  * The node's `Builds`, except that a create runs as a node with BuildKit would answer it:
- * ref `busy` finds another build running, ref `ask` files an approval, any other starts an
- * operation. Every approval a create carried is kept.
+ * ref `busy` finds another build running, any other starts an operation.
  */
-const runner = (
-  approvals: Ref.Ref<ReadonlyArray<string | undefined>>,
-  accepted: Wire.BuildAccepted,
-) =>
+const runner = (accepted: Wire.BuildAccepted) =>
   Layer.effect(
     Builds.Builds,
     Effect.gen(function* () {
       const node = yield* Builds.Builds;
       const create: Builds.Builds["Service"]["create"] = Effect.fn("TestRunner.create")(
-        function* (principal, project, source, options) {
-          yield* Ref.update(approvals, Arr.append(options?.approval));
+        function* (principal, project, source) {
           if (source.ref === "busy")
             return yield* Conflict.make({
               code: "build_busy",
               detail: "Another build is running on this node. Try again once it finishes.",
             });
-          if (source.ref === "ask") return yield* ApprovalRequired.make({ requestId: ASKED });
           yield* node.list(principal, project);
           return accepted;
         },
@@ -187,46 +177,35 @@ layer(TestStore.platform, { buildPerTest: true })("build routes", (it) => {
   );
 
   describe("on a node that runs builds", () => {
-    it.effect("accepts a create as an operation, or answers busy or the approval it filed", () =>
+    it.effect("accepts a create as an operation, or answers busy", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const approvals = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
           const operationId = yield* Ids.make("op");
           const buildId = yield* Ids.make("bld");
           const { send } = yield* harnessOf(
             Router.layer(ROUTER_OPTIONS).pipe(
               Layer.provide([
                 UnitChanges.layer({ workerImage: "alloco/alloco:1" }),
-                runner(approvals, { operationId, buildId }),
+                runner({ operationId, buildId }),
               ]),
             ),
             TestSystem.layer(),
           );
           const cookie = yield* signIn(send);
           const { project } = yield* seed(send, cookie, org);
-          const create = (ref: string, approval?: string) =>
+          const create = (ref: string) =>
             send(`/v1/projects/${project.id}/builds`, {
               method: "POST",
               cookie,
               json: { ...SOURCE, ref },
-              ...(approval === undefined ? {} : { headers: { "x-alloco-approval": approval } }),
             });
 
-          const accepted = yield* create("main", ASKED);
+          const accepted = yield* create("main");
           assert.strictEqual(accepted.status, 202);
           const started = yield* decodeAccepted(accepted.json);
           assert.deepStrictEqual(started, { operationId, buildId });
           const busy = yield* refused(create("busy"), 409);
           assert.strictEqual(busy.code, "build_busy");
-          const asked = yield* create("ask");
-          assert.strictEqual(asked.status, 202);
-          const pending = yield* as(Pending)(asked.json);
-          assert.deepStrictEqual(pending, {
-            status: "approval_required",
-            requestId: ASKED,
-          });
-          const carried = yield* Ref.get(approvals);
-          assert.deepStrictEqual(carried, [ASKED, undefined, undefined]);
         }),
       ),
     );

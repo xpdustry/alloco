@@ -219,7 +219,6 @@ describe("cli/api transfers", () => {
         assert.deepStrictEqual(ran.sent.at(-1), {
           method: "DELETE",
           path: `/v1/uploads/${UPLOAD}`,
-          approval: undefined,
           body: undefined,
         });
         assert.isFalse(Arr.some(ran.sent, (one) => one.path.endsWith("/complete")));

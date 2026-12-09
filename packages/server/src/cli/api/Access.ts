@@ -12,7 +12,7 @@ import * as Struct from "effect/Struct";
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import type * as Client from "./Client.ts";
-import { EXIT, stop, usage } from "./Exit.ts";
+import { type CliExit, EXIT, stop, usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
 import * as Render from "./Render.ts";
 
@@ -35,53 +35,64 @@ const showMembership = Render.answer(Access.Membership, (membership) =>
 
 const membershipId = Args.argument("membership", Ids.MembershipId, "Membership ID (mem_...)");
 
-const memberList = Command.make("list", { scope: Args.scope }, ({ scope }) =>
-  Calls.read((api) => api.access.listMemberships({ query: { scope } }), showMemberships),
-).pipe(Command.withDescription("List who holds a role at a scope"));
+const memberList = Command.make("list", Args.placeFlags, (given) =>
+  Effect.flatMap(Args.placeOf(given), (scope) =>
+    Calls.read((api) => api.access.listMemberships({ query: { scope } }), showMemberships),
+  ),
+).pipe(
+  Command.withDescription(
+    "List who holds a role on the node, an organisation, a project or a unit",
+  ),
+);
 
 const memberGrant = Command.make(
   "grant",
   {
-    scope: Args.scope,
     person: Args.argument("person", Ids.PersonId, "Person ID (per_...)"),
     role: Args.role,
-    approval: Calls.approval,
+    ...Args.placeFlags,
   },
-  ({ scope, person, role, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.access.grantMembership({ headers, payload: { personId: person, scope, roleId: role } }),
+  ({ person, role, ...given }) =>
+    Effect.flatMap(Args.placeOf(given), (scope) =>
+      Calls.send((api) =>
+        api.access.grantMembership({ payload: { personId: person, scope, roleId: role } }),
+      ),
     ).pipe(Effect.flatMap(showMembership)),
-).pipe(Command.withDescription("Give a person a role at a scope"));
+).pipe(
+  Command.withDescription(
+    "Give a person a role on the node (--node), an organisation, a project or a unit",
+  ),
+);
 
 const memberUpdate = Command.make(
   "update",
   {
     membership: membershipId,
-    scope: Args.flag("scope", Access.Scope, "Move it to org:<id>, project:<id>, or unit:<id>").pipe(
-      Flag.optional,
-    ),
+    ...Args.placeFlags,
     role: Args.roleFlag.pipe(Flag.optional),
-    approval: Calls.approval,
   },
-  ({ membership, scope, role, approval }) =>
-    Option.isNone(scope) && Option.isNone(role)
-      ? usage("pass --scope, --role, or both")
-      : Calls.send(approval, (api, headers) =>
-          api.access.updateMembership({
-            params: { membershipId: membership },
-            headers,
-            payload: { ...Args.some("scope", scope), ...Args.some("roleId", role) },
-          }),
-        ).pipe(Effect.flatMap(showMembership)),
-).pipe(Command.withDescription("Change a membership's role or scope"));
+  ({ membership, role, ...given }) =>
+    Effect.gen(function* () {
+      const scope = yield* Args.maybePlace(given);
+      if (Option.isNone(scope) && Option.isNone(role)) {
+        return yield* usage(
+          "pass --role, or --org, --project, --unit or --node to move it, or both",
+        );
+      }
+      const updated = yield* Calls.send((api) =>
+        api.access.updateMembership({
+          params: { membershipId: membership },
+          payload: { ...Args.some("scope", scope), ...Args.some("roleId", role) },
+        }),
+      );
+      return yield* showMembership(updated);
+    }),
+).pipe(Command.withDescription("Change a membership's role, or move it to another scope"));
 
-const memberRemove = Command.make(
-  "remove",
-  { membership: membershipId, approval: Calls.approval },
-  ({ membership, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.access.removeMembership({ params: { membershipId: membership }, headers }),
-    ).pipe(Effect.andThen(Render.done(`removed ${membership}`, { membershipId: membership }))),
+const memberRemove = Command.make("remove", { membership: membershipId }, ({ membership }) =>
+  Calls.send((api) => api.access.removeMembership({ params: { membershipId: membership } })).pipe(
+    Effect.andThen(Render.done(`removed ${membership}`, { membershipId: membership })),
+  ),
 ).pipe(Command.withDescription("Take a role away from a person"));
 
 export const member = Command.make("member").pipe(
@@ -126,90 +137,145 @@ const decodeLevels = Args.parse(Access.Levels);
 
 const roleId = Args.argument("role", Ids.RoleId, "Role ID (rol_...)");
 
-/** One of the organisation's roles, built-in ones included. */
-const roleOf = (api: Client.V1, org: Ids.OrgId, role: Ids.RoleId) =>
-  api.access.listRoles({ params: { orgId: org } }).pipe(
+/** Where a role lives: an organisation, or the node itself. */
+type Home = Ids.OrgId | typeof Access.NODE_SCOPE;
+
+const nodeFlag = Flag.Boolean("node").pipe(
+  Flag.withDescription("The node's own, in place of --org"),
+  Flag.withDefault(false),
+);
+
+const homeFlags = { org: Args.orgFlag.pipe(Flag.optional), node: nodeFlag };
+
+interface HomeGiven {
+  readonly org: Option.Option<Ids.OrgId>;
+  readonly node: boolean;
+}
+
+const maybeHome = ({ org, node }: HomeGiven): Effect.Effect<Option.Option<Home>, CliExit> => {
+  if (Option.isSome(org) && node) return usage("pass --org or --node, not both");
+  return Effect.succeed(node ? Option.some(Access.NODE_SCOPE) : org);
+};
+
+const homeOf = (given: HomeGiven) =>
+  Effect.flatMap(maybeHome(given), (home) =>
+    Option.match(home, { onNone: () => usage("pass --org or --node"), onSome: Effect.succeed }),
+  );
+
+const homeName = (home: Home) => (home === Access.NODE_SCOPE ? "the node" : home);
+
+const listRoles = (api: Client.V1, home: Home) =>
+  home === Access.NODE_SCOPE
+    ? api.access.listNodeRoles()
+    : api.access.listRoles({ params: { orgId: home } });
+
+/** One of the roles `home` can grant, built-in ones included. */
+const roleOf = (api: Client.V1, home: Home, role: Ids.RoleId) =>
+  listRoles(api, home).pipe(
     Effect.flatMap((list) =>
       Option.match(
         Arr.findFirst(list.roles, (one) => one.id === role),
         {
-          onNone: () => stop(EXIT.notFound, `error: no role ${role} in ${org}`),
+          onNone: () => stop(EXIT.notFound, `error: no role ${role} in ${homeName(home)}`),
           onSome: Effect.succeed,
         },
       ),
     ),
   );
 
-const roleList = Command.make("list", { org: Args.org }, ({ org }) =>
-  Calls.read((api) => api.access.listRoles({ params: { orgId: org } }), showRoles),
-).pipe(Command.withDescription("List the roles an organisation can grant, built-in ones included"));
+const roleList = Command.make("list", homeFlags, (given) =>
+  Effect.flatMap(homeOf(given), (home) => Calls.read((api) => listRoles(api, home), showRoles)),
+).pipe(
+  Command.withDescription(
+    "List the roles an organisation, or the node (--node), can grant, built-in ones included",
+  ),
+);
 
 const roleCreate = Command.make(
   "create",
-  { org: Args.org, name: Args.name("Role name"), levels, approval: Calls.approval },
-  ({ org, name, levels: given, approval }) =>
-    decodeLevels({ ...NO_LEVELS, ...Option.getOrElse(given, () => ({})) }).pipe(
-      Effect.flatMap((levels) =>
-        Calls.send(approval, (api, headers) =>
-          api.access.createRole({ params: { orgId: org }, headers, payload: { name, levels } }),
-        ),
-      ),
-      Effect.flatMap(showRole),
-    ),
-).pipe(Command.withDescription("Create a role; categories left out get none"));
+  { ...homeFlags, name: Args.name("Role name"), levels },
+  ({ name, levels: given, ...where }) =>
+    Effect.gen(function* () {
+      const home = yield* homeOf(where);
+      const levels = yield* decodeLevels({ ...NO_LEVELS, ...Option.getOrElse(given, () => ({})) });
+      const created = yield* Calls.send((api) =>
+        home === Access.NODE_SCOPE
+          ? api.access.createNodeRole({ payload: { name, levels } })
+          : api.access.createRole({ params: { orgId: home }, payload: { name, levels } }),
+      );
+      return yield* showRole(created);
+    }),
+).pipe(
+  Command.withDescription(
+    "Create a role in an organisation, or on the node (--node); categories left out get none",
+  ),
+);
 
 const roleDuplicate = Command.make(
   "duplicate",
-  { org: Args.org, role: roleId, name: Args.name("The copy's name"), approval: Calls.approval },
-  ({ org, role, name, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.access.duplicateRole({
-        params: { orgId: org, roleId: role },
-        headers,
-        payload: { name },
-      }),
-    ).pipe(Effect.flatMap(showRole)),
-).pipe(Command.withDescription("Copy a role, built-in ones included, to edit the copy"));
+  { role: roleId, ...homeFlags, name: Args.name("The copy's name") },
+  ({ role, name, ...where }) =>
+    Effect.gen(function* () {
+      const home = yield* homeOf(where);
+      const copy = yield* Calls.send((api) =>
+        home === Access.NODE_SCOPE
+          ? api.access.duplicateNodeRole({ params: { roleId: role }, payload: { name } })
+          : api.access.duplicateRole({ params: { orgId: home, roleId: role }, payload: { name } }),
+      );
+      return yield* showRole(copy);
+    }),
+).pipe(
+  Command.withDescription(
+    "Copy a role, built-in ones included, into an organisation (--org) or onto the node (--node), to edit the copy",
+  ),
+);
 
 const roleUpdate = Command.make(
   "update",
   {
-    org: Args.org,
     role: roleId,
+    ...homeFlags,
     name: Args.name("New role name").pipe(Flag.optional),
     levels,
     revision: Args.revision,
-    approval: Calls.approval,
   },
-  ({ org, role, name, levels: given, revision, approval }) =>
+  ({ role, name, levels: given, revision, ...where }) =>
     Option.isNone(name) && Option.isNone(given)
       ? usage("pass --name, --level, or both")
-      : Calls.send(approval, (api, headers) =>
-          Effect.flatMap(roleOf(api, org, role), (current) =>
-            api.access.updateRole({
-              params: { orgId: org, roleId: role },
-              headers,
-              payload: {
-                name: Option.getOrElse(name, () => current.name),
-                levels: { ...current.levels, ...Option.getOrElse(given, () => ({})) },
-                revision: Option.getOrElse(revision, () => current.revision),
-              },
-            }),
-          ),
+      : Calls.send((api) =>
+          Effect.gen(function* () {
+            const home = yield* homeOf(where);
+            const current = yield* roleOf(api, home, role);
+            const payload = {
+              name: Option.getOrElse(name, () => current.name),
+              levels: { ...current.levels, ...Option.getOrElse(given, () => ({})) },
+              revision: Option.getOrElse(revision, () => current.revision),
+            };
+            return yield* home === Access.NODE_SCOPE
+              ? api.access.updateNodeRole({ params: { roleId: role }, payload })
+              : api.access.updateRole({ params: { orgId: home, roleId: role }, payload });
+          }),
         ).pipe(Effect.flatMap(showRole)),
-).pipe(Command.withDescription("Rename a role or change some of its levels"));
+).pipe(
+  Command.withDescription(
+    "Rename a role of an organisation (--org) or the node (--node), or change some of its levels",
+  ),
+);
 
-const roleDelete = Command.make(
-  "delete",
-  { org: Args.org, role: roleId, approval: Calls.approval },
-  ({ org, role, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.access.deleteRole({ params: { orgId: org, roleId: role }, headers }),
-    ).pipe(Effect.andThen(Render.done(`deleted ${role}`, { roleId: role }))),
-).pipe(Command.withDescription("Delete a custom role"));
+const roleDelete = Command.make("delete", { role: roleId, ...homeFlags }, ({ role, ...where }) =>
+  Effect.flatMap(homeOf(where), (home) =>
+    Calls.send((api) =>
+      home === Access.NODE_SCOPE
+        ? api.access.deleteNodeRole({ params: { roleId: role } })
+        : api.access.deleteRole({ params: { orgId: home, roleId: role } }),
+    ),
+  ).pipe(Effect.andThen(Render.done(`deleted ${role}`, { roleId: role }))),
+).pipe(
+  Command.withDescription("Delete a custom role of an organisation (--org) or the node (--node)"),
+);
 
 export const role = Command.make("role").pipe(
-  Command.withDescription("Manage an organisation's custom roles"),
+  Command.withDescription("Manage the custom roles of an organisation or of the node"),
   Command.withSubcommands([roleList, roleCreate, roleDuplicate, roleUpdate, roleDelete]),
 );
 
@@ -232,38 +298,49 @@ const showCreatedInvite = Render.answer(Access.InviteCreated, (created) => [
 
 const showPreview = Render.answer(Access.InvitePreview, (preview) =>
   Render.fields([
-    ["organisation", preview.organisationName],
+    ["organisation", Render.orDash(preview.organisationName)],
     ["role", preview.roleName],
-    ["place", Render.orDash(preview.scopeName)],
+    ["place", preview.scope === Access.NODE_SCOPE ? "the node" : Render.orDash(preview.scopeName)],
     ["expires", Render.when(preview.expiresAt)],
   ]),
 );
 
 const code = Input.secretFlags("code", "the invite code");
 
-const inviteList = Command.make("list", { org: Args.org }, ({ org }) =>
-  Calls.read((api) => api.access.listInvites({ params: { orgId: org } }), showInvites),
-).pipe(Command.withDescription("List an organisation's invites"));
+const inviteList = Command.make("list", homeFlags, (given) =>
+  Effect.flatMap(homeOf(given), (home) =>
+    Calls.read(
+      (api) =>
+        home === Access.NODE_SCOPE
+          ? api.access.listNodeInvites()
+          : api.access.listInvites({ params: { orgId: home } }),
+      showInvites,
+    ),
+  ),
+).pipe(Command.withDescription("List an organisation's invites, or the node's (--node)"));
 
 const inviteCreate = Command.make(
   "create",
-  { scope: Args.scope, role: Args.role, approval: Calls.approval },
-  ({ scope, role, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.access.createInvite({ headers, payload: { scope, roleId: role } }),
+  { role: Args.role, ...Args.placeFlags },
+  ({ role, ...given }) =>
+    Effect.flatMap(Args.placeOf(given), (scope) =>
+      Calls.send((api) => api.access.createInvite({ payload: { scope, roleId: role } })),
     ).pipe(Effect.flatMap(showCreatedInvite)),
-).pipe(Command.withDescription("Invite someone to a role at a scope (the code is shown once)"));
+).pipe(
+  Command.withDescription(
+    "Invite someone to a role at an organisation, project or unit, or on the node itself with --node (the code is shown once)",
+  ),
+);
 
 const inviteWithdraw = Command.make(
   "withdraw",
   {
     invite: Args.argument("invite", Ids.InviteId, "Invite ID (inv_...)"),
-    approval: Calls.approval,
   },
-  ({ invite, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.access.withdrawInvite({ params: { inviteId: invite }, headers }),
-    ).pipe(Effect.andThen(Render.done(`withdrew ${invite}`, { inviteId: invite }))),
+  ({ invite }) =>
+    Calls.send((api) => api.access.withdrawInvite({ params: { inviteId: invite } })).pipe(
+      Effect.andThen(Render.done(`withdrew ${invite}`, { inviteId: invite })),
+    ),
 ).pipe(Command.withDescription("Withdraw an invite nobody has taken yet"));
 
 const invitePreview = Command.make("preview", code, (source) =>
@@ -275,19 +352,14 @@ const invitePreview = Command.make("preview", code, (source) =>
   ),
 ).pipe(Command.withDescription("Show what an invite code joins, without taking it"));
 
-const inviteAccept = Command.make(
-  "accept",
-  { ...code, approval: Calls.approval },
-  ({ approval, ...source }) =>
-    Effect.flatMap(Input.requiredSecret("code", source), (secret) =>
-      Calls.send(approval, (api, headers) =>
-        api.auth.acceptInvite({ headers, payload: { code: Redacted.value(secret) } }),
-      ),
-    ).pipe(Effect.flatMap(showMembership)),
+const inviteAccept = Command.make("accept", { ...code }, ({ ...source }) =>
+  Effect.flatMap(Input.requiredSecret("code", source), (secret) =>
+    Calls.send((api) => api.auth.acceptInvite({ payload: { code: Redacted.value(secret) } })),
+  ).pipe(Effect.flatMap(showMembership)),
 ).pipe(Command.withDescription("Take an invite as the signed-in person"));
 
 export const invite = Command.make("invite").pipe(
-  Command.withDescription("Invite people into an organisation"),
+  Command.withDescription("Invite people into an organisation, or onto the node"),
   Command.withSubcommands([inviteList, inviteCreate, inviteWithdraw, invitePreview, inviteAccept]),
 );
 
@@ -316,21 +388,19 @@ const showShare = Render.answer(Access.Share, (share) => [
   `shared ${share.name} (${share.scope}) with ${share.receivingOrganisationId} as ${share.id}`,
 ]);
 
-const shareList = Command.make("list", { org: Args.org }, ({ org }) =>
+const shareList = Command.make("list", { org: Args.orgFlag }, ({ org }) =>
   Calls.read((api) => api.access.listShares({ params: { orgId: org } }), showShares),
 ).pipe(Command.withDescription("List what an organisation shares, and what is shared with it"));
 
 const shareCreate = Command.make(
   "create",
   {
-    unit: Args.unit,
+    unit: Args.unitFlag,
     to: Args.flag("to", Ids.OrgId, "Organisation (org_...) receiving the share"),
-    approval: Calls.approval,
   },
-  ({ unit, to, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ unit, to }) =>
+    Calls.send((api) =>
       api.access.createShare({
-        headers,
         payload: { scope: Access.unitScope(unit), receivingOrgId: to },
       }),
     ).pipe(Effect.flatMap(showShare)),
@@ -342,11 +412,11 @@ const shareCreate = Command.make(
 
 const shareRevoke = Command.make(
   "revoke",
-  { share: Args.argument("share", Ids.ShareId, "Share ID (shr_...)"), approval: Calls.approval },
-  ({ share, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.access.revokeShare({ params: { shareId: share }, headers }),
-    ).pipe(Effect.andThen(Render.done(`revoked ${share}`, { shareId: share }))),
+  { share: Args.argument("share", Ids.ShareId, "Share ID (shr_...)") },
+  ({ share }) =>
+    Calls.send((api) => api.access.revokeShare({ params: { shareId: share } })).pipe(
+      Effect.andThen(Render.done(`revoked ${share}`, { shareId: share })),
+    ),
 ).pipe(Command.withDescription("Revoke a share"));
 
 export const share = Command.make("share").pipe(

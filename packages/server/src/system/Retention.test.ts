@@ -104,11 +104,9 @@ const seed = Effect.fn("RetentionTest.seed")(function* (org: Ids.OrgId, year: Ye
   const aud = yield* Ids.make("aud");
   const run = yield* Ids.make("run");
   const unt = yield* Ids.make("unt");
-  const req = yield* Ids.make("req");
   const ses = yield* Ids.make("ses");
   const inv = yield* Ids.make("inv");
   const project = yield* Ids.make("prj");
-  const token = yield* Ids.make("tok");
   const units = Arr.makeBy(UNITS, (k) => Ids.UnitId.make(fixedId("unt", k, unt)));
   const quiet = Ids.UnitId.make(fixedId("unt", UNITS, unt));
   const scopes = [
@@ -124,8 +122,6 @@ const seed = Effect.fn("RetentionTest.seed")(function* (org: Ids.OrgId, year: Ye
   const locked = fixedId("op", OPERATIONS + 1, op);
   const waiting = fixedId("op", OPERATIONS + 3, op);
   const quietOps = Arr.makeBy(3, (k) => fixedId("op", OPERATIONS + 4 + k, op));
-  const approved = fixedId("op", OPERATIONS + 10, op);
-  const keptRequest = fixedId("req", 1_000, req);
   const openRun = fixedId("run", RUNS + 1, run);
   const shownRun = fixedId("run", RUNS + 2, run);
   const quietRun = fixedId("run", RUNS + 3, run);
@@ -195,32 +191,6 @@ const seed = Effect.fn("RetentionTest.seed")(function* (org: Ids.OrgId, year: Ye
           INSERT INTO operation_lock (resource_key, operation_id, acquired_at)
           VALUES (${Access.unitScope(units[0] ?? quiet)}, ${locked}, ${old})
         `;
-        // Approval requests: lapsed long ago, fresh, and one a recent operation names.
-        yield* sql`
-          INSERT INTO token (id, person_id, name, secret_hash, created_at)
-          VALUES (${token}, ${personId}, 'year', 'hash', 0)
-        `;
-        yield* sql.unsafe(
-          `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40)
-           INSERT INTO approval_request (id, token_id, person_id, action, payload_digest,
-             targets_json, named_versions, state, created_at, expires_at)
-           SELECT ${idSql("req", "i", req)}, ?, ?, 'power.start', 'd', '{}', 'v', 'expired', ?,
-             CASE WHEN i % 2 = 0 THEN ? ELSE ? END FROM n`,
-          [token, personId, old, now - 100 * DAY, now + DAY],
-        );
-        yield* sql`
-          INSERT INTO approval_request (id, token_id, person_id, action, payload_digest,
-            targets_json, named_versions, state, created_at, expires_at)
-          VALUES (${keptRequest}, ${token}, ${personId}, 'power.start', 'd', '{}', 'v', 'expired',
-            ${old}, ${now - 100 * DAY})
-        `;
-        const orgInput = yield* inputJson;
-        yield* sql`
-          INSERT INTO operation (id, kind, actor, request_id, state, scope, input_json,
-            created_at, finished_at)
-          VALUES (${approved}, 'unit.restart', 'system', ${keptRequest}, 'done',
-            ${Access.orgScope(org)}, ${orgInput}, ${now - DAY}, ${now - DAY})
-        `;
         yield* sql.unsafe(
           `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40)
            INSERT INTO session (id, person_id, secret_hash, created_at, last_seen_at, expires_at)
@@ -285,7 +255,7 @@ const seed = Effect.fn("RetentionTest.seed")(function* (org: Ids.OrgId, year: Ye
     project,
     units,
     quiet,
-    kept: [locked, waiting, quietOps[2] ?? "", keptRequest, openRun, shownRun, quietRun],
+    kept: [locked, waiting, quietOps[2] ?? "", openRun, shownRun, quietRun],
     gone: [quietOps[0] ?? "", quietOps[1] ?? ""],
   } satisfies Seeded;
 });
@@ -481,7 +451,6 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
               );
               const lapsed = (table: string) =>
                 count(`SELECT count(*) AS count FROM ${table} WHERE expires_at >= ?`, [cutoff(30)]);
-              const expectRequests = (yield* lapsed("approval_request")) + 1;
               const expectSessions = yield* lapsed("session");
               const expectInvites = yield* lapsed("invite");
               const expectStops = yield* count(
@@ -551,18 +520,12 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
               );
               yield* expectCount("SELECT count(*) AS count FROM history_entry", [], expectHistory);
               yield* expectCount("SELECT count(*) AS count FROM run", [], expectRuns);
-              yield* expectCount(
-                "SELECT count(*) AS count FROM approval_request",
-                [],
-                expectRequests,
-              );
               yield* expectCount("SELECT count(*) AS count FROM session", [], expectSessions);
               yield* expectCount("SELECT count(*) AS count FROM invite", [], expectInvites);
               yield* expectCount("SELECT count(*) AS count FROM stop_intent", [], expectStops);
               for (const id of seeded.kept) {
                 yield* expectCount(
                   `SELECT (SELECT count(*) FROM operation WHERE id = ?1)
-                   + (SELECT count(*) FROM approval_request WHERE id = ?1)
                    + (SELECT count(*) FROM run WHERE id = ?1) AS count`,
                   [id],
                   1,

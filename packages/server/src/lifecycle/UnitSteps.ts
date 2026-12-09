@@ -18,7 +18,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
-import { Authorizer } from "#access/Authorizer.ts";
 import { refuseCustomProcess } from "#access/Organisations.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { fetchUnit, type Located } from "#catalog/UnitRows.ts";
@@ -120,7 +119,6 @@ export class UnitSteps extends Context.Service<UnitSteps, Shape>()("alloco/lifec
 const make = Effect.gen(function* () {
   const readDb = yield* ReadDb;
   const secrets = yield* Secrets;
-  const authorizer = yield* Authorizer;
   const routeSignal = yield* RouteSignal;
   const reconciler = yield* UnitReconciler;
   const containers = yield* UnitContainers;
@@ -174,7 +172,7 @@ const make = Effect.gen(function* () {
   ) {
     const sql = yield* SqlClient.SqlClient;
     const located = yield* fetchUnit(unitId);
-    const { events } = yield* retireUnit(authorizer, located, now);
+    const { events } = yield* retireUnit(located, now);
     const project = Access.projectScope(located.unit.projectId);
     for (const volume of made) {
       yield* sql`
@@ -440,7 +438,7 @@ const make = Effect.gen(function* () {
     yield* refuseDependants(located);
     const before = yield* placesOf(unitId);
     const made = yield* unfinishedVolumes(located);
-    const { events, routed } = yield* retireUnit(authorizer, located, now);
+    const { events, routed } = yield* retireUnit(located, now);
     // The redactions are due once this commits, whatever happens to the rest of the delete.
     yield* recordRedactions(unitId, before);
     const deleted = yield* deleteUnheld(made, now);

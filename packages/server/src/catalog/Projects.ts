@@ -11,13 +11,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-  type Seen,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
@@ -80,19 +74,16 @@ interface Shape {
     principal: Principal,
     org: Ids.OrgId,
     input: { readonly name: string },
-    options?: RunOptions,
   ) => Effect.Effect<Catalog.Project, RunFailure<Conflict | NotFound>>;
   readonly update: (
     principal: Principal,
     project: Ids.ProjectId,
     input: { readonly name: string; readonly revision: number },
-    options?: RunOptions,
   ) => Effect.Effect<Catalog.Project, RunFailure<Conflict | NotFound>>;
   /** Soft-deletes a project; fails with `Conflict` if units, volumes, backups, or active backup/restore/build ops remain. */
   readonly delete: (
     principal: Principal,
     project: Ids.ProjectId,
-    options?: RunOptions,
   ) => Effect.Effect<void, RunFailure<Conflict | NotFound>>;
 }
 
@@ -264,13 +255,12 @@ const make = Effect.gen(function* () {
       Effect.andThen(viewer.reached(Access.projectScope(project)), fetchProject(project)),
     );
 
-  const create: Shape["create"] = (principal, org, input, options) =>
+  const create: Shape["create"] = (principal, org, input) =>
     Effect.flatMap(bridgedSubnets, (held) =>
       authorizer.run(
         principal,
         "project.create",
         { org },
-        input,
         Effect.fn("Projects.create")(function* (proof) {
           const sql = yield* SqlClient.SqlClient;
           const target = proof.targets.org;
@@ -306,16 +296,14 @@ const make = Effect.gen(function* () {
             ],
           };
         }),
-        options,
       ),
     );
 
-  const update: Shape["update"] = (principal, project, input, options) =>
+  const update: Shape["update"] = (principal, project, input) =>
     authorizer.run(
       principal,
       "project.update",
       { project },
-      input,
       Effect.fn("Projects.update")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const current = yield* fetchProject(proof.targets.project);
@@ -359,15 +347,13 @@ const make = Effect.gen(function* () {
           ],
         };
       }),
-      options,
     );
 
-  const remove: Shape["delete"] = (principal, project, options) =>
+  const remove: Shape["delete"] = (principal, project) =>
     authorizer.run(
       principal,
       "project.delete",
       { project },
-      {},
       Effect.fn("Projects.delete")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const target = yield* fetchProject(proof.targets.project);
@@ -423,7 +409,6 @@ const make = Effect.gen(function* () {
           at: now,
         });
         const rights = yield* endScope(
-          authorizer,
           { scope: Access.projectScope(target.id), id: target.id },
           now,
         );
@@ -440,7 +425,6 @@ const make = Effect.gen(function* () {
           ],
         };
       }),
-      options,
     );
 
   return Projects.of({ list, get, create, update, delete: remove });

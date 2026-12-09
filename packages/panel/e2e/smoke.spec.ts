@@ -1710,3 +1710,67 @@ test("edits an app's whole process, and a custom game's, after creating them", a
     await node.wait(deleting.operationId);
   }
 });
+
+test("invites a new node admin from the node's people, who joins with the link", async ({
+  page,
+  browser,
+  request,
+}) => {
+  const node = await other(request);
+  const username = `admin-${Date.now().toString(36)}`;
+  const password = "second-admin-password-123";
+  await signIn(page);
+  await page.goto("/node/people");
+  await page.getByRole("button", { name: "Invite", exact: true }).click();
+  const form = page.getByRole("dialog", { name: "Create invite link" });
+  await form.getByLabel("Role", { exact: true }).click();
+  await page.getByRole("option", { name: "Node Admin", exact: true }).click();
+  await expect(form.getByText("Whole node", { exact: true })).toBeVisible();
+  await form.getByRole("button", { name: "Create invite link", exact: true }).click();
+  const made = page.getByRole("dialog", { name: "Invite link created" });
+  const link = await made.locator("code").innerText();
+  await made.getByRole("button", { name: "Done", exact: true }).click();
+  const invites = page.getByRole("list", { name: "Invite links" });
+  await expect(invites.getByRole("listitem").first()).toContainText(
+    /Node Admin\s*on\s*the whole node/u,
+  );
+
+  const context = await browser.newContext();
+  try {
+    const guest = await context.newPage();
+    await guest.goto(link);
+    await expect(guest.getByText("Join this node as Node Admin.")).toBeVisible();
+    await expect(guest.getByText("every organisation and the node itself")).toBeVisible();
+    await guest.getByLabel("Username").fill(username);
+    await guest.getByLabel("Password", { exact: true }).fill(password);
+    await guest.getByLabel("Confirm password", { exact: true }).fill(password);
+    await guest.getByRole("button", { name: "Create account and join", exact: true }).click();
+    await expect(guest).not.toHaveURL(/\/invite/u);
+    await guest.goto("/node/people");
+    await expect(guest.getByRole("main").getByText(username, { exact: true })).toBeVisible();
+    // A Node Admin hands the same on.
+    await expect(guest.getByRole("button", { name: "Invite", exact: true })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("main").getByText(username, { exact: true })).toBeVisible();
+    await expect(invites.getByText("Used", { exact: true }).first()).toBeVisible();
+  } finally {
+    await context.close();
+    const left = await node.call<{ invites: Array<{ id: string; state: string }> }>(
+      "GET",
+      "/v1/node/invites",
+    );
+    for (const invite of left.invites.filter((each) => each.state === "pending")) {
+      await node.call("DELETE", `/v1/invites/${invite.id}`);
+    }
+    const people = await node.call<{
+      people: Array<{ id: string; username: string; nodeMembership: { id: string } | null }>;
+    }>("GET", "/v1/people");
+    const joined = people.people.find((each) => each.username === username);
+    if (joined !== undefined) {
+      if (joined.nodeMembership !== null) {
+        await node.call("DELETE", `/v1/memberships/${joined.nodeMembership.id}`);
+      }
+      await node.call("PATCH", `/v1/people/${joined.id}`, { disabled: true });
+    }
+  }
+});

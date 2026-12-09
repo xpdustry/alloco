@@ -70,13 +70,10 @@ const unitCreate = Command.make(
       "unit.json",
       "Path to the server as JSON: name, kind, process or recipeRevisionId, mounts, ports, variables, start",
     ),
-    approval: Calls.approval,
   },
-  ({ project, file, approval }) =>
+  ({ project, file }) =>
     Effect.flatMap(Input.json(Catalog.UnitCreate, file), (payload) =>
-      Calls.send(approval, (api, headers) =>
-        api.catalog.createUnit({ params: { projectId: project }, headers, payload }),
-      ),
+      Calls.send((api) => api.catalog.createUnit({ params: { projectId: project }, payload })),
     ).pipe(Effect.flatMap(showUnitChanged)),
 ).pipe(
   Command.withDescription(
@@ -92,13 +89,10 @@ const unitEdit = Command.make(
       "edit.json",
       "Path to the fields to change as JSON, with the revision you edited",
     ),
-    approval: Calls.approval,
   },
-  ({ unit, file, approval }) =>
+  ({ unit, file }) =>
     Effect.flatMap(Input.json(Catalog.UnitUpdate, file), (payload) =>
-      Calls.send(approval, (api, headers) =>
-        api.catalog.updateUnit({ params: { unitId: unit }, headers, payload }),
-      ),
+      Calls.send((api) => api.catalog.updateUnit({ params: { unitId: unit }, payload })),
     ).pipe(Effect.flatMap(showUnitChanged)),
 ).pipe(
   Command.withDescription(
@@ -106,13 +100,10 @@ const unitEdit = Command.make(
   ),
 );
 
-const unitDelete = Command.make(
-  "delete",
-  { unit: Args.unit, approval: Calls.approval },
-  ({ unit, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.catalog.deleteUnit({ params: { unitId: unit }, headers }),
-    ).pipe(Effect.flatMap(showAccepted)),
+const unitDelete = Command.make("delete", { unit: Args.unit }, ({ unit }) =>
+  Calls.send((api) => api.catalog.deleteUnit({ params: { unitId: unit } })).pipe(
+    Effect.flatMap(showAccepted),
+  ),
 ).pipe(Command.withDescription("Stop and delete a server; its volumes stay"));
 
 const recipeEndpointOf = (api: Client.V1, phase: "install" | "update" | "reinstall") =>
@@ -123,10 +114,10 @@ const recipeEndpointOf = (api: Client.V1, phase: "install" | "update" | "reinsta
   })[phase];
 
 const recipeRun = (phase: "install" | "update" | "reinstall", description: string) =>
-  Command.make(phase, { unit: Args.unit, approval: Calls.approval }, ({ unit, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      recipeEndpointOf(api, phase)({ params: { unitId: unit }, headers }),
-    ).pipe(Effect.flatMap(showAccepted)),
+  Command.make(phase, { unit: Args.unit }, ({ unit }) =>
+    Calls.send((api) => recipeEndpointOf(api, phase)({ params: { unitId: unit } })).pipe(
+      Effect.flatMap(showAccepted),
+    ),
   ).pipe(Command.withDescription(description));
 
 const unitList = Command.make("list", { project: Args.projectFlag }, ({ project }) =>
@@ -139,17 +130,15 @@ const unitGet = Command.make("get", { unit: Args.unit }, ({ unit }) =>
 
 const unitRename = Command.make(
   "rename",
-  { unit: Args.unit, name: Args.newName, revision: Args.revision, approval: Calls.approval },
-  ({ unit, name, revision, approval }) =>
+  { unit: Args.unit, name: Args.newName, revision: Args.revision },
+  ({ unit, name, revision }) =>
     Calls.revise(
-      approval,
       revision,
       (api) =>
         Effect.map(api.catalog.getUnit({ params: { unitId: unit } }), (read) => read.unit.revision),
-      (api, headers, based) =>
+      (api, based) =>
         api.catalog.updateUnit({
           params: { unitId: unit },
-          headers,
           payload: { name, revision: based },
         }),
     ).pipe(Effect.flatMap(showUnitChanged)),
@@ -168,10 +157,10 @@ const endpointOf = (api: Client.V1, action: Runtime.PowerAction) =>
   })[action];
 
 const power = (name: string, description: string, action: Runtime.PowerAction) =>
-  Command.make(name, { unit: Args.unit, approval: Calls.approval }, ({ unit, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      endpointOf(api, action)({ params: { unitId: unit }, headers }),
-    ).pipe(Effect.flatMap(showPower)),
+  Command.make(name, { unit: Args.unit }, ({ unit }) =>
+    Calls.send((api) => endpointOf(api, action)({ params: { unitId: unit } })).pipe(
+      Effect.flatMap(showPower),
+    ),
   ).pipe(Command.withDescription(description));
 
 const showSent = Render.answer(Console.ConsoleCommandSent, (sent) => [
@@ -186,13 +175,11 @@ const consoleSend = Command.make(
       Argument.withDescription("Command line to send to stdin"),
       Argument.atLeast(1),
     ),
-    approval: Calls.approval,
   },
-  ({ unit, command, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ unit, command }) =>
+    Calls.send((api) =>
       api.console.sendConsoleCommand({
         params: { unitId: unit },
-        headers,
         payload: { command: Arr.join(command, " ") },
       }),
     ).pipe(Effect.flatMap(showSent)),

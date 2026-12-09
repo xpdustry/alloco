@@ -9,7 +9,6 @@
  * | `3`  | unauthenticated or forbidden (`401`, `403`)                   |
  * | `4`  | not found or hidden (`404`)                                   |
  * | `5`  | state conflict: stale revision, busy, or budget (`409`)       |
- * | `6`  | approval required: approve request and retry with `--approval`|
  */
 import { VERSION } from "@alloco/contract";
 import { CliError, Command } from "effect/cli";
@@ -27,7 +26,6 @@ export const EXIT = {
   denied: 3,
   notFound: 4,
   conflict: 5,
-  approvalPending: 6,
 } as const;
 
 export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
@@ -46,7 +44,6 @@ export const stop = (code: ExitCode, message: string) =>
 export const usage = (message: string) => stop(EXIT.invalid, `error: ${message}`);
 
 const BY_STATUS: Readonly<Record<number, ExitCode>> = {
-  202: EXIT.approvalPending,
   400: EXIT.invalid,
   401: EXIT.denied,
   403: EXIT.denied,

@@ -13,7 +13,12 @@ const json = (status: number, body: unknown) =>
     headers: { "content-type": "application/json", "x-request-id": "req_1" },
   });
 
-const allow: Schemas["CapabilityDecision"] = { status: "allow", reason: null, missing: [] };
+const allow: Schemas["CapabilityDecision"] = {
+  status: "allow",
+  reason: null,
+  missing: [],
+  extendUrl: null,
+};
 
 /** Mounts one `useCapability` per check and reads back what each says now. */
 const mount = async (checks: ReadonlyArray<Schemas["Check"]>) => {

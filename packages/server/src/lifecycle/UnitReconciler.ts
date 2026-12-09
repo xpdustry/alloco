@@ -33,12 +33,7 @@ import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import { edges } from "#catalog/UnitRows.ts";
@@ -179,19 +174,16 @@ interface Shape {
   readonly start: (
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
-    options?: RunOptions,
   ) => Effect.Effect<void, PowerFailure>;
   /** `power.stop`: marks the unit wanted stopped and returns once its container has stopped. */
   readonly stop: (
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
-    options?: RunOptions,
   ) => Effect.Effect<void, PowerFailure>;
   /** `power.restart`: stops and starts the unit, returning once the start has run. */
   readonly restart: (
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
-    options?: RunOptions,
   ) => Effect.Effect<void, PowerFailure>;
   /**
    * "Start anyway": lets a waiting start go ahead once, before its `Starts after` servers are
@@ -200,7 +192,6 @@ interface Shape {
   readonly cancelWait: (
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
-    options?: RunOptions,
   ) => Effect.Effect<void, PowerFailure>;
   /** Starts a unit held by `by` (or by nobody) without waiting for its dependencies to run. */
   readonly startFor: (unitId: Ids.UnitId, by: Holder) => Effect.Effect<StartOutcome, StartFailure>;
@@ -1079,37 +1070,25 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     return started;
   });
 
-  const start: Shape["start"] = Effect.fn("UnitReconciler.start")(
-    function* (principal, unitId, runOptions) {
-      // Check access first, so a refused caller learns nothing about the unit's volumes. An Ask
-      // continues: the authorizer files it below, once preflight shows the start could run.
-      yield* authorizer.read(principal, (viewer) =>
-        Effect.flatMap(viewer.decide({ action: "power.start", targets: { unit: unitId } }), (d) =>
-          d.status === "deny" ? viewer.require("power.start", { unit: unitId }) : Effect.void,
-        ),
-      );
-      // Interrupt any pass in progress (e.g. a crash restart stuck in `docker start`) for the
-      // person's start.
-      yield* quiesced(
+  const start: Shape["start"] = Effect.fn("UnitReconciler.start")(function* (principal, unitId) {
+    // Check access first, so a refused caller learns nothing about the unit's volumes.
+    yield* authorizer.read(principal, (viewer) => viewer.require("power.start", { unit: unitId }));
+    // Interrupt any pass in progress (e.g. a crash restart stuck in `docker start`) for the
+    // person's start.
+    yield* quiesced(
+      unitId,
+      unitLocks.withKey(
         unitId,
-        unitLocks.withKey(
-          unitId,
-          Effect.gen(function* () {
-            yield* starter.preflight(unitId);
-            yield* authorizer.run(
-              principal,
-              "power.start",
-              { unit: unitId },
-              { unitId },
-              (proof) => admit(proof.targets.unit, { actor: actorOf(proof), operationId: null }),
-              runOptions,
-            );
-            yield* refreshView(unitId);
-          }),
-        ),
-      );
-    },
-  );
+        Effect.gen(function* () {
+          yield* starter.preflight(unitId);
+          yield* authorizer.run(principal, "power.start", { unit: unitId }, (proof) =>
+            admit(proof.targets.unit, { actor: actorOf(proof), operationId: null }),
+          );
+          yield* refreshView(unitId);
+        }),
+      ),
+    );
+  });
 
   /**
    * In the authorizer's transaction: records who asked in History; the next pass starts the unit.
@@ -1140,50 +1119,39 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     };
   });
 
-  const cancelWait: Shape["cancelWait"] = (principal, unitId, runOptions) =>
+  const cancelWait: Shape["cancelWait"] = (principal, unitId) =>
     quiesced(
       unitId,
       unitLocks.withKey(
         unitId,
-        authorizer.run(
-          principal,
-          "power.start",
-          { unit: unitId },
-          { unitId },
-          (proof) => startAnyway(proof.targets.unit, actorOf(proof)),
-          runOptions,
+        authorizer.run(principal, "power.start", { unit: unitId }, (proof) =>
+          startAnyway(proof.targets.unit, actorOf(proof)),
         ),
       ),
     );
 
-  const stop: Shape["stop"] = (principal, unitId, runOptions) =>
+  const stop: Shape["stop"] = (principal, unitId) =>
     quiesced(
       unitId,
       unitLocks.withKey(
         unitId,
         Effect.gen(function* () {
           const containerId = yield* runningContainer(unitId);
-          yield* authorizer.run(
-            principal,
-            "power.stop",
-            { unit: unitId },
-            { unitId },
-            (proof) =>
-              prepareStop(proof.targets.unit, {
-                reason: "Stopped.",
-                wanted: "stopped",
-                actor: actorOf(proof),
-                operationId: null,
-                containerId,
-              }),
-            runOptions,
+          yield* authorizer.run(principal, "power.stop", { unit: unitId }, (proof) =>
+            prepareStop(proof.targets.unit, {
+              reason: "Stopped.",
+              wanted: "stopped",
+              actor: actorOf(proof),
+              operationId: null,
+              containerId,
+            }),
           );
           yield* settleStop(unitId, containerId);
         }),
       ),
     );
 
-  const restart: Shape["restart"] = (principal, unitId, runOptions) =>
+  const restart: Shape["restart"] = (principal, unitId) =>
     quiesced(
       unitId,
       unitLocks.withKey(
@@ -1194,7 +1162,6 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
             principal,
             "power.restart",
             { unit: unitId },
-            { unitId },
             (proof) =>
               // Record wanted `running` before stopping, so a crash between the stop and the start
               // leaves the unit to be started again.
@@ -1208,7 +1175,6 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
                 }),
                 (mutation) => ({ ...mutation, result: actorOf(proof) }),
               ),
-            runOptions,
           );
           yield* settleStop(unitId, containerId);
           yield* startNow(unitId, { actor, operationId: null });

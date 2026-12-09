@@ -19,7 +19,14 @@ import { Time } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { FormDialog } from "./FormDialog.tsx";
-import { BUILT_IN_ROLES, roleNameOf } from "./grid.ts";
+import {
+  builtInRolesOf,
+  homeScope,
+  homeTargets,
+  NODE_HOME,
+  type RoleHome,
+  roleNameOf,
+} from "./grid.ts";
 import { byState, codeOf, inviteLinkOf } from "./members.ts";
 import { PlaceAndRole, roleHint, roleOptions, useRoles } from "./RoleFields.tsx";
 import { ScopeName } from "./ScopeName.tsx";
@@ -54,21 +61,23 @@ function InviteLink({ link, onClose }: { readonly link: string; readonly onClose
 }
 
 function InviteForm({
-  org,
+  home,
   fixedScope,
   onMade,
   onClose,
 }: {
-  readonly org: string;
+  readonly home: RoleHome;
   readonly fixedScope?: string;
   readonly onMade: (code: string | null) => void;
   readonly onClose: () => void;
 }) {
-  const roleGate = useCapability({ action: "role.list", targets: { org } });
-  const orgRoles = useQuery({ ...rolesQuery(org), enabled: roleGate.allowed }).data?.roles;
-  const roles = orgRoles ?? BUILT_IN_ROLES;
-  const create = useCreateInvite(org);
-  const [scope, setScope] = useState(fixedScope ?? `org:${org}`);
+  const roleGate = useCapability({ action: "role.list", targets: homeTargets(home) });
+  const listed = useQuery({ ...rolesQuery(home), enabled: roleGate.allowed }).data?.roles;
+  const roles = listed ?? builtInRolesOf(home);
+  const create = useCreateInvite(home);
+  // A node role is held on the node alone: there is no place to pick.
+  const fixed = home === NODE_HOME ? NODE_HOME : fixedScope;
+  const [scope, setScope] = useState(fixed ?? homeScope(home));
   const [role, setRole] = useState("");
   const roleId = selected(role, roles);
   return (
@@ -84,10 +93,10 @@ function InviteForm({
       }
       onClose={onClose}
     >
-      {fixedScope === undefined ? (
+      {fixed === undefined ? (
         <PlaceAndRole
-          org={org}
-          roles={orgRoles ?? []}
+          org={home}
+          roles={listed ?? []}
           scope={scope}
           roleId={roleId}
           onScope={setScope}
@@ -109,7 +118,7 @@ function InviteForm({
           <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             <span>Scope</span>
             <span className="text-foreground">
-              <ScopeName org={org} scope={fixedScope} />
+              <ScopeName org={home} scope={fixed} />
             </span>
           </p>
         </div>
@@ -118,19 +127,20 @@ function InviteForm({
   );
 }
 
+/** Invites into an organisation, or with `home` as `"node"` onto the node itself. */
 export function InviteDialog({
-  org,
+  home,
   fixedScope,
   onClose,
 }: {
-  readonly org: string;
+  readonly home: RoleHome;
   readonly fixedScope?: string;
   readonly onClose: () => void;
 }) {
   const [code, setCode] = useState<string | null>(null);
   return code === null ? (
     <InviteForm
-      org={org}
+      home={home}
       {...(fixedScope === undefined ? {} : { fixedScope })}
       onMade={(made) => (made === null ? onClose() : setCode(made))}
       onClose={onClose}
@@ -166,12 +176,12 @@ function InviteState({ invite }: { readonly invite: Invite }) {
 }
 
 function InviteRow({
-  org,
+  home,
   invite,
   roles,
   onWithdraw,
 }: {
-  readonly org: string;
+  readonly home: RoleHome;
   readonly invite: Invite;
   readonly roles: ReadonlyArray<Role> | undefined;
   readonly onWithdraw: () => void;
@@ -183,7 +193,7 @@ function InviteRow({
         <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
           {roleNameOf(roles, invite.roleId)}
           <span className="text-muted-foreground">on</span>
-          <ScopeName org={org} scope={invite.scope} plain />
+          <ScopeName org={home} scope={invite.scope} plain />
         </span>
         <span className="inline-flex gap-1 text-xs text-muted-foreground">
           Created <Time at={invite.createdAt} />
@@ -200,15 +210,15 @@ function InviteRow({
 }
 
 function WithdrawDialog({
-  org,
+  home,
   invite,
   onClose,
 }: {
-  readonly org: string;
+  readonly home: RoleHome;
   readonly invite: Invite;
   readonly onClose: () => void;
 }) {
-  const withdraw = useWithdrawInvite(org);
+  const withdraw = useWithdrawInvite(home);
   return (
     <ConfirmDialog
       title="Withdraw invite?"
@@ -224,10 +234,10 @@ function WithdrawDialog({
   );
 }
 
-export function InvitesCard({ org }: { readonly org: string }) {
-  const gate = useCapability({ action: "invite.list", targets: { org } });
-  const invites = useQuery({ ...invitesQuery(org), enabled: gate.allowed });
-  const roles = useRoles(org);
+export function InvitesCard({ home }: { readonly home: RoleHome }) {
+  const gate = useCapability({ action: "invite.list", targets: homeTargets(home) });
+  const invites = useQuery({ ...invitesQuery(home), enabled: gate.allowed });
+  const roles = useRoles(home);
   const [withdrawing, setWithdrawing] = useState<Invite | null>(null);
   if (gate.state === "denied") return null;
   return (
@@ -248,14 +258,15 @@ export function InvitesCard({ org }: { readonly org: string }) {
         {({ invites: list }) =>
           list.length === 0 ? (
             <EmptyState icon="link" title="No invite links">
-              Create an invite link from the Members section above.
+              Create an invite link from the {home === NODE_HOME ? "People" : "Members"} section
+              above.
             </EmptyState>
           ) : (
             <ul aria-label="Invite links" className="divide-y divide-border/60 text-sm">
               {list.toSorted(byState).map((invite) => (
                 <InviteRow
                   key={invite.id}
-                  org={org}
+                  home={home}
                   invite={invite}
                   roles={roles}
                   onWithdraw={() => setWithdrawing(invite)}
@@ -266,7 +277,7 @@ export function InvitesCard({ org }: { readonly org: string }) {
         }
       </Loaded>
       {withdrawing === null ? null : (
-        <WithdrawDialog org={org} invite={withdrawing} onClose={() => setWithdrawing(null)} />
+        <WithdrawDialog home={home} invite={withdrawing} onClose={() => setWithdrawing(null)} />
       )}
     </Card>
   );

@@ -6,7 +6,6 @@ import * as Catalog from "../Catalog.ts";
 import * as Ids from "../Ids.ts";
 import { Authentication } from "./Authentication.ts";
 import {
-  Approved,
   EngineRefusals,
   OrgParams,
   ProjectParams,
@@ -14,7 +13,6 @@ import {
   Refusals,
   UnitParams,
   accepted,
-  changed,
   created,
   removed,
 } from "./Endpoints.ts";
@@ -32,7 +30,6 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
     }),
     HttpApiEndpoint.post("createProject", "/orgs/:orgId/projects", {
       params: OrgParams,
-      headers: Approved,
       payload: Catalog.ProjectCreate,
       success: created(Catalog.Project),
       error: Refusals,
@@ -44,14 +41,12 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
     }),
     HttpApiEndpoint.patch("updateProject", "/projects/:projectId", {
       params: ProjectParams,
-      headers: Approved,
       payload: Catalog.ProjectUpdate,
-      success: changed(Catalog.Project),
+      success: Catalog.Project,
       error: Refusals,
     }),
     HttpApiEndpoint.delete("deleteProject", "/projects/:projectId", {
       params: ProjectParams,
-      headers: Approved,
       success: removed,
       error: Refusals,
     }),
@@ -62,7 +57,6 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
     }),
     HttpApiEndpoint.post("createUnit", "/projects/:projectId/units", {
       params: ProjectParams,
-      headers: Approved,
       payload: Catalog.UnitCreate,
       success: created(Catalog.UnitChange),
       error: EngineRefusals,
@@ -74,16 +68,14 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
     }),
     HttpApiEndpoint.patch("updateUnit", "/units/:unitId", {
       params: UnitParams,
-      headers: Approved,
       payload: Catalog.UnitUpdate,
-      success: changed(Catalog.UnitChange),
+      success: Catalog.UnitChange,
       error: EngineRefusals,
     }),
     // Stops and removes the container, unit record, and managed files. Retains volumes except
     // those created during an incomplete initial setup.
     HttpApiEndpoint.delete("deleteUnit", "/units/:unitId", {
       params: UnitParams,
-      headers: Approved,
       success: accepted,
       error: EngineRefusals,
     }),
@@ -94,21 +86,18 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
     }),
     HttpApiEndpoint.post("addPort", "/units/:unitId/ports", {
       params: UnitParams,
-      headers: Approved,
       payload: Catalog.PortCreate,
       success: created(Catalog.UnitPort),
       error: Refusals,
     }),
     HttpApiEndpoint.patch("updatePort", "/units/:unitId/ports/:portId", {
       params: { ...UnitParams, portId: Ids.PortId },
-      headers: Approved,
       payload: Catalog.PortUpdate,
-      success: changed(Catalog.UnitPort),
+      success: Catalog.UnitPort,
       error: Refusals,
     }),
     HttpApiEndpoint.delete("removePort", "/units/:unitId/ports/:portId", {
       params: { ...UnitParams, portId: Ids.PortId },
-      headers: Approved,
       success: removed,
       error: Refusals,
     }),
@@ -119,9 +108,8 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
     }),
     HttpApiEndpoint.post("editProjectVariables", "/projects/:projectId/variables", {
       params: ProjectParams,
-      headers: Approved,
       payload: Catalog.VariableEdits,
-      success: changed(Variables),
+      success: Variables,
       error: Refusals,
     }),
     // Explicit secret reveal recorded in History; list endpoints never return secret values.
@@ -137,9 +125,8 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
     }),
     HttpApiEndpoint.post("editUnitVariables", "/units/:unitId/variables", {
       params: UnitParams,
-      headers: Approved,
       payload: Catalog.VariableEdits,
-      success: changed(Variables),
+      success: Variables,
       error: Refusals,
     }),
     HttpApiEndpoint.post("revealUnitSecret", "/units/:unitId/variables/:key/reveal", {
@@ -157,7 +144,6 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
       error: Refusals,
     }),
     HttpApiEndpoint.post("createRecipe", "/recipes", {
-      headers: Approved,
       payload: Catalog.RecipeCreate,
       success: created(Catalog.Recipe),
       error: Refusals,
@@ -183,14 +169,12 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
     }),
     HttpApiEndpoint.patch("updateRecipe", "/recipes/:recipeId", {
       params: RecipeParams,
-      headers: Approved,
       payload: Catalog.RecipeUpdate,
-      success: changed(Catalog.Recipe),
+      success: Catalog.Recipe,
       error: Refusals,
     }),
     HttpApiEndpoint.delete("deleteRecipe", "/recipes/:recipeId", {
       params: RecipeParams,
-      headers: Approved,
       success: removed,
       error: Refusals,
     }),
@@ -199,8 +183,7 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
       error: Refusals,
     }),
     HttpApiEndpoint.get("getNodeHealth", "/node/health", {
-      headers: Approved,
-      success: changed(Catalog.NodeHealthSnapshot),
+      success: Catalog.NodeHealthSnapshot,
       error: Refusals,
     }),
   )

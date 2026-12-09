@@ -290,7 +290,6 @@ export const Operation = Schema.Struct({
   id: Ids.OperationId,
   kind: Schema.String,
   actor: Actor,
-  requestId: Schema.NullOr(Ids.RequestId),
   state: OperationState,
   scope: EventScope,
   error: Schema.NullOr(Schema.String),
@@ -302,7 +301,7 @@ export const Operation = Schema.Struct({
 }).annotate({
   identifier: "Operation",
   description:
-    "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `requestId` is the approval it ran under, if any. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any.",
+    "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any.",
 });
 export type Operation = typeof Operation.Type;
 

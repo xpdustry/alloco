@@ -1,6 +1,6 @@
 /**
- * Wire schemas for node-admin routes: accounts, `alloco.db` backups, node and gateway status,
- * and server logs. Every route here requires a node admin session (never an agent token).
+ * Wire schemas for the node's own routes: accounts, `alloco.db` backups, node and gateway status,
+ * and server logs. Accounts take Access on the `node` scope, the rest the Node category there.
  */
 import * as Schema from "effect/Schema";
 
@@ -15,6 +15,12 @@ const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 export const Person = Schema.Struct({
   ...PersonSummary.fields,
+  nodeMembership: Schema.NullOr(
+    Schema.Struct({ id: Ids.MembershipId, roleId: Ids.RoleId }),
+  ).annotate({
+    description:
+      "The role the person holds on the `node` scope, such as Node Admin; `null` for none. Granted, changed and removed as any membership is.",
+  }),
   disabled: Schema.Boolean,
   createdAt: Schema.DateTimeUtcFromString,
   activeSessionCount: Count,
@@ -33,20 +39,19 @@ export const PersonList = Schema.Struct({
 export const PersonCreate = Schema.Struct({
   username: Username,
   password: Password,
-  nodeAdmin: Schema.optionalKey(Schema.Boolean),
 }).annotate({
   identifier: "PersonCreate",
-  description: "A new account with an initial password the node admin hands over themselves.",
+  description:
+    "A new account with an initial password to hand over. It holds nothing until it is granted a membership.",
 });
 export type PersonCreate = typeof PersonCreate.Type;
 
 export const PersonUpdate = Schema.Struct({
-  nodeAdmin: Schema.optionalKey(Schema.Boolean),
-  disabled: Schema.optionalKey(Schema.Boolean),
+  disabled: Schema.Boolean,
 }).annotate({
   identifier: "PersonUpdate",
   description:
-    "Grants or takes the node admin switch, or disables and re-enables the account. The last active node admin can lose neither: that refuses as a conflict coded `last_node_admin`.",
+    "Disables or re-enables the account. The last active person holding both Node full and Access full on `node` cannot be disabled: that refuses as a conflict coded `last_node_admin`, as removing or lowering their membership there does.",
 });
 export type PersonUpdate = typeof PersonUpdate.Type;
 

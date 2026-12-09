@@ -24,14 +24,7 @@ import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 import * as Struct from "effect/Struct";
 
-import {
-  type Authorized,
-  type Check,
-  Authorizer,
-  type RecordedCheck,
-  type RunFailure,
-  type RunOptions,
-} from "#access/Authorizer.ts";
+import { type Authorized, type Check, Authorizer, type RunFailure } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { ActionTargets, SystemAction } from "#access/Targets.ts";
@@ -67,11 +60,6 @@ export interface Submission<E = never> {
   readonly locks?: ReadonlyArray<Locks.ResourceLockKey> | undefined;
   /** Extra policy checks evaluated at submit and persisted so recovery re-enforces the exact same rights. */
   readonly requiredChecks?: ReadonlyArray<Check> | undefined;
-  /**
-   * Canonical request payload pinned for approvals; omit only when `submission` contains no
-   * per-attempt generated IDs.
-   */
-  readonly request?: unknown;
   readonly refs?: Journal.OperationRefs | undefined;
   readonly input?: unknown;
   /** When `false`, skips launching a driver fiber immediately so `resumeAll` picks it up later. */
@@ -102,7 +90,6 @@ interface Shape {
     action: A,
     targets: ActionTargets[A],
     submission: Submission<E>,
-    options?: RunOptions,
   ) => Effect.Effect<Ids.OperationId, RunFailure<OperationBusy | E>>;
   readonly submitSystem: <
     A extends Access.Action | SystemAction,
@@ -124,7 +111,6 @@ interface Shape {
     principal: PrincipalLoader.Principal,
     operationId: Ids.OperationId,
     decision: RecoveryDecision,
-    options?: RunOptions,
   ) => Effect.Effect<Journal.OperationRecord, RecoverFailure>;
   /**
    * Abandons a `needs_attention` operation inside the caller's gated transaction; callers must
@@ -201,6 +187,7 @@ const AncestryRow = Schema.Struct({
 const ancestryOf = Effect.fn("OperationRunner.ancestryOf")(function* (scope: Events.EventScope) {
   if (!isAccessScope(scope)) return NO_PLACE;
   const place = Access.parseScope(scope);
+  if (place.kind === "node") return NO_PLACE;
   if (place.kind === "org") return { ...NO_PLACE, org: place.id };
   const sql = yield* SqlClient.SqlClient;
   const [row] = yield* (
@@ -223,12 +210,10 @@ const checksForSubmit = <E>(
   action: Access.Action | SystemAction,
   targets: Access.Targets,
   submission: Submission<E>,
-  extra: ReadonlyArray<Check | RecordedCheck> = [],
 ): ReadonlyArray<Access.Check> => {
   const list: Array<Access.Check> = [
     ...(isAccessAction(action) ? [{ action, targets }] : []),
     ...(submission.requiredChecks ?? []),
-    ...extra,
   ];
   return list.length === 0 ? [NODE_ADMIN] : list;
 };
@@ -894,7 +879,6 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
     actor: PrincipalLoader.Actor,
     requiredChecks: ReadonlyArray<Access.Check>,
     submission: Submission<E>,
-    requestId?: Ids.RequestId,
   ) {
     const id = yield* Ids.make("op");
     if (submission.beforeInsert !== undefined) yield* submission.beforeInsert(actor, id);
@@ -903,7 +887,6 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
       id,
       kind: submission.kind,
       actor: PrincipalLoader.actorKey(actor),
-      requestId,
       scope: submission.scope,
       refs: submission.refs,
       input: submission.input ?? {},
@@ -944,25 +927,16 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
         submission.autoRun === false ? Effect.succeed(id) : Effect.as(fork(id), id),
       );
 
-  const submit: Shape["submit"] = (principal, action, targets, submission, options) => {
-    const requiredChecks = checksForSubmit(action, targets, submission, options?.additionalChecks);
-    const extraChecks: ReadonlyArray<Check | RecordedCheck> = [
-      ...(options?.additionalChecks ?? []),
-      ...(submission.requiredChecks ?? []),
-    ];
-    const runOptions: RunOptions = {
-      ...options,
-      ...(extraChecks.length === 0 ? {} : { additionalChecks: extraChecks }),
-    };
+  const submit: Shape["submit"] = (principal, action, targets, submission) => {
+    const requiredChecks = checksForSubmit(action, targets, submission);
     return barred(
       submission,
       authorizer.run(
         principal,
         action,
         targets,
-        submission.request ?? Struct.omit(submission, ["beforeInsert", "afterInsert"]),
-        (proof) => create(proof.actor, requiredChecks, submission, proof.requestId),
-        runOptions,
+        (proof) => create(proof.actor, requiredChecks, submission),
+        { additionalChecks: submission.requiredChecks },
       ),
     ).pipe(Effect.flatMap(launch(submission)));
   };
@@ -1129,26 +1103,20 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
     recoverIn(proof.actor, operationId, "abandon", now);
 
   const recover: Shape["recover"] = Effect.fn("OperationRunner.recover")(
-    function* (principal, operationId, decision, options) {
+    function* (principal, operationId, decision) {
       const existing = yield* readDb.read(Journal.readOperation(operationId));
       const initial = yield* Effect.fromOption(existing, notFound(operationId));
-      // The operation's recorded checks never change, so an approval pins the same checks each
-      // time.
-      const [primary = NODE_ADMIN, ...rest] = [
-        ...initial.requiredChecks,
-        ...(options?.additionalChecks ?? []),
-      ];
+      const [primary = NODE_ADMIN, ...rest] = initial.requiredChecks;
       yield* authorizer.run(
         principal,
         primary.action,
         primary.targets,
-        { operationId, decision },
         Effect.fn("OperationRunner.recoverBody")(function* (proof) {
           const now = yield* Clock.currentTimeMillis;
           const recorded = yield* recoverIn(proof.actor, operationId, decision, now);
           return { result: undefined, ...recorded };
         }),
-        { ...options, additionalChecks: rest },
+        { additionalChecks: rest },
       );
       if (decision === "abandon") return yield* awaitOperation(operationId);
       return yield* readDb.read(readOrDie(operationId));

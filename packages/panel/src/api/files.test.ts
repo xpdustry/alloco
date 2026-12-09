@@ -113,7 +113,6 @@ describe("uploading a file", () => {
       id: OPERATION,
       kind: "files.upload",
       actor: "system",
-      requestId: null,
       state,
       scope: "unit:unt_1",
       error: problem === null ? null : STALE.detail,

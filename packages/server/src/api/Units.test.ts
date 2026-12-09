@@ -49,6 +49,7 @@ const WATCHER = {
     config: "none",
     network: "none",
     access: "none",
+    node: "none",
   },
 };
 
@@ -61,6 +62,7 @@ const CONSOLE_ONLY = {
     config: "none",
     network: "read",
     access: "none",
+    node: "none",
   },
 };
 

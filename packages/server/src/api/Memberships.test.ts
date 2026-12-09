@@ -29,16 +29,19 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
               ),
             );
           // Ordered by username.
+          const admin = [ADMIN.username, Access.NODE_SCOPE, Access.NODE_ADMIN_ROLE_ID];
           const owner = [ADMIN.username, Access.orgScope(org), Access.OWNER_ROLE_ID];
           const viewer = ["bob", Access.unitScope(first.id), Access.VIEWER_ROLE_ID];
 
           const onFirst = yield* holders(Access.unitScope(first.id), cookie);
           const onSecond = yield* holders(Access.unitScope(second.id), cookie);
           const onProject = yield* holders(Access.projectScope(project.id), cookie);
+          const onNode = yield* holders(Access.NODE_SCOPE, cookie);
           const seenByBob = yield* holders(Access.unitScope(first.id), bob);
-          assert.deepStrictEqual(onFirst, [viewer, owner]);
+          assert.deepStrictEqual(onFirst, [viewer, owner], "the node's memberships are the node's");
           assert.deepStrictEqual(onSecond, [owner]);
           assert.deepStrictEqual(onProject, [viewer, owner]);
+          assert.deepStrictEqual(onNode, [viewer, admin, owner], "every membership on the node");
           assert.deepStrictEqual(seenByBob, [viewer, owner]);
 
           yield* answersProblem(
@@ -48,6 +51,10 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
           yield* answersProblem(
             send(`/v1/memberships?scope=${Access.unitScope(second.id)}`, { cookie: bob }),
             404,
+          );
+          yield* answersProblem(
+            send(`/v1/memberships?scope=${Access.NODE_SCOPE}`, { cookie: bob }),
+            403,
           );
         }),
       ),

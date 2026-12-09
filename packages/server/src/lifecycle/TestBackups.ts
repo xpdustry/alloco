@@ -14,7 +14,6 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 
-import { ApprovalRequired } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as BackupStore from "#backup-store/BackupStore.ts";
@@ -58,8 +57,6 @@ import * as LifecycleLayer from "./LifecycleLayer.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
 import { desire } from "./TestLifecycle.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
-
-export const isApprovalRequired = Schema.is(ApprovalRequired);
 
 export const MiB = 1024 * 1024;
 export const WORKER = "alloco/alloco:1";

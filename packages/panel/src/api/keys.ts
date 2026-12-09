@@ -41,8 +41,6 @@ export const keys = {
   me: roots.me,
   sessions: [...roots.me, "sessions"],
   tokens: [...roots.me, "tokens"],
-  requests: [...roots.me, "requests"],
-  allowances: [...roots.me, "allowances"],
   orgs: roots.orgs,
   org: (org: string) => [...roots.orgs, org],
   orgUsage: (org: string) => [...roots.orgUsage, org],
@@ -88,5 +86,5 @@ export const keys = {
   checks: roots.checks,
   healthz: roots.healthz,
   invite: (code: string) => [...roots.invites, "code", code],
-  invites: (org: string) => [...roots.invites, "org", org],
+  invites: (home: string) => [...roots.invites, "home", home],
 } as const;

@@ -89,11 +89,12 @@ Re-running `alloco update run` without `--manifest` resumes an interrupted updat
   recover doctor
   docker stop alloco
   recover restore-db --backup <backup-id> --revoke-credentials
-  printf '%s\n' "$new_password" | recover reset-password --username <name>
+  printf '%s\n' "$new_password" | recover reset-password --username <name>   # also makes <name> a Node Admin
   docker start alloco
   ```
 
 - `restore-db` keeps the previous DB as `alloco.db.before-restore-*`. `--revoke-credentials` invalidates old sessions, tokens, and invites; accounts, passwords, and roles revert to the backup, so review them before/after restarting.
+- `reset-password` enables the account and makes it a Node Admin, so run it only for an account meant to administer the node.
 - Recovery commands refuse during an unfinished update — finish with `alloco update run`, or move `/srv/alloco/data/update.json` aside and clean up leftover `alloco-old` / `alloco-failed` containers before starting `alloco`.
 
 ### NixOS

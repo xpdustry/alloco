@@ -16,12 +16,12 @@ import * as Render from "./Render.ts";
 
 const yesNo = (value: boolean) => (value ? "yes" : "no");
 
-const PERSON_HEADERS = ["PERSON", "USERNAME", "NODE ADMIN", "DISABLED", "SESSIONS", "CREATED"];
+const PERSON_HEADERS = ["PERSON", "USERNAME", "NODE ROLE", "DISABLED", "SESSIONS", "CREATED"];
 
 const personRow = (person: System.Person) => [
   person.id,
   person.username,
-  yesNo(person.nodeAdmin),
+  person.nodeMembership === null ? "-" : Args.roleName(person.nodeMembership.roleId),
   yesNo(person.disabled),
   String(person.activeSessionCount),
   Render.when(person.createdAt),
@@ -80,40 +80,38 @@ const passwordOf = Effect.fn("System.passwordOf")(function* (
 
 const peopleList = Command.make("list", {}, () =>
   Calls.read((api) => api.system.listPeople(), showPeople),
-).pipe(Command.withDescription("List all accounts on the node, oldest first (node admin)"));
+).pipe(
+  Command.withDescription(
+    "List all accounts on the node, oldest first, with the role each holds on it (Access read on the node)",
+  ),
+);
 
 const peopleCreate = Command.make(
   "create",
   {
     username: Args.flag("username", Access.Username, "Account username"),
     ...passwordFlags,
-    admin: Flag.Boolean("admin").pipe(
-      Flag.withDescription("Grant node admin privileges"),
-      Flag.withDefault(false),
-    ),
-    approval: Calls.approval,
   },
-  ({ username, password, passwordStdin, admin, approval }) =>
+  ({ username, password, passwordStdin }) =>
     Effect.gen(function* () {
       const secret = yield* passwordOf(password, passwordStdin);
-      const created = yield* Calls.send(approval, (api, headers) =>
+      const created = yield* Calls.send((api) =>
         api.system.createPerson({
-          headers,
-          payload: { username, password: secret, nodeAdmin: admin },
+          payload: { username, password: secret },
         }),
       );
       yield* showPerson(created);
     }),
-).pipe(Command.withDescription("Create a new user account (node admin)"));
+).pipe(
+  Command.withDescription(
+    "Create a user account holding nothing; grant it a role with alloco member grant (Access write on the node)",
+  ),
+);
 
 const peopleUpdate = Command.make(
   "update",
   {
     person,
-    admin: Flag.Boolean("admin").pipe(
-      Flag.withDescription("Grant (--admin) or revoke (--no-admin) node admin privileges"),
-      Flag.optional,
-    ),
     disabled: Flag.Boolean("disable").pipe(
       Flag.withNegation("enable"),
       Flag.withDescription(
@@ -121,34 +119,33 @@ const peopleUpdate = Command.make(
       ),
       Flag.optional,
     ),
-    approval: Calls.approval,
   },
-  ({ person: id, admin, disabled, approval }) =>
+  ({ person: id, disabled }) =>
     Effect.gen(function* () {
-      if (Option.isNone(admin) && Option.isNone(disabled)) {
-        return yield* usage("specify at least one of --admin, --no-admin, --disable, or --enable");
-      }
-      const updated = yield* Calls.send(approval, (api, headers) =>
+      if (Option.isNone(disabled)) return yield* usage("pass --disable or --enable");
+      const updated = yield* Calls.send((api) =>
         api.system.updatePerson({
           params: { personId: id },
-          headers,
-          payload: { ...Args.some("nodeAdmin", admin), ...Args.some("disabled", disabled) },
+          payload: { disabled: disabled.value },
         }),
       );
       yield* showPerson(updated);
     }),
-).pipe(Command.withDescription("Update node admin status or disable/enable an account"));
+).pipe(
+  Command.withDescription(
+    "Disable or re-enable an account (Access write on the node); its node role changes with alloco member",
+  ),
+);
 
 const peopleResetPassword = Command.make(
   "reset-password",
-  { person, ...passwordFlags, approval: Calls.approval },
-  ({ person: id, password, passwordStdin, approval }) =>
+  { person, ...passwordFlags },
+  ({ person: id, password, passwordStdin }) =>
     Effect.gen(function* () {
       const secret = yield* passwordOf(password, passwordStdin);
-      yield* Calls.send(approval, (api, headers) =>
+      yield* Calls.send((api) =>
         api.system.resetPassword({
           params: { personId: id },
-          headers,
           payload: { password: secret },
         }),
       );
@@ -156,19 +153,24 @@ const peopleResetPassword = Command.make(
         personId: id,
       });
     }),
-).pipe(Command.withDescription("Reset a user's password and revoke all active sessions"));
+).pipe(
+  Command.withDescription(
+    "Reset a user's password and revoke all active sessions (Access full on the node)",
+  ),
+);
 
-const peopleRevokeSessions = Command.make(
-  "revoke-sessions",
-  { person, approval: Calls.approval },
-  ({ person: id, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.system.revokePersonSessions({ params: { personId: id }, headers }),
-    ).pipe(Effect.andThen(Render.done(`revoked all sessions for ${id}`, { personId: id }))),
-).pipe(Command.withDescription("Revoke all sessions for a user (agent tokens remain active)"));
+const peopleRevokeSessions = Command.make("revoke-sessions", { person }, ({ person: id }) =>
+  Calls.send((api) => api.system.revokePersonSessions({ params: { personId: id } })).pipe(
+    Effect.andThen(Render.done(`revoked all sessions for ${id}`, { personId: id })),
+  ),
+).pipe(
+  Command.withDescription(
+    "Revoke all sessions for a user; agent tokens remain active (Access write on the node)",
+  ),
+);
 
 export const people = Command.make("people").pipe(
-  Command.withDescription("Manage user accounts (node admin)"),
+  Command.withDescription("Manage user accounts (Access on the node)"),
   Command.withSubcommands([
     peopleList,
     peopleCreate,
@@ -248,28 +250,25 @@ const showBackup = Render.answer(System.SystemBackup, (backup) =>
 
 const systemStatus = Command.make("status", {}, () =>
   Calls.read((api) => api.system.getSystem(), showStatus),
-).pipe(Command.withDescription("Show node version, uptime, gateway, and last backup (node admin)"));
+).pipe(Command.withDescription("Show node version, uptime, gateway, and last backup (Node read)"));
 
 const backupsList = Command.make("list", {}, () =>
   Calls.read((api) => api.system.listSystemBackups(), showBackups),
 ).pipe(Command.withDescription("List stored alloco.db backups, newest first"));
 
-const backupsCreate = Command.make("create", { approval: Calls.approval }, ({ approval }) =>
-  Calls.send(approval, (api, headers) => api.system.createSystemBackup({ headers })).pipe(
-    Effect.flatMap(showBackup),
-  ),
+const backupsCreate = Command.make("create", {}, () =>
+  Calls.send((api) => api.system.createSystemBackup()).pipe(Effect.flatMap(showBackup)),
 ).pipe(Command.withDescription("Create an immediate backup of alloco.db (excludes master.key)"));
 
 const backupsDelete = Command.make(
   "delete",
   {
     backup: Args.argument("backup", Ids.SystemBackupId, "System backup ID (sbk_...)"),
-    approval: Calls.approval,
   },
-  ({ backup, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.system.deleteSystemBackup({ params: { backupId: backup }, headers }),
-    ).pipe(Effect.andThen(Render.done(`deleted ${backup}`, { backupId: backup }))),
+  ({ backup }) =>
+    Calls.send((api) => api.system.deleteSystemBackup({ params: { backupId: backup } })).pipe(
+      Effect.andThen(Render.done(`deleted ${backup}`, { backupId: backup })),
+    ),
 ).pipe(Command.withDescription("Delete a stored alloco.db backup"));
 
 const backups = Command.make("backups").pipe(
@@ -346,11 +345,10 @@ const updateStart = Command.make(
       ),
       Flag.optional,
     ),
-    approval: Calls.approval,
   },
-  ({ image, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.system.startSystemUpdate({ headers, payload: Args.some("allocoImage", image) }),
+  ({ image }) =>
+    Calls.send((api) =>
+      api.system.startSystemUpdate({ payload: Args.some("allocoImage", image) }),
     ).pipe(Effect.flatMap(showStarted)),
 ).pipe(
   Command.withDescription(
@@ -359,7 +357,7 @@ const updateStart = Command.make(
 );
 
 const update = Command.make("update").pipe(
-  Command.withDescription("Check for and install alloco releases (node admin)"),
+  Command.withDescription("Check for and install alloco releases (Node full to install)"),
   Command.withSubcommands([updateStatus, updateCheck, updateStart]),
 );
 
@@ -411,7 +409,7 @@ const systemLogs = Command.make(
         }),
       showLogs,
     ),
-).pipe(Command.withDescription("Read alloco's own log, newest first (node admin)"));
+).pipe(Command.withDescription("Read alloco's own log, newest first (Node read)"));
 
 const showNode = Render.answer(Catalog.NodeIdentitySnapshot, ({ node }) =>
   Render.fields([

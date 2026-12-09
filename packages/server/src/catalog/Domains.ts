@@ -13,13 +13,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-  type Seen,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as Crypto from "#crypto/Crypto.ts";
@@ -129,7 +123,6 @@ interface Shape {
     principal: Principal,
     unit: Ids.UnitId,
     input: DomainClaim,
-    options?: RunOptions,
   ) => Effect.Effect<
     { readonly domain: Domain; readonly primary: PrimaryChange },
     RunFailure<ClaimFailure>
@@ -139,13 +132,11 @@ interface Shape {
     unit: Ids.UnitId,
     id: Ids.DomainClaimId,
     input: DomainUpdate,
-    options?: RunOptions,
   ) => Effect.Effect<Domain, RunFailure<ClaimFailure>>;
   readonly release: (
     principal: Principal,
     unit: Ids.UnitId,
     id: Ids.DomainClaimId,
-    options?: RunOptions,
   ) => Effect.Effect<PrimaryChange, RunFailure<NotFound>>;
   /**
    * Queues an immediate DNS check for `id`, and a pass over provisioned records, instead of waiting.
@@ -155,7 +146,6 @@ interface Shape {
     principal: Principal,
     unit: Ids.UnitId,
     id: Ids.DomainClaimId,
-    options?: RunOptions,
   ) => Effect.Effect<Domain, RunFailure<NotFound>>;
   /**
    * Checks DNS and TXT ownership for `id`. Activates waiting claims (deleting competing unverified
@@ -169,14 +159,13 @@ interface Shape {
   /** Checks all `active` claims and returns how many carry a `dnsWarning`. */
   readonly checkServed: Effect.Effect<number, StoreFailure | CommitFailure>;
   /**
-   * Node admin only. Reserves the panel hostname, with the DNS integration and origin lock asked
+   * Needs `node: full`. Reserves the panel hostname, with the DNS integration and origin lock asked
    * (omitted ones are kept, all cleared with the hostname); fails with `Conflict` if a verified
    * claim overlaps it.
    */
   readonly setPanelHostname: (
     principal: Principal,
     input: Gateway.PanelHostname,
-    options?: RunOptions,
   ) => Effect.Effect<number, RunFailure<Conflict | Invalid | NotFound>>;
   readonly panelHostname: Effect.Effect<string | null>;
 }
@@ -787,12 +776,11 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     return { hostname, integration };
   });
 
-  const claim: Shape["claim"] = (principal, unit, input, options) =>
+  const claim: Shape["claim"] = (principal, unit, input) =>
     authorizer.run(
       principal,
       "network.write",
       { scope: Access.unitScope(unit) },
-      input,
       Effect.fn("Domains.claim")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const target = yield* unitIn(proof.targets.scope);
@@ -836,15 +824,13 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           hotUpdates: [routeSignal.wake, checkSoon(id), dnsRecords.wake],
         };
       }),
-      options,
     );
 
-  const update: Shape["update"] = (principal, unit, id, input, options) =>
+  const update: Shape["update"] = (principal, unit, id, input) =>
     authorizer.run(
       principal,
       "network.write",
       { scope: Access.unitScope(unit) },
-      { id, ...input },
       Effect.fn("Domains.update")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const target = yield* unitIn(proof.targets.scope);
@@ -881,15 +867,13 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           hotUpdates: [routeSignal.wake, dnsRecords.wake],
         };
       }),
-      options,
     );
 
-  const release: Shape["release"] = (principal, unit, id, options) =>
+  const release: Shape["release"] = (principal, unit, id) =>
     authorizer.run(
       principal,
       "network.write",
       { scope: Access.unitScope(unit) },
-      { id },
       Effect.fn("Domains.release")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const target = yield* unitIn(proof.targets.scope);
@@ -905,7 +889,6 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           hotUpdates: [routeSignal.wake, dnsRecords.wake],
         };
       }),
-      options,
     );
 
   /** A `direct` domain takes only another Cloudflare integration whose zone holds its hostname. */
@@ -941,12 +924,11 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     };
   });
 
-  const retry: Shape["retry"] = (principal, unit, id, options) =>
+  const retry: Shape["retry"] = (principal, unit, id) =>
     authorizer.run(
       principal,
       "network.write",
       { scope: Access.unitScope(unit) },
-      { id, retry: true },
       Effect.fn("Domains.retry")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const target = yield* unitIn(proof.targets.scope);
@@ -969,7 +951,6 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           hotUpdates: [dnsRecords.retry],
         };
       }),
-      options,
     );
 
   const activate = Effect.fn("Domains.activate")(function* (
@@ -1128,16 +1109,11 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
   const stored = yield* Effect.orDie(readDb.read(GatewaySettings.read));
   const panel = yield* Ref.make(stored.settings.panelHostname);
 
-  const setPanelHostname: Shape["setPanelHostname"] = (principal, input, runOptions) =>
+  const setPanelHostname: Shape["setPanelHostname"] = (principal, input) =>
     authorizer.run(
       principal,
       "node.settings.update",
       {},
-      {
-        panelHostname: input.hostname,
-        dnsIntegrationId: input.dnsIntegrationId,
-        originLock: input.originLock,
-      },
       Effect.fn("Domains.setPanelHostname")(function* () {
         const reserved = input.hostname === null ? null : yield* panelHostnameOf(input.hostname);
         const hostname = reserved?.hostname ?? null;
@@ -1168,7 +1144,6 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           hotUpdates: [Ref.set(panel, hostname), routeSignal.wake],
         };
       }),
-      runOptions,
     );
 
   return Domains.of({

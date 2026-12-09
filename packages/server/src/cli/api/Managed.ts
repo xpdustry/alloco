@@ -81,14 +81,12 @@ const fileCreate = Command.make(
     ),
     content: Input.fileArgument("content", "Local file holding the content"),
     ...flags,
-    approval: Calls.approval,
   },
-  ({ unit, target, content, executable, templated, approval }) =>
+  ({ unit, target, content, executable, templated }) =>
     Effect.flatMap(Input.text(content), (text) =>
-      Calls.send(approval, (api, headers) =>
+      Calls.send((api) =>
         api.storage.createManagedFile({
           params: { unitId: unit },
-          headers,
           payload: {
             target,
             content: text,
@@ -110,22 +108,19 @@ const fileEdit = Command.make(
     ),
     ...flags,
     revision: Args.revision,
-    approval: Calls.approval,
   },
-  ({ unit, file, content, executable, templated, revision, approval }) =>
+  ({ unit, file, content, executable, templated, revision }) =>
     Effect.gen(function* () {
       if (Option.isNone(content) && Option.isNone(executable) && Option.isNone(templated)) {
         return yield* usage("pass new content, --executable, or --templated");
       }
       const text = yield* Effect.transposeOption(Option.map(content, Input.text));
       const edited = yield* Calls.revise(
-        approval,
         revision,
         (api) => Effect.map(managedFile(api, unit, file), (read) => read.revision),
-        (api, headers, based) =>
+        (api, based) =>
           api.storage.updateManagedFile({
             params: { unitId: unit, fileId: file },
-            headers,
             payload: {
               ...Args.some("content", text),
               ...Args.some("executable", executable),
@@ -140,17 +135,15 @@ const fileEdit = Command.make(
 
 const fileDelete = Command.make(
   "delete",
-  { unit: Args.unit, file: fileId, revision: Args.revision, approval: Calls.approval },
-  ({ unit, file, revision, approval }) =>
+  { unit: Args.unit, file: fileId, revision: Args.revision },
+  ({ unit, file, revision }) =>
     Calls.revise(
-      approval,
       revision,
       (api) => Effect.map(managedFile(api, unit, file), (read) => read.revision),
-      (api, headers, based) =>
+      (api, based) =>
         api.storage.deleteManagedFile({
           params: { unitId: unit, fileId: file },
           query: { revision: based },
-          headers,
         }),
     ).pipe(Effect.andThen(Render.done(`deleted ${file}`, { fileId: file }))),
 ).pipe(Command.withDescription("Stop writing a managed file"));
@@ -237,10 +230,9 @@ const patchSet = Command.make(
     ),
     entries,
     revision: Args.revision,
-    approval: Calls.approval,
   },
-  ({ unit, target, format, entries: kept, revision, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ unit, target, format, entries: kept, revision }) =>
+    Calls.send((api) =>
       Effect.flatMap(
         Option.match(revision, {
           onNone: () => patchRevision(api, unit, target),
@@ -249,7 +241,6 @@ const patchSet = Command.make(
         (based) =>
           api.storage.setKeyPatch({
             params: { unitId: unit },
-            headers,
             payload: { target, format, entries: kept, revision: based },
           }),
       ),
@@ -262,9 +253,9 @@ const patchSet = Command.make(
 
 const patchDelete = Command.make(
   "delete",
-  { unit: Args.unit, target: patchTarget, revision: Args.revision, approval: Calls.approval },
-  ({ unit, target, revision, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  { unit: Args.unit, target: patchTarget, revision: Args.revision },
+  ({ unit, target, revision }) =>
+    Calls.send((api) =>
       Option.match(revision, {
         onNone: () =>
           Effect.flatMap(patchRevision(api, unit, target), (based) =>
@@ -278,7 +269,6 @@ const patchDelete = Command.make(
           api.storage.deleteKeyPatch({
             params: { unitId: unit },
             query: { target, revision: based },
-            headers,
           }),
         ),
       ),

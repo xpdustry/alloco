@@ -2,7 +2,7 @@ import { Archives } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 
-import { isApprovalPending, type Schemas } from "../api/client.ts";
+import type { Schemas } from "../api/client.ts";
 import {
   filesQuery,
   useCompressArchive,
@@ -153,9 +153,9 @@ function TouchDialog({ unit, directory, onClose, onCreated }: DialogProps) {
         write.mutate(
           { path, content: new Uint8Array(), base: { createOnly: true } },
           {
-            onSuccess: (result) => {
+            onSuccess: () => {
               onClose();
-              if (!isApprovalPending(result)) onCreated(path);
+              onCreated(path);
             },
           },
         );
@@ -192,9 +192,9 @@ export function SaveAsDialog({
         write.mutate(
           { path, content, base: { createOnly: true } },
           {
-            onSuccess: (result) => {
+            onSuccess: () => {
               onClose();
-              if (!isApprovalPending(result)) onSaved(path, content.byteLength);
+              onSaved(path, content.byteLength);
             },
           },
         );

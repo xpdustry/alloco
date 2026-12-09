@@ -4,16 +4,15 @@ import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import type { ApprovalRequired } from "#access/Errors.ts";
 import { Backups } from "#lifecycle/Backups.ts";
 import { KeyPatches } from "#storage/KeyPatches.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import type { VolumeRecord } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/Volumes.ts";
 
-import { asCaller, approved } from "./Callers.ts";
+import { asCaller } from "./Callers.ts";
 import { referenced } from "./Named.ts";
-import { concealed, type Known, problems, settled, settledOnEngine } from "./ProblemMap.ts";
+import { concealed, type Known, problems, problemsOnEngine } from "./ProblemMap.ts";
 
 const volumeOf = (volume: VolumeRecord): Runtime.Volume => ({
   id: volume.id,
@@ -55,9 +54,11 @@ export const layer = HttpApiBuilder.group(
 
     const changeVolume = <E extends Known, R>(
       id: Ids.VolumeId,
-      change: (principal: Principal) => Effect.Effect<VolumeRecord, E | ApprovalRequired, R>,
+      change: (principal: Principal) => Effect.Effect<VolumeRecord, E, R>,
     ) =>
-      asCaller((principal) => settled(Effect.map(change(principal), volumeOf)).pipe(concealed(id)));
+      asCaller((principal) =>
+        problems(Effect.map(change(principal), volumeOf)).pipe(concealed(id)),
+      );
 
     return handlers
       .handle("listVolumes", ({ params }) =>
@@ -67,14 +68,9 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("createVolume", ({ headers, params, payload }) =>
+      .handle("createVolume", ({ params, payload }) =>
         asCaller((principal) =>
-          settled(
-            Effect.map(
-              volumes.create(principal, params.projectId, payload, approved(headers)),
-              volumeOf,
-            ),
-          ),
+          problems(Effect.map(volumes.create(principal, params.projectId, payload), volumeOf)),
         ),
       )
       .handle("getVolume", ({ params }) =>
@@ -85,32 +81,27 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("updateVolumeCap", ({ headers, params, payload }) =>
+      .handle("updateVolumeCap", ({ params, payload }) =>
         changeVolume(params.volumeId, (principal) =>
-          volumes.updateCap(principal, params.volumeId, payload, approved(headers)),
+          volumes.updateCap(principal, params.volumeId, payload),
         ),
       )
-      .handle("setVolumeBackupPolicy", ({ headers, params, payload }) =>
+      .handle("setVolumeBackupPolicy", ({ params, payload }) =>
         changeVolume(params.volumeId, (principal) =>
           Effect.andThen(
             authorizer.sees(principal, [
               { id: params.volumeId },
               ...referenced("storage.setVolumeBackupPolicy", { body: payload }),
             ]),
-            volumes.setBackupPolicy(principal, params.volumeId, payload, approved(headers)),
+            volumes.setBackupPolicy(principal, params.volumeId, payload),
           ),
         ),
       )
-      .handle("deleteVolume", ({ headers, params, query }) =>
+      .handle("deleteVolume", ({ params, query }) =>
         asCaller((principal) =>
-          settledOnEngine(
+          problemsOnEngine(
             volumes
-              .delete(
-                principal,
-                params.volumeId,
-                { deleteBackups: query.deleteBackups === true },
-                approved(headers),
-              )
+              .delete(principal, params.volumeId, { deleteBackups: query.deleteBackups === true })
               .pipe(
                 // Delete backup archives best-effort now; failed removals are retried on the next sweep.
                 Effect.tap((claimed) => Effect.ignore(backups.finishDeletions(claimed))),
@@ -149,31 +140,23 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("createManagedFile", ({ headers, params, payload }) =>
+      .handle("createManagedFile", ({ params, payload }) =>
         asCaller((principal) =>
-          settled(files.create(principal, params.unitId, payload, approved(headers))).pipe(
-            concealed(params.unitId),
+          problems(files.create(principal, params.unitId, payload)).pipe(concealed(params.unitId)),
+        ),
+      )
+      .handle("updateManagedFile", ({ params, payload }) =>
+        asCaller((principal) =>
+          problems(files.update(principal, params.unitId, params.fileId, payload)).pipe(
+            concealed(params.fileId),
           ),
         ),
       )
-      .handle("updateManagedFile", ({ headers, params, payload }) =>
+      .handle("deleteManagedFile", ({ params, query }) =>
         asCaller((principal) =>
-          settled(
-            files.update(principal, params.unitId, params.fileId, payload, approved(headers)),
-          ).pipe(concealed(params.fileId)),
-        ),
-      )
-      .handle("deleteManagedFile", ({ headers, params, query }) =>
-        asCaller((principal) =>
-          settled(
-            files.delete(
-              principal,
-              params.unitId,
-              params.fileId,
-              approved(headers),
-              query.revision,
-            ),
-          ).pipe(concealed(params.fileId)),
+          problems(files.delete(principal, params.unitId, params.fileId, query.revision)).pipe(
+            concealed(params.fileId),
+          ),
         ),
       )
       .handle("listKeyPatches", ({ params }) =>
@@ -184,24 +167,16 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("setKeyPatch", ({ headers, params, payload }) =>
+      .handle("setKeyPatch", ({ params, payload }) =>
         asCaller((principal) =>
-          settled(patches.set(principal, params.unitId, payload, approved(headers))).pipe(
-            concealed(params.unitId),
-          ),
+          problems(patches.set(principal, params.unitId, payload)).pipe(concealed(params.unitId)),
         ),
       )
-      .handle("deleteKeyPatch", ({ headers, params, query }) =>
+      .handle("deleteKeyPatch", ({ params, query }) =>
         asCaller((principal) =>
-          settled(
-            patches.delete(
-              principal,
-              params.unitId,
-              query.target,
-              approved(headers),
-              query.revision,
-            ),
-          ).pipe(concealed(params.unitId)),
+          problems(patches.delete(principal, params.unitId, query.target, query.revision)).pipe(
+            concealed(params.unitId),
+          ),
         ),
       );
   }),

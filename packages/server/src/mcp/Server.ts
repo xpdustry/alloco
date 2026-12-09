@@ -11,7 +11,7 @@ import * as Handlers from "./Handlers.ts";
 import { tools } from "./Tools.ts";
 
 const INSTRUCTIONS =
-  "Manage game servers and web apps on an alloco node. Start with alloco_overview to discover IDs; games are created from a recipe revision listed by alloco_recipes_list. Use alloco_capabilities_check before mutations to check permissions (allow, ask, or deny). Each change tool makes one request, done whole or not at all; one that names a `revision` is refused as stale_revision when it moved since: read again first. alloco_build_create only builds an image: deploy it with alloco_unit_create or alloco_unit_edit naming process.buildId. Logs, lists and metrics are bounded per call: page or poll for more. If a tool returns approval_required, nothing ran: ask the token owner to approve requestId, then retry with identical arguments and approval set to that requestId.";
+  "Manage game servers and web apps on an alloco node. Start with alloco_overview to discover IDs; games are created from a recipe revision listed by alloco_recipes_list. Use alloco_capabilities_check before mutations to check permissions (allow or deny). Each change tool makes one request, done whole or not at all; one that names a `revision` is refused as stale_revision when it moved since: read again first. alloco_build_create only builds an image: deploy it with alloco_unit_create or alloco_unit_edit naming process.buildId. Logs, lists and metrics are bounded per call: page or poll for more. alloco_node_status tells any member of the node whether it is up and about how much room it has; the full alloco_node_health report needs Node read. A token may do only what both it and its owner hold: a refusal names the `missing` rights and, when the owner holds them, an `extendUrl` to hand the owner, and retrying is pointless until they have opened it; to ask ahead of a task, build that link with alloco_token_extend_url.";
 
 /** Supported stateful MCP protocol revisions, ordered newest first. */
 const PROTOCOLS = [
@@ -21,14 +21,15 @@ const PROTOCOLS = [
   McpProtocol.v2024_11_05,
 ] as const;
 
-const registrations = (api: Handlers.V1) =>
-  McpServer.toolkit(tools).pipe(Layer.provide(Handlers.layer(api)));
+const registrations = (api: Handlers.V1, origin: string) =>
+  McpServer.toolkit(tools).pipe(Layer.provide(Handlers.layer(api, origin)));
 
-export const stdio = (api: Handlers.V1) =>
+/** Serves the tools over `api`, a client of the node at `origin`. */
+export const stdio = (api: Handlers.V1, origin: string) =>
   McpServer.layerStdio({
     name: "alloco",
     version: VERSION,
     instructions: INSTRUCTIONS,
     protocols: PROTOCOLS,
-    registrations: registrations(api),
+    registrations: registrations(api, origin),
   }).pipe(Layer.provide(Framing.layer));

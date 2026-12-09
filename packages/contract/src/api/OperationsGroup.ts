@@ -6,7 +6,7 @@ import { OperationState } from "../Events.ts";
 import * as Ids from "../Ids.ts";
 import * as Runtime from "../Runtime.ts";
 import { Authentication } from "./Authentication.ts";
-import { Approved, OperationParams, Query, Refusals, changed } from "./Endpoints.ts";
+import { OperationParams, Query, Refusals } from "./Endpoints.ts";
 
 export class OperationsGroup extends HttpApiGroup.make("operations")
   .add(
@@ -33,9 +33,8 @@ export class OperationsGroup extends HttpApiGroup.make("operations")
     }),
     HttpApiEndpoint.post("recoverOperation", "/operations/:operationId/recover", {
       params: OperationParams,
-      headers: Approved,
       payload: Runtime.OperationRecover,
-      success: changed(Runtime.Operation),
+      success: Runtime.Operation,
       error: Refusals,
     }),
   )

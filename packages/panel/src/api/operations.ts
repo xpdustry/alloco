@@ -1,6 +1,6 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
-import { api, isApprovalPending, read, useAction, type Schemas } from "./client.ts";
+import { api, read, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import { ProblemError } from "./problem.ts";
 
@@ -119,12 +119,12 @@ export const awaitOperation = async (
   return operation;
 };
 
-/** Follows an accepted change to its end; one waiting on approval answers as it is. */
-export const followed = async <A extends Schemas["OperationAccepted"] | Schemas["ApprovalPending"]>(
+/** Follows an accepted change to its end. */
+export const followed = async <A extends Schemas["OperationAccepted"]>(
   answer: Promise<A>,
 ): Promise<A> => {
   const accepted = await answer;
-  if (!isApprovalPending(accepted)) await awaitOperation(accepted.operationId);
+  await awaitOperation(accepted.operationId);
   return accepted;
 };
 

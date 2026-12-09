@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { allowancesQuery, tokensQuery, useRevokeToken } from "../api/auth.ts";
+import { tokensQuery, useRevokeToken } from "../api/auth.ts";
 import type { Schemas } from "../api/client.ts";
-import { remoteOf } from "../api/remote.ts";
-import { actionTitle } from "../approvals/requestWords.ts";
+import { Link } from "../navigation/Link.tsx";
+import { paths } from "../navigation/router.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
@@ -12,13 +12,13 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { Loaded, Remote } from "../ui/Loaded.tsx";
+import { Loaded } from "../ui/Loaded.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { GrantChips } from "./GrantChips.tsx";
 import { EditTokenDialog, MintTokenDialog } from "./TokenDialog.tsx";
 import { type GrantDirectory, useGrantDirectory } from "./useGrantDirectory.ts";
 
-function RevokeDialog({
+export function RevokeDialog({
   token,
   onClose,
 }: {
@@ -35,16 +35,16 @@ function RevokeDialog({
       onClose={onClose}
       onConfirm={() => revoke.mutate(token.id, { onSuccess: onClose })}
     >
-      Any client using this token will lose access immediately, and its session approvals will end.
-      Revoked tokens cannot be restored, so you will need to create a new one.
+      Any client using this token will lose access immediately. Revoked tokens cannot be restored,
+      so you will need to create a new one.
     </ConfirmDialog>
   );
 }
 
-const isLive = (token: Schemas["AgentToken"], now: number) =>
+export const isLive = (token: Schemas["AgentToken"], now: number) =>
   token.revokedAt === null && (token.expiresAt === null || Date.parse(token.expiresAt) > now);
 
-function TokenState({ token }: { readonly token: Schemas["AgentToken"] }) {
+export function TokenState({ token }: { readonly token: Schemas["AgentToken"] }) {
   return token.revokedAt === null ? <Badge>Expired</Badge> : <Badge>Revoked</Badge>;
 }
 
@@ -70,7 +70,11 @@ function TokenRow({
   const now = useNow();
   return (
     <Tr>
-      <Td className="max-w-48 truncate font-medium">{token.name}</Td>
+      <Td className="max-w-48 truncate font-medium">
+        <Link to={paths.token(token.id)} className="hover:underline">
+          {token.name}
+        </Link>
+      </Td>
       <Td>
         <GrantChips directory={directory} grants={token.grants} />
       </Td>
@@ -99,36 +103,6 @@ function TokenRow({
   );
 }
 
-function Allowances() {
-  const allowances = remoteOf(useQuery(allowancesQuery), (data) => data.allowances);
-  if (allowances.state === "loading" || allowances.state === "empty") return null;
-  return (
-    <Card>
-      <CardHeader
-        title="Session approvals"
-        description="Actions approved for this session. They expire automatically, or sooner if permissions or the token change."
-      />
-      <Remote data={allowances} className="m-4">
-        {(list) => (
-          <ul className="divide-y divide-border/60">
-            {list.map((allowance) => (
-              <li
-                key={allowance.id}
-                className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm"
-              >
-                <span>{actionTitle(allowance.action)}</span>
-                <span className="text-xs text-muted-foreground">
-                  Expires <Time at={allowance.expiresAt} />
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Remote>
-    </Card>
-  );
-}
-
 export function Tokens({ org }: { readonly org: string | null }) {
   const tokens = useQuery(tokensQuery);
   const directory = useGrantDirectory();
@@ -142,7 +116,7 @@ export function Tokens({ org }: { readonly org: string | null }) {
           title="Agent tokens"
           description="For the CLI, MCP, and scripts. A token can never exceed your own permissions."
           actions={
-            directory.orgs.length === 0 && directory.failure === null ? undefined : (
+            directory.places.length === 0 && directory.failure === null ? undefined : (
               <Button size="sm" variant="default" onClick={() => setMinting(true)}>
                 <Icon name="plus" />
                 New token
@@ -183,7 +157,6 @@ export function Tokens({ org }: { readonly org: string | null }) {
           }
         </Loaded>
       </Card>
-      <Allowances />
       {minting ? <MintTokenDialog org={org} onClose={() => setMinting(false)} /> : null}
       {editing === null ? null : (
         <EditTokenDialog token={editing} onClose={() => setEditing(null)} />

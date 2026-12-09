@@ -10,13 +10,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-  type Seen,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
@@ -84,20 +78,17 @@ interface Shape {
     principal: Principal,
     org: Ids.OrgId,
     input: IntegrationCreate,
-    options?: RunOptions,
   ) => Effect.Effect<Integration, RunFailure<WriteFailure>>;
   readonly update: (
     principal: Principal,
     org: Ids.OrgId,
     id: Ids.IntegrationId,
     input: IntegrationUpdate,
-    options?: RunOptions,
   ) => Effect.Effect<Integration, RunFailure<WriteFailure>>;
   readonly delete: (
     principal: Principal,
     org: Ids.OrgId,
     id: Ids.IntegrationId,
-    options?: RunOptions,
   ) => Effect.Effect<void, RunFailure<NotFound | Conflict>>;
 }
 
@@ -172,7 +163,7 @@ export const requireCloudflareZone = Effect.fn("Integrations.requireCloudflareZo
   }
 });
 
-const orgIn = (scope: Access.Scope) => {
+const orgIn = (scope: Access.TenantScope) => {
   const place = Access.parseScope(scope);
   return place.kind === "org"
     ? Effect.succeed(place.id)
@@ -487,15 +478,10 @@ const make = Effect.gen(function* () {
     principal: Principal,
     org: Ids.OrgId,
     input: IntegrationCreate,
-    options?: RunOptions,
   ) {
-    const proof = yield* authorizer.authorize(
-      principal,
-      "network.write",
-      { scope: Access.orgScope(org) },
-      input,
-      options,
-    );
+    const proof = yield* authorizer.authorize(principal, "network.write", {
+      scope: Access.orgScope(org),
+    });
     if (input.kind === "cloudflare") {
       yield* verifyToken({
         zone: yield* checkZone(input.address),
@@ -553,15 +539,10 @@ const make = Effect.gen(function* () {
     org: Ids.OrgId,
     id: Ids.IntegrationId,
     input: IntegrationUpdate,
-    options?: RunOptions,
   ) {
-    const proof = yield* authorizer.authorize(
-      principal,
-      "network.write",
-      { scope: Access.orgScope(org) },
-      { id, ...input },
-      options,
-    );
+    const proof = yield* authorizer.authorize(principal, "network.write", {
+      scope: Access.orgScope(org),
+    });
     const check = yield* tokenCheckOf(org, id, input);
     if (check !== undefined) yield* verifyToken(check);
     return yield* authorizer.record(
@@ -589,12 +570,11 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const remove: Shape["delete"] = (principal, org, id, options) =>
+  const remove: Shape["delete"] = (principal, org, id) =>
     authorizer.run(
       principal,
       "network.write",
       { scope: Access.orgScope(org) },
-      { id },
       Effect.fn("Integrations.delete")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const target = yield* orgIn(proof.targets.scope);
@@ -645,7 +625,6 @@ const make = Effect.gen(function* () {
           events: [resourceDeleted({ scope: Access.orgScope(target), resourceId: id, now })],
         };
       }),
-      options,
     );
 
   return Integrations.of({ list, create, update, delete: remove });

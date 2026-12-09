@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { type Capability, useCapability } from "../api/capabilities.ts";
 import { portsQuery, projectQuery, useAddPort, useRemovePort } from "../api/catalog.ts";
-import { isApprovalPending, type Schemas } from "../api/client.ts";
+import type { Schemas } from "../api/client.ts";
 import { nodeIdentityQuery } from "../api/node.ts";
 import { ProblemError } from "../api/problem.ts";
 import {
@@ -48,8 +48,6 @@ function AddPort({
   const add = useAddPort(unit.id);
   const [draft, setDraft] = useState(EMPTY_PORT);
   const [refused, setRefused] = useState<ReadonlyArray<Claim>>([]);
-  // Set when the TCP half of "Both" pauses for approval, leaving UDP for the user to submit.
-  const [queued, setQueued] = useState(false);
   // Guard in-flight requests on unmount so they neither submit the UDP half nor close a reopened dialog.
   const open = useRef(true);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- marks the dialog gone on unmount, so a request still in flight neither sends the UDP half nor closes a later dialog
@@ -76,14 +74,10 @@ function AddPort({
   const submit = async () => {
     const [first, then] = portsOf(draft);
     if (first === undefined) return;
-    const result = await send(first);
+    await send(first);
     if (!open.current) return;
     if (then !== undefined) {
       setDraft({ ...draft, protocol: "udp" });
-      if (isApprovalPending(result)) {
-        setQueued(true);
-        return;
-      }
       await send(then);
       if (!open.current) return;
     }
@@ -98,14 +92,13 @@ function AddPort({
       footer={
         <>
           <Button variant="ghost" onClick={close}>
-            {queued ? "Done" : "Cancel"}
+            Cancel
           </Button>
           <Button
             variant="default"
             disabled={problem !== null}
             loading={add.isPending}
             onClick={() => {
-              setQueued(false);
               submit().catch(() => undefined);
             }}
           >
@@ -114,14 +107,6 @@ function AddPort({
         </>
       }
     >
-      {queued ? (
-        <p
-          role="status"
-          className="mb-4 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
-        >
-          The TCP port was submitted for approval. Submit the UDP port now, or close to skip it.
-        </p>
-      ) : null}
       <PortFields value={draft} ports={ports} claims={claims} onChange={setDraft} />
       <ProblemBanner className="mt-4" error={add.error} />
     </Dialog>

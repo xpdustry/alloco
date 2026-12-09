@@ -7,12 +7,14 @@ import { CopyButton } from "../ui/CopyButton.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { GrantRows } from "./GrantRows.tsx";
+import { GrantRows, LevelGrantRows } from "./GrantRows.tsx";
 import {
   draftOf,
   type GrantDraft,
   grantsOf,
   grantsReady,
+  isLevelGrant,
+  type LevelGrant,
   sameGrants,
   sortGrants,
 } from "./grants.ts";
@@ -36,20 +38,25 @@ const expiresAtOf = (expiry: Expiry) =>
     ? {}
     : { expiresAt: new Date(Date.now() + Number(expiry) * DAY_MS).toISOString() };
 
-const secretOf = (created: Schemas["AgentTokenCreated"] | Schemas["ApprovalPending"] | undefined) =>
-  created !== undefined && "secret" in created ? created.secret : null;
+const secretOf = (created: Schemas["AgentTokenCreated"] | undefined) => created?.secret ?? null;
 
-function ActsOn({ children }: { readonly children: ReactNode }) {
+function ActsOn({
+  label = "Roles",
+  hint = "Assign a role for each scope. You can only grant permissions you have yourself.",
+  children,
+}: {
+  readonly label?: string;
+  readonly hint?: string;
+  readonly children: ReactNode;
+}) {
   const id = useId();
   return (
     <div role="group" aria-labelledby={id} className="flex flex-col gap-1.5">
       <span id={id} className="text-xs font-medium text-muted-foreground">
-        Permissions
+        {label}
       </span>
       {children}
-      <p className="text-xs text-muted-foreground">
-        Assign a role for each scope. You can only grant permissions you have yourself.
-      </p>
+      <p className="text-xs text-muted-foreground">{hint}</p>
     </div>
   );
 }
@@ -136,7 +143,7 @@ function MintForm({
   return (
     <TokenForm
       title="New agent token"
-      description="Agents can act within their assigned permissions and request approval for anything else."
+      description="Agents can do only what their permissions allow, and never more than you can."
       submitLabel="Create token"
       pending={mint.isPending}
       ready={name.trim() !== "" && grantsReady(rows, fits)}
@@ -242,11 +249,17 @@ export function EditTokenDialog({
   const update = useUpdateToken();
   const [name, setName] = useState(token.name);
   const [rows, setRows] = useState<ReadonlyArray<GrantDraft>>(() =>
-    sortGrants(directory.places, token.grants).map((grant) => draftOf(grant)),
+    sortGrants(
+      directory.places,
+      token.grants.flatMap((grant) => ("roleId" in grant ? [grant] : [])),
+    ).map((grant) => draftOf(grant)),
+  );
+  const [levels, setLevels] = useState<ReadonlyArray<LevelGrant>>(() =>
+    sortGrants(directory.places, token.grants.filter(isLevelGrant)),
   );
   const fits = useGrantFits(directory, rows, token.id);
   const renamed = name.trim() !== token.name;
-  const regranted = !sameGrants(rows, token.grants);
+  const regranted = !sameGrants([...rows, ...levels], token.grants);
   return (
     <TokenForm
       title={`Edit ${token.name}`}
@@ -267,7 +280,7 @@ export function EditTokenDialog({
             tokenId: token.id,
             update: {
               ...(renamed ? { name: name.trim() } : {}),
-              ...(regranted ? { grants: grantsOf(rows) } : {}),
+              ...(regranted ? { grants: [...grantsOf(rows), ...levels] } : {}),
             },
           },
           { onSuccess: onClose },
@@ -285,6 +298,19 @@ export function EditTokenDialog({
           onChange={setRows}
         />
       </ActsOn>
+      {levels.length === 0 ? null : (
+        <ActsOn
+          label="Single permissions"
+          hint="Added one by one from links you confirmed. Remove any the token no longer needs."
+        >
+          <LevelGrantRows
+            directory={directory}
+            grants={levels}
+            disabled={update.isPending}
+            onChange={setLevels}
+          />
+        </ActsOn>
+      )}
     </TokenForm>
   );
 }

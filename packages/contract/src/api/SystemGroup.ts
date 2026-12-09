@@ -5,13 +5,14 @@ import * as Schema from "effect/Schema";
 import * as Ids from "../Ids.ts";
 import * as System from "../System.ts";
 import { Authentication } from "./Authentication.ts";
-import { Approved, Query, Refusals, UpstreamRefusals } from "./Endpoints.ts";
+import { Query, Refusals, UpstreamRefusals, created, removed } from "./Endpoints.ts";
 
 const PersonParams = { personId: Ids.PersonId };
 
 /**
- * Node-admin endpoints: agent tokens cannot act as node admin, so calls never return
- * `ApprovalPending`. Backup routes return `unavailable` when the backup directory is inaccessible.
+ * The node's own endpoints: people take Access on the `node` scope, the rest the Node category
+ * there, for a person and for a token alike. Backup routes return `unavailable` when the backup
+ * directory is inaccessible.
  */
 export class SystemGroup extends HttpApiGroup.make("system")
   .add(
@@ -20,29 +21,25 @@ export class SystemGroup extends HttpApiGroup.make("system")
       error: Refusals,
     }),
     HttpApiEndpoint.post("createPerson", "/people", {
-      headers: Approved,
       payload: System.PersonCreate,
-      success: System.Person.pipe(HttpApiSchema.status(201)),
+      success: created(System.Person),
       error: Refusals,
     }),
     HttpApiEndpoint.patch("updatePerson", "/people/:personId", {
       params: PersonParams,
-      headers: Approved,
       payload: System.PersonUpdate,
       success: System.Person,
       error: Refusals,
     }),
     HttpApiEndpoint.post("resetPassword", "/people/:personId/reset-password", {
       params: PersonParams,
-      headers: Approved,
       payload: System.PasswordReset,
-      success: HttpApiSchema.NoContent,
+      success: removed,
       error: Refusals,
     }),
     HttpApiEndpoint.delete("revokePersonSessions", "/people/:personId/sessions", {
       params: PersonParams,
-      headers: Approved,
-      success: HttpApiSchema.NoContent,
+      success: removed,
       error: Refusals,
     }),
     HttpApiEndpoint.get("getSystem", "/system/status", {
@@ -58,7 +55,6 @@ export class SystemGroup extends HttpApiGroup.make("system")
       error: UpstreamRefusals,
     }),
     HttpApiEndpoint.post("startSystemUpdate", "/system/update", {
-      headers: Approved,
       payload: System.SystemUpdateStart,
       success: System.SystemUpdateStarted.pipe(HttpApiSchema.status(202)),
       error: UpstreamRefusals,
@@ -89,7 +85,6 @@ export class SystemGroup extends HttpApiGroup.make("system")
       error: Refusals,
     }),
     HttpApiEndpoint.put("updateBuildSettings", "/system/builds", {
-      headers: Approved,
       payload: System.RevisedBuildSettings,
       success: System.RevisedBuildSettings,
       error: Refusals,
@@ -99,13 +94,11 @@ export class SystemGroup extends HttpApiGroup.make("system")
       error: UpstreamRefusals,
     }),
     HttpApiEndpoint.post("createSystemBackup", "/system/backups", {
-      headers: Approved,
       success: System.SystemBackup.pipe(HttpApiSchema.status(201)),
       error: UpstreamRefusals,
     }),
     HttpApiEndpoint.delete("deleteSystemBackup", "/system/backups/:backupId", {
       params: { backupId: Ids.SystemBackupId },
-      headers: Approved,
       success: HttpApiSchema.NoContent,
       error: UpstreamRefusals,
     }),

@@ -182,7 +182,6 @@ describe("cli/api payloads", () => {
         {
           method: "POST",
           path: variables,
-          approval: undefined,
           body: {
             edits: [
               { op: "set", key: "RCON_PASSWORD", kind: "secret", value: SECRET, revision: null },
@@ -227,6 +226,7 @@ describe("cli/api payloads", () => {
       const sent1 = yield* sentFor([
         "role",
         "create",
+        "--org",
         ORG,
         "--name",
         "Console",
@@ -246,11 +246,12 @@ describe("cli/api payloads", () => {
               config: "none",
               network: "none",
               access: "none",
+              node: "none",
             },
           },
         ],
       ]);
-      const sent2 = yield* sentFor(["member", "grant", `project:${PROJECT}`, PERSON, "Operator"]);
+      const sent2 = yield* sentFor(["member", "grant", PERSON, "Operator", "--project", PROJECT]);
       assert.deepStrictEqual(sent2, [
         [
           "POST",

@@ -302,10 +302,9 @@ const make = Effect.gen(function* () {
   const api = yield* v1(cookie);
   yield* api.catalog.createProject({
     params: { orgId: organisationId },
-    headers: {},
     payload: { name: PROJECT },
   });
-  const backup = yield* api.system.createSystemBackup({ headers: {} });
+  const backup = yield* api.system.createSystemBackup();
   return Installation.of({
     root,
     data,

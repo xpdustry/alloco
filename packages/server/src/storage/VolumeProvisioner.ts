@@ -16,7 +16,6 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import type { RunOptions } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as Hardening from "#engine/Hardening.ts";
@@ -157,7 +156,6 @@ export const prepare = Effect.fn("VolumeProvisioner.prepare")(function* (
   principal: Principal,
   volume: VolumeRecord,
   options: PrepareOptions,
-  runOptions?: RunOptions,
 ) {
   const operationRunner = yield* OperationRunner;
   return yield* operationRunner.submit(
@@ -172,7 +170,6 @@ export const prepare = Effect.fn("VolumeProvisioner.prepare")(function* (
       refs: { volumeId: volume.id },
       input: { volumeId: volume.id },
     },
-    runOptions,
   );
 });
 

@@ -1,16 +1,12 @@
-import { Api, type Errors } from "@alloco/contract";
+import { Api } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { OperationQueries } from "#ops/OperationQueries.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 
-import { asCaller, approved } from "./Callers.ts";
-import { concealed, problems, settled } from "./ProblemMap.ts";
-
-const isPending = <A extends object>(
-  answer: A | Errors.ApprovalPending,
-): answer is Errors.ApprovalPending => "status" in answer;
+import { asCaller } from "./Callers.ts";
+import { concealed, problems } from "./ProblemMap.ts";
 
 export const DEFAULT_PAGE_LIMIT = 50;
 
@@ -56,21 +52,14 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("recoverOperation", ({ headers, params, payload }) =>
+      .handle("recoverOperation", ({ params, payload }) =>
         // Check visibility first so an invisible operation returns 404 rather than leaking required permissions.
         asCaller((principal) =>
           problems(queries.get(principal, params.operationId)).pipe(
             Effect.andThen(
-              settled(
-                operationRunner.recover(
-                  principal,
-                  params.operationId,
-                  payload.decision,
-                  approved(headers),
-                ),
-              ),
+              problems(operationRunner.recover(principal, params.operationId, payload.decision)),
             ),
-            Effect.filterOrElse(isPending, (recovered) =>
+            Effect.flatMap((recovered) =>
               Effect.map(problems(queries.get(principal, recovered.id)), (seen) => seen.value),
             ),
             concealed(params.operationId),

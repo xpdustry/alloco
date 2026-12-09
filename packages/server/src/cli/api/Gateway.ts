@@ -106,13 +106,11 @@ const domainClaim = Command.make(
     originLock: originLock.pipe(Flag.optional),
     provisionDns,
     proxied,
-    approval: Calls.approval,
   },
-  ({ unit, hostname, port, approval, ...settings }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ unit, hostname, port, ...settings }) =>
+    Calls.send((api) =>
       api.gateway.claimDomain({
         params: { unitId: unit },
-        headers,
         payload: { portId: port, hostname, ...settingsOf(settings) },
       }),
     ).pipe(Effect.flatMap(showDomain)),
@@ -142,16 +140,14 @@ const domainUpdate = Command.make(
     originLock: originLock.pipe(Flag.optional),
     provisionDns,
     proxied,
-    approval: Calls.approval,
   },
-  ({ unit, domain, approval, ...settings }) => {
+  ({ unit, domain, ...settings }) => {
     const payload = settingsOf(settings);
     return Object.keys(payload).length === 0
       ? usage("pass --dns, --[no-]origin-lock, --[no-]provision-dns, or --[no-]proxied")
-      : Calls.send(approval, (api, headers) =>
+      : Calls.send((api) =>
           api.gateway.updateDomain({
             params: { unitId: unit, domainId: domain },
-            headers,
             payload,
           }),
         ).pipe(Effect.flatMap(showDomain));
@@ -164,10 +160,10 @@ const domainUpdate = Command.make(
 
 const domainRetry = Command.make(
   "retry",
-  { unit: Args.unit, domain: domainId, approval: Calls.approval },
-  ({ unit, domain, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.gateway.retryDomain({ params: { unitId: unit, domainId: domain }, headers }),
+  { unit: Args.unit, domain: domainId },
+  ({ unit, domain }) =>
+    Calls.send((api) =>
+      api.gateway.retryDomain({ params: { unitId: unit, domainId: domain } }),
     ).pipe(Effect.flatMap(showDomain)),
 ).pipe(
   Command.withDescription(
@@ -177,10 +173,10 @@ const domainRetry = Command.make(
 
 const domainRelease = Command.make(
   "release",
-  { unit: Args.unit, domain: domainId, approval: Calls.approval },
-  ({ unit, domain, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.gateway.releaseDomain({ params: { unitId: unit, domainId: domain }, headers }),
+  { unit: Args.unit, domain: domainId },
+  ({ unit, domain }) =>
+    Calls.send((api) =>
+      api.gateway.releaseDomain({ params: { unitId: unit, domainId: domain } }),
     ).pipe(Effect.andThen(Render.done(`released ${domain}`, { domainId: domain }))),
 ).pipe(Command.withDescription("Release a claimed domain from a unit"));
 
@@ -210,11 +206,11 @@ const showGateway = Render.answer(Gateway.GatewayStatus, (status) =>
 
 const gatewayStatus = Command.make("status", {}, () =>
   Calls.read((api) => api.gateway.getGateway(), showGateway),
-).pipe(Command.withDescription("Show gateway route status and last error (node admin)"));
+).pipe(Command.withDescription("Show gateway route status and last error (Node full)"));
 
 const gatewayReconcile = Command.make("reconcile", {}, () =>
   Calls.read((api) => api.gateway.reconcileGateway(), showGateway),
-).pipe(Command.withDescription("Re-push gateway routes now (node admin)"));
+).pipe(Command.withDescription("Re-push gateway routes now (Node write)"));
 
 const gatewayPanelHostname = Command.make(
   "panel-hostname",
@@ -229,12 +225,10 @@ const gatewayPanelHostname = Command.make(
       "Any organisation's Cloudflare integration (int_...) issuing the panel's certificate by DNS-01, or none for HTTP-01",
     ),
     originLock: originLock.pipe(Flag.optional),
-    approval: Calls.approval,
   },
-  ({ hostname, dns, originLock: lock, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ hostname, dns, originLock: lock }) =>
+    Calls.send((api) =>
       api.gateway.setPanelHostname({
-        headers,
         payload: {
           hostname,
           ...Args.some("dnsIntegrationId", dns),
@@ -244,7 +238,7 @@ const gatewayPanelHostname = Command.make(
     ).pipe(Effect.flatMap(showGateway)),
 ).pipe(
   Command.withDescription(
-    "Set the hostname the panel is served at, and how its certificate is issued; no unit may claim it (node admin)",
+    "Set the hostname the panel is served at, and how its certificate is issued; no unit may claim it (Node full)",
   ),
 );
 
@@ -302,13 +296,11 @@ const portAdd = Command.make(
       Flag.optional,
     ),
     hostPort,
-    approval: Calls.approval,
   },
-  ({ unit, containerPort, protocol, http, hostPort: published, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ unit, containerPort, protocol, http, hostPort: published }) =>
+    Calls.send((api) =>
       api.catalog.addPort({
         params: { unitId: unit },
-        headers,
         payload: {
           containerPort,
           protocol,
@@ -323,15 +315,14 @@ const portAdd = Command.make(
 
 const portEdit = Command.make(
   "edit",
-  { unit: Args.unit, port: portId, hostPort, approval: Calls.approval },
-  ({ unit, port, hostPort: published, approval }) =>
+  { unit: Args.unit, port: portId, hostPort },
+  ({ unit, port, hostPort: published }) =>
     Option.match(published, {
       onNone: () => usage("pass --host-port PORT or --host-port none"),
       onSome: (at) =>
-        Calls.send(approval, (api, headers) =>
+        Calls.send((api) =>
           api.catalog.updatePort({
             params: { unitId: unit, portId: port },
-            headers,
             payload: { hostPort: at },
           }),
         ).pipe(Effect.flatMap(showPort)),
@@ -342,13 +333,10 @@ const portEdit = Command.make(
   ),
 );
 
-const portRemove = Command.make(
-  "remove",
-  { unit: Args.unit, port: portId, approval: Calls.approval },
-  ({ unit, port, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.catalog.removePort({ params: { unitId: unit, portId: port }, headers }),
-    ).pipe(Effect.andThen(Render.done(`removed ${port}`, { portId: port }))),
+const portRemove = Command.make("remove", { unit: Args.unit, port: portId }, ({ unit, port }) =>
+  Calls.send((api) => api.catalog.removePort({ params: { unitId: unit, portId: port } })).pipe(
+    Effect.andThen(Render.done(`removed ${port}`, { portId: port })),
+  ),
 ).pipe(Command.withDescription("Remove a container port"));
 
 export const port = Command.make("port").pipe(

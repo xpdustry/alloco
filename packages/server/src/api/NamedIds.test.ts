@@ -196,6 +196,7 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
       config: "none",
       network: "none",
       access: "none",
+      node: "none",
     },
   }).pipe(Effect.flatMap(decoded(as(Access.Role))));
   const dave = yield* post("/v1/people", { username: "dave", password: PASSWORD }).pipe(
@@ -220,14 +221,12 @@ type Theirs = Fixture["b"];
 // ── the table ───────────────────────────────────────────────────────────────────────────────
 
 /**
- * Who reaches the id and may not use it, and the answer the operation designs for them: the
- * request it files for an agent, or a refusal; while the engine is down, an operation that would
- * drive it answers 503 to whoever it does not refuse.
+ * Who reaches the id and may not use it, and the refusal the operation designs for them, given
+ * before the engine is consulted.
  */
 interface Usable {
   readonly who: "agent" | "unitOwner";
   readonly status: number;
-  readonly down?: number;
 }
 
 interface Row {
@@ -252,9 +251,8 @@ const body =
   (a: Ours, id: string) =>
     [route(a), { method, json: json(id, a) }] as const;
 
-const ASKED: Usable = { who: "agent", status: 202 };
-/** Asked for, and answered 503 instead while the engine is down. */
-const ASKED_ENGINE: Usable = { ...ASKED, down: 503 };
+/** Bob's Viewer token: refused what Bob may do, before the engine is consulted. */
+const REFUSED: Usable = { who: "agent", status: 403 };
 
 const ROWS: ReadonlyArray<Row> = [
   {
@@ -272,7 +270,7 @@ const ROWS: ReadonlyArray<Row> = [
     ours: (a) => a.build,
     theirs: (b) => b.build,
     hidden: true,
-    usable: ASKED_ENGINE,
+    usable: REFUSED,
   },
   {
     operation: "catalog.createUnit",
@@ -288,7 +286,7 @@ const ROWS: ReadonlyArray<Row> = [
     ),
     ours: (a) => a.volume,
     theirs: (b) => b.volume,
-    usable: ASKED_ENGINE,
+    usable: REFUSED,
   },
   {
     operation: "catalog.createUnit",
@@ -304,7 +302,7 @@ const ROWS: ReadonlyArray<Row> = [
     ),
     ours: (a) => a.sibling,
     theirs: (b) => b.unit,
-    usable: ASKED,
+    usable: REFUSED,
   },
   {
     operation: "catalog.updateUnit",
@@ -317,7 +315,7 @@ const ROWS: ReadonlyArray<Row> = [
     ours: (a) => a.build,
     theirs: (b) => b.build,
     hidden: true,
-    usable: ASKED_ENGINE,
+    usable: REFUSED,
   },
   {
     operation: "catalog.updateUnit",
@@ -341,7 +339,7 @@ const ROWS: ReadonlyArray<Row> = [
     ),
     ours: (a) => a.sibling,
     theirs: (b) => b.unit,
-    usable: ASKED,
+    usable: REFUSED,
   },
   {
     operation: "storage.setVolumeBackupPolicy",
@@ -356,7 +354,7 @@ const ROWS: ReadonlyArray<Row> = [
     ),
     ours: (a) => a.policy,
     theirs: (b) => b.policy,
-    usable: ASKED,
+    usable: REFUSED,
   },
   {
     operation: "gateway.claimDomain",
@@ -371,7 +369,7 @@ const ROWS: ReadonlyArray<Row> = [
     ),
     ours: (a) => a.port,
     theirs: (b) => b.port,
-    usable: ASKED,
+    usable: REFUSED,
   },
   {
     operation: "gateway.claimDomain",
@@ -385,7 +383,7 @@ const ROWS: ReadonlyArray<Row> = [
     ],
     ours: (a) => a.integration,
     theirs: (b) => b.integration,
-    usable: ASKED,
+    usable: REFUSED,
   },
   {
     operation: "gateway.updateDomain",
@@ -399,7 +397,7 @@ const ROWS: ReadonlyArray<Row> = [
     ),
     ours: (a) => a.integration,
     theirs: (b) => b.integration,
-    usable: ASKED,
+    usable: REFUSED,
   },
   {
     operation: "backups.createBackupPolicy",
@@ -422,7 +420,7 @@ const ROWS: ReadonlyArray<Row> = [
     ),
     ours: (a) => a.integration,
     theirs: (b) => b.integration,
-    usable: ASKED,
+    usable: REFUSED,
   },
   {
     operation: "backups.updateBackupPolicy",
@@ -444,7 +442,7 @@ const ROWS: ReadonlyArray<Row> = [
     ),
     ours: (a) => a.integration,
     theirs: (b) => b.integration,
-    usable: ASKED,
+    usable: REFUSED,
   },
   {
     operation: "backups.deleteBackupPolicy",
@@ -452,7 +450,7 @@ const ROWS: ReadonlyArray<Row> = [
     call: (a, id) => [`/v1/backup-policies/${a.policy}?replacement=${id}`, { method: "DELETE" }],
     ours: (a) => a.spare,
     theirs: (b) => b.policy,
-    usable: ASKED,
+    usable: REFUSED,
   },
   {
     operation: "builds.createBuild",
@@ -479,7 +477,7 @@ const ROWS: ReadonlyArray<Row> = [
     ],
     ours: (a) => a.backup,
     theirs: (b) => b.backup,
-    usable: ASKED_ENGINE,
+    usable: REFUSED,
   },
 ];
 
@@ -524,9 +522,7 @@ const leaks = Effect.fn("NamedIds.leaks")(function* (send: Send, fixture: Fixtur
     const credential =
       row.usable.who === "agent" ? { bearer: fixture.agent } : { cookie: fixture.unitOwner };
     const sent = yield* send(route, { ...request, ...credential });
-    const designed =
-      engine === "engine down" ? (row.usable.down ?? row.usable.status) : row.usable.status;
-    if (sent.status !== designed) {
+    if (sent.status !== row.usable.status) {
       const text = yield* answerText(sent.json);
       found.push(`${row.operation} ${row.field} (${engine}) as ${row.usable.who}: ${text}`);
     }

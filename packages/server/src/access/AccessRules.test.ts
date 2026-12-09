@@ -1,13 +1,12 @@
 /**
  * Access rules at the edges a mutation run found untested: a token reaches no further than its
- * owner, a read never asks, a session allowance that ended is not spent as an allow-once, and a
- * node is bootstrapped once, by one request, whatever its token table says.
+ * owner, a read beyond a token is refused as a call is, and a node is bootstrapped once, by one
+ * request, whatever its token table says.
  */
 import { Access, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { SqlClient } from "effect/sql";
-import * as TestClock from "effect/testing/TestClock";
 
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -17,29 +16,14 @@ import { Authorizer } from "./Authorizer.ts";
 import { Memberships } from "./Memberships.ts";
 import type { Principal } from "./PrincipalLoader.ts";
 import * as TestAccess from "./TestAccess.ts";
-import { Tokens } from "./Tokens.ts";
 
 const VIEWER_ON = (org: Ids.OrgId): ReadonlyArray<Access.TokenGrant> => [
   { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
 ];
 
-const restart = (principal: Principal, unit: Ids.UnitId, approval?: Ids.RequestId) =>
+const restart = (principal: Principal, unit: Ids.UnitId) =>
   Effect.flatMap(Authorizer, (authorizer) =>
-    authorizer.run(
-      principal,
-      "power.restart",
-      { unit },
-      { note: "now" },
-      () => Effect.succeed({ result: "ran" }),
-      approval === undefined ? {} : { approval },
-    ),
-  );
-
-const askedBy = <A, E extends { readonly _tag: string }, R>(call: Effect.Effect<A, E, R>) =>
-  Effect.flatMap(Effect.flip(call), (error) =>
-    error._tag === "ApprovalRequired" && "requestId" in error
-      ? Effect.succeed(Ids.RequestId.make(String(error.requestId)))
-      : Effect.die(error),
+    authorizer.run(principal, "power.restart", { unit }, () => Effect.succeed({ result: "ran" })),
   );
 
 /** Lena owns the organisation; her agent only views it. */
@@ -68,31 +52,17 @@ layer(TestStore.platform, { buildPerTest: true })("access rules", (it) => {
     ),
   );
 
-  it.effect("refuses a read a token would have to ask for, filing nothing", () =>
+  it.effect("refuses a read beyond a token as the call would be, with the same link", () =>
     TestAccess.world((world) =>
       Effect.gen(function* () {
-        const { agent, lena, paper } = yield* scene(world);
+        const { agent, paper } = yield* scene(world);
         const authorizer = yield* Authorizer;
-        const read = yield* TestAccess.refusal(
+        const read = yield* Effect.flip(
           authorizer.read(agent, (viewer) => viewer.require("power.restart", { unit: paper })),
         );
-        assert.strictEqual(read, "Forbidden");
-        const { value: pending } = yield* (yield* Tokens).requests(lena);
-        assert.deepStrictEqual(pending, []);
-      }),
-    ),
-  );
-
-  it.effect("never spends a session allowance that ended as an allow-once", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const { agent, lena, paper } = yield* scene(world);
-        const tokens = yield* Tokens;
-        const request = yield* askedBy(restart(agent, paper));
-        yield* tokens.decide(lena, request, "allow_session");
-        yield* TestClock.adjust("61 minutes");
-        const retried = yield* TestAccess.refusal(restart(agent, paper, request));
-        assert.strictEqual(retried, "Forbidden");
+        const call = yield* Effect.flip(restart(agent, paper));
+        assert.strictEqual(read._tag, "Forbidden");
+        assert.deepStrictEqual(read, call);
       }),
     ),
   );

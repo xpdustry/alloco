@@ -21,13 +21,13 @@ import { SignInForm } from "./SignIn.tsx";
 const codeOf = () => new URLSearchParams(globalThis.location.search).get("code") ?? "";
 
 /** Finds where to land before leaving: the used-up invite must be gone before the session's reads reset. */
-const landed = async (made: Schemas["Membership"] | Schemas["ApprovalPending"]) => {
-  const scope = "scope" in made ? made.scope : "";
+const landed = async ({ scope }: Schemas["Membership"]) => {
   const org = homeOf(scope) === "/" ? await orgOfScope(scope).catch(() => null) : null;
   navigate(homeOf(scope, org), { replace: true });
 };
 
 const placeOf = (invite: Schemas["InvitePreview"]) => {
+  if (invite.scope === "node") return "every organisation and the node itself";
   if (invite.scope.startsWith("org:")) return "the entire organisation";
   if (invite.scopeName !== null) return invite.scopeName;
   return invite.scope.startsWith("project:") ? "a project" : "a server";
@@ -37,7 +37,7 @@ function Preview({ invite }: { readonly invite: Schemas["InvitePreview"] }) {
   return (
     <div className="mb-4 rounded-lg border border-border bg-background/40 px-4 py-3 text-sm">
       <p>
-        Join <span className="font-medium">{invite.organisationName}</span> as{" "}
+        Join <span className="font-medium">{invite.organisationName ?? "this node"}</span> as{" "}
         <span className="font-medium">{invite.roleName}</span>.
       </p>
       <p className="mt-1 text-xs text-muted-foreground">

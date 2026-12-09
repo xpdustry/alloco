@@ -1,8 +1,10 @@
-import { Access, System } from "@alloco/contract";
+import { Access, Errors, type Ids, System } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Rec from "effect/Record";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -36,6 +38,16 @@ import {
 } from "./TestHttp.ts";
 
 const decodePerson = as(System.Person);
+
+const NO_LEVELS: Access.Levels = {
+  console: "none",
+  power: "none",
+  data: "none",
+  config: "none",
+  network: "none",
+  access: "none",
+  node: "none",
+};
 const decodePeople = as(System.PersonList);
 const decodeBackup = as(System.SystemBackup);
 const decodeBackups = as(System.SystemBackupList);
@@ -70,6 +82,7 @@ const writtenLog = Effect.gen(function* () {
   const dataDir = yield* TestStore.dataDir;
   return yield* TestSystem.keptLog(dataDir, lines);
 });
+const JsonObject = Schema.Record(Schema.String, Schema.Unknown);
 const Throttled = Schema.Struct({ type: Schema.String, retryAfterSeconds: Schema.Int });
 const PanelProxyConfig = Schema.Struct({
   apps: Schema.Struct({
@@ -98,16 +111,32 @@ const PanelProxyConfig = Schema.Struct({
 });
 const decodePanelProxyConfig = Schema.decodeUnknownEffect(PanelProxyConfig);
 
-/** Bob, made by the node admin with the test password. */
-const createBob = (send: Send, cookie: string, nodeAdmin = false) =>
+/** Someone made by the node admin with the test password, holding nothing yet. */
+const createPerson = (send: Send, cookie: string, username: string) =>
   send("/v1/people", {
     method: "POST",
     cookie,
-    json: { username: "bob", password: PASSWORD, nodeAdmin },
+    json: { username, password: PASSWORD },
   }).pipe(
     Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 201))),
     Effect.flatMap((sent) => decodePerson(sent.json)),
   );
+
+const createBob = (send: Send, cookie: string) => createPerson(send, cookie, "bob");
+
+/** Grants `personId` the role `roleId` on the node. */
+const grantNode = (send: Send, cookie: string, personId: string, roleId: Ids.RoleId) =>
+  send("/v1/memberships", {
+    method: "POST",
+    cookie,
+    json: { personId, scope: Access.NODE_SCOPE, roleId },
+  }).pipe(
+    Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 201))),
+    Effect.flatMap((sent) => as(Access.Membership)(sent.json)),
+  );
+
+const peopleOf = (send: Send, cookie: string) =>
+  send("/v1/people", { cookie }).pipe(Effect.flatMap((sent) => decodePeople(sent.json)));
 
 const patch = (send: Send, cookie: string, personId: string, json: System.PersonUpdate) =>
   send(`/v1/people/${personId}`, { method: "PATCH", cookie, json });
@@ -173,7 +202,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
           const { send } = yield* harness;
           const cookie = yield* signIn(send);
           const bob = yield* createBob(send, cookie);
-          assert.deepInclude(bob, { username: "bob", nodeAdmin: false, disabled: false });
+          assert.deepInclude(bob, { username: "bob", nodeMembership: null, disabled: false });
           yield* refused(
             send("/v1/people", {
               method: "POST",
@@ -186,12 +215,55 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
             Effect.flatMap((sent) => decodePeople(sent.json)),
           );
           assert.deepStrictEqual(
-            Arr.map(listed.people, (person) => [person.username, person.activeSessionCount]),
+            Arr.map(listed.people, (person) => [
+              person.username,
+              person.activeSessionCount,
+              person.nodeMembership?.roleId ?? null,
+            ]),
             [
               // The session bootstrap's world signed in with, and this one.
-              [ADMIN.username, 2],
-              ["bob", 0],
+              [ADMIN.username, 2, Access.NODE_ADMIN_ROLE_ID],
+              ["bob", 0, null],
             ],
+          );
+        }),
+      ),
+    );
+
+    it.effect("creates someone holding nothing, who sees the node once granted Node Viewer", () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const bob = yield* createBob(send, cookie);
+          const bobCookie = yield* signIn(send, "bob");
+          const me = yield* meAs(send, { cookie: bobCookie }).pipe(
+            Effect.flatMap((sent) => as(Access.Me)(sent.json)),
+          );
+          assert.strictEqual(me.node.node, "none");
+          yield* answersProblem(send("/v1/node/health", { cookie: bobCookie }), 403);
+          yield* answersProblem(send("/v1/system/status", { cookie: bobCookie }), 403);
+
+          const granted = yield* grantNode(send, cookie, bob.id, Access.NODE_VIEWER_ROLE_ID);
+          const listed = yield* peopleOf(send, cookie);
+          assert.deepStrictEqual(
+            Arr.findFirst(listed.people, (person) => person.id === bob.id).pipe(
+              Option.map((person) => person.nodeMembership),
+              Option.getOrNull,
+            ),
+            { id: granted.id, roleId: Access.NODE_VIEWER_ROLE_ID },
+          );
+          yield* answers(send("/v1/node/health", { cookie: bobCookie }), 200);
+          yield* answers(send("/v1/system/status", { cookie: bobCookie }), 200);
+          // Node read lists no one and changes nothing.
+          yield* answersProblem(send("/v1/people", { cookie: bobCookie }), 403);
+          yield* answersProblem(
+            send("/v1/orgs", {
+              method: "POST",
+              cookie: bobCookie,
+              json: { name: "mine", budget: ADMIN.budget },
+            }),
+            403,
           );
         }),
       ),
@@ -202,30 +274,47 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
         Effect.gen(function* () {
           const { send } = yield* harness;
           const cookie = yield* signIn(send);
-          const people = yield* send("/v1/people", { cookie }).pipe(
-            Effect.flatMap((sent) => decodePeople(sent.json)),
-          );
-          const admin = people.people[0];
-          assert.isDefined(admin);
-          if (admin === undefined) return;
+          const admin = (yield* peopleOf(send, cookie)).people[0];
+          const held = admin?.nodeMembership;
+          if (admin === undefined || held === undefined || held === null) {
+            return assert.fail("the bootstrapped admin holds Node Admin");
+          }
           const lastAdmin = <R>(call: Effect.Effect<Sent, never, R>) =>
             Effect.map(refused(call, 409), (problem) =>
               assert.strictEqual(problem.code, "last_node_admin"),
             );
-          yield* lastAdmin(patch(send, cookie, admin.id, { nodeAdmin: false }));
+          const demote = (who: string, membership: Ids.MembershipId) =>
+            send(`/v1/memberships/${membership}`, {
+              method: "PATCH",
+              cookie: who,
+              json: { roleId: Access.NODE_VIEWER_ROLE_ID },
+            });
+          const remove = (who: string, membership: Ids.MembershipId) =>
+            send(`/v1/memberships/${membership}`, { method: "DELETE", cookie: who });
           yield* lastAdmin(patch(send, cookie, admin.id, { disabled: true }));
+          yield* lastAdmin(demote(cookie, held.id));
+          yield* lastAdmin(remove(cookie, held.id));
 
-          const bob = yield* createBob(send, cookie, true);
-          const demoted = yield* patch(send, cookie, admin.id, { nodeAdmin: false }).pipe(
-            Effect.flatMap((sent) => decodePerson(sent.json)),
+          const bob = yield* createBob(send, cookie);
+          const bobAdmin = yield* grantNode(send, cookie, bob.id, Access.NODE_ADMIN_ROLE_ID);
+          const demoted = yield* demote(cookie, held.id).pipe(
+            Effect.flatMap((sent) => as(Access.Membership)(sent.json)),
           );
-          assert.isFalse(demoted.nodeAdmin);
+          assert.strictEqual(demoted.roleId, Access.NODE_VIEWER_ROLE_ID);
           // The admin's own session lost the right the moment the commit landed.
           yield* answersProblem(send("/v1/people", { cookie }), 403);
           const bobCookie = yield* signIn(send, "bob");
           yield* lastAdmin(patch(send, bobCookie, bob.id, { disabled: true }));
-          yield* answers(patch(send, bobCookie, admin.id, { nodeAdmin: true }), 200);
-          yield* answers(patch(send, bobCookie, bob.id, { nodeAdmin: false }), 200);
+          yield* lastAdmin(remove(bobCookie, bobAdmin.id));
+          yield* answers(
+            send(`/v1/memberships/${held.id}`, {
+              method: "PATCH",
+              cookie: bobCookie,
+              json: { roleId: Access.NODE_ADMIN_ROLE_ID },
+            }),
+            200,
+          );
+          yield* answers(remove(bobCookie, bobAdmin.id), 204);
         }),
       ),
     );
@@ -265,7 +354,8 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
         Effect.gen(function* () {
           const { send } = yield* harness;
           const cookie = yield* signIn(send);
-          const bob = yield* createBob(send, cookie, true);
+          const bob = yield* createBob(send, cookie);
+          yield* grantNode(send, cookie, bob.id, Access.NODE_ADMIN_ROLE_ID);
           yield* answers(patch(send, cookie, bob.id, { disabled: true }), 200);
           yield* answersProblem(login(send, "bob", PASSWORD), 401);
           const authenticator = yield* Authenticator;
@@ -324,6 +414,94 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
             }),
             404,
           );
+        }),
+      ),
+    );
+
+    it.effect("resets only the password of someone whose rights the caller covers", () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const admin = (yield* peopleOf(send, cookie)).people[0];
+          if (admin === undefined) return assert.fail("bootstrapped admin");
+          const role = yield* send("/v1/node/roles", {
+            method: "POST",
+            cookie,
+            json: { name: "People", levels: { ...NO_LEVELS, access: "full" } },
+          }).pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));
+          const carol = yield* createPerson(send, cookie, "carol");
+          yield* grantNode(send, cookie, carol.id, role.id);
+          const bob = yield* createBob(send, cookie);
+          const carolCookie = yield* signIn(send, "carol");
+          const reset = (personId: string) =>
+            send(`/v1/people/${personId}/reset-password`, {
+              method: "POST",
+              cookie: carolCookie,
+              json: { password: "a much longer new passphrase" },
+            });
+          yield* answers(reset(bob.id), 204);
+          // A new password is a way in as the admin, whose Node full Carol does not hold.
+          const refusal = yield* answersProblem(reset(admin.id), 403);
+          assert.strictEqual(refusal.type, "https://alloco.dev/problems/forbidden");
+          yield* answers(login(send, ADMIN.username, PASSWORD), 200);
+        }),
+      ),
+    );
+
+    it.effect("refuses a reset alike whoever it names, to someone with no business resetting", () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const admin = (yield* peopleOf(send, cookie)).people[0];
+          if (admin === undefined) return assert.fail("bootstrapped admin");
+          const dave = yield* createPerson(send, cookie, "dave");
+          yield* answers(
+            send("/v1/memberships", {
+              method: "POST",
+              cookie,
+              json: {
+                personId: dave.id,
+                scope: Access.orgScope(org),
+                roleId: Access.OWNER_ROLE_ID,
+              },
+            }),
+            201,
+          );
+          yield* createPerson(send, cookie, "carol");
+          const carolCookie = yield* signIn(send, "carol");
+          const refusals = yield* Effect.forEach(
+            [admin.id, dave.id, "per_00000000000000000000000000"],
+            (personId) =>
+              Effect.gen(function* () {
+                const sent = yield* send(`/v1/people/${personId}/reset-password`, {
+                  method: "POST",
+                  cookie: carolCookie,
+                  json: { password: "a much longer new passphrase" },
+                });
+                yield* answersProblem(Effect.succeed(sent), 403);
+                yield* as(Errors.Forbidden)(sent.json);
+                const body = yield* as(JsonObject)(sent.json);
+                return Rec.remove(body, "instance");
+              }),
+            { concurrency: 1 },
+          );
+          const refused = {
+            type: "https://alloco.dev/problems/forbidden",
+            title: "Permission denied",
+            status: 403,
+            detail: "Missing rights.",
+            missing: [
+              { kind: "level", category: "access", level: "full", scope: Access.NODE_SCOPE },
+            ],
+          };
+          assert.deepStrictEqual<unknown>(
+            refusals,
+            [refused, refused, refused],
+            "a Node Admin, a person holding an organisation she cannot see, and nobody at all",
+          );
+          yield* answers(login(send, "dave", PASSWORD), 200);
         }),
       ),
     );

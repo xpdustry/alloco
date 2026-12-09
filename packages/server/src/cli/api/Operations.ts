@@ -33,7 +33,6 @@ const operationLines = (operation: Runtime.Operation) => [
     ["kind", operation.kind],
     ["state", operation.state],
     ["actor", operation.actor],
-    ["request", Render.orDash(operation.requestId)],
     ["error", Render.orDash(operation.error)],
     ["output", Render.orDash(operation.outputCursor)],
   ]),
@@ -124,13 +123,11 @@ const operationRecover = Command.make(
       Runtime.OperationRecover.fields.decision,
       "Recovery action: retry or abandon",
     ),
-    approval: Calls.approval,
   },
-  ({ operation, decision, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ operation, decision }) =>
+    Calls.send((api) =>
       api.operations.recoverOperation({
         params: { operationId: operation },
-        headers,
         payload: { decision },
       }),
     ).pipe(Effect.flatMap(showRecovered)),

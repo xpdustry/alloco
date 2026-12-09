@@ -10,7 +10,6 @@ import * as SchemaAST from "effect/SchemaAST";
 
 import { Api } from "../Api.ts";
 import { OperationAccepted } from "../Backups.ts";
-import { ApprovalPending } from "../Errors.ts";
 
 /** A success schema as the server encodes it: contract schemas need no services. */
 interface Member {
@@ -106,16 +105,20 @@ const swallowed = (endpoints: ReadonlyArray<Endpoint>) =>
     { concurrency: 1 },
   ).pipe(Effect.map((found) => Arr.dedupe(Arr.flatten(Arr.flatten(found)))));
 
-/** `remove` declares f9b1f05's order; `start` swaps two 202 members that tell each other apart. */
+const Pending = Schema.Struct({ status: Schema.Literal("pending") })
+  .pipe(HttpApiSchema.status(202))
+  .annotate({ identifier: "Pending" });
+
+/** `remove` puts the member that takes any value first; `start` swaps two 202 members that tell each other apart. */
 class Misordered extends HttpApiGroup.make("misordered")
   .add(
     HttpApiEndpoint.delete("remove", "/things", {
-      success: [HttpApiSchema.NoContent, ApprovalPending],
+      success: [HttpApiSchema.NoContent, Pending],
     }),
   )
   .add(
     HttpApiEndpoint.post("start", "/things", {
-      success: [ApprovalPending, OperationAccepted.pipe(HttpApiSchema.status(202))],
+      success: [Pending, OperationAccepted.pipe(HttpApiSchema.status(202))],
     }),
   ) {}
 
@@ -124,21 +127,19 @@ class MisorderedApi extends HttpApi.make("misordered").add(Misordered) {}
 describe("api/Endpoints", () => {
   it.effect("answers every member of every success union as itself, sent and read back", () =>
     Effect.gen(function* () {
-      const endpoints = unionsOf(Api);
-      assert.isAbove(endpoints.length, 70, "reflection finds the unions");
-      const found = yield* swallowed(endpoints);
+      const found = yield* swallowed(unionsOf(Api));
       assert.deepStrictEqual(found, []);
     }),
   );
 
   it.effect(
-    "catches a member that swallows a later one, and only that, as NoContent did ApprovalPending",
+    "catches a member that swallows a later one, and only that, as NoContent does a body",
     () =>
       Effect.gen(function* () {
         const found = yield* MisorderedApi.pipe(unionsOf, swallowed);
         assert.deepStrictEqual(found, [
-          "DELETE /things: a 202 ApprovalPending answers as 204 Void",
-          "DELETE /things: a 202 ApprovalPending is sent as null",
+          "DELETE /things: a 202 Pending answers as 204 Void",
+          "DELETE /things: a 202 Pending is sent as null",
         ]);
       }),
   );
