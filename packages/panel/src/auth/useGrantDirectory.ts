@@ -21,6 +21,8 @@ export interface GrantDirectory {
   readonly orgs: ReadonlyArray<Schemas["Organisation"]>;
   readonly failure: Failure | null;
   readonly places: ReadonlyArray<Place>;
+  /** True while scopes or readable role lists needed to expand custom roles are still loading. */
+  readonly rolesLoading: boolean;
   readonly roleName: (scope: string, role: string) => string;
   /** What a role held on `scope` gives; `undefined` for a custom role this person cannot list. */
   readonly levelsOfRole: (scope: string, role: string) => Schemas["Levels"] | undefined;
@@ -43,16 +45,26 @@ export const useGrantDirectory = (): GrantDirectory => {
     { action: "role.list", targets: { scope: NODE_SCOPE } },
     ...orgs.map((org) => ({ action: "role.list", targets: { org: org.id } }) as const),
   ]);
-  const nodeRoles = useQuery({
+  const nodeRolesQuery = useQuery({
     ...rolesQuery(NODE_SCOPE),
     enabled: onNode && nodeGate?.allowed === true,
-  }).data?.roles;
+  });
+  const nodeRoles = nodeRolesQuery.data?.roles;
   const roleLists = useQueries({
     queries: orgs.map((org, index) => ({
       ...rolesQuery(org.id),
       enabled: roleGates[index]?.allowed === true,
     })),
   });
+  const rolesLoading =
+    orgsRead.state === "loading" ||
+    projectReads.some((read) => read.state === "loading") ||
+    unitReads.some((read) => read.state === "loading") ||
+    (onNode &&
+      (nodeGate?.state === "checking" ||
+        (nodeGate?.allowed === true && nodeRolesQuery.isPending))) ||
+    roleGates.some((gate) => gate.state === "checking") ||
+    orgs.some((_, index) => roleGates[index]?.allowed === true && roleLists[index]?.isPending);
   const places = placesOf(
     orgs,
     (org) => dataOf(projectReads[orgs.findIndex((each) => each.id === org)] ?? LOADING) ?? [],
@@ -69,6 +81,7 @@ export const useGrantDirectory = (): GrantDirectory => {
     orgs,
     failure: failureOf([orgsRead, ...projectReads, ...unitReads]),
     places,
+    rolesLoading,
     roleName: (scope, role) => roleNameOf(orgRoles(scope), role),
     levelsOfRole: (scope, role) =>
       [...(orgRoles(scope) ?? []), ...BUILT_IN_ROLES, ...NODE_BUILT_IN_ROLES].find(

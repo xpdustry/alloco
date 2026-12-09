@@ -39,7 +39,7 @@ export function ConfirmDialog({
 }) {
   const typedId = useId();
   const [typed, setTyped] = useState("");
-  const unconfirmed = typeToConfirm !== undefined && typed.trim() !== typeToConfirm;
+  const unconfirmed = typeToConfirm !== undefined && typed !== typeToConfirm;
   return (
     <AlertDialog
       open

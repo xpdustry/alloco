@@ -1,3 +1,5 @@
+import { BuiltInRoles } from "@alloco/contract/pure";
+
 import type { Schemas } from "../api/client.ts";
 import type { IconName } from "../ui/Icons.tsx";
 
@@ -215,69 +217,31 @@ interface BuiltInRole extends Pick<Schemas["Role"], "id" | "name" | "levels"> {
   readonly summary: string;
 }
 
-const levelsOf = (
-  base: Level,
-  others: Partial<Readonly<Record<Category, Level>>> = {},
-): Schemas["Levels"] => ({
-  console: base,
-  power: base,
-  data: base,
-  config: base,
-  network: base,
-  access: base,
-  node: "none",
-  ...others,
+const ROLE_SUMMARIES: Readonly<Record<BuiltInRoles.BuiltInRoleId, string>> = {
+  [BuiltInRoles.OWNER_ROLE_ID]:
+    "Everything where they are invited: custom images, Git builds, settings and access.",
+  [BuiltInRoles.HOST_ROLE_ID]:
+    "Create and run game servers from recipes; cannot run custom images or builds.",
+  [BuiltInRoles.OPERATOR_ROLE_ID]:
+    "Run servers, use their console, edit files and back up; cannot change settings.",
+  [BuiltInRoles.VIEWER_ROLE_ID]: "See everything, change nothing.",
+  [BuiltInRoles.NODE_ADMIN_ROLE_ID]: "Full control of this node and all organisations.",
+  [BuiltInRoles.NODE_OPERATOR_ROLE_ID]: "Manages orgs, budgets, recipes, builds, and gateway.",
+  [BuiltInRoles.NODE_VIEWER_ROLE_ID]: "Read-only view of node health, logs, and status.",
+};
+
+const withSummary = (role: BuiltInRoles.BuiltInRoleSpec): BuiltInRole => ({
+  ...role,
+  summary: ROLE_SUMMARIES[role.id],
 });
 
-export const BUILT_IN_ROLES: ReadonlyArray<BuiltInRole> = [
-  {
-    id: "rol_00000000000000000000000001",
-    name: "Owner",
-    levels: levelsOf("write", { data: "full", config: "full" }),
-    summary: "Everything where they are invited: custom images, Git builds, settings and access.",
-  },
-  {
-    id: "rol_00000000000000000000000004",
-    name: "Host",
-    levels: levelsOf("write", { data: "full", access: "read" }),
-    summary: "Create and run game servers from recipes; cannot run custom images or builds.",
-  },
-  {
-    id: "rol_00000000000000000000000002",
-    name: "Operator",
-    levels: levelsOf("read", { console: "write", power: "write", data: "write" }),
-    summary: "Run servers, use their console, edit files and back up; cannot change settings.",
-  },
-  {
-    id: "rol_00000000000000000000000003",
-    name: "Viewer",
-    levels: levelsOf("read"),
-    summary: "See everything, change nothing.",
-  },
-];
+export const BUILT_IN_ROLES: ReadonlyArray<BuiltInRole> =
+  BuiltInRoles.TENANT_ROLES.map(withSummary);
 
-export const NODE_VIEWER_ROLE = "rol_00000000000000000000000007";
+export const NODE_VIEWER_ROLE = BuiltInRoles.NODE_VIEWER_ROLE_ID;
 
-export const NODE_BUILT_IN_ROLES: ReadonlyArray<BuiltInRole> = [
-  {
-    id: "rol_00000000000000000000000005",
-    name: "Node Admin",
-    levels: levelsOf("write", { data: "full", config: "full", access: "full", node: "full" }),
-    summary: "Full control of this node and all organisations.",
-  },
-  {
-    id: "rol_00000000000000000000000006",
-    name: "Node Operator",
-    levels: { ...levelsOf("none", { power: "read", network: "read" }), node: "write" },
-    summary: "Manages orgs, budgets, recipes, builds, and gateway.",
-  },
-  {
-    id: NODE_VIEWER_ROLE,
-    name: "Node Viewer",
-    levels: { ...levelsOf("none", { power: "read", network: "read" }), node: "read" },
-    summary: "Read-only view of node health, logs, and status.",
-  },
-];
+export const NODE_BUILT_IN_ROLES: ReadonlyArray<BuiltInRole> =
+  BuiltInRoles.NODE_ROLES.map(withSummary);
 
 export const builtInRolesOf = (home: RoleHome): ReadonlyArray<BuiltInRole> =>
   home === NODE_HOME ? NODE_BUILT_IN_ROLES : BUILT_IN_ROLES;

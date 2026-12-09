@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import * as Toaster from "./Toaster.tsx";
 
 const typed = (input: HTMLInputElement, value: string) => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
@@ -57,11 +58,29 @@ describe("ConfirmDialog", () => {
     await act(async () => dialog.root.unmount());
   });
 
+  it("shows a fallback toast instead of throwing when the clipboard API is unavailable", async () => {
+    vi.stubGlobal("navigator", {});
+    const toasted = vi.spyOn(Toaster, "toast");
+    const dialog = await open();
+    const chip = dialog.button("Copy pvp-test");
+    await act(async () => chip?.click());
+    expect(toasted).toHaveBeenCalledWith(
+      "danger",
+      "Could not copy to clipboard",
+      "Select the name and type it instead.",
+    );
+    expect(chip?.textContent).toBe("pvp-test");
+    toasted.mockRestore();
+    await act(async () => dialog.root.unmount());
+  });
+
   it("deletes only once the exact name is typed", async () => {
     const dialog = await open();
     const go = dialog.button("Delete pvp-test");
     expect(go?.disabled).toBe(true);
     await act(async () => typed(dialog.input, "pvp-tes"));
+    expect(go?.disabled).toBe(true);
+    await act(async () => typed(dialog.input, "  pvp-test  "));
     expect(go?.disabled).toBe(true);
     await act(async () => typed(dialog.input, "pvp-test"));
     expect(go?.disabled).toBe(false);

@@ -17,15 +17,23 @@ export function CopyChip({
   readonly className?: string;
 }) {
   const [copied, setCopied] = useState(false);
-  const onClick = () =>
-    void navigator.clipboard.writeText(text).then(
-      () => {
+  const fail = () =>
+    toast("danger", "Could not copy to clipboard", "Select the name and type it instead.");
+  const onClick = () => {
+    if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
+      fail();
+      return;
+    }
+    try {
+      void navigator.clipboard.writeText(text).then(() => {
         setCopied(true);
         announce("Copied");
         setTimeout(() => setCopied(false), COPIED_MS);
-      },
-      () => toast("danger", "Could not copy to clipboard", "Select the name and type it instead."),
-    );
+      }, fail);
+    } catch {
+      fail();
+    }
+  };
   return (
     <Tooltip content={copied ? "Copied" : "Copy name"} className={cn("max-w-full", className)}>
       <button

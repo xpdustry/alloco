@@ -17,7 +17,7 @@ import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
-import { GrantChips, levelText } from "./GrantChips.tsx";
+import { levelText } from "./GrantChips.tsx";
 import { NODE_SCOPE, placeLabel, sameGrants, scopeOptions, type TokenGrant } from "./grants.ts";
 import {
   draftsOfGrants,
@@ -42,10 +42,13 @@ type Token = Schemas["AgentToken"];
 const secretOf = (created: Schemas["AgentTokenCreated"] | undefined) => created?.secret ?? null;
 
 /** Minting or updating `token` with `grants`: what the server checks against its owner's access. */
-const checkOf = (token: string | null, grants: ReadonlyArray<TokenGrant>): Schemas["Check"] =>
+const checkOf = (token: string | null, grants?: ReadonlyArray<TokenGrant>): Schemas["Check"] =>
   token === null
-    ? { action: "token.mint", targets: { grants: [...grants] } }
-    : { action: "token.update", targets: { resource: token, grants: [...grants] } };
+    ? { action: "token.mint", targets: { grants: [...(grants ?? [])] } }
+    : {
+        action: "token.update",
+        targets: { resource: token, ...(grants === undefined ? {} : { grants: [...grants] }) },
+      };
 
 const ABOVE = "Above your access.";
 
@@ -106,10 +109,14 @@ function Summary({
   directory,
   drafts,
   kept,
+  pending,
+  onRemoveKept,
 }: {
   readonly directory: GrantDirectory;
   readonly drafts: ReadonlyArray<ScopeDraft>;
   readonly kept: ReadonlyArray<TokenGrant>;
+  readonly pending: boolean;
+  readonly onRemoveKept: (index: number) => void;
 }) {
   return (
     <dl aria-label="What this token can do" className="flex flex-col gap-1.5 text-xs">
@@ -133,8 +140,37 @@ function Summary({
       {kept.length === 0 ? null : (
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <dt className="font-medium">Roles kept</dt>
-          <dd className="min-w-0">
-            <GrantChips directory={directory} grants={kept} all />
+          <dd className="flex min-w-0 flex-wrap items-center gap-1">
+            {kept.map((grant, index) => {
+              const place = placeLabel(directory.places, grant.scope);
+              const what =
+                "roleId" in grant
+                  ? directory.roleName(grant.scope, grant.roleId)
+                  : levelText(grant);
+              return (
+                <Badge
+                  key={
+                    "roleId" in grant
+                      ? `${grant.scope}:${grant.roleId}`
+                      : `${grant.scope}:${grant.category}`
+                  }
+                  tone="outline"
+                  className="max-w-full gap-1.5 pr-1"
+                >
+                  <span className="truncate">{place}</span>
+                  <span className="text-muted-foreground">{what}</span>
+                  <button
+                    type="button"
+                    disabled={pending}
+                    aria-label={`Remove ${what} on ${place}`}
+                    className="inline-flex size-4 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                    onClick={() => onRemoveKept(index)}
+                  >
+                    <Icon name="close" className="size-3" />
+                  </button>
+                </Badge>
+              );
+            })}
           </dd>
         </div>
       )}
@@ -334,6 +370,86 @@ const readyOf = ({
   return name !== token.name || regranted;
 };
 
+function TokenBasics({
+  creating,
+  name,
+  expiry,
+  day,
+  now,
+  pending,
+  onName,
+  onExpiry,
+  onDay,
+}: {
+  readonly creating: boolean;
+  readonly name: string;
+  readonly expiry: Expiry;
+  readonly day: string;
+  readonly now: number;
+  readonly pending: boolean;
+  readonly onName: (name: string) => void;
+  readonly onExpiry: (expiry: Expiry) => void;
+  readonly onDay: (day: string) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-start gap-4">
+      <Field label="Name" className="min-w-40 flex-1">
+        {(id) => (
+          <Input
+            id={id}
+            value={name}
+            placeholder="claude-sandbox"
+            autoComplete="off"
+            disabled={pending}
+            onChange={(event) => onName(event.target.value)}
+          />
+        )}
+      </Field>
+      {creating ? (
+        <ExpiryField expiry={expiry} day={day} now={now} onExpiry={onExpiry} onDay={onDay} />
+      ) : null}
+    </div>
+  );
+}
+
+function TokenFooter({
+  creating,
+  pending,
+  ready,
+  onClose,
+  onSave,
+}: {
+  readonly creating: boolean;
+  readonly pending: boolean;
+  readonly ready: boolean;
+  readonly onClose: () => void;
+  readonly onSave: () => void;
+}) {
+  return (
+    <>
+      <span className="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Icon name="shield" className="size-3.5 shrink-0" />
+        Bounded by your own access.
+      </span>
+      <div className="ml-auto flex items-center gap-2">
+        <Button variant="ghost" disabled={pending} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button variant="default" loading={pending} disabled={!ready} onClick={onSave}>
+          {creating ? "Create token" : "Save"}
+        </Button>
+      </div>
+    </>
+  );
+}
+
+const formCheckOf = (
+  tokenId: string | null,
+  grants: ReadonlyArray<TokenGrant>,
+  regranted: boolean,
+): Schemas["Check"] =>
+  tokenId !== null && !regranted ? checkOf(tokenId) : checkOf(tokenId, grants);
+
 function TokenForm({
   token,
   org,
@@ -367,11 +483,13 @@ function TokenForm({
   const [day, setDay] = useState("");
   const [preset, setPreset] = useState(origin.preset);
   const [drafts, setDrafts] = useState(origin.drafts);
+  const [kept, setKept] = useState(origin.kept);
   const [picked, setPicked] = useState(0);
   const tokenId = token?.id ?? null;
-  const grants: ReadonlyArray<TokenGrant> = [...grantsOfDrafts(drafts), ...origin.kept];
+  const grants: ReadonlyArray<TokenGrant> = [...grantsOfDrafts(drafts), ...kept];
   const regranted = !sameGrants(grants, [...grantsOfDrafts(origin.drafts), ...origin.kept]);
-  const whole = useCapability(checkOf(tokenId, grants));
+  const checkingGrants = token === null || regranted;
+  const whole = useCapability(formCheckOf(tokenId, grants, regranted));
   const expiresAt = token === null ? expiresAtOf(expiry, day, now) : null;
   const ready =
     whole.allowed && readyOf({ token, name: name.trim(), grants, regranted, expiresAt });
@@ -382,43 +500,27 @@ function TokenForm({
       title={token === null ? "New token" : `Edit ${token.name}`}
       dismissible={!pending}
       footer={
-        <>
-          <span className="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Icon name="shield" className="size-3.5" />
-            Bounded by your own access.
-          </span>
-          <Button variant="ghost" disabled={pending} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="default"
-            loading={pending}
-            disabled={!ready}
-            onClick={() => onSubmit({ name: name.trim(), grants, expiresAt, regranted })}
-          >
-            {token === null ? "Create token" : "Save"}
-          </Button>
-        </>
+        <TokenFooter
+          creating={token === null}
+          pending={pending}
+          ready={ready}
+          onClose={onClose}
+          onSave={() => onSubmit({ name: name.trim(), grants, expiresAt, regranted })}
+        />
       }
     >
-      <div className="grid gap-4">
-        <div className="flex flex-wrap items-start gap-4">
-          <Field label="Name" className="min-w-40 flex-1">
-            {(id) => (
-              <Input
-                id={id}
-                value={name}
-                placeholder="claude-sandbox"
-                autoComplete="off"
-                disabled={pending}
-                onChange={(event) => setName(event.target.value)}
-              />
-            )}
-          </Field>
-          {token === null ? (
-            <ExpiryField expiry={expiry} day={day} now={now} onExpiry={setExpiry} onDay={setDay} />
-          ) : null}
-        </div>
+      <div className="grid gap-4 pb-2">
+        <TokenBasics
+          creating={token === null}
+          name={name}
+          expiry={expiry}
+          day={day}
+          now={now}
+          pending={pending}
+          onName={setName}
+          onExpiry={setExpiry}
+          onDay={setDay}
+        />
         <PresetField
           preset={preset}
           org={org}
@@ -428,6 +530,7 @@ function TokenForm({
             setPreset(next);
             if (chosen === undefined) return;
             setDrafts(chosen);
+            setKept([]);
             setPicked(0);
           }}
         />
@@ -443,8 +546,17 @@ function TokenForm({
           }}
           onPick={setPicked}
         />
-        <Summary directory={directory} drafts={drafts} kept={origin.kept} />
-        {whole.state === "denied" && grants.length > 0 ? (
+        <Summary
+          directory={directory}
+          drafts={drafts}
+          kept={kept}
+          pending={pending}
+          onRemoveKept={(index) => {
+            setKept((was) => was.filter((_, at) => at !== index));
+            setPreset("custom");
+          }}
+        />
+        {whole.state === "denied" && checkingGrants && grants.length > 0 ? (
           <p className="text-xs text-destructive">{ABOVE}</p>
         ) : null}
         <ProblemBanner error={directory.failure?.error ?? null} />
@@ -556,6 +668,13 @@ export function EditTokenDialog({
   const directory = useGrantDirectory();
   const update = useUpdateToken();
   const drafted = draftsOfGrants(token.grants, directory.levelsOfRole);
+  if (drafted.kept.length > 0 && directory.rolesLoading) {
+    return (
+      <Dialog open onClose={onClose} title={`Edit ${token.name}`}>
+        <p className="text-sm text-muted-foreground">Loading permissions…</p>
+      </Dialog>
+    );
+  }
   return (
     <TokenForm
       token={token}

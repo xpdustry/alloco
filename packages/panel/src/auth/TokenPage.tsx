@@ -100,7 +100,11 @@ function ChangeRow({
     >
       <Checkbox
         aria-label={what}
-        className="mt-0.5"
+        className={cn(
+          "mt-0.5 data-disabled:cursor-not-allowed data-disabled:opacity-50",
+          row.kind === "held" &&
+            "data-checked:border-border data-checked:bg-muted data-checked:text-muted-foreground dark:data-checked:bg-muted",
+        )}
         checked={row.kind === "add" ? row.picked : row.kind === "held"}
         disabled={row.kind !== "add"}
         onCheckedChange={(checked) => onPick(checked)}
@@ -241,42 +245,44 @@ function ExtensionCard({
           <GrantChips directory={directory} grants={token.grants} all />
         </section>
         <ProblemBanner error={update.error} />
-        <footer className="flex flex-wrap items-center justify-end gap-2">
-          <span className="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Icon name="shield" className="size-3.5" />
+        <footer className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Icon name="shield" className="size-3.5 shrink-0" />
             Bounded by your own access.
           </span>
-          <Button variant="ghost" disabled={update.isPending} onClick={done}>
-            Cancel
-          </Button>
-          <Button
-            variant="default"
-            loading={update.isPending}
-            disabled={picked.length === 0}
-            onClick={() =>
-              update.mutate(
-                {
-                  tokenId: token.id,
-                  update: {
-                    grants: [
-                      ...planExtension(
-                        token.grants,
-                        picked.map((change) => change.addition),
-                      ).grants,
-                    ],
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="ghost" disabled={update.isPending} onClick={done}>
+              Cancel
+            </Button>
+            <Button
+              variant="default"
+              loading={update.isPending}
+              disabled={picked.length === 0}
+              onClick={() =>
+                update.mutate(
+                  {
+                    tokenId: token.id,
+                    update: {
+                      grants: [
+                        ...planExtension(
+                          token.grants,
+                          picked.map((change) => change.addition),
+                        ).grants,
+                      ],
+                    },
                   },
-                },
-                {
-                  onSuccess: () => {
-                    toast("success", `Updated ${token.name}`);
-                    done();
+                  {
+                    onSuccess: () => {
+                      toast("success", `Updated ${token.name}`);
+                      done();
+                    },
                   },
-                },
-              )
-            }
-          >
-            {picked.length === 0 ? "Add permissions" : `Add ${plural(picked.length)}`}
-          </Button>
+                )
+              }
+            >
+              {picked.length === 0 ? "Add permissions" : `Add ${plural(picked.length)}`}
+            </Button>
+          </div>
         </footer>
       </CardBody>
     </Card>
