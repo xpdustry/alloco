@@ -17,12 +17,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { appendNodeHistory } from "#access/Users.ts";
@@ -74,7 +69,6 @@ interface Shape {
   readonly start: (
     principal: Principal,
     input?: Wire.SystemUpdateStart,
-    options?: RunOptions,
   ) => Effect.Effect<Wire.SystemUpdateStarted, RunFailure | Conflict | OperationBusy | Failure>;
 }
 
@@ -360,74 +354,66 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     return { containerId, started };
   });
 
-  const start: Shape["start"] = Effect.fn("SelfUpdate.start")(
-    function* (principal, input, runOptions) {
-      return yield* starting.withPermit(
-        Effect.gen(function* () {
-          const proof = yield* authorizer.authorize(
-            principal,
-            "system.update",
-            {},
-            input ?? {},
-            runOptions,
+  const start: Shape["start"] = Effect.fn("SelfUpdate.start")(function* (principal, input) {
+    return yield* starting.withPermit(
+      Effect.gen(function* () {
+        const proof = yield* authorizer.authorize(principal, "system.update", {});
+        const settings = yield* launch;
+        if (typeof settings === "string" || dataDir === undefined) {
+          return yield* conflict("update_unsupported")(
+            typeof settings === "string" ? settings : UNMANAGED,
           );
-          const settings = yield* launch;
-          if (typeof settings === "string" || dataDir === undefined) {
-            return yield* conflict("update_unsupported")(
-              typeof settings === "string" ? settings : UNMANAGED,
-            );
-          }
-          const release = yield* Ref.get(checked);
-          if (Option.isNone(release)) {
-            return yield* conflict("update_unavailable")("Check for updates first.");
-          }
-          if (
-            input?.allocoImage !== undefined &&
-            input.allocoImage !== release.value.manifest.images.alloco
-          ) {
-            return yield* conflict("update_unavailable")(
-              `The checked release changed to ${release.value.manifest.version}; review it and confirm again.`,
-            );
-          }
-          if (Releases.isUpToDate(release.value, running)) {
-            return yield* conflict("update_unavailable")(
-              `This node already runs ${VERSION}, the latest release.`,
-            );
-          }
-          const { containerId, started } = yield* prepareUpdater(dataDir, settings, release.value);
-          // Commit actor history before starting the sibling so a SQLite failure never leaves an unrecorded node restart.
-          yield* authorizer
-            .record(
-              proof,
-              Effect.fn("SelfUpdate.recordStart")(function* (recorded) {
-                const appended = yield* appendNodeHistory({
-                  actor: recorded.actor,
-                  verb: "system.update.started",
-                  detail: {
-                    updateId: started.updateId,
-                    version: started.targetVersion,
-                    containerId: started.containerId,
-                  },
-                  at: yield* Clock.currentTimeMillis,
-                });
-                return { result: started, events: [appended] };
-              }),
-            )
-            .pipe(Effect.tapError(() => Effect.ignore(containers.remove(containerId))));
-          yield* containers.start(containerId).pipe(
-            Effect.mapError(engineDown),
-            Effect.tapError(() => Effect.ignore(containers.remove(containerId))),
+        }
+        const release = yield* Ref.get(checked);
+        if (Option.isNone(release)) {
+          return yield* conflict("update_unavailable")("Check for updates first.");
+        }
+        if (
+          input?.allocoImage !== undefined &&
+          input.allocoImage !== release.value.manifest.images.alloco
+        ) {
+          return yield* conflict("update_unavailable")(
+            `The checked release changed to ${release.value.manifest.version}; review it and confirm again.`,
           );
-          yield* logger.emit("update.launched", {
-            updateId: started.updateId,
-            version: started.targetVersion,
-            containerId,
-          });
-          return started;
-        }),
-      );
-    },
-  );
+        }
+        if (Releases.isUpToDate(release.value, running)) {
+          return yield* conflict("update_unavailable")(
+            `This node already runs ${VERSION}, the latest release.`,
+          );
+        }
+        const { containerId, started } = yield* prepareUpdater(dataDir, settings, release.value);
+        // Commit actor history before starting the sibling so a SQLite failure never leaves an unrecorded node restart.
+        yield* authorizer
+          .record(
+            proof,
+            Effect.fn("SelfUpdate.recordStart")(function* (recorded) {
+              const appended = yield* appendNodeHistory({
+                actor: recorded.actor,
+                verb: "system.update.started",
+                detail: {
+                  updateId: started.updateId,
+                  version: started.targetVersion,
+                  containerId: started.containerId,
+                },
+                at: yield* Clock.currentTimeMillis,
+              });
+              return { result: started, events: [appended] };
+            }),
+          )
+          .pipe(Effect.tapError(() => Effect.ignore(containers.remove(containerId))));
+        yield* containers.start(containerId).pipe(
+          Effect.mapError(engineDown),
+          Effect.tapError(() => Effect.ignore(containers.remove(containerId))),
+        );
+        yield* logger.emit("update.launched", {
+          updateId: started.updateId,
+          version: started.targetVersion,
+          containerId,
+        });
+        return started;
+      }),
+    );
+  });
 
   return SelfUpdate.of({ status, check, start });
 });

@@ -14,8 +14,6 @@ import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
-import type { RunOptions } from "#access/Authorizer.ts";
-import { ApprovalRequired } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { Tokens } from "#access/Tokens.ts";
@@ -52,8 +50,6 @@ import * as VolumeMounts from "./VolumeMounts.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
 import * as VolumeRows from "./VolumeRows.ts";
 import * as Volumes from "./Volumes.ts";
-
-const isApprovalRequired = Schema.is(ApprovalRequired);
 
 const MiB = 1024 * 1024;
 const VOLUMES = "/srv/alloco/volumes";
@@ -286,18 +282,18 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
       Effect.gen(function* () {
         const files = yield* TestFiles.settling;
         const createOnly = { createOnly: true } as const;
-        yield* files.writeFile(admin, unit, "/data/new.txt", new Uint8Array(), {}, createOnly);
+        yield* files.writeFile(admin, unit, "/data/new.txt", new Uint8Array(), createOnly);
         const made = yield* files.readFile(admin, unit, "/data/new.txt");
         assert.strictEqual(made.content.length, 0);
 
         yield* files.writeFile(admin, unit, "/data/ops.json", encoder.encode('["ada"]'));
         const clash = yield* Effect.flip(
-          files.writeFile(admin, unit, "/data/ops.json", new Uint8Array(), {}, createOnly),
+          files.writeFile(admin, unit, "/data/ops.json", new Uint8Array(), createOnly),
         );
         assert.deepInclude(clash, { _tag: "Conflict", code: "already_exists" });
         yield* files.mkdir(admin, unit, "/data/world");
         const folder = yield* TestAccess.refusal(
-          files.writeFile(admin, unit, "/data/world", new Uint8Array(), {}, createOnly),
+          files.writeFile(admin, unit, "/data/world", new Uint8Array(), createOnly),
         );
         assert.strictEqual(folder, "Conflict");
         const kept = yield* files.readFile(admin, unit, "/data/ops.json");
@@ -1597,44 +1593,6 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
     ),
   );
 
-  it.effect("lets a session allowance cover the path it was asked for and no other", () =>
-    onNode(({ admin, org, unit }) =>
-      Effect.gen(function* () {
-        const files = yield* TestFiles.settling;
-        const tokens = yield* Tokens;
-        const agent = yield* TestAccess.agent(admin, [
-          { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
-        ]);
-        const save = (path: string, content: string) =>
-          files.writeFile(agent, unit, path, encoder.encode(content));
-        const asked = yield* Effect.flip(save("/data/motd.txt", "motd-1"));
-        if (!isApprovalRequired(asked)) return yield* Effect.die("expected an approval request");
-        const { value: requests } = yield* tokens.requests(admin);
-        yield* tokens.decide(admin, asked.requestId, "allow_session");
-        yield* save("/data/motd.txt", "motd-1");
-        yield* save("/data/motd.txt", "motd-2");
-        const elsewhere = yield* TestAccess.refusal(save("/data/server.properties", "props-1"));
-        const deleting = yield* TestAccess.refusal(files.remove(agent, unit, "/data/motd.txt"));
-        const uploading = yield* TestAccess.refusal(
-          files.createUpload(agent, unit, "/data/motd.txt", 10),
-        );
-
-        assert.deepStrictEqual(
-          Arr.map(requests, (request) => request.constraints),
-          [{ op: "write", path: "/data/motd.txt" }],
-          "the owner sees the operation and path they allow",
-        );
-        assert.strictEqual(elsewhere, "ApprovalRequired", "another path asks again");
-        assert.strictEqual(deleting, "ApprovalRequired", "a delete cannot reuse a save allowance");
-        assert.strictEqual(
-          uploading,
-          "ApprovalRequired",
-          "an upload cannot reuse a save allowance",
-        );
-      }),
-    ),
-  );
-
   it.effect("rechecks a queued write under the volume lock after its token is revoked", () =>
     onNode(({ admin, org, unit, directory }) =>
       Effect.gen(function* () {
@@ -1642,13 +1600,8 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         const tokens = yield* Tokens;
         const host = yield* FakeHostControl;
         const agent = yield* TestAccess.agent(admin, [
-          { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
+          { scope: Access.orgScope(org), category: "data", level: "write" },
         ]);
-        const asked = yield* Effect.flip(
-          files.writeFile(agent, unit, "/data/queued.txt", encoder.encode("v1")),
-        );
-        if (!isApprovalRequired(asked)) return yield* Effect.die("expected an approval request");
-        yield* tokens.decide(admin, asked.requestId, "allow_session");
 
         const entered = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
@@ -1697,52 +1650,6 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           assert.strictEqual(landed?.type === "file" ? landed.content.length : -1, 100);
         }),
       { softQuota: true },
-    ),
-  );
-
-  it.effect("runs an approved change once, for exactly the bytes and paths approved", () =>
-    onNode(({ admin, org, unit, directory }) =>
-      Effect.gen(function* () {
-        const files = yield* TestFiles.settling;
-        const tokens = yield* Tokens;
-        const host = yield* FakeHostControl;
-        const agent = yield* TestAccess.agent(admin, [
-          { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
-        ]);
-        const approve = Effect.fn("approve")(function* <A, E, R>(call: Effect.Effect<A, E, R>) {
-          const asked = yield* Effect.flip(call);
-          if (!isApprovalRequired(asked)) return yield* Effect.die("expected an approval request");
-          yield* tokens.decide(admin, asked.requestId, "allow_once");
-          return { approval: asked.requestId };
-        });
-        const save = (content: string, options?: RunOptions) =>
-          files.writeFile(agent, unit, "/data/agent.txt", encoder.encode(content), options);
-        const saving = yield* approve(save("approved"));
-        const swapped = yield* TestAccess.refusal(save("swapped", saving));
-        assert.strictEqual(swapped, "Forbidden");
-        yield* save("approved", saving);
-        const landed = yield* host.entry(`${directory}/agent.txt`);
-        assert.strictEqual(
-          landed?.type === "file" ? decoder.decode(landed.content) : "",
-          "approved",
-        );
-        const spent = yield* TestAccess.refusal(save("approved", saving));
-        assert.strictEqual(spent, "Forbidden");
-        const fresh = yield* TestAccess.refusal(save("approved"));
-        assert.strictEqual(fresh, "ApprovalRequired");
-
-        const before = yield* TestAccess.select`SELECT id FROM operation`;
-        const rename = (to: string, options?: RunOptions) =>
-          files.rename(agent, unit, "/data/agent.txt", to, options);
-        const renaming = yield* approve(rename("/data/renamed.txt"));
-        const elsewhere = yield* TestAccess.refusal(rename("/data/elsewhere.txt", renaming));
-        assert.strictEqual(elsewhere, "Forbidden");
-        yield* rename("/data/renamed.txt", renaming);
-        const removing = yield* approve(files.remove(agent, unit, "/data/renamed.txt"));
-        yield* files.remove(agent, unit, "/data/renamed.txt", removing);
-        const after = yield* TestAccess.select`SELECT id FROM operation`;
-        assert.strictEqual(after.length - before.length, 2);
-      }),
     ),
   );
 
@@ -1898,7 +1805,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
       Effect.gen(function* () {
         const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
-        const upload = yield* files.createUpload(admin, unit, "/data/race.txt", 3, undefined, {
+        const upload = yield* files.createUpload(admin, unit, "/data/race.txt", 3, {
           createOnly: true,
         });
         yield* files.appendChunk(admin, upload.id, 0, encoder.encode("new"));

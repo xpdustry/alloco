@@ -9,6 +9,7 @@
 import * as SqliteMigrator from "@effect/sql-sqlite-node/SqliteMigrator";
 
 import * as Migration0001 from "./migrations/0001_schema.ts";
+import * as Migration0002 from "./migrations/0002_node_permissions.ts";
 
 /** Target WAL size cap after checkpoints (`PRAGMA journal_size_limit`). */
 export const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
@@ -23,6 +24,7 @@ export const connectionPragmas = [
 
 const MIGRATIONS = {
   "0001_schema": Migration0001.migration,
+  "0002_node_permissions": Migration0002.migration,
 };
 
 export const migrations = SqliteMigrator.fromRecord(MIGRATIONS);

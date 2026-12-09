@@ -20,7 +20,6 @@ export const CURSOR = "boot1:7";
 export interface Sent {
   readonly method: string;
   readonly path: string;
-  readonly approval: string | undefined;
   /** A JSON body as parsed, raw bytes otherwise, `undefined` without one. */
   readonly body: unknown;
 }
@@ -51,7 +50,6 @@ export const operationAt = (
       id: operationId,
       kind: "files.extract",
       actor: "system",
-      requestId: null,
       state,
       scope: "node",
       error: extra.error ?? null,
@@ -95,7 +93,6 @@ export const node = (script: (sent: Sent) => Answer | undefined) => {
       const one: Sent = {
         method: request.method,
         path: `${url.pathname}${url.search}`,
-        approval: request.headers["x-alloco-approval"],
         body: yield* bodyOf(request),
       };
       sent.push(one);

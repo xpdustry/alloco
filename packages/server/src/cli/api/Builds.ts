@@ -92,13 +92,11 @@ const buildCreate = Command.make(
       Ids.IntegrationId,
       "Git integration ID (int_...) for private repositories",
     ).pipe(Flag.optional),
-    approval: Calls.approval,
   },
-  ({ project, repository, ref, context, dockerfile, integration, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ project, repository, ref, context, dockerfile, integration }) =>
+    Calls.send((api) =>
       api.builds.createBuild({
         params: { projectId: project },
-        headers,
         payload: {
           repository,
           ref,
@@ -204,13 +202,10 @@ const buildLog = Command.make(
         ),
 ).pipe(Command.withDescription("Show build logs (or stream live with --follow)"));
 
-const buildCancel = Command.make(
-  "cancel",
-  { id: buildId, approval: Calls.approval },
-  ({ id, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.builds.cancelBuild({ params: { buildId: id }, headers }),
-    ).pipe(Effect.flatMap(showCancelled)),
+const buildCancel = Command.make("cancel", { id: buildId }, ({ id }) =>
+  Calls.send((api) => api.builds.cancelBuild({ params: { buildId: id } })).pipe(
+    Effect.flatMap(showCancelled),
+  ),
 ).pipe(Command.withDescription("Cancel a running build"));
 
 const showSettings = Render.answer(System.RevisedBuildSettings, (settings) =>
@@ -225,7 +220,7 @@ const showSettings = Render.answer(System.RevisedBuildSettings, (settings) =>
 
 const settingsGet = Command.make("get", {}, () =>
   Calls.read((api) => api.system.getBuildSettings(), showSettings),
-).pipe(Command.withDescription("Show what each build gets (node admin)"));
+).pipe(Command.withDescription("Show what each build gets (Node read)"));
 
 const mib = (name: string, description: string) =>
   Args.count(name, description).pipe(
@@ -244,18 +239,16 @@ const settingsSet = Command.make(
     ),
     timeoutMinutes: Args.count("timeout-minutes", "Time a build may run").pipe(Flag.optional),
     revision: Args.revision,
-    approval: Calls.approval,
   },
-  ({ revision, approval, ...changed }) =>
+  ({ revision, ...changed }) =>
     Effect.gen(function* () {
       if (Arr.every(Object.values(changed), Option.isNone)) {
         return yield* usage("pass at least one setting to change");
       }
       const api = yield* Client.connect;
       const current = yield* Calls.call(api.system.getBuildSettings());
-      const saved = yield* Calls.sendOn(api, approval, (client, headers) =>
+      const saved = yield* Calls.sendOn(api, (client) =>
         client.system.updateBuildSettings({
-          headers,
           payload: {
             cpuMillis: Option.getOrElse(changed.cpuMillis, () => current.cpuMillis),
             memoryBytes: Option.getOrElse(changed.memoryBytes, () => current.memoryBytes),
@@ -268,11 +261,13 @@ const settingsSet = Command.make(
       yield* showSettings(saved);
     }),
 ).pipe(
-  Command.withDescription("Change what each build gets; unset flags keep their value (node admin)"),
+  Command.withDescription("Change what each build gets; unset flags keep their value (Node write)"),
 );
 
 const settings = Command.make("settings").pipe(
-  Command.withDescription("Read and change node-wide build limits (node admin)"),
+  Command.withDescription(
+    "Read and change node-wide build limits (Node read, Node write to change)",
+  ),
   Command.withSubcommands([settingsGet, settingsSet]),
 );
 

@@ -13,6 +13,8 @@ export {
   GatewayGroup,
   HealthGroup,
   Healthz,
+  type NodeStatus,
+  NodeStatusSnapshot,
   NotReady,
   Readiness,
   ReadinessCheck,

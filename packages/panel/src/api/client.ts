@@ -83,9 +83,6 @@ export const readBytes = async <D>(
 export const send = async <D>(request: Promise<Result<D>>): Promise<D | undefined> =>
   (await settle(request)).data;
 
-export const isApprovalPending = (value: unknown): value is Schemas["ApprovalPending"] =>
-  isObject(value) && value["status"] === "approval_required";
-
 export class AlreadySending extends Error {
   constructor() {
     super("This change is already being sent.");
@@ -160,10 +157,7 @@ export const useAction = <V = void, D = unknown>(
     },
     onSuccess: async (data, variables) => {
       const id = options.deletes?.(variables);
-      if (id !== undefined) {
-        if (isApprovalPending(data)) giveBack(client, id);
-        else confirmDeleted(client, id);
-      }
+      if (id !== undefined) confirmDeleted(client, id);
       options.leave?.(data, variables, client);
       const keys = options.invalidates?.(variables, data) ?? [];
       await Promise.all(keys.map((queryKey) => client.invalidateQueries({ queryKey })));

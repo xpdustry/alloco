@@ -9,12 +9,11 @@ import type * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import type { ApprovalRequired } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import type { Reference } from "#access/References.ts";
 import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
 
-import { type Known, problems, settledOnEngine } from "./ProblemMap.ts";
+import { type Known, problems, problemsOnEngine } from "./ProblemMap.ts";
 
 type Checks<E> =
   | Arr.NonEmptyReadonlyArray<Access.Check>
@@ -43,12 +42,12 @@ export const make = Effect.gen(function* () {
   const gated = <CE extends Known, A, E extends Known>(
     principal: Principal,
     checks: Checks<CE>,
-    call: Effect.Effect<A, E | ApprovalRequired>,
+    call: Effect.Effect<A, E>,
     referenced: ReadonlyArray<Reference> = [],
   ) =>
     Effect.andThen(
       admitted(principal, checks, referenced),
-      Effect.andThen(ready, settledOnEngine(call)),
+      Effect.andThen(ready, problemsOnEngine(call)),
     );
 
   /** Checks authorization and engine readiness without running an effect, for handlers that conditionally use the engine. */

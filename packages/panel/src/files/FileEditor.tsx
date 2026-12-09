@@ -5,7 +5,6 @@ import { useState, type ReactNode } from "react";
 import { meQuery } from "../api/auth.ts";
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import { usePower } from "../api/catalog.ts";
-import { isApprovalPending } from "../api/client.ts";
 import {
   alreadyExists,
   encodeFile,
@@ -349,7 +348,7 @@ const useSave = ({
         }
         throw error;
       });
-    if (result === undefined || isApprovalPending(result)) return false;
+    if (result === undefined) return false;
     // Preserve text typed during the in-flight write as edits against the newly saved version.
     setDraft((current) => savedDraft(current, { file: saved, version: result.version }));
     return true;

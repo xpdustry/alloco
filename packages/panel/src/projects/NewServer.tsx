@@ -10,13 +10,13 @@ import {
   unitQuery,
   useCreateUnit,
 } from "../api/catalog.ts";
-import { isApprovalPending, type Schemas } from "../api/client.ts";
+import type { Schemas } from "../api/client.ts";
 import { operationQuery } from "../api/operations.ts";
 import { ProblemError } from "../api/problem.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { useSessionDraft } from "../drafts/sessionDraft.ts";
-import { useMe } from "../navigation/me.ts";
+import { useHoldsOnNode } from "../navigation/me.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -322,7 +322,7 @@ function StepBody({
 }) {
   const { draft, change, set, recipe, facts, build } = wizard;
   const recipesOnly = useQuery(orgQuery(org)).data?.organisation.recipePolicy.recipesOnly ?? false;
-  const admin = useMe().person.nodeAdmin;
+  const admin = useHoldsOnNode("node", "write");
   const steps: Readonly<Record<StepId, () => ReactNode>> = {
     source: () => (
       <SourceStep
@@ -469,7 +469,7 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
     create.mutate(body, {
       onSuccess: (answer) => {
         newServerDrafts.write(project, null);
-        if (answer === undefined || isApprovalPending(answer)) {
+        if (answer === undefined) {
           navigate(paths.project(org, project));
         } else if (answer.operationId === null) {
           navigate(paths.server(org, answer.unit.id));

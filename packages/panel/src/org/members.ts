@@ -26,8 +26,7 @@ export const byState = (
   Number(a.state !== "pending") - Number(b.state !== "pending") ||
   b.createdAt.localeCompare(a.createdAt);
 
-export const codeOf = (made: Schemas["InviteCreated"] | Schemas["ApprovalPending"] | undefined) =>
-  made !== undefined && "code" in made ? made.code : null;
+export const codeOf = (made: Schemas["InviteCreated"] | undefined) => made?.code ?? null;
 
 export const inviteLinkOf = (origin: string, code: string) =>
   `${origin}/invite?code=${encodeURIComponent(code)}`;

@@ -51,8 +51,8 @@ export const seeded = Effect.gen(function* () {
     SqlClient.SqlClient.use((sql) =>
       Effect.gen(function* () {
         yield* sql`
-        INSERT INTO person (id, username, password_hash, node_admin, created_at, updated_at, disabled_at)
-        VALUES (${PERSON_ID}, ${USERNAME}, 'not-a-hash', 1, ${NOW}, ${NOW}, ${NOW})
+        INSERT INTO person (id, username, password_hash, created_at, updated_at, disabled_at)
+        VALUES (${PERSON_ID}, ${USERNAME}, 'not-a-hash', ${NOW}, ${NOW}, ${NOW})
       `;
         for (const n of [1, 2]) {
           yield* sql`

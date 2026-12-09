@@ -6,6 +6,7 @@ import type { Schemas } from "../api/client.ts";
 import { membershipsQuery, useGrantMembership } from "../api/orgAdmin.ts";
 import { peopleQuery } from "../api/people.ts";
 import { answered, remoteOf } from "../api/remote.ts";
+import { holdsOnNode } from "../navigation/me.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -122,7 +123,7 @@ function MembersActions({
   return (
     <>
       {roles === undefined ? null : <RoleFilter org={org} roles={roles} role={role} />}
-      {me.person.nodeAdmin ? (
+      {holdsOnNode(me, "access", "read") ? (
         <GatedButton gate={grant} size="sm" onClick={() => onOpen("add")}>
           <Icon name="user" />
           Add member
@@ -220,7 +221,7 @@ function MembersCard({
           />
         )}
       </Loaded>
-      {dialog === "invite" ? <InviteDialog org={org} onClose={() => setDialog(null)} /> : null}
+      {dialog === "invite" ? <InviteDialog home={org} onClose={() => setDialog(null)} /> : null}
       {dialog === "add" ? <AddMemberDialog org={org} onClose={() => setDialog(null)} /> : null}
       {removing === null ? null : (
         <RemoveMemberDialog
@@ -246,7 +247,7 @@ export function MembersTab({
   return (
     <div className="flex flex-col gap-5">
       <MembersCard org={org} me={me} role={role} />
-      <InvitesCard org={org} />
+      <InvitesCard home={org} />
     </div>
   );
 }

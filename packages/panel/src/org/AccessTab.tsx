@@ -100,7 +100,7 @@ export function AccessTab({ org, scope }: { readonly org: string; readonly scope
           }
         </Loaded>
         {inviting ? (
-          <InviteDialog org={org} fixedScope={scope} onClose={() => setInviting(false)} />
+          <InviteDialog home={org} fixedScope={scope} onClose={() => setInviting(false)} />
         ) : null}
       </Card>
       <SharesSection org={org} scope={scope} />

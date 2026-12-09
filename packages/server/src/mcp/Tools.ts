@@ -9,8 +9,10 @@ import {
   Gateway,
   History,
   Ids,
+  NodeStatusSnapshot,
   Runtime,
 } from "@alloco/contract";
+import { TokenExtension } from "@alloco/contract/pure";
 import { Tool, Toolkit } from "effect/ai";
 import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
@@ -24,29 +26,15 @@ export const METRIC_POINTS = { default: 60, max: 360 } as const;
 /** Builds returned by default. */
 export const BUILD_PAGE = 20;
 
-const APPROVAL =
-  "May return `approval_required` with a `requestId`; get owner approval, then retry with identical args and `approval`.";
-
-const Approval = Ids.RequestId.annotate({
-  description:
-    "Approved request ID (req_...) from an approval_required response; retry with identical args, or omit for new calls.",
-});
-
-const approvable = <F extends Schema.Struct.Fields>(fields: F) =>
-  Schema.Struct({ ...fields, approval: Schema.optionalKey(Approval) });
-
 const changed = <S extends Schema.Top>(result: S) =>
-  Schema.Struct({
-    status: Schema.Literals(["done", "approval_required"]),
-    result: Schema.optionalKey(result),
-    requestId: Schema.optionalKey(Ids.RequestId),
-    next: Schema.optionalKey(Schema.String),
-  });
+  Schema.Struct({ result, next: Schema.optionalKey(Schema.String) });
 
 const Refused = Schema.Struct({
   status: Schema.Int,
   title: Schema.String,
   hint: Schema.String,
+  missing: Schema.optionalKey(Schema.Array(Access.MissingRight)),
+  extendUrl: Schema.optionalKey(Schema.String),
   problem: Schema.Record(Schema.String, Schema.Unknown),
 });
 export type Refused = typeof Refused.Type;
@@ -161,8 +149,8 @@ const recipeGet = Tool.make("alloco_recipe_get", {
 }).annotateMerge(READS);
 
 const projectCreate = Tool.make("alloco_project_create", {
-  description: `Create an empty project in an organisation; add volumes with alloco_volume_edit and units with alloco_unit_create. Returns the project. ${APPROVAL}`,
-  parameters: approvable({ orgId: OrgId, ...Catalog.ProjectCreate.fields }),
+  description: `Create an empty project in an organisation; add volumes with alloco_volume_edit and units with alloco_unit_create. Returns the project.`,
+  parameters: Schema.Struct({ orgId: OrgId, ...Catalog.ProjectCreate.fields }),
   success: changed(Catalog.Project),
   failure: Refused,
 }).annotateMerge(CREATES);
@@ -182,15 +170,15 @@ const unitGet = Tool.make("alloco_unit_get", {
 }).annotateMerge(READS);
 
 const unitPower = Tool.make("alloco_unit_power", {
-  description: `Start, stop, or restart a unit, or cancel its dependency wait. Starts run asynchronously; check status with alloco_unit_get. ${APPROVAL}`,
-  parameters: approvable({ ...UnitParams, action: Runtime.PowerAction }),
+  description: `Start, stop, or restart a unit, or cancel its dependency wait. Starts run asynchronously; check status with alloco_unit_get.`,
+  parameters: Schema.Struct({ ...UnitParams, action: Runtime.PowerAction }),
   success: changed(Runtime.PowerActionResult),
   failure: Refused,
 }).annotateMerge(CHANGES);
 
 const consoleSend = Tool.make("alloco_console_send", {
-  description: `Send a command line to a running unit's console. Returns the command echo's \`seq\`; pass it as \`after\` to alloco_console_output to read replies. ${APPROVAL}`,
-  parameters: approvable({
+  description: `Send a command line to a running unit's console. Returns the command echo's \`seq\`; pass it as \`after\` to alloco_console_output to read replies.`,
+  parameters: Schema.Struct({
     ...UnitParams,
     command: Console.ConsoleCommand.fields.command.annotate({
       description: "Command line to write to stdin.",
@@ -286,8 +274,8 @@ const filesRead = Tool.make("alloco_files_read", {
 }).annotateMerge(READS);
 
 const filesWrite = Tool.make("alloco_files_write", {
-  description: `Write or overwrite a file in a unit's volumes. \`encoding\` defaults to \`utf8\` (use \`base64\` for binary). Refused (\`stale_revision\`) when the file changed since the read whose \`version\` it passes: read it again and redo the change. Returns the new \`version\`. ${APPROVAL}`,
-  parameters: approvable({
+  description: `Write or overwrite a file in a unit's volumes. \`encoding\` defaults to \`utf8\` (use \`base64\` for binary). Refused (\`stale_revision\`) when the file changed since the read whose \`version\` it passes: read it again and redo the change. Returns the new \`version\`.`,
+  parameters: Schema.Struct({
     ...PathParams,
     version: Files.FileVersion.annotate({
       description:
@@ -321,36 +309,36 @@ const FilesEdit = Schema.Union([
 });
 
 const filesEdit = Tool.make("alloco_files_edit", {
-  description: `Manage files in a unit's volumes, one \`edit\` per call: mkdir, rename, delete, extract or compress (paths absolute inside the container). mkdir answers \`null\` once done; the others run as an operation and return its \`operationId\`: follow it with alloco_operation_get, whose \`problem\` says why a refused one failed (\`already_exists\` with \`entries\`: retry with \`replace\`). Write contents with alloco_files_write. ${APPROVAL}`,
-  parameters: approvable({ ...UnitParams, edit: FilesEdit }),
+  description: `Manage files in a unit's volumes, one \`edit\` per call: mkdir, rename, delete, extract or compress (paths absolute inside the container). mkdir answers \`null\` once done; the others run as an operation and return its \`operationId\`: follow it with alloco_operation_get, whose \`problem\` says why a refused one failed (\`already_exists\` with \`entries\`: retry with \`replace\`). Write contents with alloco_files_write.`,
+  parameters: Schema.Struct({ ...UnitParams, edit: FilesEdit }),
   success: changed(Schema.NullOr(Backups.OperationAccepted)),
   failure: Refused,
 }).annotateMerge(CHANGES);
 
 const unitCreate = Tool.make("alloco_unit_create", {
-  description: `Create a unit in a project with its process or recipe revision, limits, mounts (new volumes too), ports, variables and start order, all or nothing; \`start\` starts it once ready. Apps run either a registry \`image\` or a succeeded \`buildId\`, never both; games take a \`recipeRevisionId\` from alloco_recipes_list (pass the organisation's \`organisationId\`: an organisation whose \`recipePolicy\` in alloco_overview is \`recipesOnly\` runs nothing else). Returns the unit and the \`operationId\` preparing it (null when nothing runs); track it via alloco_operation_get. ${APPROVAL}`,
-  parameters: approvable({ projectId: ProjectId, ...Catalog.UnitCreate.fields }),
+  description: `Create a unit in a project with its process or recipe revision, limits, mounts (new volumes too), ports, variables and start order, all or nothing; \`start\` starts it once ready. Apps run either a registry \`image\` or a succeeded \`buildId\`, never both; games take a \`recipeRevisionId\` from alloco_recipes_list (pass the organisation's \`organisationId\`: an organisation whose \`recipePolicy\` in alloco_overview is \`recipesOnly\` runs nothing else). Returns the unit and the \`operationId\` preparing it (null when nothing runs); track it via alloco_operation_get.`,
+  parameters: Schema.Struct({ projectId: ProjectId, ...Catalog.UnitCreate.fields }),
   success: changed(Catalog.UnitChange),
   failure: Refused,
 }).annotateMerge(CREATES);
 
 const unitEdit = Tool.make("alloco_unit_edit", {
-  description: `Edit a server's name, limits, process, recipe revision, start order or full mount list. Send the \`revision\` from alloco_unit_get. If the server changed, returns \`stale_revision\` without changes. Limits apply immediately. Process, recipe and mount changes apply on the next restart (\`config.pendingRestart\`). ${APPROVAL}`,
-  parameters: approvable({ ...UnitParams, ...Catalog.UnitUpdate.fields }),
+  description: `Edit a server's name, limits, process, recipe revision, start order or full mount list. Send the \`revision\` from alloco_unit_get. If the server changed, returns \`stale_revision\` without changes. Limits apply immediately. Process, recipe and mount changes apply on the next restart (\`config.pendingRestart\`).`,
+  parameters: Schema.Struct({ ...UnitParams, ...Catalog.UnitUpdate.fields }),
   success: changed(Catalog.UnitChange),
   failure: Refused,
 }).annotateMerge(CHANGES);
 
 const unitDelete = Tool.make("alloco_unit_delete", {
-  description: `Stop and delete a unit as an operation; its volumes stay. Refused while other units start after it. Returns \`operationId\`. ${APPROVAL}`,
-  parameters: approvable(UnitParams),
+  description: `Stop and delete a unit as an operation; its volumes stay. Refused while other units start after it. Returns \`operationId\`.`,
+  parameters: Schema.Struct(UnitParams),
   success: changed(Backups.OperationAccepted),
   failure: Refused,
 }).annotateMerge(REMOVES);
 
 const unitRecipe = Tool.make("alloco_unit_recipe", {
-  description: `Run a game unit's recipe: \`install\`, \`update\` (a safety backup of each writable volume first), or \`reinstall\` (safety backups, then the recipe's wipe set is deleted). Other units writing to its volumes are stopped and started again. Returns \`operationId\`; repeating it while it runs returns the same one. ${APPROVAL}`,
-  parameters: approvable({
+  description: `Run a game unit's recipe: \`install\`, \`update\` (a safety backup of each writable volume first), or \`reinstall\` (safety backups, then the recipe's wipe set is deleted). Other units writing to its volumes are stopped and started again. Returns \`operationId\`; repeating it while it runs returns the same one.`,
+  parameters: Schema.Struct({
     ...UnitParams,
     phase: Schema.Literals(["install", "update", "reinstall"]),
   }),
@@ -377,8 +365,8 @@ const variablesList = Tool.make("alloco_variables_list", {
 }).annotateMerge(READS);
 
 const variablesEdit = Tool.make("alloco_variables_edit", {
-  description: `Set or remove environment variables, all or nothing. ${SCOPE} Each edit names the \`revision\` it read (null to create); if any changed since, returns \`stale_revision\` without changes. Units see changes on their next start. Returns the variables, secret values null. ${APPROVAL}`,
-  parameters: approvable({ ...VariableScope, ...Catalog.VariableEdits.fields }),
+  description: `Set or remove environment variables, all or nothing. ${SCOPE} Each edit names the \`revision\` it read (null to create); if any changed since, returns \`stale_revision\` without changes. Units see changes on their next start. Returns the variables, secret values null.`,
+  parameters: Schema.Struct({ ...VariableScope, ...Catalog.VariableEdits.fields }),
   success: changed(SafeVariables),
   failure: Refused,
 }).annotateMerge(CHANGES);
@@ -393,8 +381,8 @@ const PortsEdit = Schema.Union([
 });
 
 const portsEdit = Tool.make("alloco_ports_edit", {
-  description: `Add, publish or remove one of a unit's ports per call. A running unit publishes a new port on its next start; moving a published one is refused (\`port_live\`) until it stops. Returns the port (null on remove). ${APPROVAL}`,
-  parameters: approvable({ ...UnitParams, edit: PortsEdit }),
+  description: `Add, publish or remove one of a unit's ports per call. A running unit publishes a new port on its next start; moving a published one is refused (\`port_live\`) until it stops. Returns the port (null on remove).`,
+  parameters: Schema.Struct({ ...UnitParams, edit: PortsEdit }),
   success: changed(Schema.NullOr(Catalog.UnitPort)),
   failure: Refused,
 }).annotateMerge(CHANGES);
@@ -410,8 +398,8 @@ const DomainsEdit = Schema.Union([
 });
 
 const domainsEdit = Tool.make("alloco_domains_edit", {
-  description: `Claim, update, retry, or release one unit domain per call (\`http\` for HTTP ports, \`direct\` for published TCP/UDP ports). Inspect domains, certificates, and \`dns\` sync status via alloco_unit_get; find Cloudflare integration IDs via alloco_overview. Returns the domain (null on release). ${APPROVAL}`,
-  parameters: approvable({ ...UnitParams, edit: DomainsEdit }),
+  description: `Claim, update, retry, or release one unit domain per call (\`http\` for HTTP ports, \`direct\` for published TCP/UDP ports). Inspect domains, certificates, and \`dns\` sync status via alloco_unit_get; find Cloudflare integration IDs via alloco_overview. Returns the domain (null on release).`,
+  parameters: Schema.Struct({ ...UnitParams, edit: DomainsEdit }),
   success: changed(Schema.NullOr(Gateway.Domain)),
   failure: Refused,
 }).annotateMerge(CHANGES);
@@ -442,8 +430,8 @@ const VolumeEdit = Schema.Union([
 });
 
 const volumeEdit = Tool.make("alloco_volume_edit", {
-  description: `Create, re-cap or delete one volume per call. Mount a new volume with alloco_unit_create or alloco_unit_edit. Returns the volume (null on delete). ${APPROVAL}`,
-  parameters: approvable({ edit: VolumeEdit }),
+  description: `Create, re-cap or delete one volume per call. Mount a new volume with alloco_unit_create or alloco_unit_edit. Returns the volume (null on delete).`,
+  parameters: Schema.Struct({ edit: VolumeEdit }),
   success: changed(Schema.NullOr(Runtime.Volume)),
   failure: Refused,
 }).annotateMerge(CHANGES);
@@ -487,8 +475,8 @@ const operationGet = Tool.make("alloco_operation_get", {
 }).annotateMerge(READS);
 
 const operationRecover = Tool.make("alloco_operation_recover", {
-  description: `Recover a \`needs_attention\` operation: \`retry\` reruns the failed step, \`abandon\` cancels remaining steps. ${APPROVAL}`,
-  parameters: approvable({
+  description: `Recover a \`needs_attention\` operation: \`retry\` reruns the failed step, \`abandon\` cancels remaining steps.`,
+  parameters: Schema.Struct({
     operationId: OperationId,
     decision: Runtime.OperationRecover.fields.decision,
   }),
@@ -504,29 +492,29 @@ const backupsList = Tool.make("alloco_backups_list", {
 }).annotateMerge(READS);
 
 const backupRestore = Tool.make("alloco_backup_restore", {
-  description: `Restore a volume from a completed backup. Servers using it stop, a safety backup is created, and the contents are replaced. Servers restart unless \`keepStopped\` is true. Backups with \`includesManagedFiles\` may restore secret values and require Config write permission on the project. Returns \`operationId\`. ${APPROVAL}`,
-  parameters: approvable({ backupId: BackupId, ...Backups.RestoreRequest.fields }),
+  description: `Restore a volume from a completed backup. Servers using it stop, a safety backup is created, and the contents are replaced. Servers restart unless \`keepStopped\` is true. Backups with \`includesManagedFiles\` may restore secret values and require Config write permission on the project. Returns \`operationId\`.`,
+  parameters: Schema.Struct({ backupId: BackupId, ...Backups.RestoreRequest.fields }),
   success: changed(Backups.OperationAccepted),
   failure: Refused,
 }).annotateMerge(CHANGES);
 
 const backupCreate = Tool.make("alloco_backup_create", {
-  description: `Start a volume backup now. If managed files are included, the backup may contain secret values that anyone who downloads it can read. Returns \`operationId\`. ${APPROVAL}`,
-  parameters: approvable({ volumeId: VolumeId }),
+  description: `Start a volume backup now. If managed files are included, the backup may contain secret values that anyone who downloads it can read. Returns \`operationId\`.`,
+  parameters: Schema.Struct({ volumeId: VolumeId }),
   success: changed(Backups.OperationAccepted),
   failure: Refused,
 }).annotateMerge(CREATES);
 
 const backupDelete = Tool.make("alloco_backup_delete", {
-  description: `Delete a backup and its archive for good. ${APPROVAL}`,
-  parameters: approvable({ backupId: BackupId }),
+  description: `Delete a backup and its archive for good.`,
+  parameters: Schema.Struct({ backupId: BackupId }),
   success: changed(Schema.Null),
   failure: Refused,
 }).annotateMerge(REMOVES);
 
 const buildCreate = Tool.make("alloco_build_create", {
-  description: `Build an image from a Git repository Dockerfile using rootless BuildKit. Returns \`operationId\` and \`buildId\`; stream output with alloco_build_log, then deploy with alloco_unit_create or alloco_unit_edit (\`process.buildId\`). ${APPROVAL}`,
-  parameters: approvable({ projectId: ProjectId, ...Builds.BuildCreate.fields }),
+  description: `Build an image from a Git repository Dockerfile using rootless BuildKit. Returns \`operationId\` and \`buildId\`; stream output with alloco_build_log, then deploy with alloco_unit_create or alloco_unit_edit (\`process.buildId\`).`,
+  parameters: Schema.Struct({ projectId: ProjectId, ...Builds.BuildCreate.fields }),
   success: changed(Builds.BuildAccepted),
   failure: Refused,
 })
@@ -571,8 +559,8 @@ const buildLog = Tool.make("alloco_build_log", {
 }).annotateMerge(READS);
 
 const buildCancel = Tool.make("alloco_build_cancel", {
-  description: `Cancel a queued or running build. Returns the build. ${APPROVAL}`,
-  parameters: approvable(BuildParams),
+  description: `Cancel a queued or running build. Returns the build.`,
+  parameters: Schema.Struct(BuildParams),
   success: changed(Builds.Build),
   failure: Refused,
 }).annotateMerge(REMOVES);
@@ -593,18 +581,52 @@ const historyList = Tool.make("alloco_history_list", {
   failure: Refused,
 }).annotateMerge(READS);
 
+/** What a node-wide tool needs: a level of the Node category on `node`, held by a token and its owner alike. */
+const needsNode = (level: "read" | "write" | "full") =>
+  `Needs Node ${level} on the node (\`node:${level}\`), held by both the token and its owner.`;
+
 const capabilitiesCheck = Tool.make("alloco_capabilities_check", {
   description:
-    "Check whether the caller can perform actions without executing them. Returns `allow`, `ask` (requires owner approval), or `deny` with missing rights.",
+    "Check whether the caller may perform actions, without running them. Each decision is `allow` or `deny`; a `deny` names its `reason` and the `missing` rights (a level of a category on a scope, a membership, or being a person), and `extendUrl` when the token's owner holds them: hand that link to the owner. A token may do only what both it and its owner hold. Node-wide actions take the Node category on `node`: read for `node.health.read`, `node.operations.read` (node-scoped operations and history), `system.read`, `system.builds.read`; write for `recipe.write`, `org.create`, `org.setBudget`, `org.addPortRange`, `org.releasePortRange`, `org.setPortRanges`, `org.setRecipePolicy`, `gateway.reconcile`, `system.builds.update`; full for `node.settings.update`, `org.delete`, `system.update`. `person.*` takes Access on `node`. Only a person signed in may manage tokens or sessions: always `deny` for a token. Before a task needing more than the token holds, build the link with alloco_token_extend_url.",
   parameters: Schema.Struct({ checks: Access.CheckRequest.fields.checks }),
   success: Access.CheckResult,
   failure: Refused,
 }).annotateMerge(READS);
 
+const tokenExtendUrl = Tool.make("alloco_token_extend_url", {
+  description: `Build the link the token's owner opens to add grants to the token; nothing is granted until they confirm it there. Use it before a task that needs more than the token holds (see what is missing with alloco_capabilities_check first), or after a 403 that carried no \`extendUrl\`. A link cannot give the token more than its owner holds.`,
+  parameters: Schema.Struct({
+    add: Schema.Array(
+      Schema.String.annotate({
+        description:
+          "`<category>:<level>[:<id>]`: category console, power, data, config, network, access or node; level read, write or full; id an org_, prj_ or unt_ ID, or none for the whole node (node only ever on the whole node).",
+      }),
+    )
+      .check(Schema.isMinLength(1), Schema.isMaxLength(TokenExtension.MAX_ADDITIONS))
+      .annotate({ description: "The grants to ask for." }),
+    reason: Schema.optionalKey(
+      Schema.String.annotate({
+        description: `Why, shown to the owner on one line (at most ${TokenExtension.MAX_REASON_LENGTH} characters).`,
+      }),
+    ),
+    tokenId: Schema.optionalKey(
+      Ids.TokenId.annotate({ description: "Token ID (tok_...); the calling token if omitted." }),
+    ),
+  }),
+  success: Schema.Struct({ url: Schema.String, next: Schema.String }),
+  failure: Refused,
+}).annotateMerge(READS);
+
+const nodeStatus = Tool.make("alloco_node_status", {
+  description:
+    "Get whether the node can run things: `engineUp`, `gatewayUp`, `degraded`, and the CPU (millicores), memory (MiB) and disk (MiB) `headroom` left for new servers, backups and builds (null where unknown; each rounded down to a doubling step, so read each as a least amount), as of `observedAt`. For any member of the node; it names no path, finding or organisation. An organisation's budget may allow less. Use alloco_node_health for the findings, with Node read.",
+  success: NodeStatusSnapshot,
+  failure: Refused,
+}).annotateMerge(READS);
+
 const nodeHealth = Tool.make("alloco_node_health", {
-  description: `Get node health checks (pass, degraded, or report), findings, and fixes. Requires a node admin's token. ${APPROVAL}`,
-  parameters: approvable({}),
-  success: changed(Catalog.NodeHealthSnapshot),
+  description: `Get the full node health report: each check's status, findings, and fixes. ${needsNode("read")} A caller refused it can still read alloco_node_status.`,
+  success: Catalog.NodeHealthSnapshot,
   failure: Refused,
 }).annotateMerge(READS);
 
@@ -648,5 +670,7 @@ export const tools = Toolkit.make(
   buildCancel,
   historyList,
   capabilitiesCheck,
+  tokenExtendUrl,
+  nodeStatus,
   nodeHealth,
 );

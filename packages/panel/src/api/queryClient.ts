@@ -10,7 +10,6 @@ import {
 } from "@tanstack/react-query";
 
 import { toast } from "../ui/Toaster.tsx";
-import { isApprovalPending } from "./client.ts";
 import { forgetConsoles } from "./console.ts";
 import { readsGone } from "./gone.ts";
 import { keys } from "./keys.ts";
@@ -89,12 +88,8 @@ export const createQueryClient = ({
   const client: QueryClient = new PanelQueryClient({
     queryCache: new QueryCache({ onError: onUnauthenticated }),
     mutationCache: new MutationCache({
-      onSuccess: (data, _variables, _context, mutation) => {
-        if (isApprovalPending(data)) {
-          toast("info", "Sent for approval", "Waiting for the token owner’s approval.");
-        } else if (mutation.meta?.success !== undefined) {
-          toast("success", mutation.meta.success);
-        }
+      onSuccess: (_data, _variables, _context, mutation) => {
+        if (mutation.meta?.success !== undefined) toast("success", mutation.meta.success);
       },
       onError: (error, _variables, _context, mutation) => {
         onUnauthenticated(error);

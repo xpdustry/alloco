@@ -76,12 +76,6 @@ export const RULES: ReadonlyArray<Rule> = [
     by: "retention",
   },
   {
-    what: "Approval requests and session allowances",
-    keep: `${LAPSED_DAYS} days after they expire; never a request an operation or allowance names`,
-    why: "An expired approval decides nothing; History keeps that it was asked.",
-    by: "retention",
-  },
-  {
     what: "Sessions",
     keep: `${LAPSED_DAYS} days after they expire`,
     why: "An expired session signs nobody in.",
@@ -299,26 +293,6 @@ const ROW_RULES: ReadonlyArray<RowRule> = [
       WHERE ended_at < ${cutoff} ORDER BY ended_at LIMIT ${limit}
     `,
     remove: (sql, ids) => sql`DELETE FROM stop_intent WHERE ${sql.in("id", Arr.map(ids, Number))}`,
-  },
-  {
-    name: "session_allowance",
-    days: LAPSED_DAYS,
-    due: (sql, cutoff, limit) => sql`
-      SELECT id FROM session_allowance WHERE expires_at < ${cutoff} LIMIT ${limit}
-    `,
-    remove: deleteFrom("session_allowance"),
-  },
-  {
-    name: "approval_request",
-    days: LAPSED_DAYS,
-    due: (sql, cutoff, limit) => sql`
-      SELECT q.id FROM approval_request q
-      WHERE q.expires_at < ${cutoff}
-        AND NOT EXISTS (SELECT 1 FROM operation o WHERE o.request_id = q.id)
-        AND NOT EXISTS (SELECT 1 FROM session_allowance a WHERE a.request_id = q.id)
-      ORDER BY q.expires_at LIMIT ${limit}
-    `,
-    remove: deleteFrom("approval_request"),
   },
   {
     name: "session",

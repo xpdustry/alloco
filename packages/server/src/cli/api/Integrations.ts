@@ -60,15 +60,13 @@ const integrationCreate = Command.make(
       Flag.optional,
     ),
     ...credential,
-    approval: Calls.approval,
   },
-  ({ org, name, kind, address, accessKeyId, file, env, approval }) =>
+  ({ org, name, kind, address, accessKeyId, file, env }) =>
     Effect.gen(function* () {
       const secret = yield* Input.requiredSecret("credential", { file, env });
-      const created = yield* Calls.send(approval, (api, headers) =>
+      const created = yield* Calls.send((api) =>
         api.gateway.createIntegration({
           params: { orgId: org },
-          headers,
           payload: {
             name,
             kind,
@@ -107,9 +105,8 @@ const integrationUpdate = Command.make(
     ),
     ...credential,
     revision: Args.revision,
-    approval: Calls.approval,
   },
-  ({ org, integration, name, address, accessKeyId, file, env, revision, approval }) =>
+  ({ org, integration, name, address, accessKeyId, file, env, revision }) =>
     Effect.gen(function* () {
       const secret = yield* Input.secret("credential", { file, env });
       if (
@@ -123,13 +120,11 @@ const integrationUpdate = Command.make(
         );
       }
       const updated = yield* Calls.revise(
-        approval,
         revision,
         (api) => integrationRevision(api, org, integration),
-        (api, headers, based) =>
+        (api, based) =>
           api.gateway.updateIntegration({
             params: { orgId: org, integrationId: integration },
-            headers,
             payload: {
               revision: based,
               ...Args.some("name", name),
@@ -149,12 +144,11 @@ const integrationUpdate = Command.make(
 
 const integrationDelete = Command.make(
   "delete",
-  { org: Args.org, integration: integrationId, approval: Calls.approval },
-  ({ org, integration, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  { org: Args.org, integration: integrationId },
+  ({ org, integration }) =>
+    Calls.send((api) =>
       api.gateway.deleteIntegration({
         params: { orgId: org, integrationId: integration },
-        headers,
       }),
     ).pipe(Effect.andThen(Render.done(`deleted ${integration}`, { integrationId: integration }))),
 ).pipe(Command.withDescription("Delete an integration nothing uses"));

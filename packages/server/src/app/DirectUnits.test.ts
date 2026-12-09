@@ -1,4 +1,5 @@
 import { Access, Catalog, Ids } from "@alloco/contract";
+import { TokenExtension } from "@alloco/contract/pure";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
@@ -10,7 +11,7 @@ import * as Schema from "effect/Schema";
 
 import { Organisations } from "#access/Organisations.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { as, Created, inviteBob, Pending, refused, type Sent, signIn } from "#api/TestHttp.ts";
+import { as, Created, forbidden, inviteBob, refused, type Sent, signIn } from "#api/TestHttp.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
@@ -479,136 +480,170 @@ layer(TestStore.platform, { buildPerTest: true })("direct unit changes", (it) =>
     ),
   );
 
-  it.effect("allows, refuses, conceals and asks for every direct endpoint", () =>
-    booted(
-      Effect.gen(function* () {
-        const node = yield* setUp();
-        const sibling = yield* node
-          .send(`/v1/orgs/${node.org}/projects`, {
-            method: "POST",
-            cookie: node.cookie,
-            json: { name: "other" },
-          })
-          .pipe(Effect.flatMap((sent) => as(Catalog.Project)(sent.json)));
-        yield* inviteBob(node.send, node.cookie, Access.orgScope(node.org));
-        const bob = yield* signIn(node.send, "bob");
-        const token = (name: string, scope: Access.Scope, roleId: Ids.RoleId) =>
-          node
-            .send("/v1/me/tokens", {
+  it.effect(
+    "allows, refuses and conceals every direct endpoint, and runs once a token is extended",
+    () =>
+      booted(
+        Effect.gen(function* () {
+          const node = yield* setUp();
+          const sibling = yield* node
+            .send(`/v1/orgs/${node.org}/projects`, {
               method: "POST",
               cookie: node.cookie,
-              json: { name, grants: [{ scope, roleId }] },
+              json: { name: "other" },
             })
-            .pipe(
-              Effect.flatMap((sent) => as(Created)(sent.json)),
-              Effect.map(({ secret }) => secret),
-            );
-        const agent = yield* token("agent", Access.orgScope(node.org), Access.VIEWER_ROLE_ID);
-        const stranger = yield* token(
-          "stranger",
-          Access.projectScope(sibling.id),
-          Access.OWNER_ROLE_ID,
-        );
-        const game = (name: string) =>
-          made(node, {
-            name,
-            kind: "game",
-            recipeRevisionId: node.revision,
-            mounts: [{ create: { name: `${name}-data`, capBytes: 1024 * 1024 }, target: "/data" }],
-          });
-        type Who = { readonly cookie: string } | { readonly bearer: string };
-        const call =
-          (
-            path: (unit: Catalog.Unit) => string,
-            method: "POST" | "PATCH" | "DELETE",
-            json?: (unit: Catalog.Unit) => unknown,
-          ) =>
-          (unit: Catalog.Unit, who: Who, approval?: string) =>
-            node.send(path(unit), {
-              method,
-              ...who,
-              ...(json === undefined ? {} : { json: json(unit) }),
-              ...(approval === undefined ? {} : { headers: { "x-alloco-approval": approval } }),
+            .pipe(Effect.flatMap((sent) => as(Catalog.Project)(sent.json)));
+          yield* inviteBob(node.send, node.cookie, Access.orgScope(node.org));
+          const bob = yield* signIn(node.send, "bob");
+          const token = (name: string, scope: Access.Scope, roleId: Ids.RoleId) =>
+            node
+              .send("/v1/me/tokens", {
+                method: "POST",
+                cookie: node.cookie,
+                json: { name, grants: [{ scope, roleId }] },
+              })
+              .pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
+          const reader = () => token("agent", Access.orgScope(node.org), Access.VIEWER_ROLE_ID);
+          /** What the owner does on opening the link a refusal carried: adds exactly what it asks. */
+          const extend = Effect.fn("extend")(function* (held: Access.AgentToken, link: string) {
+            const url = new URL(link, "http://link.invalid");
+            const extension = TokenExtension.parse(url.pathname, url.search);
+            assert.strictEqual(extension?.tokenId, held.id);
+            const updated = yield* node.send(`/v1/me/tokens/${held.id}`, {
+              method: "PATCH",
+              cookie: node.cookie,
+              json: { grants: [...held.grants, ...(extension?.add ?? [])] },
             });
-        const endpoints = [
-          [
-            "catalog.createUnit",
-            call(
-              () => `/v1/projects/${node.project.id}/units`,
-              "POST",
-              (unit) => app(`${unit.name}-new`),
-            ),
-            201,
-          ],
-          [
-            "catalog.updateUnit",
-            call(
-              (unit) => `/v1/units/${unit.id}`,
-              "PATCH",
-              (unit) => ({ revision: unit.revision, limits: limits(600) }),
-            ),
-            200,
-          ],
-          ["catalog.deleteUnit", call((unit) => `/v1/units/${unit.id}`, "DELETE"), 202],
-          [
-            "runtime.runInstall",
-            call((unit) => `/v1/units/${unit.id}/actions/install`, "POST"),
-            202,
-          ],
-          ["runtime.runUpdate", call((unit) => `/v1/units/${unit.id}/actions/update`, "POST"), 202],
-          [
-            "runtime.runReinstall",
-            call((unit) => `/v1/units/${unit.id}/actions/reinstall`, "POST"),
-            202,
-          ],
-        ] as const;
-        for (const [name, send, ok] of endpoints) {
-          const target = yield* game(`${name.split(".")[1]?.toLowerCase()}`);
-          const concealed = yield* send(target, { bearer: stranger });
-          assert.strictEqual(concealed.status, 404, `${name} conceals the server from a stranger`);
-          const denied = yield* send(target, { cookie: bob });
-          assert.strictEqual(denied.status, 403, `${name} refuses a viewer`);
-          const asked = yield* send(target, { bearer: agent });
-          assert.strictEqual(asked.status, 202, `${name} files an approval`);
-          const { requestId } = yield* as(Pending)(asked.json);
-          yield* node.send(`/v1/requests/${requestId}/decisions`, {
-            method: "POST",
-            cookie: node.cookie,
-            json: { decision: "allow_once" },
+            assert.strictEqual(updated.status, 200, Formatter.format(updated.json));
+            return yield* as(Access.AgentToken)(updated.json);
           });
-          const approved = yield* send(target, { bearer: agent }, requestId);
-          assert.strictEqual(
-            approved.status,
-            ok,
-            `${name} runs once allowed: ${Formatter.format(approved.json)}`,
-          );
-          yield* settledAnswer(approved);
-          const fresh = yield* game(`${name.split(".")[1]?.toLowerCase()}-admin`);
-          const allowed = yield* send(fresh, { cookie: node.cookie });
-          assert.strictEqual(
-            allowed.status,
-            ok,
-            `${name} runs for its owner: ${Formatter.format(allowed.json)}`,
-          );
-          yield* settledAnswer(allowed);
-        }
-        const powered = yield* game("powered");
-        for (const action of ["start", "stop", "restart"] as const) {
-          const power = (bearer: string) =>
-            node.send(`/v1/units/${powered.id}/actions/${action}`, { method: "POST", bearer });
-          assert.strictEqual(
-            (yield* power(stranger)).status,
-            404,
-            `${action} conceals the server from a token granted elsewhere, as a change does`,
-          );
-          assert.strictEqual(
-            (yield* power(agent)).status,
-            202,
-            `${action} files an approval for a token that only reads the server`,
-          );
-        }
-      }),
-    ),
+          const stranger = (yield* token(
+            "stranger",
+            Access.projectScope(sibling.id),
+            Access.OWNER_ROLE_ID,
+          )).secret;
+          const game = (name: string) =>
+            made(node, {
+              name,
+              kind: "game",
+              recipeRevisionId: node.revision,
+              mounts: [
+                { create: { name: `${name}-data`, capBytes: 1024 * 1024 }, target: "/data" },
+              ],
+            });
+          type Who = { readonly cookie: string } | { readonly bearer: string };
+          const call =
+            (
+              path: (unit: Catalog.Unit) => string,
+              method: "POST" | "PATCH" | "DELETE",
+              json?: (unit: Catalog.Unit) => unknown,
+            ) =>
+            (unit: Catalog.Unit, who: Who) =>
+              node.send(path(unit), {
+                method,
+                ...who,
+                ...(json === undefined ? {} : { json: json(unit) }),
+              });
+          const endpoints = [
+            [
+              "catalog.createUnit",
+              call(
+                () => `/v1/projects/${node.project.id}/units`,
+                "POST",
+                (unit) => app(`${unit.name}-new`),
+              ),
+              201,
+            ],
+            [
+              "catalog.updateUnit",
+              call(
+                (unit) => `/v1/units/${unit.id}`,
+                "PATCH",
+                (unit) => ({ revision: unit.revision, limits: limits(600) }),
+              ),
+              200,
+            ],
+            ["catalog.deleteUnit", call((unit) => `/v1/units/${unit.id}`, "DELETE"), 202],
+            [
+              "runtime.runInstall",
+              call((unit) => `/v1/units/${unit.id}/actions/install`, "POST"),
+              202,
+            ],
+            [
+              "runtime.runUpdate",
+              call((unit) => `/v1/units/${unit.id}/actions/update`, "POST"),
+              202,
+            ],
+            [
+              "runtime.runReinstall",
+              call((unit) => `/v1/units/${unit.id}/actions/reinstall`, "POST"),
+              202,
+            ],
+          ] as const;
+          for (const [name, send, ok] of endpoints) {
+            const target = yield* game(`${name.split(".")[1]?.toLowerCase()}`);
+            const concealed = yield* send(target, { bearer: stranger });
+            assert.strictEqual(
+              concealed.status,
+              404,
+              `${name} conceals the server from a stranger`,
+            );
+            const denied = yield* send(target, { cookie: bob });
+            assert.strictEqual(denied.status, 403, `${name} refuses a viewer`);
+            const agent = yield* reader();
+            // The change's own right is asked before anything is read for it; all it needs beyond
+            // that comes in one refusal, so its owner opens two links at most.
+            let extended = yield* send(target, { bearer: agent.secret });
+            assert.strictEqual(extended.status, 403, `${name} refuses a reading token`);
+            let held = agent.token;
+            for (let opened = 0; extended.status === 403 && opened < 2; opened++) {
+              const denial = yield* forbidden(Effect.succeed(extended));
+              assert.isNotEmpty(denial.missing, `${name} names what the token lacks`);
+              const link = yield* Effect.fromNullishOr(denial.extendUrl);
+              held = yield* extend(held, link);
+              extended = yield* send(target, { bearer: agent.secret });
+            }
+            assert.strictEqual(
+              extended.status,
+              ok,
+              `${name} runs once its owner extends the token: ${Formatter.format(extended.json)}`,
+            );
+            yield* settledAnswer(extended);
+            const fresh = yield* game(`${name.split(".")[1]?.toLowerCase()}-admin`);
+            const allowed = yield* send(fresh, { cookie: node.cookie });
+            assert.strictEqual(
+              allowed.status,
+              ok,
+              `${name} runs for its owner: ${Formatter.format(allowed.json)}`,
+            );
+            yield* settledAnswer(allowed);
+          }
+          const powered = yield* game("powered");
+          const agent = (yield* reader()).secret;
+          for (const action of ["start", "stop", "restart"] as const) {
+            const power = (bearer: string) =>
+              node.send(`/v1/units/${powered.id}/actions/${action}`, { method: "POST", bearer });
+            assert.strictEqual(
+              (yield* power(stranger)).status,
+              404,
+              `${action} conceals the server from a token granted elsewhere, as a change does`,
+            );
+            const denial = yield* forbidden(power(agent));
+            assert.deepStrictEqual(
+              denial.missing,
+              [
+                {
+                  kind: "level",
+                  category: "power",
+                  level: "write",
+                  scope: Access.unitScope(powered.id),
+                },
+              ],
+              `${action} refuses a token that only reads the server`,
+            );
+          }
+        }),
+      ),
   );
 });
 

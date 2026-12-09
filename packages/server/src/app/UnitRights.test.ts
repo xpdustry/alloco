@@ -14,7 +14,6 @@ import {
   jsonText,
   makeVolume,
   MiB,
-  Pending,
   refused,
   signIn,
 } from "#api/TestHttp.ts";
@@ -55,21 +54,6 @@ const appOn = (node: Node, name: string, volume: Ids.VolumeId) =>
     start: true,
   });
 
-/** The approval request `sent` filed, as its owner's inbox shows it. */
-const filed = Effect.fn("filed")(function* (
-  node: Node,
-  sent: { readonly status: number; readonly json: unknown },
-) {
-  const body = yield* jsonText(sent.json);
-  assert.strictEqual(sent.status, 202, body);
-  const { requestId } = yield* as(Pending)(sent.json);
-  const inbox = yield* node
-    .send("/v1/me/requests", { cookie: node.cookie })
-    .pipe(Effect.flatMap((read) => as(Access.RequestList)(read.json)));
-  const found = Arr.findFirst(inbox.requests, (one) => one.id === requestId);
-  return yield* Effect.fromOption(found).pipe(Effect.orDie);
-});
-
 /** An image naming its user, so pinning a process from it runs a resolve-user worker. */
 const NAMED = "ghcr.io/acme/named:1";
 
@@ -97,9 +81,10 @@ const APP = { kind: "app", process: { image: IMAGE, user: { uid: 1000, gid: 1000
 const Refused = Schema.Struct({
   detail: Schema.String,
   missing: Schema.Array(Access.MissingRight),
+  extendUrl: Schema.optionalKey(Schema.String),
 });
 
-/** A 403's reason and what it names missing. */
+/** A 403's reason, what it names missing, and the link to add it when the owner holds it. */
 const forbidden = Effect.fn("forbidden")(function* <R>(
   sending: Effect.Effect<{ readonly status: number; readonly json: unknown }, never, R>,
 ) {
@@ -155,9 +140,6 @@ const moreRecipes = Effect.fn("moreRecipes")(function* (node: Node, recipe: Ids.
   return { next: next.latestRevision.id, unused: unused.id };
 });
 
-const checksOf = (request: Access.ApprovalRequest) =>
-  Arr.map(request.additionalChecks, (check) => ({ action: check.action, targets: check.targets }));
-
 /** A 404's body with the id it names blanked: what tells one missing thing from another. */
 const concealed = Effect.fn("concealed")(function* <R>(
   sending: Effect.Effect<{ readonly status: number; readonly json: unknown }, never, R>,
@@ -187,6 +169,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
                 config: "full",
                 network: "none",
                 access: "none",
+                node: "none",
               },
             },
           })
@@ -205,13 +188,16 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
               start,
             },
           });
-        const started = yield* app("lobby", true);
-        const asked = yield* filed(node, started);
-        assert.strictEqual(asked.action, "unit.create");
-        assert.deepInclude(checksOf(asked), {
-          action: "power.startNew",
-          targets: { project: node.project.id },
-        });
+        const started = yield* forbidden(app("lobby", true));
+        assert.deepStrictEqual(started.missing, [
+          {
+            kind: "level",
+            category: "power",
+            level: "write",
+            scope: Access.projectScope(node.project.id),
+          },
+        ]);
+        assert.isDefined(started.extendUrl, "its owner holds Power write there");
         const stopped = yield* app("lobby", false);
         const stoppedBody = yield* jsonText(stopped.json);
         assert.strictEqual(stopped.status, 201, stoppedBody);
@@ -227,16 +213,56 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
         const agent = yield* tokenFor(node, [
           { scope: Access.unitScope(unit.id), roleId: Access.OWNER_ROLE_ID },
         ]);
-        const update = yield* node.send(`/v1/units/${unit.id}/actions/update`, {
-          method: "POST",
-          bearer: agent,
-        });
         // The token owns the unit, not the project its volume's backups belong to.
-        const asked = yield* filed(node, update);
-        assert.deepInclude(checksOf(asked), {
-          action: "backup.create",
-          targets: { scope: Access.projectScope(node.project.id) },
+        const update = yield* forbidden(
+          node.send(`/v1/units/${unit.id}/actions/update`, { method: "POST", bearer: agent }),
+        );
+        assert.deepStrictEqual(
+          Arr.map(update.missing, (right) => ("scope" in right ? right.scope : null)),
+          [Access.projectScope(node.project.id)],
+        );
+      }),
+    ),
+  );
+
+  it.effect("holds a token to what its owner holds, with no link once the owner lacks it", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const unit = yield* created(node, game(node));
+        const scope = Access.unitScope(unit.id);
+        const membership = yield* inviteBob(
+          node.send,
+          node.cookie,
+          Access.orgScope(node.org),
+          Access.OWNER_ROLE_ID,
+        );
+        const bob = yield* signIn(node.send, "bob");
+        const { secret } = yield* node
+          .send("/v1/me/tokens", {
+            method: "POST",
+            cookie: bob,
+            json: { name: "bobs", grants: [{ scope, roleId: Access.OWNER_ROLE_ID }] },
+          })
+          .pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
+        const restart = () =>
+          node.send(`/v1/units/${unit.id}/actions/restart`, { method: "POST", bearer: secret });
+        assert.strictEqual((yield* restart()).status, 200);
+
+        const demoted = yield* node.send(`/v1/memberships/${membership.id}`, {
+          method: "PATCH",
+          cookie: node.cookie,
+          json: { roleId: Access.VIEWER_ROLE_ID },
         });
+        const demotedBody = yield* answerText(demoted.json);
+        assert.strictEqual(demoted.status, 200, demotedBody);
+        const denial = yield* forbidden(restart());
+        assert.deepStrictEqual(denial.missing, [
+          { kind: "level", category: "power", level: "write", scope },
+        ]);
+        assert.isUndefined(denial.extendUrl, "no link gives a token what its owner lacks");
+        const read = yield* node.send(`/v1/units/${unit.id}`, { bearer: secret });
+        assert.strictEqual(read.status, 200, "what both still hold, it does");
       }),
     ),
   );
@@ -414,7 +440,12 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
           })
           .pipe(Effect.flatMap((sent) => as(Access.CheckResult)(sent.json)));
         assert.deepStrictEqual(checked.decisions, [
-          { status: "deny", reason: "This organisation only runs recipes.", missing: [] },
+          {
+            status: "deny",
+            reason: "This organisation only runs recipes.",
+            missing: [],
+            extendUrl: null,
+          },
         ]);
 
         yield* edited(node, paper.id, { name: "paper-kept" });
@@ -474,7 +505,6 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
               recipeRevisionId: node.revision,
               mounts: [{ volumeId: node.volume.id, target: "/data" }],
             },
-            undefined,
             () => flip,
           ),
         );

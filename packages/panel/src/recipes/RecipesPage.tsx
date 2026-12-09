@@ -3,10 +3,11 @@ import { useState } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import { recipesQuery } from "../api/catalog.ts";
-import { isApprovalPending, type Schemas } from "../api/client.ts";
+import type { Schemas } from "../api/client.ts";
 import { nodeIdentityQuery } from "../api/node.ts";
 import { useCreateRecipe } from "../api/orgAdmin.ts";
 import { Link } from "../navigation/Link.tsx";
+import { holdsOnNode } from "../navigation/me.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { FormDialog } from "../org/FormDialog.tsx";
 import { Card } from "../ui/Card.tsx";
@@ -120,7 +121,7 @@ function CreateRecipeDialog({ onClose }: { readonly onClose: () => void }) {
           {
             onSuccess: (made) => {
               onClose();
-              if (made !== undefined && !isApprovalPending(made)) navigate(paths.recipe(made.id));
+              if (made !== undefined) navigate(paths.recipe(made.id));
             },
           },
         )
@@ -192,8 +193,8 @@ export function RecipesPage({ me }: { readonly me: Schemas["Me"] }) {
   const recipes = useQuery(recipesQuery);
   const nodeName = useQuery(nodeIdentityQuery).data?.node.name;
   const write = useCapability(RECIPE_WRITE);
-  // Recipes are the node admin's alone: everyone else sees what their organisations run.
-  const gate = me.person.nodeAdmin ? write : null;
+  // Only who manages the node edits recipes: everyone else sees what their organisations run.
+  const gate = holdsOnNode(me, "node", "write") ? write : null;
   const [asking, setAsking] = useState<Asking | null>(null);
   return (
     <Page

@@ -51,6 +51,14 @@ const store = bounded(
   ),
 );
 
+/** What the engine's host has to give in all, or none while Docker does not answer in time. */
+export const capacity = Effect.flatMap(Engine, (live) => live.info).pipe(
+  Effect.map(({ memTotalBytes, ncpu }) => ({ cpuMillis: ncpu * 1000, memoryBytes: memTotalBytes })),
+  Effect.timeoutOption(CHECK_TIMEOUT),
+  Effect.option,
+  Effect.map(Option.flatten),
+);
+
 const engine = bounded(
   "engine",
   Effect.flatMap(Engine, (live) => live.info).pipe(
@@ -88,34 +96,49 @@ const fencedOf = (sync: Effect.Success<CaddySync["Service"]["status"]>) => {
 };
 
 /**
+ * Whom a check's detail is worded for. Node Health reads all of it as a node admin; `/v1/readyz`
+ * answers anyone, signed in or not, so it names the state a dependency is in and never a version,
+ * a revision, a count or an error's text.
+ */
+type Reader = "admin" | "anyone";
+
+const ENGINE_ANSWERS = "Docker answers";
+
+const servingFor = (reader: Reader, sync: Effect.Success<CaddySync["Service"]["status"]>) => {
+  if (reader === "admin") {
+    return `Serving configuration ${sync.appliedRevision}${behind(sync)}${fencedOf(sync)}`;
+  }
+  const state = stateOf(sync);
+  return state === "synced" ? "Serving configuration" : `Serving configuration, ${state}`;
+};
+
+const unappliedFor = (reader: Reader, sync: Effect.Success<CaddySync["Service"]["status"]>) => {
+  if (sync.lastError === null) return "No configuration applied yet";
+  return reader === "admin"
+    ? `No configuration applied yet. ${sync.lastError.detail}`
+    : `No configuration applied yet (${stateOf(sync)})`;
+};
+
+/**
  * A managed gateway is ready once running with an applied config from this process; subsequent
  * sync failures or lag report as warnings while the last good config continues serving.
  */
 export const gatewayVerdict = (
   container: System.GatewayContainer,
   sync: Effect.Success<CaddySync["Service"]["status"]>,
+  reader: Reader = "admin",
 ): ReadinessCheck => {
+  const fenced = reader === "admin" ? fencedOf(sync) : "";
   if (container.state === "unmanaged") {
-    return { name: "gateway", ready: true, detail: `No managed gateway${fencedOf(sync)}` };
+    return { name: "gateway", ready: true, detail: `No managed gateway${fenced}` };
   }
   if (container.state !== "running") {
     return { name: "gateway", ready: false, detail: `Gateway container is ${container.state}` };
   }
   if (sync.appliedRevision !== null) {
-    return {
-      name: "gateway",
-      ready: true,
-      detail: `Serving configuration ${sync.appliedRevision}${behind(sync)}${fencedOf(sync)}`,
-    };
+    return { name: "gateway", ready: true, detail: servingFor(reader, sync) };
   }
-  return {
-    name: "gateway",
-    ready: false,
-    detail:
-      (sync.lastError === null
-        ? "No configuration applied yet"
-        : `No configuration applied yet. ${sync.lastError.detail}`) + fencedOf(sync),
-  };
+  return { name: "gateway", ready: false, detail: unappliedFor(reader, sync) + fenced };
 };
 
 /**
@@ -152,28 +175,29 @@ const gatewaySeen = Effect.zip(
   Effect.flatMap(CaddySync, (caddySync) => caddySync.status),
 ).pipe(Effect.timeoutOption(CHECK_TIMEOUT));
 
-const gatewayOf = (seen: Effect.Success<typeof gatewaySeen>): ReadinessCheck =>
+const gatewayOf = (seen: Effect.Success<typeof gatewaySeen>, reader: Reader): ReadinessCheck =>
   Option.match(seen, {
     onNone: () => ({
       name: "gateway",
       ready: false,
       detail: `No response within ${Duration.format(CHECK_TIMEOUT)}`,
     }),
-    onSome: ([container, sync]) => gatewayVerdict(container, sync),
+    onSome: ([container, sync]) => gatewayVerdict(container, sync, reader),
   });
 
 const looks = Effect.all([store, engine, gatewaySeen], { concurrency: "unbounded" });
 
+/** Readiness as `/v1/readyz` tells it to anyone who asks. */
 export const check = Effect.map(looks, ([seenStore, seenEngine, seen]) => [
   seenStore,
-  seenEngine,
-  gatewayOf(seen),
+  seenEngine.ready ? { ...seenEngine, detail: ENGINE_ANSWERS } : seenEngine,
+  gatewayOf(seen, "anyone"),
 ]);
 
 /** Readiness as a Node › Health check, then the gateway findings that do not block it. */
 export const healthChecks = (observedAt: number) =>
   Effect.map(looks, ([seenStore, seenEngine, seen]) => [
-    asHealthCheck([seenStore, seenEngine, gatewayOf(seen)], observedAt),
+    asHealthCheck([seenStore, seenEngine, gatewayOf(seen, "admin")], observedAt),
     ...Option.match(seen, {
       onNone: () => [],
       onSome: ([container, sync]) => heldGatewayCheck(container, sync, observedAt),

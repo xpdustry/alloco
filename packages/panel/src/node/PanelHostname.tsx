@@ -1,12 +1,13 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
+import { useCapability } from "../api/capabilities.ts";
 import { orgsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { useSetPanelHostname } from "../api/node.ts";
 import { integrationsQuery } from "../api/orgAdmin.ts";
-import { Button } from "../ui/Button.tsx";
 import { Field, Input } from "../ui/Field.tsx";
+import { GatedButton } from "../ui/GatedButton.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { cloudflareOf, inZone, normalHostname } from "../units/dns.ts";
 import { CheckOption, IntegrationPicker } from "../units/DnsFields.tsx";
@@ -79,6 +80,7 @@ const zoneHint = (hostname: string, zones: Zones): ReactNode => (
 /** The panel's hostname, and how its certificate is issued and who may reach it. */
 export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
   const save = useSetPanelHostname();
+  const gate = useCapability({ action: "node.settings.update", targets: {} });
   const [hostname, setHostname] = useState(gateway.panelHostname ?? "");
   const [integration, setIntegration] = useState(gateway.panelDnsIntegrationId ?? "");
   const [originLock, setOriginLock] = useState(gateway.panelOriginLock);
@@ -146,9 +148,9 @@ export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayS
         </CheckOption>
       )}
       <div className="flex justify-end">
-        <Button type="submit" loading={save.isPending} disabled={unchanged}>
+        <GatedButton gate={gate} type="submit" loading={save.isPending} disabled={unchanged}>
           Save
-        </Button>
+        </GatedButton>
       </div>
       <ProblemBanner error={save.error} />
     </form>

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
+import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import {
   type StartedUpdate,
@@ -11,10 +12,10 @@ import {
   useUpdateProgress,
 } from "../api/system.ts";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
-import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -231,6 +232,7 @@ export function UpdatesCard() {
   const update = useQuery(systemUpdateQuery);
   const check = useCheckSystemUpdate();
   const start = useStartSystemUpdate();
+  const gate = useCapability({ action: "system.update", targets: {} });
   const [confirming, setConfirming] = useState<Schemas["SystemRelease"] | null>(null);
   const [started, setStarted] = useState<StartedUpdate | null>(null);
   const progress = useUpdateProgress(started);
@@ -246,7 +248,8 @@ export function UpdatesCard() {
         stack
         actions={
           <>
-            <Button
+            <GatedButton
+              gate={gate}
               size="sm"
               loading={check.isPending}
               disabled={following}
@@ -254,12 +257,17 @@ export function UpdatesCard() {
             >
               <Icon name="refresh" />
               Check for updates
-            </Button>
+            </GatedButton>
             {release === null || following ? null : (
-              <Button size="sm" variant="default" onClick={() => setConfirming(release)}>
+              <GatedButton
+                gate={gate}
+                size="sm"
+                variant="default"
+                onClick={() => setConfirming(release)}
+              >
                 <Icon name="download" />
                 Update to {release.version}
-              </Button>
+              </GatedButton>
             )}
           </>
         }

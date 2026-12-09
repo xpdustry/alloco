@@ -2,10 +2,12 @@ import { Button } from "../ui/Button.tsx";
 import { Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { levelText } from "./GrantChips.tsx";
 import {
   draftOf,
   type Grant,
   type GrantDraft,
+  type LevelGrant,
   moveTo,
   placeLabel,
   placeOptions,
@@ -41,11 +43,7 @@ export function GrantRows({
           onRetry={directory.failure.retry}
         />
       )}
-      {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          No standing permissions. This token will request approval before taking any action.
-        </p>
-      ) : null}
+      {rows.length === 0 ? <p className="text-sm text-muted-foreground">No roles.</p> : null}
       {rows.map((row, index) => {
         const where = row.scope === "" ? "this scope" : placeLabel(directory.places, row.scope);
         return (
@@ -97,5 +95,45 @@ export function GrantRows({
         Add permission
       </Button>
     </div>
+  );
+}
+
+/** Levels granted one by one, as a grant-extension link adds them: kept as they are, or removed. */
+export function LevelGrantRows({
+  directory,
+  grants,
+  disabled,
+  onChange,
+}: {
+  readonly directory: GrantDirectory;
+  readonly grants: ReadonlyArray<LevelGrant>;
+  readonly disabled: boolean;
+  readonly onChange: (grants: ReadonlyArray<LevelGrant>) => void;
+}) {
+  if (grants.length === 0) return null;
+  return (
+    <ul className="flex flex-col gap-2">
+      {grants.map((grant, index) => {
+        const what = `${levelText(grant)} on ${placeLabel(directory.places, grant.scope)}`;
+        return (
+          <li
+            key={`${grant.scope}:${grant.category}`}
+            className="flex items-center justify-between gap-2 text-sm"
+          >
+            <span className="min-w-0 break-words">{what}</span>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="shrink-0"
+              aria-label={`Remove ${what}`}
+              disabled={disabled}
+              onClick={() => onChange(grants.filter((_, at) => at !== index))}
+            >
+              <Icon name="close" />
+            </Button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

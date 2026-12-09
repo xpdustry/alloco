@@ -7,7 +7,6 @@ import { finished, rebase, saveThenRestart, seedOf } from "./unitSave.ts";
 const conflict = (code: string) =>
   new ProblemError({ type: "https://alloco.dev/problems/conflict", code, detail: code }, 409);
 
-const APPROVAL = { status: "approval_required", requestId: "req_1" };
 const CHANGE = { unit: { id: "unt_1" }, operationId: null };
 
 describe("saveThenRestart", () => {
@@ -47,12 +46,6 @@ describe("saveThenRestart", () => {
     expect(restart).not.toHaveBeenCalled();
   });
 
-  it("restarts nothing while the edit waits on approval", async () => {
-    const restart = vi.fn(async () => undefined);
-    expect(await saveThenRestart(async () => APPROVAL, restart)).toEqual({ kind: "approval" });
-    expect(restart).not.toHaveBeenCalled();
-  });
-
   it("keeps the edit saved when the restart fails", async () => {
     const error = new ProblemError(undefined, 0);
     const outcome = await saveThenRestart(
@@ -63,17 +56,6 @@ describe("saveThenRestart", () => {
     );
     expect(outcome).toEqual({ kind: "restart-failed", error });
     expect(finished(outcome)).toBe(false);
-  });
-
-  it("says when the restart itself waits on approval", async () => {
-    expect(
-      await saveThenRestart(
-        async () => CHANGE,
-        async () => APPROVAL,
-      ),
-    ).toEqual({
-      kind: "restart-approval",
-    });
   });
 
   it("saves alone when no restart is asked", async () => {

@@ -265,6 +265,7 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
                   config: "none",
                   network: "none",
                   access: "none",
+                  node: "none",
                 },
               },
             }).pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));

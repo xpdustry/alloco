@@ -2,19 +2,19 @@ import { Api, type Gateway, type Ids, type Principal } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import type { ApprovalRequired } from "#access/Errors.ts";
 import { Domains } from "#catalog/Domains.ts";
 import { Integrations } from "#catalog/Integrations.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
 import * as GatewaySettings from "#gateway/Settings.ts";
 
-import { asCaller, approved } from "./Callers.ts";
+import { asCaller } from "./Callers.ts";
 import { referenced } from "./Named.ts";
-import { type Known, concealed, problems, settled } from "./ProblemMap.ts";
+import { type Known, concealed, problems } from "./ProblemMap.ts";
 
 type Status = Effect.Success<CaddySync["Service"]["status"]>;
 type DomainRecord =
@@ -22,25 +22,41 @@ type DomainRecord =
 
 const at = (millis: number | null) => (millis === null ? null : DateTime.makeUnsafe(millis));
 
-export const statusOf = (
-  status: Status,
-  settings: GatewaySettings.Settings,
-): Gateway.GatewayStatus => ({
+const syncOf = (status: Status) => ({
   state: stateOf(status),
   desiredRevision: status.desiredRevision,
   appliedRevision: status.appliedRevision,
   appliedHash: status.appliedHash,
   checkedAt: at(status.checkedAt),
   lastAppliedAt: at(status.lastAppliedAt),
+  failures: status.failures,
+  unreachableSince: at(status.unreachableSince),
+});
+
+export const statusOf = (
+  status: Status,
+  settings: GatewaySettings.Settings,
+): Gateway.GatewayStatus => ({
+  ...syncOf(status),
   lastError:
     status.lastError === null
       ? null
       : { ...status.lastError, at: DateTime.makeUnsafe(status.lastError.at) },
-  failures: status.failures,
-  unreachableSince: at(status.unreachableSince),
   panelHostname: settings.panelHostname,
   panelDnsIntegrationId: settings.panelDnsIntegrationId,
   panelOriginLock: settings.panelOriginLock,
+});
+
+/**
+ * What a sync did, for a caller who may start one but not read the gateway's settings: the state
+ * and revisions it left, without the error's text or anything of the panel.
+ */
+const outcomeOf = (status: Status): Gateway.GatewayStatus => ({
+  ...syncOf(status),
+  lastError: null,
+  panelHostname: null,
+  panelDnsIntegrationId: null,
+  panelOriginLock: false,
 });
 
 const updateOf = ({ credential, ...rest }: Gateway.IntegrationUpdate) =>
@@ -73,10 +89,10 @@ export const layer = HttpApiBuilder.group(
       (): Effect.Effect<Gateway.GatewayStatus, Effect.Error<ReturnType<typeof statusFor>>> =>
         statusFor(principal);
 
-    const changeDomain = <E extends Known | ApprovalRequired>(
+    const changeDomain = <E extends Known>(
       params: { readonly unitId: Ids.UnitId; readonly domainId: Ids.DomainClaimId },
       change: (principal: Principal) => Effect.Effect<DomainRecord, E>,
-    ) => asCaller((principal) => settled(change(principal)).pipe(concealed(params.domainId)));
+    ) => asCaller((principal) => problems(change(principal)).pipe(concealed(params.domainId)));
 
     return handlers
       .handle("listIntegrations", ({ params }) =>
@@ -86,36 +102,28 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("createIntegration", ({ headers, params, payload }) =>
+      .handle("createIntegration", ({ params, payload }) =>
         asCaller((principal) =>
-          settled(
-            integrations.create(
-              principal,
-              params.orgId,
-              { ...payload, credential: Redacted.make(payload.credential) },
-              approved(headers),
-            ),
+          problems(
+            integrations.create(principal, params.orgId, {
+              ...payload,
+              credential: Redacted.make(payload.credential),
+            }),
           ),
         ),
       )
-      .handle("updateIntegration", ({ headers, params, payload }) =>
+      .handle("updateIntegration", ({ params, payload }) =>
         asCaller((principal) =>
-          settled(
-            integrations.update(
-              principal,
-              params.orgId,
-              params.integrationId,
-              updateOf(payload),
-              approved(headers),
-            ),
+          problems(
+            integrations.update(principal, params.orgId, params.integrationId, updateOf(payload)),
           ).pipe(concealed(params.integrationId)),
         ),
       )
-      .handle("deleteIntegration", ({ headers, params }) =>
+      .handle("deleteIntegration", ({ params }) =>
         asCaller((principal) =>
-          settled(
-            integrations.delete(principal, params.orgId, params.integrationId, approved(headers)),
-          ).pipe(concealed(params.integrationId)),
+          problems(integrations.delete(principal, params.orgId, params.integrationId)).pipe(
+            concealed(params.integrationId),
+          ),
         ),
       )
       .handle("listDomains", ({ params }) =>
@@ -126,72 +134,85 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("claimDomain", ({ headers, params, payload }) =>
+      .handle("claimDomain", ({ params, payload }) =>
         asCaller((principal) =>
-          settled(
+          problems(
             Effect.andThen(
               authorizer.sees(principal, [
                 { id: params.unitId },
                 ...referenced("gateway.claimDomain", { body: payload }),
               ]),
               Effect.map(
-                domains.claim(principal, params.unitId, payload, approved(headers)),
+                domains.claim(principal, params.unitId, payload),
                 (claimed) => claimed.domain,
               ),
             ),
           ).pipe(concealed(params.unitId)),
         ),
       )
-      .handle("updateDomain", ({ headers, params, payload }) =>
+      .handle("updateDomain", ({ params, payload }) =>
         changeDomain(params, (principal) =>
           Effect.andThen(
             authorizer.sees(principal, [
               { id: params.unitId },
               ...referenced("gateway.updateDomain", { body: payload }),
             ]),
-            domains.update(principal, params.unitId, params.domainId, payload, approved(headers)),
+            domains.update(principal, params.unitId, params.domainId, payload),
           ),
         ),
       )
-      .handle("releaseDomain", ({ headers, params }) =>
+      .handle("releaseDomain", ({ params }) =>
         asCaller((principal) =>
-          settled(
-            domains
-              .release(principal, params.unitId, params.domainId, approved(headers))
-              .pipe(Effect.asVoid),
+          problems(
+            domains.release(principal, params.unitId, params.domainId).pipe(Effect.asVoid),
           ).pipe(concealed(params.domainId)),
         ),
       )
-      .handle("retryDomain", ({ headers, params }) =>
+      .handle("retryDomain", ({ params }) =>
         changeDomain(params, (principal) =>
-          domains.retry(principal, params.unitId, params.domainId, approved(headers)),
+          domains.retry(principal, params.unitId, params.domainId),
         ),
       )
       .handle("getGateway", () => asCaller((principal) => problems(statusFor(principal))))
-      .handle("setPanelHostname", ({ headers, payload }) =>
+      .handle("setPanelHostname", ({ payload }) =>
         asCaller((principal) =>
-          settled(
-            Effect.flatMap(
-              domains.setPanelHostname(principal, payload, approved(headers)),
-              withStatus(principal),
-            ),
+          problems(
+            Effect.flatMap(domains.setPanelHostname(principal, payload), withStatus(principal)),
           ),
         ),
       )
       .handle("reconcileGateway", () =>
         asCaller((principal) =>
-          // Check authorization via settingsFor first before starting the container; startup failures surface through caddySync.resync.
           problems(
-            Effect.zipWith(
-              settingsFor(principal),
-              caddyContainer.ensureRunning.pipe(
-                Effect.catchTags({
-                  GatewayRuntimeFailed: (error) =>
-                    Effect.logWarning("gateway container not running", error),
-                }),
-                Effect.andThen(caddySync.resync),
+            // Authorized before the container is touched; startup failures surface through caddySync.resync.
+            authorizer.authorize(principal, "gateway.reconcile", {}).pipe(
+              Effect.andThen(
+                caddyContainer.ensureRunning.pipe(
+                  Effect.catchTags({
+                    GatewayRuntimeFailed: (error) =>
+                      Effect.logWarning("gateway container not running", error),
+                  }),
+                ),
               ),
-              (settings, status) => statusOf(status, settings),
+              Effect.andThen(
+                Effect.zipWith(
+                  caddySync.resync,
+                  authorizer.read(principal, (viewer) =>
+                    Effect.flatMap(
+                      viewer.decide({ action: "node.settings.update", targets: {} }),
+                      (reads) =>
+                        reads.status === "allow"
+                          ? Effect.asSome(GatewaySettings.read)
+                          : Effect.succeedNone,
+                    ),
+                  ),
+                  (status, { value }) =>
+                    Option.match(value, {
+                      onNone: () => outcomeOf(status),
+                      onSome: ({ settings }) => statusOf(status, settings),
+                    }),
+                ),
+              ),
             ),
           ),
         ),

@@ -179,7 +179,7 @@ export const retire = Effect.fn("TestCatalog.retire")(function* (unit: Ids.UnitI
     Effect.fn("TestCatalog.retireBody")(function* () {
       const located = yield* fetchUnit(unit);
       const now = yield* Clock.currentTimeMillis;
-      const { events } = yield* retireUnit(authorizer, located, now);
+      const { events } = yield* retireUnit(located, now);
       return { result: undefined, events };
     }),
   );

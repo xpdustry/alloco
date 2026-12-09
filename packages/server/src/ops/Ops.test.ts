@@ -20,7 +20,6 @@ import * as TestClock from "effect/testing/TestClock";
 import * as AccessLayer from "#access/AccessLayer.ts";
 import { Roles } from "#access/Roles.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Tokens } from "#access/Tokens.ts";
 import * as EventBus from "#events/EventBus.ts";
 import { VolumeStartLocks } from "#locks/VolumeStartLocks.ts";
 import * as VolumeStartLocksLayer from "#locks/VolumeStartLocks.ts";
@@ -88,6 +87,7 @@ const NO_LEVELS: Access.Levels = {
   config: "none",
   network: "none",
   access: "none",
+  node: "none",
 };
 
 const createdCount = Effect.map(TestWorker.created, (created) => created.length);
@@ -1750,7 +1750,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
         };
         yield* node0.boot(registry({ flaky, stuck, after: done }))(
           Effect.gen(function* () {
-            const { admin, org, games, paper, volume } = yield* scene();
+            const { admin, org, games, paper } = yield* scene();
             const operationRunner = yield* OperationRunner;
             const viewer = yield* TestAccess.join(
               admin,
@@ -1773,12 +1773,6 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
               operationRunner.recover(viewer.principal, first, "retry"),
             );
             assert.strictEqual(denied, "Forbidden");
-            const beyond = yield* TestAccess.refusal(
-              operationRunner.recover(operator.principal, first, "retry", {
-                additionalChecks: [{ action: "volume.restore", targets: { volume } }],
-              }),
-            );
-            assert.strictEqual(beyond, "Forbidden");
             yield* operationRunner.recover(operator.principal, first, "retry");
             const retried = yield* operationRunner.awaitOperation(first);
             assert.strictEqual(retried.state, "done");
@@ -1862,108 +1856,87 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
     ),
   );
 
-  it.effect(
-    "preserves submit-time authorization on recovery, handles secondary Ask checks and replays abandon",
-    () =>
-      onNode((node0) =>
-        Effect.gen(function* () {
-          const broken: Steps.StepHandler = {
-            destructive: true,
-            run: () => Effect.fail(StepFailed.make({ reason: "stopped for review" })),
-          };
-          yield* node0.boot(registry({ broken }))(
-            Effect.gen(function* () {
-              const { admin, games, paper, volume } = yield* scene();
-              const operationRunner = yield* OperationRunner;
-              const tokens = yield* Tokens;
-              const operator = yield* TestAccess.join(
-                admin,
-                "otto",
-                Access.projectScope(games),
-                Access.OPERATOR_ROLE_ID,
-              );
-              const agent = yield* TestAccess.agent(admin, [
-                { scope: Access.projectScope(games), roleId: Access.OPERATOR_ROLE_ID },
-              ]);
+  it.effect("preserves submit-time authorization on recovery, for a person or a token", () =>
+    onNode((node0) =>
+      Effect.gen(function* () {
+        const broken: Steps.StepHandler = {
+          destructive: true,
+          run: () => Effect.fail(StepFailed.make({ reason: "stopped for review" })),
+        };
+        yield* node0.boot(registry({ broken }))(
+          Effect.gen(function* () {
+            const { admin, games, paper } = yield* scene();
+            const operationRunner = yield* OperationRunner;
+            const operator = yield* TestAccess.join(
+              admin,
+              "otto",
+              Access.projectScope(games),
+              Access.OPERATOR_ROLE_ID,
+            );
+            const viewing = yield* TestAccess.agent(admin, [
+              { scope: Access.projectScope(games), roleId: Access.VIEWER_ROLE_ID },
+            ]);
+            const owning = yield* TestAccess.agent(admin, [
+              { scope: Access.projectScope(games), roleId: Access.OWNER_ROLE_ID },
+            ]);
 
-              // The admin's delete names no checks, yet an operator may not recover it.
-              const deletion = yield* operationRunner.submit(
-                admin,
-                "unit.delete",
-                { unit: paper },
-                submission(paper, ["broken"]),
-              );
-              yield* expect(
-                Effect.map(operationRunner.awaitOperation(deletion), stateOf),
-                "needs_attention",
-              );
-              const denied = yield* TestAccess.refusal(
-                operationRunner.recover(operator.principal, deletion, "retry"),
-              );
-              assert.strictEqual(denied, "Forbidden");
+            // The admin's delete names no checks, yet an operator may not recover it.
+            const deletion = yield* operationRunner.submit(
+              admin,
+              "unit.delete",
+              { unit: paper },
+              submission(paper, ["broken"]),
+            );
+            yield* expect(
+              Effect.map(operationRunner.awaitOperation(deletion), stateOf),
+              "needs_attention",
+            );
+            const denied = yield* TestAccess.refusal(
+              operationRunner.recover(operator.principal, deletion, "retry"),
+            );
+            assert.strictEqual(denied, "Forbidden");
 
-              // Checks added at submit are kept and asked again on recovery.
-              const extraSubmit = yield* operationRunner.submit(
-                admin,
-                "power.restart",
-                { unit: paper },
-                submission(paper, ["broken"], { locks: [] }),
-                { additionalChecks: [{ action: "unit.delete", targets: { unit: paper } }] },
-              );
-              yield* expect(
-                Effect.map(operationRunner.awaitOperation(extraSubmit), stateOf),
-                "needs_attention",
-              );
-              const deniedExtraSubmit = yield* TestAccess.refusal(
-                operationRunner.recover(operator.principal, extraSubmit, "retry"),
-              );
-              assert.strictEqual(deniedExtraSubmit, "Forbidden");
-              yield* operationRunner.recover(admin, extraSubmit, "abandon");
+            // Checks added at submit are kept and asked again on recovery.
+            const extraSubmit = yield* operationRunner.submit(
+              admin,
+              "power.restart",
+              { unit: paper },
+              submission(paper, ["broken"], {
+                locks: [],
+                requiredChecks: [{ action: "unit.delete", targets: { unit: paper } }],
+              }),
+            );
+            yield* expect(
+              Effect.map(operationRunner.awaitOperation(extraSubmit), stateOf),
+              "needs_attention",
+            );
+            const deniedExtraSubmit = yield* TestAccess.refusal(
+              operationRunner.recover(operator.principal, extraSubmit, "retry"),
+            );
+            assert.strictEqual(deniedExtraSubmit, "Forbidden");
+            yield* operationRunner.recover(admin, extraSubmit, "abandon");
 
-              const abandoned = yield* operationRunner.recover(admin, deletion, "abandon");
-              assert.strictEqual(abandoned.state, "cancelled");
+            const abandoned = yield* operationRunner.recover(admin, deletion, "abandon");
+            assert.strictEqual(abandoned.state, "cancelled");
 
-              // Checks the recovering caller adds are asked too.
-              const restart = yield* submit(admin, paper, ["broken"], {
-                requiredChecks: [{ action: "files.saveAndRestart", targets: { unit: paper } }],
-              });
-              yield* expect(
-                Effect.map(operationRunner.awaitOperation(restart), stateOf),
-                "needs_attention",
-              );
-              const deniedRecoverOption = yield* TestAccess.refusal(
-                operationRunner.recover(operator.principal, restart, "retry", {
-                  additionalChecks: [{ action: "unit.delete", targets: { unit: paper } }],
-                }),
-              );
-              assert.strictEqual(deniedRecoverOption, "Forbidden");
-              const extra = [{ action: "volume.restore" as const, targets: { volume } }];
-              const asked = yield* Effect.flip(
-                operationRunner.recover(agent, restart, "abandon", { additionalChecks: extra }),
-              );
-              assert.strictEqual(asked._tag, "ApprovalRequired");
-              if (asked._tag === "ApprovalRequired") {
-                // The owner sees every secondary action the approval would allow, not just the first.
-                const { value: pending } = yield* tokens.requests(admin);
-                const request = Arr.findFirst(pending, ({ id }) => id === asked.requestId);
-                assert.deepStrictEqual(
-                  Option.map(request, ({ additionalChecks }) =>
-                    Arr.map(additionalChecks, ({ action }) => action),
-                  ),
-                  Option.some(["files.saveAndRestart", "volume.restore"]),
-                );
-                yield* tokens.decide(admin, asked.requestId, "allow_once");
-              }
-              const approval = asked._tag === "ApprovalRequired" ? asked.requestId : undefined;
-              const abandonedRestart = yield* operationRunner.recover(agent, restart, "abandon", {
-                additionalChecks: extra,
-                approval,
-              });
-              assert.strictEqual(abandonedRestart.state, "cancelled");
-            }),
-          );
-        }),
-      ),
+            // Checks the recovering caller adds are asked too.
+            const restart = yield* submit(admin, paper, ["broken"], {
+              requiredChecks: [{ action: "files.saveAndRestart", targets: { unit: paper } }],
+            });
+            yield* expect(
+              Effect.map(operationRunner.awaitOperation(restart), stateOf),
+              "needs_attention",
+            );
+            const deniedToken = yield* TestAccess.refusal(
+              operationRunner.recover(viewing, restart, "abandon"),
+            );
+            assert.strictEqual(deniedToken, "Forbidden");
+            const abandonedRestart = yield* operationRunner.recover(owning, restart, "abandon");
+            assert.strictEqual(abandonedRestart.state, "cancelled");
+          }),
+        );
+      }),
+    ),
   );
 
   it.effect("keeps locks held during abandon until worker exit and cleanup succeed", () =>

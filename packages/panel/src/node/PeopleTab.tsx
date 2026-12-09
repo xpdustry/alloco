@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 
+import { rolesQuery } from "../api/auth.ts";
 import type { Schemas } from "../api/client.ts";
+import { useGrantMembership, useRemoveMembership, useUpdateMembership } from "../api/orgAdmin.ts";
 import {
   peopleQuery,
   useCreatePerson,
@@ -11,13 +13,22 @@ import {
 } from "../api/people.ts";
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { MIN_PASSWORD } from "../auth/setup.ts";
+import { useHoldsOnNode } from "../navigation/me.ts";
+import {
+  inRoleOrder,
+  NODE_BUILT_IN_ROLES,
+  NODE_HOME,
+  roleNameOf,
+  roleSummaryOf,
+} from "../org/grid.ts";
+import { InviteDialog, InvitesCard } from "../org/Invites.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
-import { Checkbox, Field, Input } from "../ui/Field.tsx";
+import { Field, Input, Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
@@ -97,7 +108,6 @@ function CreatePersonDialog({ onClose }: { readonly onClose: () => void }) {
   const create = useCreatePerson();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [nodeAdmin, setNodeAdmin] = useState(false);
   const name = username.trim();
   const badName = name !== "" && !USERNAME.test(name);
   const ready = USERNAME.test(name) && password.length >= MIN_PASSWORD;
@@ -106,7 +116,7 @@ function CreatePersonDialog({ onClose }: { readonly onClose: () => void }) {
       open
       onClose={onClose}
       title="Add person"
-      description="Creates an account with this username and password. They can join organisations via invite links."
+      description="Creates an account with this username and password. They can join organisations via invite links, and you can give them a node role once added. To let someone pick their own password, invite them instead."
       dismissible={!create.isPending}
       footer={
         <DialogFooter
@@ -123,7 +133,7 @@ function CreatePersonDialog({ onClose }: { readonly onClose: () => void }) {
         className="grid gap-4"
         onSubmit={(event) => {
           event.preventDefault();
-          create.mutate({ username: name, password, nodeAdmin }, { onSuccess: onClose });
+          create.mutate({ username: name, password }, { onSuccess: onClose });
         }}
       >
         <Field
@@ -144,11 +154,6 @@ function CreatePersonDialog({ onClose }: { readonly onClose: () => void }) {
           )}
         </Field>
         <PasswordField label="Initial password" value={password} onChange={setPassword} />
-        <Checkbox
-          label="Node admin (manages accounts, gateway, and node backups)"
-          checked={nodeAdmin}
-          onCheckedChange={(checked) => setNodeAdmin(checked)}
-        />
         <ProblemBanner error={create.error} />
       </form>
     </Dialog>
@@ -210,24 +215,82 @@ function DisableDialog({ person, onClose }: AskProps) {
   );
 }
 
-function DemoteDialog({ person, me, onClose }: AskProps) {
-  const update = useUpdatePerson();
+const NO_ROLE = "";
+
+const useNodeRoles = () => useQuery(rolesQuery("node")).data?.roles;
+
+/** Grants, changes or removes the one role a person holds on the node. */
+function NodeRoleDialog({ person, me, onClose }: AskProps) {
+  const roles: ReadonlyArray<Pick<Schemas["Role"], "id" | "name">> =
+    useNodeRoles() ?? NODE_BUILT_IN_ROLES;
+  const held = person.nodeMembership;
+  const [roleId, setRoleId] = useState(held?.roleId ?? NO_ROLE);
+  const grant = useGrantMembership();
+  const change = useUpdateMembership();
+  const remove = useRemoveMembership();
+  const pending = grant.isPending || change.isPending || remove.isPending;
+  const error = grant.error ?? change.error ?? remove.error;
   const self = person.id === me;
+  const summary = roleId === NO_ROLE ? null : roleSummaryOf(roleId);
+  const save = () => {
+    const done = { onSuccess: onClose };
+    if (held === null) {
+      grant.mutate({ personId: person.id, scope: "node", roleId }, done);
+    } else if (roleId === NO_ROLE) {
+      remove.mutate(held.id, done);
+    } else {
+      change.mutate({ membership: held.id, update: { roleId } }, done);
+    }
+  };
   return (
-    <ConfirmDialog
-      title={self ? "Remove your node admin access?" : `Remove ${person.username} as node admin?`}
-      confirmLabel="Remove node admin"
-      pending={update.isPending}
-      error={update.error}
+    <Dialog
+      open
       onClose={onClose}
-      onConfirm={() =>
-        update.mutate({ person: person.id, update: { nodeAdmin: false } }, { onSuccess: onClose })
+      title={`${person.username}'s node role`}
+      description="A node role applies to the whole node: every organisation, and the node itself."
+      dismissible={!pending}
+      footer={
+        <>
+          <Button variant="ghost" disabled={pending} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="default"
+            loading={pending}
+            disabled={roleId === (held?.roleId ?? NO_ROLE)}
+            onClick={save}
+          >
+            Save
+          </Button>
+        </>
       }
     >
-      {self
-        ? "You will lose access to account management, gateway settings, and node backups, and you will be redirected away from this page. Only another node admin can restore this access."
-        : "They will no longer be able to manage accounts, gateway settings, or node backups. Their organisations and memberships will not change."}
-    </ConfirmDialog>
+      <div className="grid gap-4">
+        <Field
+          label="Node role"
+          hint={
+            summary ??
+            (self && held !== null
+              ? "Without a node role you lose access to this page."
+              : "Only what their organisations give them.")
+          }
+        >
+          {(id, hint) => (
+            <Select
+              id={id}
+              aria-describedby={hint}
+              value={roleId}
+              options={[
+                { value: NO_ROLE, label: "No node role" },
+                ...inRoleOrder(roles).map((role) => ({ value: role.id, label: role.name })),
+              ]}
+              onValueChange={setRoleId}
+            />
+          )}
+        </Field>
+        <ProblemBanner error={error} />
+      </div>
+    </Dialog>
   );
 }
 
@@ -248,10 +311,10 @@ function RevokeDialog({ person, onClose }: AskProps) {
   );
 }
 
-type Asking = "demote" | "disable" | "revoke" | "reset";
+type Asking = "role" | "disable" | "revoke" | "reset";
 
 const DIALOGS: Readonly<Record<Asking, (props: AskProps) => ReactNode>> = {
-  demote: DemoteDialog,
+  role: NodeRoleDialog,
   disable: DisableDialog,
   revoke: RevokeDialog,
   reset: ResetPasswordDialog,
@@ -273,46 +336,66 @@ function PersonName({ person, me }: { readonly person: Person; readonly me: stri
     <span className="flex flex-wrap items-center gap-1.5">
       <span className="font-medium">{person.username}</span>
       {person.id === me ? <Badge tone="outline">You</Badge> : null}
-      {person.nodeAdmin ? <Badge tone="info">Node admin</Badge> : null}
       {person.disabled ? <Badge tone="danger">Disabled</Badge> : null}
     </span>
   );
 }
 
+/** What the viewer may do to people: `write` on Access manages accounts, `full` their rights. */
+interface Powers {
+  readonly manage: boolean;
+  readonly entrust: boolean;
+}
+
+const NEEDS_WRITE = "Requires Access write permission on the node.";
+const NEEDS_FULL = "Requires Access full permission on the node.";
+
 const entriesOf = (
   person: Person,
+  powers: Powers,
   update: (change: Schemas["PersonUpdate"]) => void,
   ask: (asking: Asking) => void,
 ): ReadonlyArray<MenuEntry> => [
-  person.nodeAdmin
-    ? {
-        key: "admin",
-        label: "Remove node admin",
-        icon: "shield",
-        danger: true,
-        onSelect: () => ask("demote"),
-      }
-    : {
-        key: "admin",
-        label: "Make node admin",
-        icon: "shield",
-        onSelect: () => update({ nodeAdmin: true }),
-      },
-  { key: "reset", label: "Reset password", icon: "key", onSelect: () => ask("reset") },
+  {
+    key: "role",
+    label: person.nodeMembership === null ? "Give node role" : "Change node role",
+    icon: "shield",
+    disabled: !powers.entrust,
+    reason: powers.entrust ? null : NEEDS_FULL,
+    onSelect: () => ask("role"),
+  },
+  {
+    key: "reset",
+    label: "Reset password",
+    icon: "key",
+    disabled: !powers.entrust,
+    reason: powers.entrust ? null : NEEDS_FULL,
+    onSelect: () => ask("reset"),
+  },
   {
     key: "revoke",
     label: "Sign out everywhere",
     icon: "logout",
-    disabled: person.activeSessionCount === 0,
+    disabled: !powers.manage || person.activeSessionCount === 0,
+    reason: powers.manage ? null : NEEDS_WRITE,
     onSelect: () => ask("revoke"),
   },
   person.disabled
-    ? { key: "enable", label: "Enable", icon: "check", onSelect: () => update({ disabled: false }) }
+    ? {
+        key: "enable",
+        label: "Enable",
+        icon: "check",
+        disabled: !powers.manage,
+        reason: powers.manage ? null : NEEDS_WRITE,
+        onSelect: () => update({ disabled: false }),
+      }
     : {
         key: "disable",
         label: "Disable",
         icon: "lock",
         danger: true,
+        disabled: !powers.manage,
+        reason: powers.manage ? null : NEEDS_WRITE,
         onSelect: () => ask("disable"),
       },
 ];
@@ -342,20 +425,24 @@ function RowActions({
 function PeopleTable({
   people,
   me,
+  powers,
   saving,
   onUpdate,
   onAsk,
 }: {
   readonly people: ReadonlyArray<Person>;
   readonly me: string;
+  readonly powers: Powers;
   readonly saving: string | undefined;
   readonly onUpdate: (person: Person, change: Schemas["PersonUpdate"]) => void;
   readonly onAsk: (person: Person, asking: Asking) => void;
 }) {
+  const roles = useNodeRoles();
   return (
     <SortedTable
       columns={[
         "Person",
+        "Node role",
         { label: "Sessions", end: true },
         "Added",
         { label: "Actions", hidden: true },
@@ -367,6 +454,13 @@ function PeopleTable({
         <Tr key={person.id}>
           <Td>
             <PersonName person={person} me={me} />
+          </Td>
+          <Td className="text-xs whitespace-nowrap">
+            {person.nodeMembership === null ? (
+              <span className="text-muted-foreground">None</span>
+            ) : (
+              <Badge tone="info">{roleNameOf(roles, person.nodeMembership.roleId)}</Badge>
+            )}
           </Td>
           <Td className="text-right text-xs text-muted-foreground tabular-nums">
             {person.activeSessionCount}
@@ -380,6 +474,7 @@ function PeopleTable({
               busy={saving === person.id}
               entries={entriesOf(
                 person,
+                powers,
                 (change) => onUpdate(person, change),
                 (asking) => onAsk(person, asking),
               )}
@@ -391,10 +486,15 @@ function PeopleTable({
   );
 }
 
-export function PeopleTab({ me }: { readonly me: string }) {
+function PeopleCard({ me }: { readonly me: string }) {
   const people = useQuery(peopleQuery);
   const update = useUpdatePerson();
+  const powers = {
+    manage: useHoldsOnNode("access", "write"),
+    entrust: useHoldsOnNode("access", "full"),
+  };
   const [adding, setAdding] = useState(false);
+  const [inviting, setInviting] = useState(false);
   const [asking, setAsking] = useState<{ readonly person: Person; readonly kind: Asking } | null>(
     null,
   );
@@ -408,10 +508,20 @@ export function PeopleTab({ me }: { readonly me: string }) {
         title="People"
         description="All accounts on this node, ordered by creation date."
         actions={
-          <Button size="sm" variant="default" onClick={() => open(() => setAdding(true))}>
-            <Icon name="plus" />
-            Add person
-          </Button>
+          powers.manage ? (
+            <>
+              {powers.entrust ? (
+                <Button size="sm" onClick={() => open(() => setInviting(true))}>
+                  <Icon name="link" />
+                  Invite
+                </Button>
+              ) : null}
+              <Button size="sm" variant="default" onClick={() => open(() => setAdding(true))}>
+                <Icon name="plus" />
+                Add person
+              </Button>
+            </>
+          ) : undefined
         }
       />
       <ProblemBanner error={update.error} className="m-4" />
@@ -420,6 +530,7 @@ export function PeopleTab({ me }: { readonly me: string }) {
           <PeopleTable
             people={list}
             me={me}
+            powers={powers}
             saving={update.isPending ? update.variables.person : undefined}
             onUpdate={(person, change) => {
               if (update.isPending) return;
@@ -430,6 +541,7 @@ export function PeopleTab({ me }: { readonly me: string }) {
         )}
       </Loaded>
       {adding ? <CreatePersonDialog onClose={() => setAdding(false)} /> : null}
+      {inviting ? <InviteDialog home={NODE_HOME} onClose={() => setInviting(false)} /> : null}
       {asking === null ? null : (
         <AskDialog
           kind={asking.kind}
@@ -439,5 +551,14 @@ export function PeopleTab({ me }: { readonly me: string }) {
         />
       )}
     </Card>
+  );
+}
+
+export function PeopleTab({ me }: { readonly me: string }) {
+  return (
+    <div className="flex flex-col gap-5">
+      <PeopleCard me={me} />
+      <InvitesCard home={NODE_HOME} />
+    </div>
   );
 }

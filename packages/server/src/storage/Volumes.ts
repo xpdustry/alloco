@@ -14,7 +14,6 @@ import {
   type ReadFailure,
   type Refusal,
   type RunFailure,
-  type RunOptions,
   type Seen,
 } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
@@ -99,7 +98,6 @@ interface Shape {
     principal: Principal,
     project: Ids.ProjectId,
     input: VolumeCreate,
-    options?: RunOptions,
   ) => Effect.Effect<
     VolumeRecord,
     RunFailure<Invalid | VolumeBudgetExceeded | NotFound | Conflict>
@@ -113,7 +111,6 @@ interface Shape {
     principal: Principal,
     volume: Ids.VolumeId,
     input: { readonly capBytes: number; readonly revision: number },
-    options?: RunOptions,
   ) => Effect.Effect<
     VolumeRecord,
     | RunFailure<Invalid | Conflict | VolumeBudgetExceeded | NotFound>
@@ -138,7 +135,6 @@ interface Shape {
       readonly includeManagedFiles?: boolean | undefined;
       readonly revision: number;
     },
-    options?: RunOptions,
   ) => Effect.Effect<VolumeRecord, RunFailure<NotFound | Conflict>>;
   /**
    * Reconciles any volume whose committed cap has not yet been applied to the kernel quota. A
@@ -158,7 +154,6 @@ interface Shape {
     principal: Principal,
     volume: Ids.VolumeId,
     input: { readonly deleteBackups: boolean },
-    options?: RunOptions,
   ) => Effect.Effect<
     ReadonlyArray<Ids.BackupId>,
     | RunFailure<NotFound | Conflict | OperationBusy | VolumeHasBackups>
@@ -317,12 +312,11 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
       }),
     );
 
-  const create: Shape["create"] = (principal, project, input, runOptions) =>
+  const create: Shape["create"] = (principal, project, input) =>
     authorizer.run(
       principal,
       "volume.create",
       { project },
-      input,
       Effect.fn("Volumes.create")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const target = proof.targets.project;
@@ -355,7 +349,6 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
           events: [volumeChanged(target, id, created.revision, now)],
         };
       }),
-      runOptions,
     );
 
   const allocated = Effect.fn("Volumes.allocated")(function* (id: Ids.VolumeId) {
@@ -444,7 +437,7 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
   const { reconcileQuota, reconcilePendingQuotas } = yield* VolumeQuota.make;
 
   const updateCap: Shape["updateCap"] = Effect.fn("Volumes.updateCap")(
-    function* (principal, volume, input, runOptions) {
+    function* (principal, volume, input) {
       yield* checkSizes(input);
       // Authorize before touching host disk so unauthorized callers cannot trigger a walk.
       yield* get(principal, volume);
@@ -453,7 +446,6 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
         principal,
         "volume.update",
         { volume },
-        input,
         Effect.fn("Volumes.updateCapBody")(function* (proof) {
           const sql = yield* SqlClient.SqlClient;
           const found = yield* fetchVolume(proof.targets.volume);
@@ -475,7 +467,6 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
           yield* checkBudget(current.organisationId, input.capBytes, current.id);
           return yield* bumpVolume(current, sql`cap_bytes = ${input.capBytes}`);
         }),
-        runOptions,
       );
       yield* reconcileQuota(volume);
       return ran;
@@ -483,14 +474,13 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
   );
 
   const setBackupPolicy: Shape["setBackupPolicy"] = Effect.fn("Volumes.setBackupPolicy")(
-    function* (principal, volume, input, runOptions) {
+    function* (principal, volume, input) {
       const includes = input.includeManagedFiles;
       const reveal = includes === true ? yield* revealIn(volume) : [];
       return yield* authorizer.run(
         principal,
         "volume.setBackupPolicy",
         { volume },
-        input,
         Effect.fn("Volumes.setBackupPolicyBody")(function* (proof) {
           const sql = yield* SqlClient.SqlClient;
           const policy = input.backupPolicyId;
@@ -514,7 +504,7 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
             sql`backup_policy_id = ${policy}, backup_managed_files = ${include ? 1 : 0}`,
           );
         }),
-        { ...runOptions, additionalChecks: [...(runOptions?.additionalChecks ?? []), ...reveal] },
+        { additionalChecks: reveal },
       );
     },
   );
@@ -604,43 +594,39 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     );
   });
 
-  const remove: Shape["delete"] = Effect.fn("Volumes.delete")(
-    function* (principal, volume, input, runOptions) {
-      // Authorize first so rejected callers do not learn which containers mount the volume.
-      yield* authorizer.admits(principal, [{ action: "volume.delete", targets: { volume } }]);
-      yield* refuseLiveMounters(volume);
-      const claimed = yield* authorizer.run(
-        principal,
-        "volume.delete",
-        { volume },
-        { deleteBackups: input.deleteBackups },
-        Effect.fn("Volumes.deleteBody")(function* (proof) {
-          const sql = yield* SqlClient.SqlClient;
-          const current = yield* fetchVolume(proof.targets.volume);
-          const now = yield* Clock.currentTimeMillis;
-          const claims = yield* claimForDelete(current, input.deleteBackups, now);
-          yield* sql`
+  const remove: Shape["delete"] = Effect.fn("Volumes.delete")(function* (principal, volume, input) {
+    // Authorize first so rejected callers do not learn which containers mount the volume.
+    yield* authorizer.admits(principal, [{ action: "volume.delete", targets: { volume } }]);
+    yield* refuseLiveMounters(volume);
+    const claimed = yield* authorizer.run(
+      principal,
+      "volume.delete",
+      { volume },
+      Effect.fn("Volumes.deleteBody")(function* (proof) {
+        const sql = yield* SqlClient.SqlClient;
+        const current = yield* fetchVolume(proof.targets.volume);
+        const now = yield* Clock.currentTimeMillis;
+        const claims = yield* claimForDelete(current, input.deleteBackups, now);
+        yield* sql`
             UPDATE volume SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${current.id}
           `;
-          return {
-            result: claims.ids,
-            events: [
-              ...claims.events,
-              resourceDeleted({
-                scope: Access.projectScope(current.projectId),
-                resourceId: current.id,
-                now,
-              }),
-            ],
-          };
-        }),
-        runOptions,
-      );
-      // Best-effort cleanup; any leftover engine/host state is retried by `finishDeletes`.
-      yield* finishOrLeave(volume);
-      return claimed;
-    },
-  );
+        return {
+          result: claims.ids,
+          events: [
+            ...claims.events,
+            resourceDeleted({
+              scope: Access.projectScope(current.projectId),
+              resourceId: current.id,
+              now,
+            }),
+          ],
+        };
+      }),
+    );
+    // Best-effort cleanup; any leftover engine/host state is retried by `finishDeletes`.
+    yield* finishOrLeave(volume);
+    return claimed;
+  });
 
   const finishOrLeave = (volume: Ids.VolumeId) =>
     finishDelete(volume).pipe(

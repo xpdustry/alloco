@@ -5,35 +5,33 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Redacted from "effect/Redacted";
+import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
-import { NotFound, Conflict } from "#store/Errors.ts";
+import { NotFound, Conflict, type Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
 import {
-  type Authorized,
   Authorizer,
   type ReadFailure,
+  rightsChanged,
   type RunFailure,
-  type RunOptions,
   type Seen,
 } from "./Authorizer.ts";
 import * as Credentials from "./Credentials.ts";
-import { type Forbidden } from "./Errors.ts";
+import type { Forbidden } from "./Errors.ts";
+import * as NodeAdmins from "./NodeAdmins.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 
 export const PersonRow = Schema.Struct({
   person_id: Ids.PersonId,
   username: Schema.String,
-  node_admin: Schema.Literals([0, 1]),
 });
 
 export const summaryOf = (row: typeof PersonRow.Type): Access.PersonSummary => ({
   id: row.person_id,
   username: row.username,
-  nodeAdmin: row.node_admin === 1,
 });
 
 /** Inserts a new person; usernames must be unique among active (non-deactivated) accounts. */
@@ -41,7 +39,6 @@ export const insert = Effect.fn("Users.insert")(function* (person: {
   readonly id: Ids.PersonId;
   readonly username: string;
   readonly passwordHash: string;
-  readonly nodeAdmin: boolean;
   readonly now: number;
 }) {
   const sql = yield* SqlClient.SqlClient;
@@ -55,60 +52,56 @@ export const insert = Effect.fn("Users.insert")(function* (person: {
     });
   }
   yield* sql`
-    INSERT INTO person (id, username, password_hash, node_admin, created_at, updated_at)
-    VALUES (${person.id}, ${person.username}, ${person.passwordHash},
-      ${person.nodeAdmin ? 1 : 0}, ${person.now}, ${person.now})
+    INSERT INTO person (id, username, password_hash, created_at, updated_at)
+    VALUES (${person.id}, ${person.username}, ${person.passwordHash}, ${person.now}, ${person.now})
   `;
-  const summary: Access.PersonSummary = {
-    id: person.id,
-    username: person.username,
-    nodeAdmin: person.nodeAdmin,
-  };
+  const summary: Access.PersonSummary = { id: person.id, username: person.username };
   return summary;
 });
+
+type PeopleReadFailure = ReadFailure<Forbidden | NotFound>;
 
 interface Shape {
   readonly list: (
     principal: PrincipalLoader.Principal,
-  ) => Effect.Effect<Seen<ReadonlyArray<System.Person>>, ReadFailure<Forbidden | NotFound>>;
+  ) => Effect.Effect<Seen<ReadonlyArray<System.Person>>, PeopleReadFailure>;
   readonly get: (
     principal: PrincipalLoader.Principal,
     person: Ids.PersonId,
-  ) => Effect.Effect<Seen<System.Person>, ReadFailure<Forbidden | NotFound>>;
+  ) => Effect.Effect<Seen<System.Person>, PeopleReadFailure>;
+  /** A new account that holds nothing until it is granted a membership. */
   readonly create: (
     principal: PrincipalLoader.Principal,
-    input: {
-      readonly username: string;
-      readonly password: Redacted.Redacted<string>;
-      readonly nodeAdmin: boolean;
-    },
-    options?: RunOptions,
-  ) => Effect.Effect<System.Person, RunFailure<Conflict> | ReadFailure<Forbidden>>;
+    input: { readonly username: string; readonly password: Redacted.Redacted<string> },
+  ) => Effect.Effect<System.Person, RunFailure<Conflict | Invalid>>;
+  /** Disables or re-enables `person`; disabling ends every session and token they had. */
   readonly update: (
     principal: PrincipalLoader.Principal,
     person: Ids.PersonId,
     input: System.PersonUpdate,
-    options?: RunOptions,
-  ) => Effect.Effect<System.Person, RunFailure<NotFound | Conflict>>;
-  /** Sets a new password for `person` and revokes all of their active sessions. */
+  ) => Effect.Effect<System.Person, RunFailure<NotFound | Conflict | Invalid>>;
+  /**
+   * Sets a new password for `person` and revokes all of their active sessions. A new password is
+   * a way in as them, so the caller must cover everything they hold.
+   */
   readonly resetPassword: (
     principal: PrincipalLoader.Principal,
     person: Ids.PersonId,
     password: Redacted.Redacted<string>,
-    options?: RunOptions,
-  ) => Effect.Effect<void, RunFailure<NotFound> | ReadFailure<Forbidden>>;
+  ) => Effect.Effect<void, RunFailure<NotFound | Invalid>>;
   /** Revokes all active sessions for `person`; their agent tokens remain active. */
   readonly revokeSessions: (
     principal: PrincipalLoader.Principal,
     person: Ids.PersonId,
-    options?: RunOptions,
-  ) => Effect.Effect<void, RunFailure<NotFound>>;
+  ) => Effect.Effect<void, RunFailure<NotFound | Invalid>>;
 }
 
 export class Users extends Context.Service<Users, Shape>()("alloco/access/Users") {}
 
 const PersonListRow = Schema.Struct({
   ...PersonRow.fields,
+  node_membership_id: Schema.NullOr(Ids.MembershipId),
+  node_role_id: Schema.NullOr(Ids.RoleId),
   disabled_at: Schema.NullOr(Schema.Int),
   created_at: Schema.Int,
   sessions: Schema.Int,
@@ -122,6 +115,10 @@ const encodeDetail = Schema.encodeEffect(
 
 const personOf = (row: typeof PersonListRow.Type): System.Person => ({
   ...summaryOf(row),
+  nodeMembership:
+    row.node_membership_id === null || row.node_role_id === null
+      ? null
+      : { id: row.node_membership_id, roleId: row.node_role_id },
   disabled: row.disabled_at !== null,
   createdAt: DateTime.makeUnsafe(row.created_at),
   activeSessionCount: row.sessions,
@@ -130,10 +127,12 @@ const personOf = (row: typeof PersonListRow.Type): System.Person => ({
 const peopleWhere = (now: number, person?: Ids.PersonId) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      SELECT p.id AS person_id, p.username, p.node_admin, p.disabled_at, p.created_at,
+      SELECT p.id AS person_id, p.username, p.disabled_at, p.created_at,
+        m.id AS node_membership_id, m.role_id AS node_role_id,
         (SELECT count(*) FROM session s
           WHERE s.person_id = p.id AND s.revoked_at IS NULL AND s.expires_at > ${now}) AS sessions
       FROM person p
+      LEFT JOIN membership m ON m.person_id = p.id AND m.scope = 'node'
       WHERE p.deactivated_at IS NULL AND ${person === undefined ? sql`1 = 1` : sql`p.id = ${person}`}
       ORDER BY p.created_at, p.id
     `,
@@ -147,13 +146,6 @@ const onePerson = (now: number, person: Ids.PersonId) =>
     peopleWhere(now, person),
     Rows.firstOr(() => NotFound.make({ resource: person })),
   );
-
-const activeAdmins = SqlClient.SqlClient.use(
-  (sql) => sql`
-    SELECT count(*) AS count FROM person
-    WHERE node_admin = 1 AND disabled_at IS NULL AND deactivated_at IS NULL
-  `,
-).pipe(Rows.count);
 
 /** Appends a node-scoped history entry without an organisation ID. */
 export const appendNodeHistory = Effect.fn("Users.appendNodeHistory")(function* (entry: {
@@ -194,41 +186,51 @@ const appendHistory = (entry: {
     at: entry.at,
   });
 
-const changeOf = (before: System.Person, input: System.PersonUpdate) => {
-  const nodeAdmin = input.nodeAdmin ?? before.nodeAdmin;
-  const disabled = input.disabled ?? before.disabled;
-  const activeAdmin = before.nodeAdmin && !before.disabled;
-  return {
-    nodeAdmin,
-    disabled,
-    losesAdmin: activeAdmin && (!nodeAdmin || disabled),
-    unchanged: nodeAdmin === before.nodeAdmin && disabled === before.disabled,
-    disabling: disabled && !before.disabled,
-  };
-};
+const rightsOf = (person: Ids.PersonId) =>
+  rightsChanged({ scope: `person:${person}`, resourceId: person });
+
+const signOut = Effect.fn("Users.signOut")(function* (person: Ids.PersonId, now: number) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
+    WHERE person_id = ${person} AND revoked_at IS NULL
+  `;
+  return yield* rightsOf(person);
+});
+
+const disable = Effect.fn("Users.disable")(function* (person: Ids.PersonId, now: number) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    UPDATE person
+    SET disabled_at = coalesce(disabled_at, ${now}), revision = revision + 1, updated_at = ${now}
+    WHERE id = ${person}
+  `;
+  yield* sql`
+    UPDATE token SET revoked_at = ${now} WHERE person_id = ${person} AND revoked_at IS NULL
+  `;
+  return yield* signOut(person, now);
+});
+
+const enable = Effect.fn("Users.enable")(function* (person: Ids.PersonId, now: number) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    UPDATE person SET disabled_at = NULL, revision = revision + 1, updated_at = ${now}
+    WHERE id = ${person}
+  `;
+  return yield* rightsOf(person);
+});
 
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
   const credentials = yield* Credentials.Credentials;
 
-  // Verify node-admin permission before running Argon2id so unprivileged callers cannot trigger CPU/memory load.
-  const hashAsAdmin = (principal: PrincipalLoader.Principal, password: Redacted.Redacted<string>) =>
-    authorizer
-      .read(principal, (viewer) => viewer.require("person.create", {}))
-      .pipe(Effect.andThen(credentials.hashPassword(password)));
-
-  const signOut = Effect.fn("Users.signOut")(function* (person: Ids.PersonId, now: number) {
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql`
-      UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
-      WHERE person_id = ${person} AND revoked_at IS NULL
-    `;
-    return yield* authorizer.invalidateAllowances({
-      scope: `person:${person}`,
-      resourceId: person,
-      personId: person,
-    });
-  });
+  // Refuse callers the write would refuse before running Argon2id, so they cannot trigger CPU/memory load.
+  const hashFor = (
+    principal: PrincipalLoader.Principal,
+    check: Access.Check,
+    password: Redacted.Redacted<string>,
+  ) =>
+    authorizer.admits(principal, [check]).pipe(Effect.andThen(credentials.hashPassword(password)));
 
   const list: Shape["list"] = (principal) =>
     authorizer.read(principal, (viewer) =>
@@ -246,161 +248,110 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const create: Shape["create"] = Effect.fn("Users.create")(function* (principal, input, options) {
-    const passwordHash = yield* hashAsAdmin(principal, input.password);
+  const create: Shape["create"] = Effect.fn("Users.create")(function* (principal, input) {
+    const passwordHash = yield* hashFor(
+      principal,
+      { action: "person.create", targets: {} },
+      input.password,
+    );
     const id = yield* Ids.make("per");
     return yield* authorizer.run(
       principal,
       "person.create",
       {},
-      { username: input.username, nodeAdmin: input.nodeAdmin, password: input.password },
       Effect.fn("Users.insertPerson")(function* (proof) {
         const now = yield* Clock.currentTimeMillis;
-        yield* insert({
-          id,
-          username: input.username,
-          passwordHash,
-          nodeAdmin: input.nodeAdmin,
-          now,
-        });
+        yield* insert({ id, username: input.username, passwordHash, now });
         const appended = yield* appendHistory({
           actor: proof.actor,
           verb: "person.created",
           person: id,
-          detail: { username: input.username, nodeAdmin: input.nodeAdmin },
+          detail: { username: input.username },
           at: now,
         });
-        return {
-          result: yield* onePerson(now, id),
-          events: [appended],
-        };
+        return { result: yield* onePerson(now, id), events: [appended] };
       }),
-      options,
     );
   });
 
-  const rightsAfter = Effect.fn("Users.rightsAfter")(function* (
-    person: Ids.PersonId,
-    disabling: boolean,
-    now: number,
-  ) {
-    const sql = yield* SqlClient.SqlClient;
-    if (!disabling) {
-      return yield* authorizer.invalidateAllowances({
-        scope: `person:${person}`,
-        resourceId: person,
-        personId: person,
-      });
-    }
-    yield* sql`
-      UPDATE token SET revoked_at = ${now} WHERE person_id = ${person} AND revoked_at IS NULL
-    `;
-    return yield* signOut(person, now);
-  });
-
-  const applyUpdate = Effect.fn("Users.applyUpdate")(function* (
-    proof: Authorized<"person.update", { readonly resource: Ids.PersonId }, PrincipalLoader.Caller>,
-    input: System.PersonUpdate,
-  ) {
-    const sql = yield* SqlClient.SqlClient;
-    const person = proof.targets.resource;
-    const now = yield* Clock.currentTimeMillis;
-    const before = yield* onePerson(now, person);
-    const change = changeOf(before, input);
-    if (change.losesAdmin && (yield* activeAdmins) <= 1) {
-      return yield* Conflict.make({
-        code: "last_node_admin",
-        detail: "This is the last active node admin. Make another person a node admin first.",
-      });
-    }
-    if (change.unchanged) return { result: before };
-    yield* sql`
-      UPDATE person
-      SET node_admin = ${change.nodeAdmin ? 1 : 0},
-        disabled_at = CASE WHEN ${change.disabled ? 1 : 0} = 1 THEN coalesce(disabled_at, ${now}) END,
-        revision = revision + 1, updated_at = ${now}
-      WHERE id = ${person}
-    `;
-    const rights = yield* rightsAfter(person, change.disabling, now);
-    const appended = yield* appendHistory({
-      actor: proof.actor,
-      verb: "person.updated",
-      person,
-      detail: { nodeAdmin: change.nodeAdmin, disabled: change.disabled },
-      at: now,
-    });
-    const after = yield* onePerson(now, person);
-    return { result: after, events: [rights, appended] };
-  });
-
-  const update: Shape["update"] = (principal, person, input, options) =>
+  const update: Shape["update"] = (principal, person, input) =>
     authorizer.run(
       principal,
       "person.update",
       { resource: person },
-      input,
-      (proof) => applyUpdate(proof, input),
-      options,
+      Effect.fn("Users.update")(function* (proof) {
+        const target = proof.targets.resource;
+        const now = yield* Clock.currentTimeMillis;
+        const before = yield* onePerson(now, target);
+        if (before.disabled === input.disabled) return { result: before };
+        const rights = input.disabled
+          ? yield* NodeAdmins.kept(disable(target, now))
+          : yield* enable(target, now);
+        const appended = yield* appendHistory({
+          actor: proof.actor,
+          verb: "person.updated",
+          person: target,
+          detail: { disabled: input.disabled },
+          at: now,
+        });
+        return { result: yield* onePerson(now, target), events: [rights, appended] };
+      }),
     );
 
   const resetPassword: Shape["resetPassword"] = Effect.fn("Users.resetPassword")(
-    function* (principal, person, password, options) {
-      const passwordHash = yield* hashAsAdmin(principal, password);
+    function* (principal, person, password) {
+      const passwordHash = yield* hashFor(
+        principal,
+        { action: "person.resetPassword", targets: { resource: person } },
+        password,
+      );
       return yield* authorizer.run(
         principal,
         "person.resetPassword",
         { resource: person },
-        { password },
         Effect.fn("Users.setPassword")(function* (proof) {
           const sql = yield* SqlClient.SqlClient;
+          const target = proof.targets.resource;
           const now = yield* Clock.currentTimeMillis;
-          yield* onePerson(now, proof.targets.resource);
+          yield* onePerson(now, target);
           yield* sql`
             UPDATE person
             SET password_hash = ${passwordHash}, revision = revision + 1, updated_at = ${now}
-            WHERE id = ${proof.targets.resource}
+            WHERE id = ${target}
           `;
-          const rights = yield* signOut(proof.targets.resource, now);
+          const rights = yield* signOut(target, now);
           const appended = yield* appendHistory({
             actor: proof.actor,
             verb: "person.passwordReset",
-            person: proof.targets.resource,
+            person: target,
             detail: {},
             at: now,
           });
-          return {
-            result: undefined,
-            events: [rights, appended],
-          };
+          return { result: undefined, events: [rights, appended] };
         }),
-        options,
       );
     },
   );
 
-  const revokeSessions: Shape["revokeSessions"] = (principal, person, options) =>
+  const revokeSessions: Shape["revokeSessions"] = (principal, person) =>
     authorizer.run(
       principal,
       "person.revokeSessions",
       { resource: person },
-      {},
-      Effect.fn("Users.revokeSessions")(function* (proof) {
+      Effect.fn("Users.signOutPerson")(function* (proof) {
+        const target = proof.targets.resource;
         const now = yield* Clock.currentTimeMillis;
-        yield* onePerson(now, proof.targets.resource);
-        const rights = yield* signOut(proof.targets.resource, now);
+        yield* onePerson(now, target);
+        const rights = yield* signOut(target, now);
         const appended = yield* appendHistory({
           actor: proof.actor,
           verb: "person.signedOut",
-          person: proof.targets.resource,
+          person: target,
           detail: {},
           at: now,
         });
-        return {
-          result: undefined,
-          events: [rights, appended],
-        };
+        return { result: undefined, events: [rights, appended] };
       }),
-      options,
     );
 
   return Users.of({ list, get, create, update, resetPassword, revokeSessions });

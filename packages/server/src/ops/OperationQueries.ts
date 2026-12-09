@@ -53,7 +53,7 @@ export class OperationQueries extends Context.Service<OperationQueries, Shape>()
   "alloco/ops/OperationQueries",
 ) {}
 
-const isAccessScope = Schema.is(Access.Scope);
+const isTenantScope = Schema.is(Access.TenantScope);
 
 const ProjectRow = Schema.Struct({ project_id: Ids.ProjectId });
 const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
@@ -91,26 +91,26 @@ const readsProjectOperations = (
   );
 
 /**
- * Checks whether `viewer` may read operations on `scope`: node admins for `"node"`, `power.read`
- * for live units (falling back to `config.read` on the parent project or organisation for deleted
- * units), and `config.read` for projects (falling back to the parent organisation once deleted)
- * and organisations.
+ * Checks whether `viewer` may read operations on `scope`: `node.operations.read` for `"node"`,
+ * `power.read` for live units (falling back to `config.read` on the parent project or organisation
+ * for deleted units), and `config.read` for projects (falling back to the parent organisation once
+ * deleted) and organisations.
  */
 const readsOperationsOn = (
   viewer: Viewer,
   scope: string,
 ): Effect.Effect<boolean, SqlError.SqlError, SqlClient.SqlClient> => {
-  if (!isAccessScope(scope)) {
+  if (!isTenantScope(scope)) {
     return scope === "node"
-      ? allows(viewer.decide({ action: "node.health.read", targets: {} }))
+      ? allows(viewer.decide({ action: "node.operations.read", targets: {} }))
       : Effect.succeed(false);
   }
   const place = Access.parseScope(scope);
-  if (place.kind === "org") {
-    return allows(viewer.decide({ action: "config.read", targets: { scope } }));
-  }
   if (place.kind === "project") {
     return readsProjectOperations(viewer, place.id);
+  }
+  if (place.kind !== "unit") {
+    return allows(viewer.decide({ action: "config.read", targets: { scope } }));
   }
   return Effect.flatMap(deletedUnitProject(place.id), (deleted) =>
     Option.isSome(deleted)
@@ -131,7 +131,6 @@ const CursorRow = Schema.Struct({ at: Schema.Int, id: Schema.String });
 const scopesWithin = Effect.fn("OperationQueries.scopesWithin")(function* (
   place: Runtime.Place | undefined,
 ): Effect.fn.Return<ReadonlyArray<string>, SqlError.SqlError, SqlClient.SqlClient> {
-  if (place === "node") return ["node"];
   const sql = yield* SqlClient.SqlClient;
   if (place === undefined) {
     const rows = yield* sql`
@@ -143,6 +142,7 @@ const scopesWithin = Effect.fn("OperationQueries.scopesWithin")(function* (
   }
   const parsed = Access.parseScope(place);
   switch (parsed.kind) {
+    case "node":
     case "unit":
       return [place];
     case "project": {
@@ -296,7 +296,6 @@ const describe = (operation: Journal.OperationRecord): Runtime.Operation => ({
   id: operation.id,
   kind: operation.kind,
   actor: operation.actor,
-  requestId: operation.requestId,
   state: operation.state,
   scope: operation.scope,
   error: operation.error,
@@ -353,7 +352,7 @@ const make = Effect.gen(function* () {
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
         const operation = yield* visibleOperation(viewer, id);
-        if (isAccessScope(operation.scope)) {
+        if (isTenantScope(operation.scope)) {
           yield* viewer.require("config.read", { scope: operation.scope });
         }
         const outputs = outputsOf(operation);

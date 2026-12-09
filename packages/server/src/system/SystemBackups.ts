@@ -16,12 +16,7 @@ import * as Path from "effect/Path";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { appendNodeHistory } from "#access/Users.ts";
@@ -60,12 +55,10 @@ interface Shape {
   /** Creates a manual backup retained until explicitly deleted. */
   readonly create: (
     principal: Principal,
-    options?: RunOptions,
   ) => Effect.Effect<System.SystemBackup, RunFailure | Failure>;
   readonly remove: (
     principal: Principal,
     id: Ids.SystemBackupId,
-    options?: RunOptions,
   ) => Effect.Effect<void, RunFailure | NotFound | Failure>;
   /** Takes a scheduled backup and prunes older scheduled backups beyond `keepScheduled`. */
   readonly runScheduled: Effect.Effect<System.SystemBackup, Failure>;
@@ -280,69 +273,55 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
       }),
     );
 
-  const create: Shape["create"] = Effect.fn("SystemBackups.create")(
-    function* (principal, runOptions) {
-      return yield* taking.withPermit(
-        Effect.gen(function* () {
-          const proof = yield* authorizer.authorize(
-            principal,
-            "systemBackup.create",
-            {},
-            {},
-            runOptions,
-          );
-          const manifest = yield* take("manual");
-          return yield* authorizer.record(
-            proof,
-            Effect.fn("SystemBackups.recordCreate")(function* (proof) {
-              const appended = yield* appendNodeHistory({
-                actor: proof.actor,
-                verb: "system.backup.created",
-                detail: { backupId: manifest.id },
-                at: yield* Clock.currentTimeMillis,
-              });
-              return { result: wireOf(manifest), events: [appended] };
-            }),
-          );
-        }),
-      );
-    },
-  );
+  const create: Shape["create"] = Effect.fn("SystemBackups.create")(function* (principal) {
+    return yield* taking.withPermit(
+      Effect.gen(function* () {
+        const proof = yield* authorizer.authorize(principal, "systemBackup.create", {});
+        const manifest = yield* take("manual");
+        return yield* authorizer.record(
+          proof,
+          Effect.fn("SystemBackups.recordCreate")(function* (proof) {
+            const appended = yield* appendNodeHistory({
+              actor: proof.actor,
+              verb: "system.backup.created",
+              detail: { backupId: manifest.id },
+              at: yield* Clock.currentTimeMillis,
+            });
+            return { result: wireOf(manifest), events: [appended] };
+          }),
+        );
+      }),
+    );
+  });
 
-  const remove: Shape["remove"] = Effect.fn("SystemBackups.remove")(
-    function* (principal, id, runOptions) {
-      // Check authorization before lookup to avoid revealing whether a backup ID exists.
-      yield* authorizer.read(principal, (viewer) =>
-        viewer.require("systemBackup.delete", { resource: id }),
-      );
-      yield* taking.withPermit(
-        Effect.gen(function* () {
-          const found = yield* find(id);
-          if (Option.isNone(found)) return yield* NotFound.make({ resource: id });
-          const proof = yield* authorizer.authorize(
-            principal,
-            "systemBackup.delete",
-            { resource: id },
-            { backupId: id },
-            runOptions,
-          );
-          yield* drop(found.value);
-          yield* authorizer.record(
-            proof,
-            Effect.fn("SystemBackups.recordRemove")(function* (proof) {
-              const appended = yield* appendNodeHistory({
-                actor: proof.actor,
-                verb: "system.backup.deleted",
-                detail: { backupId: proof.targets.resource },
-                at: yield* Clock.currentTimeMillis,
-              });
-              return { result: undefined, events: [appended] };
-            }),
-          );
-        }),
-      );
-    },
-  );
+  const remove: Shape["remove"] = Effect.fn("SystemBackups.remove")(function* (principal, id) {
+    // Check authorization before lookup to avoid revealing whether a backup ID exists.
+    yield* authorizer.read(principal, (viewer) =>
+      viewer.require("systemBackup.delete", { resource: id }),
+    );
+    yield* taking.withPermit(
+      Effect.gen(function* () {
+        const found = yield* find(id);
+        if (Option.isNone(found)) return yield* NotFound.make({ resource: id });
+        const proof = yield* authorizer.authorize(principal, "systemBackup.delete", {
+          resource: id,
+        });
+        yield* drop(found.value);
+        yield* authorizer.record(
+          proof,
+          Effect.fn("SystemBackups.recordRemove")(function* (proof) {
+            const appended = yield* appendNodeHistory({
+              actor: proof.actor,
+              verb: "system.backup.deleted",
+              detail: { backupId: proof.targets.resource },
+              at: yield* Clock.currentTimeMillis,
+            });
+            return { result: undefined, events: [appended] };
+          }),
+        );
+      }),
+    );
+  });
 
   const runScheduled: Shape["runScheduled"] = taking
     .withPermit(Effect.tap(take("scheduled"), () => prune))

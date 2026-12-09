@@ -16,7 +16,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 import * as Stream from "effect/Stream";
 
-import { Authorizer, type RunOptions } from "#access/Authorizer.ts";
+import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
@@ -41,7 +41,6 @@ import { VolumeWrites } from "../VolumeWrites.ts";
 import * as Managed from "./Managed.ts";
 import {
   ANY_VERSION,
-  bytesOf,
   FILE,
   inPlace,
   type Located,
@@ -49,7 +48,6 @@ import {
   mayWrite,
   notRoot,
   type PathAccess,
-  pinned,
   type CommittedResult,
   refused,
   resolve,
@@ -372,9 +370,6 @@ export const make = Effect.fn("Files.makeUploads")(function* (
   const uploadChange = <L, C, E, R, E2>(
     principal: Principal,
     id: Ids.UploadId,
-    op: "appendChunk" | "completeUpload" | "abortUpload",
-    request: unknown,
-    runOptions: RunOptions | undefined,
     change: {
       readonly land: (row: UploadRow, located: Located) => Effect.Effect<L, E, R>;
       readonly record: (landed: L) => Effect.Effect<CommittedResult<C>, E2, SqlClient.SqlClient>;
@@ -385,16 +380,9 @@ export const make = Effect.fn("Files.makeUploads")(function* (
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const row = yield* readDb.read(findUpload(id, now));
-        const proof = yield* authorizer.authorize(
-          principal,
-          "files.write",
-          { unit: row.unit_id },
-          request,
-          pinned(runOptions, { op, upload: id }),
-        );
+        const proof = yield* authorizer.authorize(principal, "files.write", { unit: row.unit_id });
         const located = yield* landingOf(readDb, row);
         yield* writable(located);
-        if (op === "completeUpload") yield* guarded(principal, located, "change");
         const landed = yield* change.land(row, located);
         return yield* authorizer.record(proof, () => change.record(landed));
       }),
@@ -457,30 +445,18 @@ export const make = Effect.fn("Files.makeUploads")(function* (
     unit: Ids.UnitId,
     path: string,
     totalBytes: number,
-    runOptions?: RunOptions,
     base: WriteBase = { ifMatch: ANY_VERSION },
   ) {
     if (!Number.isSafeInteger(totalBytes) || totalBytes < 0) {
       return yield* refused(path, "an upload declares its whole size in bytes");
     }
-    const request = {
-      op: "createUpload",
-      path,
-      totalBytes,
-      ...("createOnly" in base ? { createOnly: true } : { ifMatch: base.ifMatch }),
-    };
     const [located] = yield* locate(principal, unit, [path]);
     if (located === undefined) return yield* Effect.die("one path resolves");
     return yield* writes.serialize(
       located.volume.id,
       Effect.gen(function* () {
         yield* notRoot(located);
-        const proof = yield* authorizeAt(
-          principal,
-          located,
-          request,
-          pinned(runOptions, { op: "createUpload", path }),
-        );
+        const proof = yield* authorizeAt(principal, located);
         yield* checkParent(located);
         const { row, now } = yield* stage(located, unit, path, totalBytes, base);
         return yield* authorizer.record(proof, () =>
@@ -546,10 +522,8 @@ export const make = Effect.fn("Files.makeUploads")(function* (
     id: Ids.UploadId,
     offsetBytes: number,
     chunk: Uint8Array,
-    runOptions?: RunOptions,
   ) {
-    const request = { op: "appendChunk", upload: id, offset: offsetBytes, ...bytesOf(chunk) };
-    return yield* uploadChange(principal, id, "appendChunk", request, runOptions, {
+    return yield* uploadChange(principal, id, {
       land: (row, located) =>
         Effect.andThen(
           acceptChunk(row, offsetBytes, chunk.length),
@@ -581,7 +555,7 @@ export const make = Effect.fn("Files.makeUploads")(function* (
    * Checks the upload holds every byte and its caller may land it, then starts the operation that
    * does. Repeating it while that runs answers with the same operation.
    */
-  const completeUpload = (principal: Principal, id: Ids.UploadId, runOptions?: RunOptions) =>
+  const completeUpload = (principal: Principal, id: Ids.UploadId) =>
     uploads
       .withKey(
         id,
@@ -595,7 +569,6 @@ export const make = Effect.fn("Files.makeUploads")(function* (
           yield* whole(row);
           // Answer a volume another operation holds at once, as a direct write would.
           yield* readDb.read(Locks.assertUnlocked([Locks.volumeLock(row.volume_id)]));
-          const request = { op: "completeUpload", upload: id };
           const key = landingKey(id);
           const input: UploadInput = {
             uploadId: id,
@@ -612,11 +585,9 @@ export const make = Effect.fn("Files.makeUploads")(function* (
                 kind: "files.upload",
                 scope: Access.unitScope(row.unit_id),
                 steps: [{ tag: UPLOAD_STEP, input }],
-                request,
                 refs: { requestKey: key },
                 beforeInsert: () => Repeats.answerRepeat(key),
               },
-              pinned(runOptions, { op: "completeUpload", upload: id }),
             )
             .pipe(Repeats.orRunning);
         }),
@@ -624,8 +595,8 @@ export const make = Effect.fn("Files.makeUploads")(function* (
       .pipe(Effect.withSpan("Files.completeUpload"));
 
   /** Refused while the upload lands: its parts are what the landing streams into the volume. */
-  const abortUpload = (principal: Principal, id: Ids.UploadId, runOptions?: RunOptions) =>
-    uploadChange(principal, id, "abortUpload", { op: "abortUpload", upload: id }, runOptions, {
+  const abortUpload = (principal: Principal, id: Ids.UploadId) =>
+    uploadChange(principal, id, {
       land: Effect.fn("Files.discardParts")(function* (row: UploadRow) {
         const landing = yield* readDb.read(landingOperation(id));
         if (Option.isSome(landing)) {

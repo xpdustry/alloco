@@ -12,13 +12,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-  type Seen,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { Host } from "#host/Host.ts";
@@ -101,13 +95,11 @@ interface Shape {
     principal: Principal,
     unit: Ids.UnitId,
     input: KeyPatchSet,
-    options?: RunOptions,
   ) => Effect.Effect<KeyPatch, RunFailure<SetFailure>>;
   readonly delete: (
     principal: Principal,
     unit: Ids.UnitId,
     target: string,
-    options?: RunOptions,
     revision?: number,
   ) => Effect.Effect<void, RunFailure<KeyPatchError | Conflict>>;
   /**
@@ -230,12 +222,11 @@ const make = Effect.fn("KeyPatches.make")(function* (options: Options = {}) {
   const list: Shape["list"] = (principal, unit) =>
     readUnitConfig(authorizer, principal, unit, Effect.map(selectRows(unit), Arr.map(patchOf)));
 
-  const set: Shape["set"] = (principal, unit, input, runOptions) =>
+  const set: Shape["set"] = (principal, unit, input) =>
     authorizer.run(
       principal,
       "config.write",
       { scope: Access.unitScope(unit) },
-      input,
       Effect.fn("KeyPatches.set")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const owner = yield* unitOfScope(proof.targets.scope);
@@ -303,15 +294,13 @@ const make = Effect.fn("KeyPatches.make")(function* (options: Options = {}) {
           events: [unitChanged(owner, now)],
         };
       }),
-      runOptions,
     );
 
-  const remove: Shape["delete"] = (principal, unit, target, runOptions, revision) =>
+  const remove: Shape["delete"] = (principal, unit, target, revision) =>
     authorizer.run(
       principal,
       "config.write",
       { scope: Access.unitScope(unit) },
-      { target, delete: true, ...(revision === undefined ? {} : { revision }) },
       Effect.fn("KeyPatches.delete")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const owner = yield* unitOfScope(proof.targets.scope);
@@ -326,7 +315,6 @@ const make = Effect.fn("KeyPatches.make")(function* (options: Options = {}) {
         const now = yield* Clock.currentTimeMillis;
         return { result: undefined, events: [unitChanged(owner, now)] };
       }),
-      runOptions,
     );
 
   const desiredOf = (

@@ -51,6 +51,7 @@ export function ScopeName({
   readonly plain?: boolean;
 }) {
   const { kind, id } = partsOf(scope);
+  if (scope === "node") return <span>{plain ? "the whole node" : "Whole node"}</span>;
   if (kind === "org") {
     return id === org ? (
       <span>{plain ? "the entire organisation" : "Entire organisation"}</span>

@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { type Capability, CHECKING } from "../api/capabilities.ts";
 import { stopUnit } from "../api/catalog.ts";
-import { api, isApprovalPending, send, useOneAtATime, type Schemas } from "../api/client.ts";
+import { api, send, useOneAtATime, type Schemas } from "../api/client.ts";
 import { roots } from "../api/keys.ts";
 import { problemText } from "../api/problem.ts";
 import type { Based } from "../api/seen.ts";
@@ -18,13 +18,12 @@ import { amountWithUnit } from "./usage.ts";
 
 export type StopOutcome =
   | { readonly kind: "stopped" }
-  | { readonly kind: "approval" }
   | { readonly kind: "failed"; readonly message: string };
 
 const stopOne = async (id: string): Promise<readonly [string, StopOutcome]> => {
   try {
-    const answer = await stopUnit(id);
-    return [id, isApprovalPending(answer) ? { kind: "approval" } : { kind: "stopped" }];
+    await stopUnit(id);
+    return [id, { kind: "stopped" }];
   } catch (error) {
     return [id, { kind: "failed", message: problemText(error) }];
   }
@@ -47,17 +46,13 @@ export const useStopAndSave = (org: string) => {
       if ([...outcomes.values()].some((outcome) => outcome.kind !== "stopped")) {
         return { outcomes, saved: false };
       }
-      const answer = await send(
+      await send(
         api.PUT("/v1/orgs/{orgId}/budget", {
           params: { path: { orgId: org } },
           body: input.budget,
         }),
       );
-      if (isApprovalPending(answer)) {
-        toast("info", "Approval requested", "No changes will run until the token owner approves.");
-      } else {
-        toast("success", "Budget saved");
-      }
+      toast("success", "Budget saved");
       return { outcomes, saved: true };
     },
     meta: { inline: true },
@@ -71,11 +66,6 @@ export const useStopAndSave = (org: string) => {
   return useOneAtATime(mutation);
 };
 
-const OUTCOME_WORDS: Readonly<Record<Exclude<StopOutcome["kind"], "failed">, string>> = {
-  stopped: "Stopped",
-  approval: "Waiting for approval",
-};
-
 function Outcome({ outcome }: { readonly outcome: StopOutcome | undefined }) {
   if (outcome === undefined) return null;
   return (
@@ -85,9 +75,7 @@ function Outcome({ outcome }: { readonly outcome: StopOutcome | undefined }) {
         outcome.kind === "failed" ? "text-destructive-foreground" : "text-muted-foreground",
       )}
     >
-      {outcome.kind === "failed"
-        ? `Failed to stop: ${outcome.message}`
-        : OUTCOME_WORDS[outcome.kind]}
+      {outcome.kind === "failed" ? `Failed to stop: ${outcome.message}` : "Stopped"}
     </span>
   );
 }

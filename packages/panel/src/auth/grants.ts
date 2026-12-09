@@ -1,9 +1,17 @@
 import type { IdPrefixes } from "@alloco/contract/pure";
 
+import type { Schemas } from "../api/client.ts";
 import { inRoleOrder } from "../org/grid.ts";
 import type { Option, Options } from "../ui/options.ts";
 
-type Kind = "org" | "project" | "unit";
+type Kind = "node" | "org" | "project" | "unit";
+
+export type TokenGrant = Schemas["TokenGrant"];
+export type LevelGrant = Schemas["TokenLevelGrant"];
+
+export const isLevelGrant = (grant: TokenGrant): grant is LevelGrant => "category" in grant;
+
+export const NODE_SCOPE = "node";
 
 interface Named {
   readonly id: string;
@@ -12,11 +20,13 @@ interface Named {
 
 export interface Place {
   readonly scope: string;
+  /** The organisation it is in; empty for the node. */
   readonly org: string;
   readonly kind: Kind;
   readonly label: string;
 }
 
+/** A role on a place: what the token dialog drafts, row by row. */
 export interface Grant {
   readonly scope: string;
   readonly roleId: string;
@@ -39,12 +49,19 @@ export const grantsOf = (rows: ReadonlyArray<Grant>): Array<Grant> =>
 
 const PATH = " › ";
 
+const NODE_LABEL = "The whole node";
+
+const NODE_PLACE: Place = { scope: NODE_SCOPE, org: "", kind: "node", label: NODE_LABEL };
+
+/** Every place a grant can name; the node only for who holds something on it. */
 export const placesOf = (
   orgs: ReadonlyArray<Named>,
   projectsOf: (org: string) => ReadonlyArray<Named>,
   unitsOf: (project: string) => ReadonlyArray<Named>,
-): ReadonlyArray<Place> =>
-  orgs.flatMap((org) => [
+  node = false,
+): ReadonlyArray<Place> => [
+  ...(node ? [NODE_PLACE] : []),
+  ...orgs.flatMap((org) => [
     { scope: `org:${org.id}`, org: org.id, kind: "org" as const, label: org.name },
     ...projectsOf(org.id).flatMap((project) => {
       const path = `${org.name}${PATH}${project.name}`;
@@ -58,7 +75,8 @@ export const placesOf = (
         })),
       ];
     }),
-  ]);
+  ]),
+];
 
 const KINDS: Readonly<Record<IdPrefixes.ScopeKind, string>> = {
   org: "organisation",
@@ -69,6 +87,7 @@ const KINDS: Readonly<Record<IdPrefixes.ScopeKind, string>> = {
 const isScopeKind = (kind: string): kind is IdPrefixes.ScopeKind => Object.hasOwn(KINDS, kind);
 
 export const placeLabel = (places: ReadonlyArray<Place>, scope: string) => {
+  if (scope === NODE_SCOPE) return NODE_LABEL;
   const place = places.find((each) => each.scope === scope);
   if (place !== undefined) return place.label;
   const kind = scope.slice(0, scope.indexOf(":"));
@@ -83,7 +102,7 @@ export const placeOptions = (
   orgs: ReadonlyArray<Named>,
   taken: ReadonlySet<string>,
 ): Options =>
-  orgs.flatMap((org) => {
+  [{ id: "", name: "Node" }, ...orgs].flatMap((org) => {
     const options = places
       .filter((place) => place.org === org.id)
       .map((place): Option => ({
@@ -114,7 +133,7 @@ export const moveTo = (
   roleId: rolesThere.some((role) => role.id === row.roleId) ? row.roleId : "",
 });
 
-export const sortGrants = <G extends Grant>(
+export const sortGrants = <G extends { readonly scope: string }>(
   places: ReadonlyArray<Place>,
   grants: ReadonlyArray<G>,
 ): ReadonlyArray<G> => {
@@ -134,11 +153,15 @@ export const grantsReady = (
   rows.every((row) => row.scope !== "" && row.roleId !== "" && fits(row)) &&
   new Set(rows.map((row) => row.scope)).size === rows.length;
 
-const keyOf = (grants: ReadonlyArray<Grant>) =>
-  grants
-    .map((grant) => `${grant.scope}=${grant.roleId}`)
-    .toSorted()
-    .join(",");
+const grantKey = (grant: Grant | TokenGrant) =>
+  "roleId" in grant
+    ? `${grant.scope}=${grant.roleId}`
+    : `${grant.scope}:${grant.category}=${grant.level}`;
 
-export const sameGrants = (a: ReadonlyArray<Grant>, b: ReadonlyArray<Grant>) =>
-  keyOf(a) === keyOf(b);
+const keyOf = (grants: ReadonlyArray<Grant | TokenGrant>) =>
+  grants.map(grantKey).toSorted().join(",");
+
+export const sameGrants = (
+  a: ReadonlyArray<Grant | TokenGrant>,
+  b: ReadonlyArray<Grant | TokenGrant>,
+) => keyOf(a) === keyOf(b);

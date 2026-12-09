@@ -16,7 +16,7 @@ describe("cli/api/Exit", () => {
     [200, EXIT.ok],
     [201, EXIT.ok],
     [204, EXIT.ok],
-    [202, EXIT.approvalPending],
+    [202, EXIT.ok],
     [400, EXIT.invalid],
     [413, EXIT.invalid],
     [421, EXIT.invalid],

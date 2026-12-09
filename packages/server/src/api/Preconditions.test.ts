@@ -73,6 +73,10 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "access.duplicateRole": CREATES,
   "access.updateRole": REVISION,
   "access.deleteRole": REMOVES,
+  "access.createNodeRole": CREATES,
+  "access.duplicateNodeRole": CREATES,
+  "access.updateNodeRole": REVISION,
+  "access.deleteNodeRole": REMOVES,
   "access.grantMembership": CREATES,
   "access.updateMembership": ONE_FIELD,
   "access.removeMembership": REMOVES,
@@ -81,7 +85,6 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "access.mintToken": CREATES,
   "access.updateToken": OWN,
   "access.revokeToken": OWN,
-  "access.decideRequest": { none: "refused once the request is no longer pending" },
   "access.createShare": CREATES,
   "access.revokeShare": REMOVES,
   "access.check": READS,
@@ -460,7 +463,32 @@ const LEVELS = {
   config: "read",
   network: "read",
   access: "none",
+  node: "none",
 } as const;
+
+/** A custom role in `roles` that someone else renamed after it was read. */
+const staleRole = Effect.fn("Preconditions.staleRole")(function* (
+  stage: Stage,
+  roles: string,
+  levels: Access.Levels,
+) {
+  const made = yield* theirs(
+    stage,
+    roles,
+    { method: "POST", json: { name: "Helper", levels } },
+    Access.Role,
+  );
+  const url = `${roles}/${made.id}`;
+  const edit = (name: string): Request => ({
+    method: "PATCH",
+    json: { name, levels, revision: made.revision },
+  });
+  yield* theirs(stage, url, edit("Theirs"), Access.Role);
+  const read = reading(stage, roles, Access.RoleList, (list) =>
+    list.roles.filter((role) => role.id === made.id),
+  );
+  return { read, url, request: edit("Mine"), code: "stale_revision" } satisfies Stale;
+});
 
 /** Two of the organisation's backup policies. */
 const policies = Effect.fn("Preconditions.policies")(function* (stage: Stage, prefix: string) {
@@ -511,25 +539,9 @@ const STALE: Readonly<
     { recipesOnly: true, allowedRecipeIds: null },
     { recipesOnly: false, allowedRecipeIds: [] },
   ),
-  "access.updateRole": Effect.fn("Preconditions.staleUpdateRole")(function* (stage: Stage) {
-    const roles = `/v1/orgs/${stage.org}/roles`;
-    const made = yield* theirs(
-      stage,
-      roles,
-      { method: "POST", json: { name: "Helper", levels: LEVELS } },
-      Access.Role,
-    );
-    const url = `${roles}/${made.id}`;
-    const edit = (name: string): Request => ({
-      method: "PATCH",
-      json: { name, levels: LEVELS, revision: made.revision },
-    });
-    yield* theirs(stage, url, edit("Theirs"), Access.Role);
-    const read = reading(stage, roles, Access.RoleList, (list) =>
-      list.roles.filter((role) => role.id === made.id),
-    );
-    return { read, url, request: edit("Mine"), code: "stale_revision" } satisfies Stale;
-  }),
+  "access.updateRole": (stage: Stage) => staleRole(stage, `/v1/orgs/${stage.org}/roles`, LEVELS),
+  "access.updateNodeRole": (stage: Stage) =>
+    staleRole(stage, "/v1/node/roles", { ...LEVELS, node: "read" }),
   "catalog.updateProject": Effect.fn("Preconditions.staleUpdateProject")(function* (stage: Stage) {
     const url = `/v1/projects/${stage.project.id}`;
     const rename = (name: string): Request => ({

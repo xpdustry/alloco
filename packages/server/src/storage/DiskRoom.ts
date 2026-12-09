@@ -15,6 +15,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -73,6 +74,8 @@ interface Shape {
     what: string,
     claims: ReadonlyArray<Claim>,
   ) => Effect.Effect<void, NoDiskRoom | HostFsError>;
+  /** Bytes a new claim on the volumes filesystem could still take: free space past the reserve and what is held. */
+  readonly room: Effect.Effect<number, HostFsError>;
 }
 
 export class DiskRoom extends Context.Service<DiskRoom, Shape>()("alloco/storage/DiskRoom") {}
@@ -86,7 +89,8 @@ export interface Options {
 const make = Effect.fn("DiskRoom.make")(function* (options: Options) {
   const host = yield* Host;
   const readDb = yield* ReadDb;
-  const uploadsRoot = uploadsRootOf(options.volumesDir ?? DEFAULT_VOLUMES_DIR);
+  const volumesDir = options.volumesDir ?? DEFAULT_VOLUMES_DIR;
+  const uploadsRoot = uploadsRootOf(volumesDir);
   const deciding = yield* Semaphore.make(1);
   const held = new Map<string, Map<symbol, number>>();
   const heldOn = (device: string) =>
@@ -116,6 +120,13 @@ const make = Effect.fn("DiskRoom.make")(function* (options: Options) {
     return row?.bytes ?? 0;
   }).pipe(Effect.orDie);
 
+  const standingOn = (storage: Storage, uploads: Option.Option<Storage>, owed: number) => {
+    const staged = Option.isSome(uploads) && uploads.value.device === storage.device ? owed : 0;
+    const reserve = reserveOf(storage.totalBytes);
+    const heldBytes = heldOn(storage.device) + staged;
+    return { reserve, heldBytes, room: storage.availableBytes - reserve - heldBytes };
+  };
+
   const decide = Effect.fn("DiskRoom.decide")(function* (
     what: string,
     claims: ReadonlyArray<Claim>,
@@ -135,10 +146,7 @@ const make = Effect.fn("DiskRoom.make")(function* (options: Options) {
     for (const { storage } of placed) {
       if (decided.has(storage.device)) continue;
       decided.add(storage.device);
-      const staged = uploads._tag === "Some" && uploads.value.device === storage.device ? owed : 0;
-      const reserve = reserveOf(storage.totalBytes);
-      const heldBytes = heldOn(storage.device) + staged;
-      const room = storage.availableBytes - reserve - heldBytes;
+      const { heldBytes, reserve, room } = standingOn(storage, uploads, owed);
       const needed = needs.get(storage.device) ?? 0;
       if (needed > room) {
         return yield* NoDiskRoom.make({
@@ -180,7 +188,14 @@ const make = Effect.fn("DiskRoom.make")(function* (options: Options) {
   const check: Shape["check"] = (what, claims) =>
     deciding.withPermits(1)(decide(what, claims).pipe(Effect.asVoid));
 
-  return DiskRoom.of({ admit, check });
+  const room: Shape["room"] = Effect.gen(function* () {
+    const storage = yield* storageNear(volumesDir);
+    const uploads = yield* storageNear(uploadsRoot).pipe(Effect.option);
+    const owed = yield* uploadsOwed;
+    return Math.max(0, standingOn(storage, uploads, owed).room);
+  });
+
+  return DiskRoom.of({ admit, check, room });
 });
 
 export const layer = (options: Options = {}) => Layer.effect(DiskRoom, make(options));

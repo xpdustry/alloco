@@ -83,7 +83,7 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
             return rest;
           });
 
-          // A create carrying the secret, its operation journaled, and one an agent asks for.
+          // A create carrying the secret, its operation journaled, and one refused to a reading agent.
           const create = (who: { readonly cookie: string } | { readonly bearer: string }) =>
             send(`/v1/projects/${project.id}/units`, {
               method: "POST",
@@ -110,8 +110,7 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
             },
           }).pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
           const asked = yield* create({ bearer: agent.secret });
-          assert.strictEqual(asked.status, 202);
-          const inbox = yield* send("/v1/me/requests", { cookie });
+          assert.strictEqual(asked.status, 403);
           const history = yield* send(`/v1/history?scope=unit:${first.id}`, { cookie });
           assert.strictEqual(history.status, 200);
           const historyText = yield* jsonText(history.json);
@@ -130,8 +129,6 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
           }
           assert.isTrue(events.some((frame) => frame.includes("history.appended")));
           assert.isNotEmpty(direct);
-          const approvals = yield* select`SELECT * FROM approval_request`;
-          assert.isNotEmpty(approvals);
           const operations = yield* select`SELECT * FROM operation`;
           const steps = yield* select`SELECT * FROM operation_step`;
           assert.isNotEmpty(operations);
@@ -151,7 +148,7 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
           const api = yield* HttpApiClient.make(Api, { baseUrl: ORIGIN }).pipe(
             Effect.provideService(HttpClient.HttpClient, http),
           );
-          const kit = yield* tools.pipe(Effect.provide(McpHandlers.layer(api)));
+          const kit = yield* tools.pipe(Effect.provide(McpHandlers.layer(api, ORIGIN)));
           const results = <E, R>(tool: Stream.Stream<{ readonly encodedResult: unknown }, E, R>) =>
             Stream.runCollect(tool).pipe(Effect.map(Arr.map((one) => one.encodedResult)));
           const unitTool = yield* kit.handle("alloco_unit_get", { unitId: first.id });
@@ -175,8 +172,6 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
             direct,
             made: made.json,
             asked: asked.json,
-            inbox: inbox.json,
-            approvals,
             operations,
             steps,
             rows,

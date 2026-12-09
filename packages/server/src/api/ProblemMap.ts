@@ -3,7 +3,7 @@
  * Internal store and host faults become defects so the router returns a bare 500 without leaking
  * internal details in response bodies.
  */
-import { type Access, Errors, Ids } from "@alloco/contract";
+import { type Access, Errors } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
@@ -24,13 +24,11 @@ export type Known =
   | StoreErrors.Invalid
   | AccessErrors.Unauthenticated
   | AccessErrors.Forbidden
-  | AccessErrors.ApprovalRejected
   | AccessErrors.GrantCeilingExceeded
   | AccessErrors.InvalidCredentials
   | AccessErrors.BootstrapAlreadyCompleted
   | AccessErrors.InvalidBootstrapToken
   | AccessErrors.InviteInvalid
-  | AccessErrors.TokenCannotDecideRequest
   | ConsoleErrors.ConsoleNotAttached
   | ConsoleErrors.ConsoleWriteFailed
   | ConsoleErrors.ConsoleRingError
@@ -73,7 +71,6 @@ export type Known =
 export type Problem =
   | Errors.Unauthenticated
   | Errors.Forbidden
-  | Errors.ApprovalRejected
   | Errors.NotFound
   | Errors.Conflict
   | Errors.Busy
@@ -87,8 +84,14 @@ const conflict = (
 const invalid = (code: Errors.ValidationCode, detail: string) =>
   Errors.ValidationProblem.make({ code, detail });
 
-const forbidden = (detail: string, missing: ReadonlyArray<Access.MissingRight>) =>
-  Errors.Forbidden.make({ detail, missing });
+const forbidden = (
+  detail: string,
+  missing: ReadonlyArray<Access.MissingRight>,
+  extendUrl: string | undefined,
+) =>
+  Errors.Forbidden.make(
+    extendUrl === undefined ? { detail, missing } : { detail, missing, extendUrl },
+  );
 
 const defect = () => undefined;
 const unauthenticated = () => Errors.Unauthenticated.make({});
@@ -114,12 +117,13 @@ const problemOf = (error: Known): Problem | Outage | undefined =>
     Unauthenticated: unauthenticated,
     InvalidCredentials: unauthenticated,
     InvalidBootstrapToken: unauthenticated,
-    Forbidden: (refused) => forbidden(refused.reason, refused.missing),
+    Forbidden: (refused) => forbidden(refused.reason, refused.missing, refused.extendUrl),
     GrantCeilingExceeded: (refused) =>
-      forbidden("You can only grant permissions you have on this resource.", refused.missing),
-    TokenCannotDecideRequest: () =>
-      forbidden("Sign in as a person to approve or reject this request.", [{ kind: "person" }]),
-    ApprovalRejected: (rejected) => Errors.ApprovalRejected.make({ requestId: rejected.requestId }),
+      forbidden(
+        "You can only grant permissions you have on this resource.",
+        refused.missing,
+        refused.extendUrl,
+      ),
     InviteInvalid: () => notFound("invite"),
     BootstrapAlreadyCompleted: () =>
       conflict("bootstrap_completed", "This node is already set up."),
@@ -257,27 +261,10 @@ export const problemsThrottled = <A, E extends Known, R>(
 ): Effect.Effect<A, Problem | Errors.TooManyRequests, R> =>
   Effect.catch(effect, (error: Known) => failWithThrottle(error));
 
-const pending = (requestId: Ids.RequestId): Errors.ApprovalPending => ({
-  status: "approval_required",
-  requestId,
-});
-
-const settleWith =
-  <P>(fail: (error: Known) => Effect.Effect<never, P>) =>
-  <R, E extends Known, Q>(
-    call: Effect.Effect<R, E | AccessErrors.ApprovalRequired, Q>,
-  ): Effect.Effect<R | Errors.ApprovalPending, P, Q> =>
-    Effect.catch(
-      call,
-      (error: Known | AccessErrors.ApprovalRequired): Effect.Effect<Errors.ApprovalPending, P> =>
-        error._tag === "ApprovalRequired" ? Effect.succeed(pending(error.requestId)) : fail(error),
-    );
-
-export const settled = settleWith(failWith);
-
-export const settledOnEngine = settleWith(failWithEngine);
-
-export const settledUpstream = settleWith(failWithUpstream);
+export const problemsOnEngine = <A, E extends Known, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, Problem | Errors.EngineOffline, R> =>
+  Effect.catch(effect, (error: Known) => failWithEngine(error));
 
 /**
  * Rewrites any `NotFound` problem to reference `id` so hidden resources look identical to

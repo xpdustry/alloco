@@ -1,7 +1,6 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { ChevronRight, CircleAlert, Inbox, OctagonX, TriangleAlert } from "lucide-react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { ChevronRight, CircleAlert, OctagonX, TriangleAlert } from "lucide-react";
 
-import { requestsQuery } from "../api/auth.ts";
 import type { Schemas } from "../api/client.ts";
 import { operationsQuery } from "../api/operations.ts";
 import { answered, type Failure, remoteOf } from "../api/remote.ts";
@@ -24,7 +23,7 @@ import {
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 
-type Tone = "bad" | "warn" | "ask";
+type Tone = "bad" | "warn";
 
 interface Attention {
   readonly key: string;
@@ -35,29 +34,14 @@ interface Attention {
   readonly to: string;
 }
 
-const ICON = { bad: OctagonX, warn: TriangleAlert, ask: Inbox } as const;
+const ICON = { bad: OctagonX, warn: TriangleAlert } as const;
 const TONE: Readonly<Record<Tone, string>> = {
   bad: "bg-destructive/15 text-destructive-foreground",
   warn: "bg-warning/15 text-warning",
-  ask: "bg-primary/10 text-primary",
 };
 
 const unitOfScope = (scope: string) =>
   scope.startsWith("unit:") ? scope.slice("unit:".length) : null;
-
-const requestsItem = (asked: number): ReadonlyArray<Attention> =>
-  asked === 0
-    ? []
-    : [
-        {
-          key: "requests",
-          tone: "ask",
-          title: `${asked} pending agent request${asked === 1 ? "" : "s"}`,
-          badge: "Pending approval",
-          detail: null,
-          to: paths.approvals,
-        },
-      ];
 
 const haltedItem =
   (org: string) =>
@@ -92,20 +76,15 @@ interface AttentionRead {
 }
 
 const useAttention = (org: string, rows: ReadonlyArray<ProjectUnits>): AttentionRead => {
-  const requests = remoteOf(useQuery(requestsQuery), (data) => data.requests);
   const stuck = remoteOf(
     useInfiniteQuery(operationsQuery(`org:${org}`, "needs_attention")),
     (data) => data.pages.flatMap((page) => page.operations),
   );
-  const reads = [requests, stuck, ...rows.map((row) => row.read)];
+  const reads = [stuck, ...rows.map((row) => row.read)];
   const units = rows.flatMap((row) => row.units ?? []);
   const names = new Map(units.map((unit) => [unit.id, unit.name]));
-  const asked = (answered(requests) ? requests.data : []).filter(
-    (request) => request.state === "asked",
-  );
   return {
     items: [
-      ...requestsItem(asked.length),
       ...units.filter((unit) => unit.observedState === "halted").map(haltedItem(org)),
       ...(answered(stuck) ? stuck.data : []).map(operationItem(org, names)),
     ],
@@ -161,7 +140,7 @@ function Quiet({ pending }: { readonly pending: boolean }) {
   return (
     <p className="flex items-center gap-2 px-4 py-6 text-sm text-muted-foreground">
       <CircleAlert className="size-4" />
-      No issues or pending requests.
+      No issues need your attention.
     </p>
   );
 }

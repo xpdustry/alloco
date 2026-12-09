@@ -131,11 +131,11 @@ function EditorActions({
   readonly ready: boolean;
   readonly pending: boolean;
   readonly onCancel: () => void;
-  readonly onDelete: () => void;
+  readonly onDelete: (() => void) | null;
 }) {
   return (
     <div className="flex items-center gap-2 border-t border-border pt-4">
-      {isNew ? null : (
+      {onDelete === null ? null : (
         <Button variant="destructive" size="sm" onClick={onDelete}>
           <Icon name="trash" />
           Delete
@@ -210,7 +210,7 @@ function Editor({
   readonly save: { readonly isPending: boolean; readonly error: unknown };
   readonly onSave: (saved: Saved, revision: SeenRevision | null) => void;
   readonly onCancel: () => void;
-  readonly onDelete: () => void;
+  readonly onDelete: (() => void) | null;
 }) {
   const { draft, base, round, ladderValid, setLadderValid, edit, restart } = useStoredDraft(
     org,
@@ -313,7 +313,7 @@ function NewPolicy({
         save={create}
         onSave={(saved) => create.mutate(saved, { onSuccess: onClose })}
         onCancel={onClose}
-        onDelete={onClose}
+        onDelete={null}
       />
     </li>
   );
@@ -332,7 +332,7 @@ function PolicyEditor({
   readonly others: ReadonlyArray<Policy>;
   readonly canEdit: boolean;
   readonly onClose: () => void;
-  readonly onDelete: () => void;
+  readonly onDelete: (() => void) | null;
 }) {
   const update = useUpdateBackupPolicy();
   const initial: Draft = {
@@ -417,7 +417,7 @@ function PolicyRow({
   readonly open: boolean;
   readonly canEdit: boolean;
   readonly onToggle: () => void;
-  readonly onDelete: () => void;
+  readonly onDelete: (() => void) | null;
 }) {
   return (
     <li className={cn(open && "bg-muted/25")}>
@@ -505,7 +505,9 @@ function DeletePolicyDialog({
 
 export function BackupPolicies({ org }: { readonly org: string }) {
   const policies = useQuery(policiesQuery(org));
-  const gate = useCapability({ action: "org.update", targets: { org } });
+  const creating = useCapability({ action: "org.update", targets: { org } });
+  const editing = useCapability({ action: "backupPolicy.update", targets: { org } });
+  const removing = useCapability({ action: "backupPolicy.delete", targets: { org } });
   const [open, setOpen] = useState<string | null>(() => {
     const target = policyDrafts.read(org)?.target;
     return target === undefined || target === NEW ? null : target;
@@ -524,7 +526,7 @@ export function BackupPolicies({ org }: { readonly org: string }) {
   const othersOf = (policy: Policy) => (list ?? []).filter((other) => other.id !== policy.id);
   const add = (
     <GatedButton
-      gate={gate}
+      gate={creating}
       size="sm"
       disabled={fresh}
       onClick={() => {
@@ -579,9 +581,9 @@ export function BackupPolicies({ org }: { readonly org: string }) {
                 policy={policy}
                 others={othersOf(policy)}
                 open={open === policy.id}
-                canEdit={gate.allowed}
+                canEdit={editing.allowed}
                 onToggle={() => openRow(open === policy.id ? null : policy.id)}
-                onDelete={() => setDeleting(policy)}
+                onDelete={removing.allowed ? () => setDeleting(policy) : null}
               />
             ))}
           </ul>

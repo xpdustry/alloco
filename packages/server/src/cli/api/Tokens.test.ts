@@ -1,0 +1,231 @@
+import { Access, Ids } from "@alloco/contract";
+import { TokenExtension } from "@alloco/contract/pure";
+import { assert, describe, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+
+import { EXIT } from "./Exit.ts";
+import { alloco, CURSOR, node, parsed, type Sent } from "./TestNode.ts";
+
+const ORIGIN = "http://127.0.0.1:4180";
+const TOKEN = "tok_01m83gn9e8ef7bz15dxksj99sv";
+const OWN_TOKEN = "tok_01m83gn9e8ef7bz15dxksj99sw";
+const PERSON = "per_01m83gn9e8ef7bz15dxksj99sv";
+const UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
+const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
+const AT = "2026-11-23T10:00:00.000Z";
+
+const NONE = {
+  console: "none",
+  power: "none",
+  data: "none",
+  config: "none",
+  network: "none",
+  access: "none",
+  node: "none",
+};
+
+/** `GET /v1/me` for a credential that is `tokenId`, or a session when `null`. */
+const me = (tokenId: string | null) => ({
+  status: 200,
+  json: {
+    cursor: CURSOR,
+    person: { id: PERSON, username: "ada" },
+    sessionId: tokenId === null ? "ses_01m83gn9e8ef7bz15dxksj99sv" : null,
+    tokenId,
+    node: NONE,
+  },
+});
+
+const asking = (tokenId: string | null) =>
+  node(({ method, path }) => (method === "GET" && path === "/v1/me" ? me(tokenId) : undefined));
+
+const paths = (sent: ReadonlyArray<Sent>) =>
+  Arr.map(sent, ({ method, path }) => `${method} ${path}`);
+
+const extendUrl = Effect.fn("Tokens.extendUrl")(function* (
+  argv: ReadonlyArray<string>,
+  tokenId: string | null = OWN_TOKEN,
+) {
+  const fake = asking(tokenId);
+  const ran = yield* alloco(["token", "extend-url", ...argv], fake);
+  return { ...ran, sent: paths(fake.sent) };
+});
+
+describe("cli/api token extend-url", () => {
+  it.effect("prints the link for the token named, on one line, without asking the node", () =>
+    Effect.gen(function* () {
+      const ran = yield* extendUrl([
+        TOKEN,
+        "--add",
+        `power:write:${UNIT}`,
+        "--add",
+        "node:read",
+        "--reason",
+        "restart the lobby",
+      ]);
+      assert.strictEqual(ran.code, EXIT.ok);
+      assert.deepStrictEqual(ran.sent, []);
+      assert.deepStrictEqual(ran.err, []);
+      assert.strictEqual(ran.out.length, 1);
+      const url = new URL(ran.out[0] ?? "");
+      assert.strictEqual(url.origin, ORIGIN);
+      assert.deepStrictEqual(TokenExtension.parse(url.pathname, url.search), {
+        tokenId: TOKEN,
+        add: [
+          { category: "power", level: "write", scope: `unit:${UNIT}` },
+          { category: "node", level: "read", scope: "node" },
+        ],
+        reason: "restart the lobby",
+      });
+      const json = yield* extendUrl([TOKEN, "--add", "node:read", "--json"]);
+      const printed = yield* parsed(json.out[0]);
+      assert.deepStrictEqual(printed, {
+        url: `${ORIGIN}/account/tokens/${TOKEN}?add=node%3Aread`,
+      });
+    }),
+  );
+
+  it.effect("extends the token the CLI signs in with when none is named", () =>
+    Effect.gen(function* () {
+      const ran = yield* extendUrl(["--add", `data:read:${PROJECT}`]);
+      assert.strictEqual(ran.code, EXIT.ok);
+      assert.deepStrictEqual(ran.sent, ["GET /v1/me"]);
+      assert.deepStrictEqual(ran.out, [
+        `${ORIGIN}/account/tokens/${OWN_TOKEN}?add=data%3Aread%3A${PROJECT}`,
+      ]);
+    }),
+  );
+
+  it.effect("is a usage error for a person who names no token", () =>
+    Effect.gen(function* () {
+      const ran = yield* extendUrl(["--add", "node:read"], null);
+      assert.strictEqual(ran.code, EXIT.invalid);
+      assert.deepStrictEqual(ran.out, []);
+      assert.include(ran.err.join("\n"), "signed in as a person");
+    }),
+  );
+
+  it.effect("names each --add it cannot read, before asking the node anything", () =>
+    Effect.gen(function* () {
+      for (const bad of ["power", "power:admin", "root:read", `node:read:${UNIT}`, "data:read:x"]) {
+        const ran = yield* extendUrl(["--add", "power:read", "--add", bad]);
+        assert.strictEqual(ran.code, EXIT.invalid, bad);
+        assert.deepStrictEqual(ran.sent, [], bad);
+        assert.deepStrictEqual(ran.out, [], bad);
+        assert.include(ran.err.join("\n"), `invalid --add "${bad}"`, bad);
+      }
+      const none = yield* extendUrl([TOKEN]);
+      assert.strictEqual(none.code, EXIT.invalid);
+      const many = yield* extendUrl([
+        TOKEN,
+        ...Arr.flatMap(Arr.range(1, TokenExtension.MAX_ADDITIONS + 1), (index) => [
+          "--add",
+          `power:read:unt_01m83gn9e8ef7bz15dxksj99${String(index).padStart(2, "0")}`,
+        ]),
+      ]);
+      assert.strictEqual(many.code, EXIT.invalid);
+      assert.include(many.err.join("\n"), `at most ${TokenExtension.MAX_ADDITIONS}`);
+    }),
+  );
+
+  it.effect("keeps a reason to one printable line, and refuses one empty or too long", () =>
+    Effect.gen(function* () {
+      const cleaned = yield* extendUrl([
+        TOKEN,
+        "--add",
+        "node:read",
+        "--reason",
+        "line one\n\u001b[31mline\ttwo\u0007",
+      ]);
+      assert.strictEqual(cleaned.code, EXIT.ok);
+      const url = new URL(cleaned.out[0] ?? "");
+      assert.strictEqual(url.searchParams.get("reason"), "line one [31mline two");
+
+      const blank = yield* extendUrl([TOKEN, "--add", "node:read", "--reason", " \u0007\n "]);
+      assert.strictEqual(blank.code, EXIT.invalid);
+      assert.include(blank.err.join("\n"), "invalid --reason");
+
+      const long = "x".repeat(TokenExtension.MAX_REASON_LENGTH + 1);
+      const tooLong = yield* extendUrl([TOKEN, "--add", "node:read", "--reason", long]);
+      assert.strictEqual(tooLong.code, EXIT.invalid);
+      assert.include(
+        tooLong.err.join("\n"),
+        `--reason is ${TokenExtension.MAX_REASON_LENGTH + 1} characters long`,
+      );
+      const longest = "x".repeat(TokenExtension.MAX_REASON_LENGTH);
+      const fits = yield* extendUrl([TOKEN, "--add", "node:read", "--reason", longest]);
+      assert.strictEqual(fits.code, EXIT.ok);
+    }),
+  );
+});
+
+const tokenWire = (grants: ReadonlyArray<Access.TokenGrant>) => ({
+  id: TOKEN,
+  name: "agent",
+  ownerId: PERSON,
+  grants,
+  createdAt: AT,
+  lastUsedAt: null,
+  expiresAt: null,
+  revokedAt: null,
+});
+
+const GRANTS: ReadonlyArray<Access.TokenGrant> = [
+  { scope: Access.projectScope(Ids.ProjectId.make(PROJECT)), roleId: Access.VIEWER_ROLE_ID },
+  { scope: Access.NODE_SCOPE, category: "node", level: "read" },
+  { scope: Access.unitScope(Ids.UnitId.make(UNIT)), category: "power", level: "write" },
+];
+
+describe("cli/api token grants", () => {
+  it.effect("mints and updates with role and level grants, and lists both", () =>
+    Effect.gen(function* () {
+      const fake = node(({ method, path }) => {
+        if (method === "POST" && path === "/v1/me/tokens") {
+          return { status: 201, json: { token: tokenWire(GRANTS), secret: "alloco_secret" } };
+        }
+        if (method === "PATCH" && path === `/v1/me/tokens/${TOKEN}`) {
+          return { status: 200, json: tokenWire(GRANTS) };
+        }
+        if (method === "GET" && path === "/v1/me/tokens") {
+          return { status: 200, json: { cursor: CURSOR, tokens: [tokenWire(GRANTS)] } };
+        }
+        return undefined;
+      });
+      const flags = [
+        "--grant",
+        `project:${PROJECT}=viewer`,
+        "--grant",
+        "node:read",
+        "--grant",
+        `power:write:${UNIT}`,
+      ];
+      const minted = yield* alloco(["token", "mint", "--name", "agent", ...flags], fake);
+      assert.strictEqual(minted.code, EXIT.ok);
+      assert.deepStrictEqual(fake.sent[0]?.body, { name: "agent", grants: GRANTS });
+      const shown = `project:${PROJECT}=viewer, node:read, power:write:${UNIT}`;
+      assert.deepStrictEqual(minted.out, [
+        `minted ${TOKEN} (agent): ${shown}`,
+        "secret (shown once): alloco_secret",
+      ]);
+
+      const updated = yield* alloco(["token", "update", TOKEN, ...flags], fake);
+      assert.strictEqual(updated.code, EXIT.ok);
+      assert.deepStrictEqual(fake.sent[1]?.body, { grants: GRANTS });
+
+      const listed = yield* alloco(["token", "list"], fake);
+      assert.include(listed.out[1] ?? "", shown);
+    }),
+  );
+
+  it.effect("names a grant it cannot read, and sends nothing", () =>
+    Effect.gen(function* () {
+      const fake = node(() => undefined);
+      for (const bad of ["project:prj_x=viewer", "node:admin", `node:read:${UNIT}`, "org:x=boss"]) {
+        const ran = yield* alloco(["token", "mint", "--name", "agent", "--grant", bad], fake);
+        assert.strictEqual(ran.code, EXIT.invalid, bad);
+      }
+      assert.deepStrictEqual(fake.sent, []);
+    }),
+  );
+});

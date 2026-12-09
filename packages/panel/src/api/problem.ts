@@ -62,7 +62,6 @@ type AnyProblem = WireProblem | BoundaryProblem;
 const codeOf = (problem: AnyProblem) => ("code" in problem ? problem.code : null);
 const missingOf = (problem: AnyProblem) => ("missing" in problem ? problem.missing : []);
 const capacityOf = (problem: AnyProblem) => ("capacity" in problem ? (problem.capacity ?? []) : []);
-const requestOf = (problem: AnyProblem) => ("requestId" in problem ? problem.requestId : null);
 
 export class ProblemError extends Error {
   readonly problem: AnyProblem;
@@ -73,7 +72,6 @@ export class ProblemError extends Error {
   readonly code: string | null;
   readonly missing: ReadonlyArray<MissingRight>;
   readonly capacity: ReadonlyArray<Capacity>;
-  readonly requestId: string | null;
   readonly reference: string | null;
 
   constructor(body: unknown, status: number, reference: string | null = null) {
@@ -89,7 +87,6 @@ export class ProblemError extends Error {
     this.code = codeOf(problem);
     this.missing = missingOf(problem);
     this.capacity = capacityOf(problem);
-    this.requestId = requestOf(problem);
     this.reference = reference;
   }
 }
@@ -101,6 +98,7 @@ const CATEGORY: Readonly<Record<Schemas["Category"], string>> = {
   config: "Configuration",
   network: "Network",
   access: "Access",
+  node: "Node",
 };
 
 const PLACES = new Map([
@@ -109,7 +107,8 @@ const PLACES = new Map([
   ["unit", "the server"],
 ]);
 
-const placeOf = (scope: string): string => PLACES.get(scope.slice(0, scope.indexOf(":"))) ?? scope;
+const placeOf = (scope: string): string =>
+  scope === "node" ? "the node" : (PLACES.get(scope.slice(0, scope.indexOf(":"))) ?? scope);
 
 type RightOf = { readonly [R in MissingRight as R["kind"]]: R };
 
@@ -117,7 +116,6 @@ const MISSING: { readonly [K in keyof RightOf]: (right: RightOf[K]) => string } 
   level: (right) =>
     `Requires ${CATEGORY[right.category]} ${right.level} permission on ${placeOf(right.scope)}.`,
   membership: (right) => `Requires membership in ${placeOf(right.scope)}.`,
-  nodeAdmin: () => "Requires node admin access.",
   person: () => "Only user accounts can do this, not agent tokens.",
 };
 
@@ -146,7 +144,6 @@ const describeCapacity = (capacity: Capacity): string =>
 
 const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   already_exists: "This resource already exists.",
-  approval_stale: "The approved change is out of date. Request approval again.",
   backup_destination_invalid: "The backup destination rejected this request.",
   backup_in_use: "A restore or another operation is using this backup.",
   backup_limit: "Manual backup limit reached. Delete a backup first.",
@@ -163,7 +160,8 @@ const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   hostname_taken: "This hostname is already in use on this node.",
   integration_in_use: "This integration is still in use. Remove what uses it first.",
   key_patch_conflict: "This file's managed keys changed since you loaded it. Reload and try again.",
-  last_node_admin: "At least one active node admin must remain.",
+  last_node_admin:
+    "At least one active person must keep full Node and Access permission on the node. Grant it to someone else first.",
   managed_file_conflict: "A managed file already exists at that path.",
   name_taken: "That name is already in use.",
   node_disk_full: "Not enough disk space on the node. Free up space and try again.",
@@ -179,7 +177,6 @@ const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   recipe_in_use: "This recipe is still used by one or more servers.",
   recipe_not_allowed:
     "This organisation does not run this recipe. Ask the node admin to allow it, or pick another recipe.",
-  request_not_pending: "This request has already been decided or has expired.",
   restore_refused: "This backup cannot be restored right now.",
   role_in_use: "This role is still assigned to members, tokens, or invites.",
   slug_taken: "That slug is already in use.",
@@ -285,8 +282,6 @@ const DESCRIBERS: { readonly [K in keyof ProblemOf]: (problem: ProblemOf[K]) => 
         ),
   "https://alloco.dev/problems/not-found": () =>
     plain("This resource was not found, or you don't have access to it."),
-  "https://alloco.dev/problems/approval-rejected": () =>
-    plain("The token's owner rejected this request."),
   "https://alloco.dev/problems/unauthenticated": () =>
     plain("Your session has expired. Please sign in again."),
   "https://alloco.dev/problems/unavailable": (problem) =>

@@ -8,6 +8,8 @@ import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 import * as Str from "effect/String";
 
+import { usage } from "./Exit.ts";
+
 export const parse = <T>(schema: Schema.Codec<T, unknown>) => {
   const decode = Schema.decodeUnknownEffect(schema);
   return (value: unknown) =>
@@ -37,12 +39,53 @@ export const operation = argument("operation", Ids.OperationId, "Operation ID (o
 
 export const orgFlag = flag("org", Ids.OrgId, "Organisation ID (org_...)");
 export const projectFlag = flag("project", Ids.ProjectId, "Project ID (prj_...)");
+export const unitFlag = flag("unit", Ids.UnitId, "Unit ID (unt_...)");
 
-export const scope = argument(
-  "scope",
-  Access.Scope,
-  "Where the role is held: org:<id>, project:<id>, or unit:<id>",
-);
+interface ScopeGiven {
+  readonly org: Option.Option<Ids.OrgId>;
+  readonly project: Option.Option<Ids.ProjectId>;
+  readonly unit: Option.Option<Ids.UnitId>;
+}
+
+/**
+ * `--org`, `--project`, `--unit` or `--node`: the place something is listed, made or moved at, the
+ * node itself included.
+ */
+export const placeFlags = {
+  org: orgFlag.pipe(Flag.optional),
+  project: projectFlag.pipe(Flag.optional),
+  unit: unitFlag.pipe(Flag.optional),
+  node: Flag.Boolean("node").pipe(
+    Flag.withDescription("The node itself, in place of --org, --project or --unit"),
+    Flag.withDefault(false),
+  ),
+};
+
+const scopesGiven = ({ org, project, unit }: ScopeGiven): ReadonlyArray<Access.TenantScope> => [
+  ...Option.toArray(Option.map(org, Access.orgScope)),
+  ...Option.toArray(Option.map(project, Access.projectScope)),
+  ...Option.toArray(Option.map(unit, Access.unitScope)),
+];
+
+const atMostOne = <A>(given: ReadonlyArray<A>, flags: string) =>
+  given.length > 1 ? usage(`pass only one of ${flags}`) : Effect.succeed(Arr.head(given));
+
+const exactlyOne = <A>(given: Option.Option<A>, flags: string) =>
+  Option.match(given, {
+    onNone: () => usage(`pass one of ${flags}`),
+    onSome: Effect.succeed,
+  });
+
+const PLACE_FLAGS = "--org, --project, --unit or --node";
+
+export const maybePlace = (given: ScopeGiven & { readonly node: boolean }) =>
+  atMostOne<Access.Scope>(
+    [...scopesGiven(given), ...(given.node ? ([Access.NODE_SCOPE] as const) : [])],
+    PLACE_FLAGS,
+  );
+
+export const placeOf = (given: ScopeGiven & { readonly node: boolean }) =>
+  Effect.flatMap(maybePlace(given), (found) => exactlyOne(found, PLACE_FLAGS));
 
 const BUILT_IN = new Map(
   Arr.map(Access.BUILT_IN_ROLES, (role) => [Str.toLowerCase(role.name), role.id] as const),

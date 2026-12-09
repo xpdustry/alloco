@@ -12,9 +12,10 @@ import {
   type RemoteData,
   remoteOf,
 } from "../api/remote.ts";
-import { BUILT_IN_ROLES, roleNameOf } from "../org/grid.ts";
+import { useMe } from "../navigation/me.ts";
+import { BUILT_IN_ROLES, NODE_BUILT_IN_ROLES, roleNameOf } from "../org/grid.ts";
 import { useUnitReads } from "../projects/orgUnits.ts";
-import { type Grant, type Place, placesOf } from "./grants.ts";
+import { type Grant, NODE_SCOPE, type Place, placesOf } from "./grants.ts";
 
 type Role = Pick<Schemas["Role"], "id" | "name">;
 
@@ -37,9 +38,16 @@ export const useGrantDirectory = (): GrantDirectory => {
   });
   const projects = projectReads.flatMap((read) => (answered(read) ? read.data : []));
   const unitReads = useUnitReads(projects);
-  const roleGates = useCapabilities(
-    orgs.map((org) => ({ action: "role.list", targets: { org: org.id } })),
-  );
+  // A token can only be given what its owner holds, so the node is offered to who holds some of it.
+  const onNode = Object.values(useMe().node).some((level) => level !== "none");
+  const [nodeGate, ...roleGates] = useCapabilities([
+    { action: "role.list", targets: { scope: NODE_SCOPE } },
+    ...orgs.map((org) => ({ action: "role.list", targets: { org: org.id } }) as const),
+  ]);
+  const nodeRoles = useQuery({
+    ...rolesQuery(NODE_SCOPE),
+    enabled: onNode && nodeGate?.allowed === true,
+  }).data?.roles;
   const roleLists = useQueries({
     queries: orgs.map((org, index) => ({
       ...rolesQuery(org.id),
@@ -51,8 +59,10 @@ export const useGrantDirectory = (): GrantDirectory => {
     (org) => dataOf(projectReads[orgs.findIndex((each) => each.id === org)] ?? LOADING) ?? [],
     (project) =>
       dataOf(unitReads[projects.findIndex((each) => each.id === project)] ?? LOADING) ?? [],
+    onNode,
   );
   const orgRoles = (scope: string) => {
+    if (scope === NODE_SCOPE) return nodeRoles;
     const org = places.find((place) => place.scope === scope)?.org;
     return roleLists[orgs.findIndex((each) => each.id === org)]?.data?.roles;
   };
@@ -60,7 +70,8 @@ export const useGrantDirectory = (): GrantDirectory => {
     orgs,
     failure: failureOf([orgsRead, ...projectReads, ...unitReads]),
     places,
-    rolesOf: (scope) => orgRoles(scope) ?? BUILT_IN_ROLES,
+    rolesOf: (scope) =>
+      orgRoles(scope) ?? (scope === NODE_SCOPE ? NODE_BUILT_IN_ROLES : BUILT_IN_ROLES),
     roleName: (scope, role) => roleNameOf(orgRoles(scope), role),
   };
 };

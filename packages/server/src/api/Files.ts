@@ -13,14 +13,13 @@ import * as Effect from "effect/Effect";
 import { HttpServerResponse } from "effect/http";
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api";
 
-import type { ApprovalRequired } from "#access/Errors.ts";
 import { Files } from "#storage/Files.ts";
 import { versionOf, type WriteBase } from "#storage/files/PathAccess.ts";
 import { Invalid } from "#store/Errors.ts";
 
-import { asCaller, approved } from "./Callers.ts";
+import { asCaller } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";
-import { type Known, concealed, problems, settled } from "./ProblemMap.ts";
+import { type Known, concealed, problems } from "./ProblemMap.ts";
 
 const accepted = (operationId: Ids.OperationId): Backups.OperationAccepted => ({ operationId });
 
@@ -92,7 +91,7 @@ export const layer = HttpApiBuilder.group(
     const inWorker = <E extends Known>(
       principal: Principal,
       unitId: Ids.UnitId,
-      call: Effect.Effect<Ids.OperationId, E | ApprovalRequired>,
+      call: Effect.Effect<Ids.OperationId, E>,
     ) =>
       engine.gated(
         principal,
@@ -153,51 +152,43 @@ export const layer = HttpApiBuilder.group(
       )
       .handle("writeFile", ({ headers, params, payload, query }) =>
         asCaller((principal) =>
-          settled(
+          problems(
             Effect.flatMap(
               baseOf(query.path, query.createOnly === true, headers["if-match"]),
               (base) =>
-                Effect.as(
-                  files.writeFile(
-                    principal,
-                    params.unitId,
-                    query.path,
-                    payload,
-                    approved(headers),
-                    base,
-                  ),
-                  { version: versionOf(payload) },
-                ),
+                Effect.as(files.writeFile(principal, params.unitId, query.path, payload, base), {
+                  version: versionOf(payload),
+                }),
             ),
           ).pipe(onUnit(params.unitId, query.path)),
         ),
       )
-      .handle("makeDirectory", ({ headers, params, payload }) =>
+      .handle("makeDirectory", ({ params, payload }) =>
         asCaller((principal) =>
-          settled(files.mkdir(principal, params.unitId, payload.path, approved(headers))).pipe(
+          problems(files.mkdir(principal, params.unitId, payload.path)).pipe(
             onUnit(params.unitId, payload.path),
           ),
         ),
       )
-      .handle("renameFile", ({ headers, params, payload }) =>
+      .handle("renameFile", ({ params, payload }) =>
         asCaller((principal) =>
           inWorker(
             principal,
             params.unitId,
-            files.rename(principal, params.unitId, payload.from, payload.to, approved(headers)),
+            files.rename(principal, params.unitId, payload.from, payload.to),
           ).pipe(onUnit(params.unitId, payload.from, payload.to)),
         ),
       )
-      .handle("deleteFile", ({ headers, params, payload }) =>
+      .handle("deleteFile", ({ params, payload }) =>
         asCaller((principal) =>
           inWorker(
             principal,
             params.unitId,
-            files.remove(principal, params.unitId, payload.path, approved(headers)),
+            files.remove(principal, params.unitId, payload.path),
           ).pipe(onUnit(params.unitId, payload.path)),
         ),
       )
-      .handle("extractArchive", ({ headers, params, payload }) =>
+      .handle("extractArchive", ({ params, payload }) =>
         asCaller((principal) =>
           inWorker(
             principal,
@@ -208,12 +199,11 @@ export const layer = HttpApiBuilder.group(
               payload.archive,
               payload.into,
               payload.replace,
-              approved(headers),
             ),
           ).pipe(onUnit(params.unitId, payload.archive, payload.into)),
         ),
       )
-      .handle("compressArchive", ({ headers, params, payload }) =>
+      .handle("compressArchive", ({ params, payload }) =>
         asCaller((principal) =>
           inWorker(
             principal,
@@ -224,21 +214,19 @@ export const layer = HttpApiBuilder.group(
               payload.source,
               payload.archive,
               payload.replace,
-              approved(headers),
             ),
           ).pipe(onUnit(params.unitId, payload.source, payload.archive)),
         ),
       )
-      .handle("createUpload", ({ headers, params, payload }) =>
+      .handle("createUpload", ({ params, payload }) =>
         asCaller((principal) =>
-          settled(
+          problems(
             Effect.map(
               files.createUpload(
                 principal,
                 params.unitId,
                 payload.path,
                 payload.totalBytes,
-                approved(headers),
                 payload.ifMatch === null ? { createOnly: true } : { ifMatch: payload.ifMatch },
               ),
               uploadOf,
@@ -246,37 +234,26 @@ export const layer = HttpApiBuilder.group(
           ).pipe(onUnit(params.unitId, payload.path)),
         ),
       )
-      .handle("appendUploadChunk", ({ headers, params, payload, query }) =>
+      .handle("appendUploadChunk", ({ params, payload, query }) =>
         asCaller((principal) =>
-          settled(
+          problems(
             Effect.map(
-              files.appendChunk(
-                principal,
-                params.uploadId,
-                query.offset,
-                payload,
-                approved(headers),
-              ),
+              files.appendChunk(principal, params.uploadId, query.offset, payload),
               uploadOf,
             ),
           ).pipe(concealed(params.uploadId)),
         ),
       )
-      .handle("completeUpload", ({ headers, params }) =>
+      .handle("completeUpload", ({ params }) =>
         asCaller((principal) =>
-          settled(
-            Effect.map(
-              files.completeUpload(principal, params.uploadId, approved(headers)),
-              accepted,
-            ),
-          ).pipe(concealed(params.uploadId)),
-        ),
-      )
-      .handle("abortUpload", ({ headers, params }) =>
-        asCaller((principal) =>
-          settled(files.abortUpload(principal, params.uploadId, approved(headers))).pipe(
+          problems(Effect.map(files.completeUpload(principal, params.uploadId), accepted)).pipe(
             concealed(params.uploadId),
           ),
+        ),
+      )
+      .handle("abortUpload", ({ params }) =>
+        asCaller((principal) =>
+          problems(files.abortUpload(principal, params.uploadId)).pipe(concealed(params.uploadId)),
         ),
       );
   }),

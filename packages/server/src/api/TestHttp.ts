@@ -54,10 +54,6 @@ export const Problem = Schema.Struct({
   title: Schema.String,
   status: Schema.Int,
 });
-export const Pending = Schema.Struct({
-  status: Schema.Literal("approval_required"),
-  requestId: Ids.RequestId,
-});
 export const Created = Schema.Struct({ secret: Schema.String, token: Access.AgentToken });
 
 export interface Request {
@@ -340,6 +336,17 @@ const Refusal = Schema.Struct({ code: Schema.String, detail: Schema.String });
 export const refused = <E, R>(call: Effect.Effect<Sent, E, R>, status: 409 | 422) =>
   Effect.flatMap(call, (sent) =>
     Effect.andThen(answersProblem(Effect.succeed(sent), status), as(Refusal)(sent.json)),
+  );
+
+const Denial = Schema.Struct({
+  missing: Schema.Array(Access.MissingRight),
+  extendUrl: Schema.optionalKey(Schema.String),
+});
+
+/** Asserts a 403 Problem and returns what it says is missing, and the link to add it if any. */
+export const forbidden = <E, R>(call: Effect.Effect<Sent, E, R>) =>
+  Effect.flatMap(call, (sent) =>
+    Effect.andThen(answersProblem(Effect.succeed(sent), 403), as(Denial)(sent.json)),
   );
 
 const Accepted = Schema.Struct({ operationId: Ids.OperationId });

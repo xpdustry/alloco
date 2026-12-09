@@ -6,6 +6,9 @@ type Project = { readonly project: Ids.ProjectId };
 type Unit = { readonly unit: Ids.UnitId };
 type Volume = { readonly volume: Ids.VolumeId };
 type AtScope = { readonly scope: Access.Scope };
+type InTenant = { readonly scope: Access.TenantScope };
+/** Where roles are kept and invites listed: an organisation's own, or the node's. */
+export type RoleHome = Org | { readonly scope: typeof Access.NODE_SCOPE };
 type Role = { readonly role: Ids.RoleId };
 type Row<Id extends string> = { readonly resource: Id };
 
@@ -16,6 +19,7 @@ type Row<Id extends string> = { readonly resource: Id };
 export type ActionTargets = {
   readonly "node.settings.update": None;
   readonly "node.health.read": None;
+  readonly "node.operations.read": None;
   readonly "recipe.write": None;
   readonly "org.create": None;
   readonly "org.read": Org;
@@ -26,10 +30,10 @@ export type ActionTargets = {
   readonly "org.releasePortRange": Org & Row<Ids.PortRangeId>;
   readonly "org.setPortRanges": Org;
   readonly "org.setRecipePolicy": Org;
-  readonly "role.list": Org;
-  readonly "role.create": Org;
-  readonly "role.update": Org & Role & { readonly levels: Access.Levels };
-  readonly "role.delete": Org & Role;
+  readonly "role.list": RoleHome;
+  readonly "role.create": RoleHome;
+  readonly "role.update": RoleHome & Role & { readonly levels: Access.Levels };
+  readonly "role.delete": RoleHome & Role;
   readonly "member.list": AtScope;
   readonly "member.grant": AtScope & Role & Row<Ids.PersonId>;
   readonly "member.update": Row<Ids.MembershipId> & {
@@ -37,7 +41,7 @@ export type ActionTargets = {
     readonly role?: Ids.RoleId;
   };
   readonly "member.remove": Row<Ids.MembershipId>;
-  readonly "invite.list": Org;
+  readonly "invite.list": RoleHome;
   readonly "invite.create": AtScope & Role;
   readonly "invite.withdraw": Row<Ids.InviteId>;
   readonly "invite.accept": Row<Ids.InviteId>;
@@ -48,10 +52,8 @@ export type ActionTargets = {
     readonly grants?: ReadonlyArray<Access.TokenGrant>;
   };
   readonly "token.revoke": Row<Ids.TokenId>;
-  readonly "request.list": None;
-  readonly "request.decide": Row<Ids.RequestId>;
   readonly "share.list": Org;
-  readonly "share.create": AtScope;
+  readonly "share.create": InTenant;
   readonly "share.revoke": Row<Ids.ShareId>;
   readonly "project.create": Org;
   readonly "project.update": Project;
@@ -65,10 +67,12 @@ export type ActionTargets = {
   readonly "volume.setBackupPolicy": Volume;
   readonly "volume.delete": Volume;
   readonly "volume.restore": Volume;
-  readonly "backup.list": AtScope;
-  readonly "backup.create": AtScope;
-  readonly "backup.delete": AtScope & Row<Ids.BackupId>;
-  readonly "backup.download": AtScope & Row<Ids.BackupId>;
+  readonly "backup.list": InTenant;
+  readonly "backup.create": InTenant;
+  readonly "backup.delete": InTenant & Row<Ids.BackupId>;
+  readonly "backup.download": InTenant & Row<Ids.BackupId>;
+  readonly "backupPolicy.update": Org;
+  readonly "backupPolicy.delete": Org;
   readonly "build.list": Project;
   readonly "build.create": Project;
   readonly "build.cancel": Project & Row<Ids.BuildId>;
@@ -84,12 +88,15 @@ export type ActionTargets = {
   readonly "power.startNew": Project;
   readonly "files.read": Unit;
   readonly "files.write": Unit;
+  /** Checked alongside `files.write` when the change removes a file or a folder with all in it. */
+  readonly "files.remove": Unit;
   readonly "files.saveAndRestart": Unit;
-  readonly "config.read": AtScope;
-  readonly "config.write": AtScope;
-  readonly "secret.reveal": AtScope;
-  readonly "network.read": AtScope;
-  readonly "network.write": AtScope;
+  readonly "config.read": InTenant;
+  readonly "config.write": InTenant;
+  readonly "secret.reveal": InTenant;
+  readonly "network.read": InTenant;
+  readonly "network.write": InTenant;
+  readonly "gateway.reconcile": None;
   readonly "access.read": AtScope;
   readonly "person.list": None;
   readonly "person.create": None;
@@ -98,6 +105,8 @@ export type ActionTargets = {
   readonly "person.revokeSessions": Row<Ids.PersonId>;
   readonly "system.read": None;
   readonly "system.update": None;
+  readonly "system.builds.read": None;
+  readonly "system.builds.update": None;
   readonly "systemBackup.create": None;
   readonly "systemBackup.delete": Row<Ids.SystemBackupId>;
 };

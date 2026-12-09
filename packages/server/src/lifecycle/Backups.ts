@@ -27,13 +27,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient, type Statement } from "effect/sql";
 import * as Stream from "effect/Stream";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-  type Seen,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Check } from "#access/Policy.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
@@ -156,7 +150,6 @@ interface Shape {
   readonly delete: (
     principal: Principal,
     backup: Ids.BackupId,
-    options?: RunOptions,
   ) => Effect.Effect<void, DeleteFailure>;
   /** Streams a finished backup's archive to a caller who may restore it into its project. */
   readonly download: (
@@ -167,7 +160,6 @@ interface Shape {
   readonly backup: (
     principal: Principal,
     volume: Ids.VolumeId,
-    options?: RunOptions,
   ) => Effect.Effect<Ids.OperationId, SubmitFailure>;
   /** A scheduled backup run by the policy scheduler; its policy prunes it. */
   readonly scheduled: (
@@ -190,7 +182,6 @@ interface Shape {
     principal: Principal,
     backup: Ids.BackupId,
     input: { readonly keepStopped: boolean; readonly volumeId?: Ids.VolumeId | undefined },
-    options?: RunOptions,
   ) => Effect.Effect<Ids.OperationId, SubmitFailure | NotFound | Conflict>;
   /**
    * Level-triggered cleanup: finishes every claimed deletion and deletes failed and safety backups
@@ -581,7 +572,6 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
           })),
           refs: { volumeId },
           input: { volumeId, kind },
-          request: { volume: volumeId },
           beforeInsert: () =>
             Effect.andThen(
               refuseIfDestinationGone(destination),
@@ -638,37 +628,33 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
       ),
     );
 
-  const remove: Shape["delete"] = Effect.fn("Backups.delete")(
-    function* (principal, backup, runOptions) {
-      const { row, org } = yield* owned(backup);
-      yield* authorizer.run(
-        principal,
-        "backup.delete",
-        { scope: Access.projectScope(row.project_id), resource: backup },
-        { backup },
-        Effect.fn("Backups.claimBody")(function* (proof) {
-          const current = yield* rowOf(proof.targets.resource);
-          if (current.state === "running") {
-            return yield* Conflict.make({
-              code: "backup_in_use",
-              detail: "This backup is still being made; delete it once it is done or failed.",
-            });
-          }
-          const now = yield* Clock.currentTimeMillis;
-          const claimed = yield* claimDeletion(current, now);
-          if (!claimed.result) {
-            return yield* Conflict.make({
-              code: "backup_in_use",
-              detail: "A restore is still reading this backup; delete it once the restore is over.",
-            });
-          }
-          return { result: undefined, events: claimed.events };
-        }),
-        runOptions,
-      );
-      yield* deletion.finish(commits.commit, row, org, backupsDir);
-    },
-  );
+  const remove: Shape["delete"] = Effect.fn("Backups.delete")(function* (principal, backup) {
+    const { row, org } = yield* owned(backup);
+    yield* authorizer.run(
+      principal,
+      "backup.delete",
+      { scope: Access.projectScope(row.project_id), resource: backup },
+      Effect.fn("Backups.claimBody")(function* (proof) {
+        const current = yield* rowOf(proof.targets.resource);
+        if (current.state === "running") {
+          return yield* Conflict.make({
+            code: "backup_in_use",
+            detail: "This backup is still being made; delete it once it is done or failed.",
+          });
+        }
+        const now = yield* Clock.currentTimeMillis;
+        const claimed = yield* claimDeletion(current, now);
+        if (!claimed.result) {
+          return yield* Conflict.make({
+            code: "backup_in_use",
+            detail: "A restore is still reading this backup; delete it once the restore is over.",
+          });
+        }
+        return { result: undefined, events: claimed.events };
+      }),
+    );
+    yield* deletion.finish(commits.commit, row, org, backupsDir);
+  });
 
   const download: Shape["download"] = Effect.fn("Backups.download")(function* (principal, backup) {
     const { row, org } = yield* owned(backup);
@@ -723,32 +709,29 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     return { format, sizeBytes, sha256, bytes };
   });
 
-  const backup: Shape["backup"] = Effect.fn("Backups.backup")(
-    function* (principal, volumeId, runOptions) {
-      const { scope, submission, destination } = yield* backupSubmission(volumeId, "manual");
-      // Check rights first, because a no-room refusal reveals the volume's size and the node's free
-      // space.
-      yield* admitted(principal, [
-        { action: "backup.create", targets: { scope } },
-        ...(submission.requiredChecks ?? []),
-      ]);
-      yield* refuseWithoutRoom("this backup", volumeId, destination, 0);
-      return yield* operationRunner.submit(
-        principal,
-        "backup.create",
-        { scope },
-        {
-          ...submission,
-          beforeInsert: (actor, operation) =>
-            Effect.andThen(
-              submission.beforeInsert?.(actor, operation) ?? Effect.void,
-              refuseManualPastLimit(volumeId),
-            ),
-        },
-        runOptions,
-      );
-    },
-  );
+  const backup: Shape["backup"] = Effect.fn("Backups.backup")(function* (principal, volumeId) {
+    const { scope, submission, destination } = yield* backupSubmission(volumeId, "manual");
+    // Check rights first, because a no-room refusal reveals the volume's size and the node's free
+    // space.
+    yield* admitted(principal, [
+      { action: "backup.create", targets: { scope } },
+      ...(submission.requiredChecks ?? []),
+    ]);
+    yield* refuseWithoutRoom("this backup", volumeId, destination, 0);
+    return yield* operationRunner.submit(
+      principal,
+      "backup.create",
+      { scope },
+      {
+        ...submission,
+        beforeInsert: (actor, operation) =>
+          Effect.andThen(
+            submission.beforeInsert?.(actor, operation) ?? Effect.void,
+            refuseManualPastLimit(volumeId),
+          ),
+      },
+    );
+  });
 
   const scheduled: Shape["scheduled"] = Effect.fn("Backups.scheduled")(function* (volumeId) {
     const { scope, submission, destination } = yield* backupSubmission(volumeId, "scheduled");
@@ -762,7 +745,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
   });
 
   const restore: Shape["restore"] = Effect.fn("Backups.restore")(
-    function* (principal, backupId, input, runOptions) {
+    function* (principal, backupId, input) {
       const checks = yield* restoreChecks(backupId, input.volumeId);
       yield* admitted(principal, checks);
       const { volume, steps, units, archiveBytes, safetyDestination, reveal } = yield* readDb.read(
@@ -780,7 +763,6 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
           locks: [Locks.volumeLock(volume.id), ...Arr.map(units, Locks.unitLock)],
           refs: { volumeId: volume.id, sourceBackupId: backupId },
           input: { volumeId: volume.id, backupId, keepStopped: input.keepStopped },
-          request: { backup: backupId, keepStopped: input.keepStopped, volume: volume.id },
           requiredChecks: reveal,
           beforeInsert: () =>
             Effect.andThen(
@@ -791,7 +773,6 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
               ),
             ),
         },
-        runOptions,
       );
     },
   );

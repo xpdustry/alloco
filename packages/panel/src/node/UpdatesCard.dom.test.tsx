@@ -37,6 +37,11 @@ const node = (state: { status: Status }) => {
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     calls.push(`${request.method} ${path}`);
+    if (path === "/v1/checks") {
+      const body: { readonly checks: ReadonlyArray<unknown> } = await request.json();
+      const allow = { status: "allow", reason: null, missing: [], extendUrl: null };
+      return json({ cursor: "c1", decisions: body.checks.map(() => allow) });
+    }
     if (path === "/v1/readyz") {
       return json({ status: "ready", version: "1.0.0", buildId: "b", checks: [], observedAt: "" });
     }

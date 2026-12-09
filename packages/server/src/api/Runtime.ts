@@ -5,8 +5,6 @@ import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
 import * as Option from "effect/Option";
 
-import type { RunOptions } from "#access/Authorizer.ts";
-import type { ApprovalRequired } from "#access/Errors.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import { MetricsLoop } from "#lifecycle/MetricsLoop.ts";
 import { NodeProbe } from "#lifecycle/NodeProbe.ts";
@@ -16,13 +14,11 @@ import { UnitChanges } from "#lifecycle/UnitChanges.ts";
 import { UnitReconciler } from "#lifecycle/UnitReconciler.ts";
 import { BudgetUsage } from "#ops/BudgetUsage.ts";
 
-import { asCaller, approved } from "./Callers.ts";
+import { asCaller } from "./Callers.ts";
 import { lineOf } from "./Console.ts";
 import * as EngineGate from "./EngineGate.ts";
 import { DEFAULT_PAGE_LIMIT } from "./Operations.ts";
-import { type Known, concealed, problems, settled, settledOnEngine } from "./ProblemMap.ts";
-
-type Headers = Parameters<typeof approved>[0];
+import { type Known, concealed, problems, problemsOnEngine } from "./ProblemMap.ts";
 
 const RUN_LOG_LIMIT = 1000;
 
@@ -67,42 +63,33 @@ export const layer = HttpApiBuilder.group(
         }),
       }));
 
-    const withResult =
-      (unitId: Ids.UnitId, action: Runtime.PowerAction) =>
-      (): Effect.Effect<Runtime.PowerActionResult> =>
-        resultOf(unitId, action);
-
     const powered =
-      <A, E extends Known | ApprovalRequired>(
+      <A, E extends Known>(
         action: "start" | "stop" | "restart",
-        run: (principal: Principal, unitId: Ids.UnitId, options: RunOptions) => Effect.Effect<A, E>,
+        run: (principal: Principal, unitId: Ids.UnitId) => Effect.Effect<A, E>,
       ) =>
-      ({ headers, params }: { readonly headers: Headers; readonly params: UnitParams }) =>
+      ({ params }: { readonly params: UnitParams }) =>
         asCaller((principal) =>
           engine
             .gated(
               principal,
               [{ action: `power.${action}`, targets: { unit: params.unitId } }],
-              Effect.flatMap(
-                run(principal, params.unitId, approved(headers)),
-                withResult(params.unitId, action),
-              ),
+              Effect.flatMap(run(principal, params.unitId), () => resultOf(params.unitId, action)),
             )
             .pipe(concealed(params.unitId)),
         );
 
     const recipeRun =
       (phase: RecipePhase) =>
-      ({ headers, params }: { readonly headers: Headers; readonly params: UnitParams }) =>
+      ({ params }: { readonly params: UnitParams }) =>
         asCaller((principal) =>
           engine
             .gated(
               principal,
               [{ action: "power.update", targets: { unit: params.unitId } }],
-              Effect.map(
-                changes.runRecipe(principal, params.unitId, phase, approved(headers)),
-                (operationId) => ({ operationId }),
-              ),
+              Effect.map(changes.runRecipe(principal, params.unitId, phase), (operationId) => ({
+                operationId,
+              })),
             )
             .pipe(concealed(params.unitId)),
         );
@@ -114,12 +101,11 @@ export const layer = HttpApiBuilder.group(
       .handle("runInstall", recipeRun("install"))
       .handle("runUpdate", recipeRun("update"))
       .handle("runReinstall", recipeRun("reinstall"))
-      .handle("cancelUnitWait", ({ headers, params }) =>
+      .handle("cancelUnitWait", ({ params }) =>
         asCaller((principal) =>
-          settled(
-            Effect.flatMap(
-              reconciler.cancelWait(principal, params.unitId, approved(headers)),
-              withResult(params.unitId, "cancel_wait"),
+          problems(
+            Effect.flatMap(reconciler.cancelWait(principal, params.unitId), () =>
+              resultOf(params.unitId, "cancel_wait"),
             ),
           ).pipe(concealed(params.unitId)),
         ),
@@ -180,9 +166,9 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("recheckNodeHealth", ({ headers }) =>
-        // Bypasses EngineGate so node admins can recheck health even when the engine is rootless.
-        asCaller((principal) => settledOnEngine(probe.recheck(principal, approved(headers)))),
+      .handle("recheckNodeHealth", () =>
+        // Bypasses EngineGate so a caller with Node full can recheck health even when the engine is rootless.
+        asCaller((principal) => problemsOnEngine(probe.recheck(principal))),
       );
   }),
 );

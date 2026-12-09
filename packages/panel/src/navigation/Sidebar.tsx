@@ -8,7 +8,6 @@ import {
   Globe,
   History,
   House,
-  Inbox,
   KeyRound,
   LogOut,
   MoreHorizontal,
@@ -24,7 +23,7 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
-import { requestsQuery, useSignOut } from "../api/auth.ts";
+import { useSignOut } from "../api/auth.ts";
 import { useCapability } from "../api/capabilities.ts";
 import { orgsQuery, projectsQuery, unitsQuery } from "../api/catalog.ts";
 import { healthzQuery, type Schemas } from "../api/client.ts";
@@ -37,7 +36,6 @@ import { ORG_TAB_LABELS, useOrgTabGates, visibleTabs } from "../org/tabs.ts";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { activeShares } from "../shares/shares.ts";
 import { cn } from "../ui/cn.ts";
-import { Badge } from "../ui/reui/badge.tsx";
 import { useScrollEdges } from "../ui/scrollEdges.ts";
 import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import {
@@ -69,6 +67,7 @@ import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { Link } from "./Link.tsx";
+import { holdsOnNode } from "./me.ts";
 import { OrgMark } from "./OrgMark.tsx";
 import { navigate, paths, type OrgTab, type Route } from "./router.ts";
 
@@ -185,14 +184,12 @@ function NavItem({
   icon: Glyph,
   label,
   active,
-  badge = 0,
   count = 0,
 }: {
   readonly to: string;
   readonly icon: LucideIcon;
   readonly label: string;
   readonly active: boolean;
-  readonly badge?: number;
   readonly count?: number;
 }) {
   const close = useClose();
@@ -206,14 +203,7 @@ function NavItem({
         <Glyph />
         <span>{label}</span>
       </SidebarMenuButton>
-      {badge > 0 ? (
-        <SidebarMenuBadge>
-          <Badge size="sm" radius="full" className="tabular-nums">
-            {badge}
-          </Badge>
-        </SidebarMenuBadge>
-      ) : null}
-      {badge === 0 && count > 0 ? <SidebarMenuBadge>{count}</SidebarMenuBadge> : null}
+      {count > 0 ? <SidebarMenuBadge>{count}</SidebarMenuBadge> : null}
     </SidebarMenuItem>
   );
 }
@@ -406,19 +396,26 @@ function OrgNav({ org, route }: { readonly org: string; readonly route: Route })
   );
 }
 
-function NodeNav({ route }: { readonly route: Route }) {
+function NodeNav({ route, node }: { readonly route: Route; readonly node: boolean }) {
   return (
     <SidebarGroup>
       <SidebarGroupLabel>Node</SidebarGroupLabel>
       <SidebarGroupContent>
         <SidebarMenu>
+          {node ? (
+            <NavItem
+              to={paths.recipes}
+              icon={ScrollText}
+              label="Recipes"
+              active={route.page === "recipes" || route.page === "recipe"}
+            />
+          ) : null}
           <NavItem
-            to={paths.recipes}
-            icon={ScrollText}
-            label="Recipes"
-            active={route.page === "recipes" || route.page === "recipe"}
+            to={node ? paths.node() : paths.node("people")}
+            icon={Activity}
+            label="Node"
+            active={route.page === "node"}
           />
-          <NavItem to={paths.node()} icon={Activity} label="Node" active={route.page === "node"} />
         </SidebarMenu>
       </SidebarGroupContent>
     </SidebarGroup>
@@ -534,9 +531,6 @@ function NavScroll({ children }: { readonly children: ReactNode }) {
   );
 }
 
-const askedOf = (list: Schemas["RequestList"] | undefined) =>
-  (list?.requests ?? []).filter((request) => request.state === "asked").length;
-
 export function Sidebar({
   me,
   org,
@@ -546,7 +540,6 @@ export function Sidebar({
   readonly org: string | null;
   readonly route: Route;
 }) {
-  const asked = askedOf(useQuery(requestsQuery).data);
   return (
     <Frame variant="inset" collapsible="icon">
       <SidebarHeader>
@@ -564,13 +557,6 @@ export function Sidebar({
                   active={route.page === "home" || route.page === "root"}
                 />
               )}
-              <NavItem
-                to={paths.approvals}
-                icon={Inbox}
-                label="Requests"
-                active={route.page === "approvals"}
-                badge={asked}
-              />
               {org === null ? null : (
                 <NavItem
                   to={paths.history(org)}
@@ -585,7 +571,9 @@ export function Sidebar({
         {org === null ? null : <ProjectNav org={org} route={route} />}
         <div className="mt-auto">
           {org === null ? null : <OrgNav org={org} route={route} />}
-          {me.person.nodeAdmin ? <NodeNav route={route} /> : null}
+          {holdsOnNode(me, "node", "read") || holdsOnNode(me, "access", "read") ? (
+            <NodeNav route={route} node={holdsOnNode(me, "node", "read")} />
+          ) : null}
         </div>
       </NavScroll>
       <SidebarFooter>

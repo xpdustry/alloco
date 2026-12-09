@@ -12,6 +12,7 @@ import {
   answers,
   answersProblem,
   as,
+  Created,
   done,
   elsewhere,
   harness,
@@ -219,6 +220,49 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
         { helpers },
       ),
     );
+    it.effect("refuses a reading token a file change until its grants reach Data write", () =>
+      TestLifecycle.world(
+        (world) =>
+          Effect.gen(function* () {
+            const { send, cookie, base } = yield* mounted(world);
+            const viewer = { scope: Access.orgScope(world.org), roleId: Access.VIEWER_ROLE_ID };
+            const minted = yield* send("/v1/me/tokens", {
+              method: "POST",
+              cookie,
+              json: { name: "agent", grants: [viewer] },
+            }).pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
+            const post = (action: string, json: unknown) =>
+              send(`${base}/files/${action}`, { method: "POST", bearer: minted.secret, json });
+            const denied = yield* post("mkdir", { path: "/data/world" });
+            yield* answersProblem(Effect.succeed(denied), 403);
+            const { missing } = yield* as(
+              Schema.Struct({ missing: Schema.Array(Access.MissingRight) }),
+            )(denied.json);
+            assert.isTrue(
+              missing.some(
+                (right) =>
+                  right.kind === "level" && right.category === "data" && right.level === "write",
+              ),
+            );
+            yield* answers(
+              send(`/v1/me/tokens/${minted.token.id}`, {
+                method: "PATCH",
+                cookie,
+                json: {
+                  grants: [
+                    viewer,
+                    { scope: Access.orgScope(world.org), category: "data", level: "write" },
+                  ],
+                },
+              }),
+              200,
+            );
+            yield* answers(post("mkdir", { path: "/data/world" }), 204);
+            yield* done(send, cookie, post("delete", { path: "/data/a.txt" }));
+          }),
+        { helpers },
+      ),
+    );
   });
 
   describe("roots", () => {
@@ -239,6 +283,7 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
                   config: "none",
                   network: "none",
                   access: "none",
+                  node: "none",
                 },
               },
             }).pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));

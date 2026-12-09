@@ -7,13 +7,11 @@ import * as Runtime from "../Runtime.ts";
 import { Authentication } from "./Authentication.ts";
 import {
   EngineRefusals,
-  Approved,
   ProjectParams,
   Query,
   Refusals,
   UnitParams,
   VolumeParams,
-  changed,
   created,
   removed,
 } from "./Endpoints.ts";
@@ -31,7 +29,6 @@ export class StorageGroup extends HttpApiGroup.make("storage")
     }),
     HttpApiEndpoint.post("createVolume", "/projects/:projectId/volumes", {
       params: ProjectParams,
-      headers: Approved,
       payload: Runtime.VolumeCreate,
       success: created(Runtime.Volume),
       error: Refusals,
@@ -43,14 +40,12 @@ export class StorageGroup extends HttpApiGroup.make("storage")
     }),
     HttpApiEndpoint.patch("updateVolumeCap", "/volumes/:volumeId/cap", {
       params: VolumeParams,
-      headers: Approved,
       payload: Runtime.VolumeCapUpdate,
-      success: changed(Runtime.Volume),
+      success: Runtime.Volume,
       error: Refusals,
     }),
     HttpApiEndpoint.delete("deleteVolume", "/volumes/:volumeId", {
       params: VolumeParams,
-      headers: Approved,
       query: {
         deleteBackups: Schema.optional(
           Query.flag.annotate({
@@ -64,9 +59,8 @@ export class StorageGroup extends HttpApiGroup.make("storage")
     }),
     HttpApiEndpoint.put("setVolumeBackupPolicy", "/volumes/:volumeId/backup-policy", {
       params: VolumeParams,
-      headers: Approved,
       payload: Runtime.VolumeBackupPolicyUpdate,
-      success: changed(Runtime.Volume),
+      success: Runtime.Volume,
       error: Refusals,
     }),
     HttpApiEndpoint.get("getVolumeUsage", "/volumes/:volumeId/usage", {
@@ -81,22 +75,19 @@ export class StorageGroup extends HttpApiGroup.make("storage")
     }),
     HttpApiEndpoint.post("createManagedFile", "/units/:unitId/managed-files", {
       params: UnitParams,
-      headers: Approved,
       payload: Runtime.ManagedFileCreate,
       success: created(Runtime.ManagedFile),
       error: Refusals,
     }),
     HttpApiEndpoint.patch("updateManagedFile", "/units/:unitId/managed-files/:fileId", {
       params: { ...UnitParams, fileId: Ids.ManagedFileId },
-      headers: Approved,
       payload: Runtime.ManagedFileUpdate,
-      success: changed(Runtime.ManagedFile),
+      success: Runtime.ManagedFile,
       error: Refusals,
     }),
     HttpApiEndpoint.delete("deleteManagedFile", "/units/:unitId/managed-files/:fileId", {
       params: { ...UnitParams, fileId: Ids.ManagedFileId },
       query: { revision: SeenRevision },
-      headers: Approved,
       success: removed,
       error: Refusals,
     }),
@@ -107,15 +98,13 @@ export class StorageGroup extends HttpApiGroup.make("storage")
     }),
     HttpApiEndpoint.put("setKeyPatch", "/units/:unitId/key-patches", {
       params: UnitParams,
-      headers: Approved,
       payload: Runtime.KeyPatchSet,
-      success: changed(Runtime.KeyPatch),
+      success: Runtime.KeyPatch,
       error: Refusals,
     }),
     HttpApiEndpoint.delete("deleteKeyPatch", "/units/:unitId/key-patches", {
       params: UnitParams,
       query: { target: Schema.String.check(Schema.isMinLength(1)), revision: SeenRevision },
-      headers: Approved,
       success: removed,
       error: Refusals,
     }),

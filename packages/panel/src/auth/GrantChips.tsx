@@ -1,4 +1,5 @@
 import type { Schemas } from "../api/client.ts";
+import { categoriesOf, LEVEL_LABELS, NODE_HOME } from "../org/grid.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { placeLabel, sortGrants } from "./grants.ts";
@@ -6,38 +7,47 @@ import type { GrantDirectory } from "./useGrantDirectory.ts";
 
 const SHOWN = 3;
 
+const CATEGORY_LABELS = new Map(categoriesOf(NODE_HOME).map((each) => [each.id, each.label]));
+
+/** `Data write`: one level grant's category and level. */
+export const levelText = (grant: Pick<Schemas["TokenLevelGrant"], "category" | "level">) =>
+  `${CATEGORY_LABELS.get(grant.category) ?? grant.category} ${LEVEL_LABELS[grant.level].toLowerCase()}`;
+
 export function GrantChips({
   directory,
   grants,
+  all = false,
 }: {
   readonly directory: GrantDirectory;
   readonly grants: ReadonlyArray<Schemas["TokenGrant"]>;
+  /** Shows every grant instead of folding the rest behind a count. */
+  readonly all?: boolean;
 }) {
   if (grants.length === 0) {
-    return <span className="text-xs text-muted-foreground">None (approval required)</span>;
+    return <span className="text-xs text-muted-foreground">None</span>;
   }
-  const all = sortGrants(directory.places, grants).map((grant) => ({
-    scope: grant.scope,
+  const chips = sortGrants(directory.places, grants).map((grant) => ({
+    key: "roleId" in grant ? grant.scope : `${grant.scope}:${grant.category}`,
     place: placeLabel(directory.places, grant.scope),
-    role: directory.roleName(grant.scope, grant.roleId),
+    what: "roleId" in grant ? directory.roleName(grant.scope, grant.roleId) : levelText(grant),
   }));
-  const shown = all.slice(0, all.length > SHOWN ? SHOWN - 1 : SHOWN);
-  const rest = all.slice(shown.length);
+  const shown = all ? chips : chips.slice(0, chips.length > SHOWN ? SHOWN - 1 : SHOWN);
+  const rest = chips.slice(shown.length);
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-1">
-      {shown.map((grant) => (
-        <Badge key={grant.scope} tone="outline" className="max-w-full gap-1.5">
-          <span className="truncate">{grant.place}</span>
-          <span className="text-muted-foreground">{grant.role}</span>
+      {shown.map((chip) => (
+        <Badge key={chip.key} tone="outline" className="max-w-full gap-1.5">
+          <span className="truncate">{chip.place}</span>
+          <span className="text-muted-foreground">{chip.what}</span>
         </Badge>
       ))}
       {rest.length === 0 ? null : (
         <Tooltip
           content={
             <span className="flex flex-col gap-0.5">
-              {rest.map((grant) => (
-                <span key={grant.scope}>
-                  {grant.place}: {grant.role}
+              {rest.map((chip) => (
+                <span key={chip.key}>
+                  {chip.place}: {chip.what}
                 </span>
               ))}
             </span>

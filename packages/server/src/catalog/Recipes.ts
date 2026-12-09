@@ -8,13 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-  type Seen,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Viewer } from "#access/Policy.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
@@ -27,8 +21,8 @@ import * as Rows from "#store/Rows.ts";
 
 interface Shape {
   /**
-   * Lists the recipes the caller sees: all of them for a node admin, else those an organisation
-   * they see allows or runs. With `organisation`, only those its new servers may run.
+   * Lists the recipes the caller sees: all of them for a caller holding something on the node,
+   * else those an organisation they see allows or runs. With `organisation`, only those its new servers may run.
    */
   readonly list: (
     principal: Principal,
@@ -50,24 +44,21 @@ interface Shape {
     recipe: Ids.RecipeId,
     revision: Ids.RecipeRevisionId,
   ) => Effect.Effect<Seen<Catalog.RecipeRevision>, ReadFailure<NotFound>>;
-  /** Node admin only. */
+  /** Needs `node: write` on the node. */
   readonly create: (
     principal: Principal,
     input: Catalog.RecipeCreate,
-    options?: RunOptions,
   ) => Effect.Effect<Catalog.Recipe, RunFailure<Conflict | NotFound | Invalid>>;
   /** Updates recipe metadata and appends a new immutable revision when YAML changes. */
   readonly update: (
     principal: Principal,
     recipe: Ids.RecipeId,
     input: Catalog.RecipeUpdate,
-    options?: RunOptions,
   ) => Effect.Effect<Catalog.Recipe, RunFailure<Conflict | NotFound | Invalid>>;
   /** Soft-deletes a recipe; fails with `Conflict` while any live unit references it. */
   readonly delete: (
     principal: Principal,
     recipe: Ids.RecipeId,
-    options?: RunOptions,
   ) => Effect.Effect<void, RunFailure<Conflict | NotFound>>;
   /**
    * Seeds built-in recipes at boot, skipping any slug that ever existed (including soft-deleted
@@ -350,26 +341,23 @@ const make = Effect.gen(function* () {
       Effect.flatMap(visibleTo(viewer), (visible) => fetchRevision(recipe, id, visible)),
     );
 
-  const create: Shape["create"] = (principal, input, options) =>
+  const create: Shape["create"] = (principal, input) =>
     authorizer.run(
       principal,
       "recipe.write",
       {},
-      input,
       Effect.fn("Recipes.create")(function* () {
         yield* refuseTakenSlug(input.slug);
         const { id, event } = yield* insertRecipe(input);
         return { result: yield* fetchRecipe(id), events: [event] };
       }),
-      options,
     );
 
-  const update: Shape["update"] = (principal, recipe, input, options) =>
+  const update: Shape["update"] = (principal, recipe, input) =>
     authorizer.run(
       principal,
       "recipe.write",
       {},
-      { recipe, input },
       Effect.fn("Recipes.update")(function* () {
         const current = yield* fetchRecipe(recipe);
         yield* applyUpdate(current, input);
@@ -388,15 +376,13 @@ const make = Effect.gen(function* () {
           ],
         };
       }),
-      options,
     );
 
-  const remove: Shape["delete"] = (principal, recipe, options) =>
+  const remove: Shape["delete"] = (principal, recipe) =>
     authorizer.run(
       principal,
       "recipe.write",
       {},
-      { recipe },
       Effect.fn("Recipes.delete")(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* fetchRecipe(recipe);
@@ -419,7 +405,6 @@ const make = Effect.gen(function* () {
           events: [resourceDeleted({ scope: "node", resourceId: recipe, now })],
         };
       }),
-      options,
     );
 
   const seed: Shape["seed"] = (builtins) =>

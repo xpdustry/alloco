@@ -12,7 +12,7 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import type { SqlError } from "effect/sql";
 
-import type { RunOptions } from "#access/Authorizer.ts";
+import type { Check } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
@@ -31,7 +31,6 @@ import {
   type Located,
   notRoot,
   type PathAccess,
-  pinned,
   refused,
   type Use,
 } from "./PathAccess.ts";
@@ -74,7 +73,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     step: { readonly tag: string; readonly input: unknown },
     locks: ReadonlyArray<Locks.ResourceLockKey>,
     request: unknown,
-    runOptions: RunOptions | undefined,
+    requiredChecks?: ReadonlyArray<Check>,
   ) {
     const key = Crypto.sha256Hex(canonicalJson(["files.helper", located.unitId, request]));
     return yield* operationRunner
@@ -87,11 +86,10 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
           scope: Access.unitScope(located.unitId),
           steps: [step],
           locks,
-          request,
+          requiredChecks,
           refs: { requestKey: key },
           beforeInsert: () => Repeats.answerRepeat(key),
         },
-        runOptions,
       )
       .pipe(Repeats.orRunning);
   });
@@ -102,7 +100,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     job: HelperInput["helper"],
     paths: { readonly path: string; readonly target: string },
     request: unknown,
-    runOptions: RunOptions | undefined,
+    requiredChecks?: ReadonlyArray<Check>,
   ) {
     const input: HelperInput = {
       ...ownerOf(located, images.workerImage),
@@ -115,7 +113,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
       { tag: HELPER_STEP, input },
       [Locks.volumeLock(located.volume.id)],
       request,
-      runOptions,
+      requiredChecks,
     );
   });
 
@@ -125,7 +123,6 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     job: ArchiveJob,
     paths: ArchivePaths,
     request: unknown,
-    runOptions: RunOptions | undefined,
   ) {
     const writers = yield* readDb.read(writersOf(located.volume.id));
     const units = Arr.dedupe(Arr.map(writers, (writer) => writer.unitId));
@@ -135,7 +132,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
       archive: job,
       shown: paths,
     };
-    return yield* run(principal, located, { tag: ARCHIVE_STEP, input }, locks, request, runOptions);
+    return yield* run(principal, located, { tag: ARCHIVE_STEP, input }, locks, request);
   });
 
   const pair = Effect.fn("Files.pair")(function* (
@@ -160,7 +157,6 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     unit: Ids.UnitId,
     from: string,
     to: string,
-    runOptions?: RunOptions,
   ) {
     // Moving a managed file makes it readable under the new name, so require read+change access.
     const [source, target] = yield* pair(principal, unit, from, to, ["move", "change"]);
@@ -172,7 +168,6 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
       { job: "rename", from: source.relPath, to: target.relPath },
       { path: from, target: to },
       { op: "rename", from, to },
-      pinned(runOptions, { op: "rename", from, to }),
     );
   });
 
@@ -180,7 +175,6 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     principal: Principal,
     unit: Ids.UnitId,
     path: string,
-    runOptions?: RunOptions,
   ) {
     const [located] = yield* locate(principal, unit, [path]);
     if (located === undefined) return yield* Effect.die("one path resolves");
@@ -192,7 +186,7 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
       { job: "remove", path: located.relPath },
       { path, target: path },
       { op: "remove", path },
-      pinned(runOptions, { op: "remove", path }),
+      [{ action: "files.remove", targets: { unit } }],
     );
   });
 
@@ -202,7 +196,6 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     archivePath: string,
     into: string,
     replace: boolean,
-    runOptions?: RunOptions,
   ) {
     const [source, target] = yield* pair(principal, unit, archivePath, into, ["read", "contents"]);
     yield* notRoot(source);
@@ -224,7 +217,6 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
       },
       { refusedPath: source.path, archivePath: source.path, landsIn: into },
       { op: "extract", archive: archivePath, into, replace },
-      pinned(runOptions, { op: "extract", archive: archivePath, into, replace: String(replace) }),
     );
   });
 
@@ -234,7 +226,6 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     from: string,
     archivePath: string,
     replace: boolean,
-    runOptions?: RunOptions,
   ) {
     const [source, target] = yield* pair(principal, unit, from, archivePath, [
       "contents",
@@ -260,12 +251,6 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
       { job: "compress", source: source.relPath, archive: target.relPath, format, replace },
       { refusedPath: source.path, archivePath: target.path, landsIn: archivePath },
       { op: "compress", source: from, archive: archivePath, replace },
-      pinned(runOptions, {
-        op: "compress",
-        source: from,
-        archive: archivePath,
-        replace: String(replace),
-      }),
     );
   });
 

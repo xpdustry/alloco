@@ -290,7 +290,7 @@ export const selectPorts = (unit: Ids.UnitId) =>
     ),
   );
 
-export const unitIn = (scope: Access.Scope) => {
+export const unitIn = (scope: Access.TenantScope) => {
   const place = Access.parseScope(scope);
   return place.kind === "unit"
     ? Effect.succeed(place.id)

@@ -11,12 +11,10 @@ import * as Ids from "../Ids.ts";
 import { Authentication } from "./Authentication.ts";
 import {
   accepted,
-  Approved,
   EngineRefusals,
   Query,
   Refusals,
   UnitParams,
-  changed,
   created,
   removed,
 } from "./Endpoints.ts";
@@ -52,7 +50,6 @@ export class FilesGroup extends HttpApiGroup.make("files")
     HttpApiEndpoint.put("writeFile", "/units/:unitId/files/content", {
       params: UnitParams,
       headers: {
-        ...Approved,
         "if-match": Schema.optional(
           Files.FileVersion.annotate({
             description:
@@ -69,68 +66,59 @@ export class FilesGroup extends HttpApiGroup.make("files")
         ),
       },
       payload: Files.FileBytes,
-      success: changed(Files.FileSaved),
+      success: Files.FileSaved,
       error: Refusals,
     }),
     HttpApiEndpoint.post("makeDirectory", "/units/:unitId/files/mkdir", {
       params: UnitParams,
-      headers: Approved,
       payload: Files.FileTarget,
       success: removed,
       error: Refusals,
     }),
     HttpApiEndpoint.post("renameFile", "/units/:unitId/files/rename", {
       params: UnitParams,
-      headers: Approved,
       payload: Files.FileRename,
       success: accepted,
       error: EngineRefusals,
     }),
     HttpApiEndpoint.post("deleteFile", "/units/:unitId/files/delete", {
       params: UnitParams,
-      headers: Approved,
       payload: Files.FileTarget,
       success: accepted,
       error: EngineRefusals,
     }),
     HttpApiEndpoint.post("extractArchive", "/units/:unitId/files/extract", {
       params: UnitParams,
-      headers: Approved,
       payload: Files.ArchiveExtract,
       success: accepted,
       error: EngineRefusals,
     }),
     HttpApiEndpoint.post("compressArchive", "/units/:unitId/files/compress", {
       params: UnitParams,
-      headers: Approved,
       payload: Files.ArchiveCompress,
       success: accepted,
       error: EngineRefusals,
     }),
     HttpApiEndpoint.post("createUpload", "/units/:unitId/uploads", {
       params: UnitParams,
-      headers: Approved,
       payload: Files.UploadCreate,
       success: created(Files.Upload),
       error: Refusals,
     }),
     HttpApiEndpoint.put("appendUploadChunk", "/uploads/:uploadId/chunks", {
       params: UploadParams,
-      headers: Approved,
       query: { offset: Query.seq },
       payload: Files.FileBytes,
-      success: changed(Files.Upload),
+      success: Files.Upload,
       error: Refusals,
     }),
     HttpApiEndpoint.post("completeUpload", "/uploads/:uploadId/complete", {
       params: UploadParams,
-      headers: Approved,
       success: accepted,
       error: Refusals,
     }),
     HttpApiEndpoint.delete("abortUpload", "/uploads/:uploadId", {
       params: UploadParams,
-      headers: Approved,
       success: removed,
       error: Refusals,
     }),

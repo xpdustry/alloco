@@ -1,4 +1,5 @@
 import type { Schemas } from "../api/client.ts";
+import { holdsOnNode } from "../navigation/me.ts";
 import { Stream } from "../navigation/Stream.tsx";
 
 export function NodeStream({
@@ -8,6 +9,6 @@ export function NodeStream({
   readonly me: Schemas["Me"];
   readonly cursor: string | undefined;
 }) {
-  if (!me.person.nodeAdmin || cursor === undefined) return null;
+  if (!holdsOnNode(me, "node", "read") || cursor === undefined) return null;
   return <Stream key="node" scope="node" cursor={cursor} />;
 }

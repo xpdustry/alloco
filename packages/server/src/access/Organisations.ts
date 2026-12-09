@@ -20,8 +20,8 @@ import {
   Authorizer,
   type ReadFailure,
   type RunFailure,
-  type RunOptions,
   type Seen,
+  rightsChanged,
 } from "./Authorizer.ts";
 import { type Forbidden } from "./Errors.ts";
 import type { Principal } from "./PrincipalLoader.ts";
@@ -32,32 +32,27 @@ interface Shape {
   readonly create: (
     principal: Principal,
     input: { readonly name: string; readonly budget: Access.Budget },
-    options?: RunOptions,
   ) => Effect.Effect<Access.Organisation, RunFailure<Conflict>>;
   readonly update: (
     principal: Principal,
     org: Ids.OrgId,
     input: { readonly name: string; readonly revision: number },
-    options?: RunOptions,
   ) => Effect.Effect<Access.Organisation, RunFailure<Conflict | NotFound>>;
   /** Soft-deletes an organisation; fails with `Conflict` if it still has projects, backup policies, or integrations. */
   readonly delete: (
     principal: Principal,
     org: Ids.OrgId,
-    options?: RunOptions,
   ) => Effect.Effect<void, RunFailure<Conflict | NotFound>>;
   readonly setBudget: (
     principal: Principal,
     org: Ids.OrgId,
     budget: Access.BudgetUpdate,
-    options?: RunOptions,
   ) => Effect.Effect<Access.Organisation, RunFailure<NotFound | Conflict>>;
   /** Node admin only; fails with `Invalid` if a listed recipe does not exist. */
   readonly setRecipePolicy: (
     principal: Principal,
     org: Ids.OrgId,
     policy: Access.RecipePolicyUpdate,
-    options?: RunOptions,
   ) => Effect.Effect<Access.Organisation, RunFailure<NotFound | Conflict | Invalid>>;
   /**
    * Assigns a host port range to `org`; rejects overlaps with other organisations, gateway ports
@@ -67,13 +62,11 @@ interface Shape {
     principal: Principal,
     org: Ids.OrgId,
     range: { readonly fromPort: number; readonly toPort: number },
-    options?: RunOptions,
   ) => Effect.Effect<Access.PortRange, RunFailure<Conflict>>;
   readonly releasePortRange: (
     principal: Principal,
     org: Ids.OrgId,
     range: Ids.PortRangeId,
-    options?: RunOptions,
   ) => Effect.Effect<void, RunFailure<NotFound | Conflict>>;
   /**
    * Replaces all port ranges for `org` under `addPortRange` rules; unchanged ranges keep their
@@ -83,7 +76,6 @@ interface Shape {
     principal: Principal,
     org: Ids.OrgId,
     input: Access.PortRangesSet,
-    options?: RunOptions,
   ) => Effect.Effect<Access.Organisation, RunFailure<NotFound | Conflict>>;
   /** Lists organisations visible to the caller (all organisations for a node admin). */
   readonly list: (
@@ -417,12 +409,11 @@ const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
   const nodePorts = yield* NodePorts;
 
-  const create: Shape["create"] = (principal, input, options) =>
+  const create: Shape["create"] = (principal, input) =>
     authorizer.run(
       principal,
       "org.create",
       {},
-      input,
       Effect.fn("Organisations.create")(function* () {
         const id = yield* Ids.make("org");
         const now = yield* Clock.currentTimeMillis;
@@ -433,7 +424,6 @@ const make = Effect.gen(function* () {
           events: [changed("node", id, created.revision, now)],
         };
       }),
-      options,
     );
 
   const change = Effect.fn("Organisations.change")(function* (
@@ -459,12 +449,11 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const update: Shape["update"] = (principal, org, input, options) =>
+  const update: Shape["update"] = (principal, org, input) =>
     authorizer.run(
       principal,
       "org.update",
       { org },
-      input,
       Effect.fn("Organisations.update")(function* (
         proof: Authorized<"org.update", ActionTargets["org.update"]>,
       ) {
@@ -472,34 +461,26 @@ const make = Effect.gen(function* () {
         yield* refuseTakenName(input.name, proof.targets.org);
         return yield* change(proof.targets.org, sql`name = ${input.name}`, input.revision);
       }),
-      options,
     );
 
-  const setBudget: Shape["setBudget"] = (principal, org, budget, options) =>
-    authorizer.run(
-      principal,
-      "org.setBudget",
-      { org },
-      budget,
-      (proof) =>
-        SqlClient.SqlClient.use((sql) => {
-          const stored = Access.budgetToBytes(budget);
-          return change(
-            proof.targets.org,
-            sql`budget_cpu_millis = ${stored.cpuMillis},
+  const setBudget: Shape["setBudget"] = (principal, org, budget) =>
+    authorizer.run(principal, "org.setBudget", { org }, (proof) =>
+      SqlClient.SqlClient.use((sql) => {
+        const stored = Access.budgetToBytes(budget);
+        return change(
+          proof.targets.org,
+          sql`budget_cpu_millis = ${stored.cpuMillis},
               budget_memory_bytes = ${stored.memoryBytes}, budget_disk_bytes = ${stored.diskBytes}`,
-            budget.revision,
-          );
-        }),
-      options,
+          budget.revision,
+        );
+      }),
     );
 
-  const setRecipePolicy: Shape["setRecipePolicy"] = (principal, org, policy, options) =>
+  const setRecipePolicy: Shape["setRecipePolicy"] = (principal, org, policy) =>
     authorizer.run(
       principal,
       "org.setRecipePolicy",
       { org },
-      policy,
       Effect.fn("Organisations.setRecipePolicy")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const target = proof.targets.org;
@@ -521,21 +502,21 @@ const make = Effect.gen(function* () {
           sql`recipes_only = ${policy.recipesOnly ? 1 : 0}, allowed_recipe_ids_json = ${json}`,
           policy.revision,
         );
-        const rights = yield* authorizer.invalidateAllowances({
-          scope: Access.orgScope(target),
-          resourceId: target,
-        });
-        return { result: changed.result, events: [...changed.events, rights] };
+        const rights = [
+          yield* rightsChanged({
+            scope: Access.orgScope(target),
+            resourceId: target,
+          }),
+        ];
+        return { result: changed.result, events: [...changed.events, ...rights] };
       }),
-      options,
     );
 
-  const remove: Shape["delete"] = (principal, org, options) =>
+  const remove: Shape["delete"] = (principal, org) =>
     authorizer.run(
       principal,
       "org.delete",
       { org },
-      {},
       Effect.fn("Organisations.delete")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const target = proof.targets.org;
@@ -578,18 +559,18 @@ const make = Effect.gen(function* () {
           UPDATE invite SET withdrawn_at = ${now}
           WHERE organisation_id = ${target} AND used_at IS NULL AND withdrawn_at IS NULL
         `;
+        yield* sql`UPDATE role SET deleted_at = ${now} WHERE organisation_id = ${target}`;
+        yield* sql`
+          UPDATE port_range SET released_at = ${now}
+          WHERE organisation_id = ${target} AND released_at IS NULL
+        `;
         const revokedShares = yield* sql`
           UPDATE share SET revoked_at = ${now}
           WHERE (source_organisation_id = ${target} OR receiving_organisation_id = ${target})
             AND revoked_at IS NULL
           RETURNING source_organisation_id, receiving_organisation_id
         `.pipe(Rows.all(ShareOrgRow));
-        yield* sql`UPDATE role SET deleted_at = ${now} WHERE organisation_id = ${target}`;
-        yield* sql`
-          UPDATE port_range SET released_at = ${now}
-          WHERE organisation_id = ${target} AND released_at IS NULL
-        `;
-        const rights = yield* authorizer.invalidateAllowances({ scope, resourceId: target });
+        const rights = [yield* rightsChanged({ scope, resourceId: target })];
         const counterparts = [
           ...new Set(
             revokedShares.map((row) =>
@@ -609,18 +590,16 @@ const make = Effect.gen(function* () {
         }));
         return {
           result: undefined,
-          events: [rights, ...counterpartRights, deleted(target, now)],
+          events: [...rights, ...counterpartRights, deleted(target, now)],
         };
       }),
-      options,
     );
 
-  const addPortRange: Shape["addPortRange"] = (principal, org, range, options) =>
+  const addPortRange: Shape["addPortRange"] = (principal, org, range) =>
     authorizer.run(
       principal,
       "org.addPortRange",
       { org },
-      range,
       Effect.fn("Organisations.addPortRange")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const { fromPort, toPort } = range;
@@ -655,15 +634,13 @@ const make = Effect.gen(function* () {
           events: [changed(Access.orgScope(proof.targets.org), proof.targets.org, revision, now)],
         };
       }),
-      options,
     );
 
-  const releasePortRange: Shape["releasePortRange"] = (principal, org, range, options) =>
+  const releasePortRange: Shape["releasePortRange"] = (principal, org, range) =>
     authorizer.run(
       principal,
       "org.releasePortRange",
       { org, resource: range },
-      {},
       Effect.fn("Organisations.releasePortRange")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const now = yield* Clock.currentTimeMillis;
@@ -693,15 +670,13 @@ const make = Effect.gen(function* () {
           events: [changed(Access.orgScope(org), org, revision, now)],
         };
       }),
-      options,
     );
 
-  const setPortRanges: Shape["setPortRanges"] = (principal, org, input, options) =>
+  const setPortRanges: Shape["setPortRanges"] = (principal, org, input) =>
     authorizer.run(
       principal,
       "org.setPortRanges",
       { org },
-      input,
       Effect.fn("Organisations.setPortRanges")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const target = proof.targets.org;
@@ -731,12 +706,13 @@ const make = Effect.gen(function* () {
           events: [changed(Access.orgScope(target), target, current.revision, now)],
         };
       }),
-      options,
     );
 
   const list: Shape["list"] = (principal) =>
     authorizer.read(principal, (viewer) =>
-      fetch(viewer.organisations === "all" ? "all" : Arr.fromIterable(viewer.organisations)),
+      fetch(
+        viewer.organisationsSeen === "all" ? "all" : Arr.fromIterable(viewer.organisationsSeen),
+      ),
     );
 
   const get: Shape["get"] = (principal, org) =>

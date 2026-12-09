@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { isApprovalPending, type Schemas } from "../api/client.ts";
+import type { Schemas } from "../api/client.ts";
 import { operationLogQuery, operationQuery, useRecoverOperation } from "../api/operations.ts";
 import { AnsiText } from "../console/ConsoleLine.tsx";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
@@ -99,8 +99,7 @@ function Steps({ operation }: { readonly operation: Operation }) {
 
 type Notice = Readonly<Parameters<typeof toast>>;
 
-const abandonNotice = (result: Operation | Schemas["ApprovalPending"]): Notice | null => {
-  if (isApprovalPending(result)) return null;
+const abandonNotice = (result: Operation): Notice => {
   switch (result.state) {
     case "cancelled":
       return ["success", "Operation abandoned"];
@@ -160,8 +159,7 @@ function RecoveryActions({ operation }: { readonly operation: string }) {
           onConfirm={() =>
             recover.mutate("abandon", {
               onSuccess: (result) => {
-                const notice = abandonNotice(result);
-                if (notice !== null) toast(...notice);
+                toast(...abandonNotice(result));
                 setAbandoning(false);
               },
             })

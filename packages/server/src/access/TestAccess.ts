@@ -1,4 +1,4 @@
-import { type Access, type Events, Ids } from "@alloco/contract";
+import { Access, type Events, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -20,6 +20,7 @@ import { Memberships } from "./Memberships.ts";
 import { Organisations } from "./Organisations.ts";
 import type { Principal } from "./PrincipalLoader.ts";
 import { Tokens } from "./Tokens.ts";
+import { Users } from "./Users.ts";
 
 /** Minimum Argon2id cost (8 KiB, 1 pass) to keep test runs fast. */
 export const CHEAP_PASSWORD_HASH: Credentials.PasswordHash = {
@@ -185,6 +186,25 @@ export const join = Effect.fn("TestAccess.join")(function* (
     kind: "new",
     username,
     password: PASSWORD,
+  });
+  const session = yield* authenticator.login(username, PASSWORD);
+  return { principal: session.principal, person: membership.person, membership };
+});
+
+/** A person who holds `role` on the node alone, created and granted by `admin`, signed in. */
+export const staff = Effect.fn("TestAccess.staff")(function* (
+  admin: Principal,
+  username: string,
+  role: Ids.RoleId,
+) {
+  const users = yield* Users;
+  const memberships = yield* Memberships;
+  const authenticator = yield* Authenticator;
+  const created = yield* users.create(admin, { username, password: PASSWORD });
+  const membership = yield* memberships.grant(admin, {
+    person: created.id,
+    scope: Access.NODE_SCOPE,
+    role,
   });
   const session = yield* authenticator.login(username, PASSWORD);
   return { principal: session.principal, person: membership.person, membership };

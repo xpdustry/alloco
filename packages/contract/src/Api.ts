@@ -24,7 +24,14 @@ export {
   type Principal,
   SESSION_COOKIE,
 } from "./api/Authentication.ts";
-export { Healthz, NotReady, Readiness, ReadinessCheck } from "./api/HealthGroup.ts";
+export {
+  Healthz,
+  type NodeStatus,
+  NodeStatusSnapshot,
+  NotReady,
+  Readiness,
+  ReadinessCheck,
+} from "./api/HealthGroup.ts";
 export { Undeclared } from "./api/Undeclared.ts";
 export {
   AccessGroup,

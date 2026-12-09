@@ -23,7 +23,7 @@ const runsNow = (unit: Pick<Unit, "observedState">) => unit.observedState === "r
 const announce = (unit: Unit, outcome: Outcome, restarts: boolean) => {
   if (outcome.kind === "restarted") {
     toast("success", "Saved", `${unit.name} is restarting.`);
-  } else if (outcome.kind === "saved" || outcome.kind === "restart-approval") {
+  } else if (outcome.kind === "saved") {
     toast(
       "success",
       "Saved",

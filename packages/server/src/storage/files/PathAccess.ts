@@ -13,7 +13,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 import * as Str from "effect/String";
 
-import { Authorizer, type RunOptions, type Viewer } from "#access/Authorizer.ts";
+import { Authorizer, type Viewer } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as Crypto from "#crypto/Crypto.ts";
@@ -157,23 +157,9 @@ export const inPlace =
         FilesPathRefused.make({ path, reason: "it passes through a symbolic link" }),
     });
 
-/** Pins body size and SHA-256 digest so an authorization approval covers only these exact bytes. */
-export const bytesOf = (content: Uint8Array) => ({
-  bytes: content.length,
-  sha256: Crypto.sha256Hex(content),
-});
-
-/** Refuses a caller who could not write `unit` even with an approval: strangers learn nothing. */
+/** Refuses a caller who cannot write `unit`: strangers learn nothing. */
 export const mayWrite = (viewer: Viewer, unit: Ids.UnitId) =>
-  Effect.flatMap(viewer.decide({ action: "files.write", targets: { unit } }), (decision) =>
-    decision.status === "deny" ? viewer.require("files.write", { unit }) : Effect.void,
-  );
-
-/** Pins target paths or upload ID into authorizer constraints so temporary grants cover only them. */
-export const pinned = (
-  runOptions: RunOptions | undefined,
-  writes: Readonly<Record<string, string>>,
-): RunOptions => ({ ...runOptions, constraints: { ...runOptions?.constraints, ...writes } });
+  viewer.require("files.write", { unit });
 
 interface ReplacedFile {
   readonly bytes: number;
@@ -340,42 +326,28 @@ export const make = Effect.fn("Files.makePathAccess")(function* (
 
   /**
    * Authorizes a `files.write` inside the same transaction that verifies the path still resolves
-   * to `located` writable, preventing an approval from landing on a remounted target.
+   * to `located` writable, so a write never lands on a remounted target.
    */
-  const authorizeAt = (
-    principal: Principal,
-    located: Located,
-    request: unknown,
-    runOptions: RunOptions,
-  ) =>
-    authorizer.run(
-      principal,
-      "files.write",
-      { unit: located.unitId },
-      request,
-      (proof) =>
-        resolve(located.unitId, located.path).pipe(
-          Effect.flatMap((now) =>
-            now.volume.id === located.volume.id &&
-            now.directory === located.directory &&
-            now.relPath === located.relPath &&
-            !now.readOnly
-              ? Effect.succeed({ result: proof })
-              : Effect.fail(
-                  refused(
-                    located.path,
-                    "the path now points somewhere else. Reload and try again.",
-                  ),
-                ),
-          ),
-          Effect.catchTags({
-            FilesPathRefused: () =>
-              Effect.fail(
+  const authorizeAt = (principal: Principal, located: Located) =>
+    authorizer.run(principal, "files.write", { unit: located.unitId }, (proof) =>
+      resolve(located.unitId, located.path).pipe(
+        Effect.flatMap((now) =>
+          now.volume.id === located.volume.id &&
+          now.directory === located.directory &&
+          now.relPath === located.relPath &&
+          !now.readOnly
+            ? Effect.succeed({ result: proof })
+            : Effect.fail(
                 refused(located.path, "the path now points somewhere else. Reload and try again."),
               ),
-          }),
         ),
-      runOptions,
+        Effect.catchTags({
+          FilesPathRefused: () =>
+            Effect.fail(
+              refused(located.path, "the path now points somewhere else. Reload and try again."),
+            ),
+        }),
+      ),
     );
 
   const guarded = (principal: Principal, located: Located, use: Use) =>

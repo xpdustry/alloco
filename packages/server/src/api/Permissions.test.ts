@@ -37,7 +37,6 @@ import {
   makeVolume,
   MiB,
   PASSWORD,
-  Pending,
   type Request,
   seed,
   type Send,
@@ -48,10 +47,10 @@ type IdName =
   | "orgId"
   | "rangeId"
   | "roleId"
+  | "nodeRoleId"
   | "membershipId"
   | "inviteId"
   | "tokenId"
-  | "requestId"
   | "shareId"
   | "sessionId"
   | "projectId"
@@ -85,7 +84,7 @@ const unseen = (ids: Ids): Ids => Rec.map(ids, (id) => `${Str.split(id, "_")[0] 
  * - `receiver`: Owner of the organisation Org A's server is shared with, which names it and
  *   nothing more;
  * - `member`: holds all of Org A with a role giving no level above the floors;
- * - `owner`: Org A's Owner, without the node admin switch;
+ * - `owner`: Org A's Owner, holding no role on the node;
  * - `token`: a token of that Owner, granted Owner on Org A.
  */
 type Who =
@@ -141,16 +140,20 @@ const MEMBER = by("member", 403);
 const WRITER = { refused: by("viewer", 403) } as const;
 /** Holds Operator: what needs Configuration write, Network write, Access write or any Full. */
 const ADMINISTERS = { refused: by("operator", 403) } as const;
+/** A person's own account: no token acts on it, whatever it holds. */
 const HUMAN = by("token", 403);
-/** Plaintext goes to a person holding Configuration write, never to a token. */
-const REVEAL = { refused: [by("operator", 403), HUMAN] } as const;
+/** Plaintext goes to whoever may write the secret, a token within its owner's rights included. */
+const REVEAL = { refused: by("operator", 403) } as const;
 const SIGNED_IN = by("anonymous", 401);
 const ADMIN_ONLY = by("owner", 403);
 
 const OWN = { untenanted: "answers about the caller alone", refused: SIGNED_IN } as const;
 const MINE = { untenanted: "a person's own, never a token's", refused: HUMAN } as const;
 const PUBLIC = { untenanted: "answers before sign-in, naming nothing" } as const;
-const NODE = { untenanted: "node-wide, for node admins only", refused: ADMIN_ONLY } as const;
+const NODE = {
+  untenanted: "node-wide: the Node or Access category on `node`",
+  refused: ADMIN_ONLY,
+} as const;
 const ANY_NODE = {
   untenanted: "node-wide, for every signed-in person",
   refused: SIGNED_IN,
@@ -166,14 +169,15 @@ const LEVELS = {
   config: "none",
   network: "none",
   access: "none",
+  node: "none",
 };
 
 const body = (json: unknown) => (): Request => ({ json });
 const bytes = { bytes: new TextEncoder().encode("hi") } satisfies Request;
 const path = (at: string) => () => `?path=${encodeURIComponent(at)}`;
-/** Node admin rights are checked before any lookup: a stranger is refused alike. */
+/** Rights on `node` are checked before any lookup: a stranger is refused alike. */
 const NODE_ADMIN = { status: 403, refused: ADMIN_ONLY } as const;
-/** Node admin rights, on an organisation: a stranger finds nothing, its Owner is refused. */
+/** Rights on `node`, on an organisation: a stranger finds nothing, its Owner is refused. */
 const ORG_ADMIN = { refused: ADMIN_ONLY } as const;
 const RECIPE = { yaml: recipeYaml() };
 /** A filter, not a lookup: another organisation's scope lists nothing, as an unseen one does. */
@@ -187,10 +191,11 @@ const FILTER = { status: 200, refused: SIGNED_IN } as const;
 const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "health.healthz": { ...PUBLIC, refused: null },
   "health.readyz": { ...PUBLIC, refused: null },
+  "health.nodeStatus": ANY_NODE,
   "auth.logout": MINE,
   "auth.me": OWN,
   "auth.listSessions": OWN,
-  "auth.revokeSession": PERSONAL,
+  "auth.revokeSession": { refused: [PERSONAL.refused, HUMAN] },
   "auth.acceptInvite": {
     untenanted: "an invite code is a secret, not an id",
     request: (ids) => ({ json: { code: ids.inviteCode } }),
@@ -245,6 +250,19 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     request: body({ name: "x", levels: LEVELS, revision: 1 }),
   },
   "access.deleteRole": ADMINISTERS,
+  "access.listNodeRoles": NODE,
+  "access.createNodeRole": { ...NODE, request: body({ name: "x", levels: LEVELS }) },
+  "access.duplicateNodeRole": {
+    ...NODE,
+    params: (ids) => ({ roleId: ids.nodeRoleId }),
+    request: body({ name: "x" }),
+  },
+  "access.updateNodeRole": {
+    ...NODE,
+    params: (ids) => ({ roleId: ids.nodeRoleId }),
+    request: body({ name: "x", levels: LEVELS, revision: 1 }),
+  },
+  "access.deleteNodeRole": { ...NODE, params: (ids) => ({ roleId: ids.nodeRoleId }) },
   "access.listMemberships": { query: (ids) => `?scope=org:${ids.orgId}` },
   "access.grantMembership": {
     ...ADMINISTERS,
@@ -255,6 +273,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "access.updateMembership": { ...ADMINISTERS, request: body({ roleId: Access.OPERATOR_ROLE_ID }) },
   "access.removeMembership": ADMINISTERS,
   "access.listInvites": {},
+  "access.listNodeInvites": NODE,
   "access.createInvite": {
     ...ADMINISTERS,
     request: (ids) => ({ json: { scope: `org:${ids.orgId}`, roleId: Access.VIEWER_ROLE_ID } }),
@@ -262,6 +281,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "access.withdrawInvite": ADMINISTERS,
   "access.listTokens": MINE,
   "access.mintToken": {
+    refused: [MEMBER, HUMAN],
     request: (ids) => ({
       json: {
         name: "x",
@@ -269,6 +289,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
       },
     }),
   },
+  // Another person's token is as missing to a token as to anyone: no token acts on its own either.
   "access.updateToken": {
     ...PERSONAL,
     request: (ids) => ({
@@ -276,9 +297,6 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     }),
   },
   "access.revokeToken": PERSONAL,
-  "access.listRequests": MINE,
-  "access.listAllowances": MINE,
-  "access.decideRequest": { ...PERSONAL, request: body({ decision: "allow_once" }) },
   "access.listShares": SEEN,
   "access.createShare": {
     ...ADMINISTERS,
@@ -459,7 +477,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     ...NODE,
     request: body({ username: "eve", password: PASSWORD }),
   },
-  "system.updatePerson": { ...NODE_ADMIN, request: body({ nodeAdmin: true }) },
+  "system.updatePerson": { ...NODE_ADMIN, request: body({ disabled: false }) },
   "system.resetPassword": { ...NODE_ADMIN, request: body({ password: PASSWORD }) },
   "system.revokePersonSessions": NODE_ADMIN,
   "system.getSystem": NODE,
@@ -608,7 +626,7 @@ const snapshot = Effect.fn("Permissions.snapshot")(function* (
     `/v1/builds/${ids.buildId}`,
     `/v1/operations/${ids.operationId}`,
     "/v1/me/tokens",
-    "/v1/me/requests",
+    "/v1/node/roles",
     "/v1/people",
     "/v1/system/backups",
   ];
@@ -653,10 +671,13 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
     name: "Watcher",
     levels: LEVELS,
   }).pipe(Effect.flatMap(decoded(as(Access.Role))));
+  const nodeRole = yield* post("/v1/node/roles", {
+    name: "Watcher",
+    levels: { ...LEVELS, node: "read" },
+  }).pipe(Effect.flatMap(decoded(as(Access.Role))));
   const carol = yield* post("/v1/people", {
     username: "carol",
     password: PASSWORD,
-    nodeAdmin: false,
   }).pipe(Effect.flatMap(decoded(as(System.Person))));
   const membership = yield* post("/v1/memberships", {
     personId: carol.id,
@@ -671,11 +692,6 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
     name: "agent",
     grants: [{ scope: `org:${orgId}`, roleId: Access.VIEWER_ROLE_ID }],
   }).pipe(Effect.flatMap(decoded(as(Created))));
-  const asked = yield* send(`/v1/orgs/${orgId}/projects`, {
-    method: "POST",
-    bearer: token.secret,
-    json: { name: "asked" },
-  }).pipe(Effect.flatMap(decoded(as(Pending))));
   const third = yield* post("/v1/orgs", { name: "third", budget: ADMIN.budget }).pipe(
     Effect.flatMap(decoded(as(Access.Organisation))),
   );
@@ -738,10 +754,10 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
     orgId,
     rangeId: range.id,
     roleId: role.id,
+    nodeRoleId: nodeRole.id,
     membershipId: membership.id,
     inviteId: invite.invite.id,
     tokenId: token.token.id,
-    requestId: asked.requestId,
     shareId: share.id,
     sessionId: Arr.getUnsafe(sessions.sessions, 0).id,
     projectId: project.id,

@@ -1,4 +1,4 @@
-/** Shared `/v1` endpoint definitions: error unions, approval headers, response helpers, and query parsers. */
+/** Shared `/v1` endpoint definitions: error unions, response helpers, and query parsers. */
 import * as Arr from "effect/Array";
 import { HttpApiSchema } from "effect/http-api";
 import * as Schema from "effect/Schema";
@@ -8,8 +8,6 @@ import * as Str from "effect/String";
 import { OperationAccepted } from "../Backups.ts";
 import { MAX_OUTPUT_LIMIT } from "../Console.ts";
 import {
-  ApprovalPending,
-  ApprovalRejected,
   Busy,
   Conflict,
   EngineOffline,
@@ -26,7 +24,6 @@ import { MAX_SYSTEM_LOG_LIMIT, SystemLogLevel } from "../System.ts";
 export const Refusals = [
   Unauthenticated,
   Forbidden,
-  ApprovalRejected,
   NotFound,
   Conflict,
   Busy,
@@ -39,22 +36,11 @@ export const EngineRefusals = [...Refusals, EngineOffline] as const;
 /** Error union for endpoints that depend on the gateway or an external backup destination. */
 export const UpstreamRefusals = [...Refusals, Unavailable] as const;
 
-/** Optional one-time approval header for mutations; covers one identical call and is spent on use. */
-export const Approved = {
-  "x-alloco-approval": Schema.optional(Ids.RequestId),
-};
-
-export const created = <S extends Schema.Top>(schema: S) =>
-  [schema.pipe(HttpApiSchema.status(201)), ApprovalPending] as const;
-export const changed = <S extends Schema.Top>(schema: S) => [schema, ApprovalPending] as const;
-/**
- * Empty success response, or `ApprovalPending` when a token exceeds its grants.
- * `ApprovalPending` precedes `NoContent` because Effect's `Schema.Void` matches any value in union encoding.
- */
-export const removed = [ApprovalPending, HttpApiSchema.NoContent] as const;
+export const created = <S extends Schema.Top>(schema: S) => schema.pipe(HttpApiSchema.status(201));
+export const removed = HttpApiSchema.NoContent;
 export const acceptedWith = <S extends Schema.Top>(schema: S) =>
-  [schema.pipe(HttpApiSchema.status(202)), ApprovalPending] as const;
-/** Accepted asynchronous operation, or `ApprovalPending` when approval is required. */
+  schema.pipe(HttpApiSchema.status(202));
+/** Accepted asynchronous operation. */
 export const accepted = acceptedWith(OperationAccepted);
 
 export const OrgParams = { orgId: Ids.OrgId };

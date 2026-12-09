@@ -17,7 +17,6 @@ import { Memberships } from "#access/Memberships.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { Roles } from "#access/Roles.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Tokens } from "#access/Tokens.ts";
 import { sha256Hex } from "#crypto/Crypto.ts";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
@@ -46,7 +45,6 @@ import {
   firstRecord,
   IMAGE,
   includeManagedFiles,
-  isApprovalRequired,
   leftOutByBackups,
   managedEula,
   MiB,
@@ -600,6 +598,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
             config: "read",
             network: "none",
             access: "none",
+            node: "none",
           },
         });
         const pia = yield* TestAccess.join(
@@ -793,7 +792,6 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           yield* managedEula(paper);
           const backups = yield* Backups;
           const volumes = yield* Volumes.Volumes;
-          const tokens = yield* Tokens;
           const roles = yield* Roles;
           const archivist = yield* roles.create(scene.admin, scene.org, {
             name: "Archivist",
@@ -804,6 +802,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
               config: "read",
               network: "none",
               access: "none",
+              node: "none",
             },
           });
           const pia = yield* TestAccess.join(
@@ -815,18 +814,13 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           const agent = yield* TestAccess.agent(scene.admin, [
             { scope: Access.projectScope(scene.project.id), roleId: archivist.id },
           ]);
-          const setting = (principal: Principal, include: boolean, approval?: Ids.RequestId) =>
+          const setting = (principal: Principal, include: boolean) =>
             Effect.flatMap(volumes.get(scene.admin, scene.volume.id), (read) =>
-              volumes.setBackupPolicy(
-                principal,
-                scene.volume.id,
-                {
-                  backupPolicyId: null,
-                  includeManagedFiles: include,
-                  revision: read.value.revision,
-                },
-                { approval },
-              ),
+              volumes.setBackupPolicy(principal, scene.volume.id, {
+                backupPolicyId: null,
+                includeManagedFiles: include,
+                revision: read.value.revision,
+              }),
             );
 
           // Editing the backup settings alone turns it off, and changes the policy, but never on.
@@ -834,11 +828,10 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           assert.strictEqual(refused, "Forbidden");
           const off = yield* setting(pia.principal, false);
           assert.isFalse(off.includeManagedFiles);
-          // A token beyond its grants asks for exactly this change; once allowed, it lands.
-          const asked = yield* Effect.flip(setting(agent, true));
-          if (!isApprovalRequired(asked)) return yield* Effect.die("expected an approval request");
-          yield* tokens.decide(scene.admin, asked.requestId, "allow_once");
-          const on = yield* setting(agent, true, asked.requestId);
+          // A token holds only its grants, whatever its owner holds.
+          const beyond = yield* TestAccess.refusal(setting(agent, true));
+          assert.strictEqual(beyond, "Forbidden");
+          const on = yield* setting(scene.admin, true);
           assert.isTrue(on.includeManagedFiles);
 
           yield* ran(backups.backup(scene.admin, scene.volume.id));
@@ -875,9 +868,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
             );
           const byPerson = yield* routes(pia.principal, holding.id);
           assert.deepStrictEqual(byPerson, ["Forbidden", "Forbidden", "Forbidden"]);
-          // The token asks to restore, but never reads the plaintext itself.
           const byToken = yield* routes(agent, holding.id);
-          assert.deepStrictEqual(byToken, ["Forbidden", "ApprovalRequired", "ApprovalRequired"]);
+          assert.deepStrictEqual(byToken, ["Forbidden", "Forbidden", "Forbidden"]);
           const plainly = yield* routes(pia.principal, plain.id);
           assert.deepStrictEqual(plainly, ["ok", "ok", "ok"]);
         }),
@@ -1170,44 +1162,30 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       ),
   );
 
-  it.effect("runs an approved backup or restore exactly once", () =>
+  it.effect("runs a token's backup or restore within its grants, and refuses one beyond them", () =>
     onNode((scene) =>
       Effect.gen(function* () {
         const backups = yield* Backups;
-        const tokens = yield* Tokens;
         yield* ran(backups.backup(scene.admin, scene.volume.id));
         const record = yield* firstRecord(scene.admin, scene.project.id);
+        const scope = Access.orgScope(scene.org);
 
-        const agent = yield* TestAccess.agent(scene.admin, [
-          { scope: Access.orgScope(scene.org), roleId: Access.VIEWER_ROLE_ID },
+        const viewer = yield* TestAccess.agent(scene.admin, [
+          { scope, roleId: Access.VIEWER_ROLE_ID },
         ]);
-        const approve = Effect.fn("approve")(function* <A, E, R>(call: Effect.Effect<A, E, R>) {
-          const asked = yield* Effect.flip(call);
-          if (!isApprovalRequired(asked)) return yield* Effect.die("expected an approval request");
-          yield* tokens.decide(scene.admin, asked.requestId, "allow_once");
-          return { approval: asked.requestId };
-        });
-        const backupApproval = yield* approve(backups.backup(agent, scene.volume.id));
-        const approved = yield* ran(backups.backup(agent, scene.volume.id, backupApproval));
-        assert.strictEqual(approved.state, "done");
-        const spent = yield* TestAccess.refusal(
-          backups.backup(agent, scene.volume.id, backupApproval),
-        );
-        assert.strictEqual(spent, "Forbidden");
-        const unapproved = yield* TestAccess.refusal(backups.backup(agent, scene.volume.id));
-        assert.strictEqual(unapproved, "ApprovalRequired");
+        const refused = [
+          yield* TestAccess.refusal(backups.backup(viewer, scene.volume.id)),
+          yield* TestAccess.refusal(backups.restore(viewer, record.id, { keepStopped: true })),
+        ];
+        assert.deepStrictEqual(refused, ["Forbidden", "Forbidden"]);
 
-        const restoreApproval = yield* approve(
-          backups.restore(agent, record.id, { keepStopped: true }),
-        );
-        const otherwise = yield* TestAccess.refusal(
-          backups.restore(agent, record.id, { keepStopped: false }, restoreApproval),
-        );
-        assert.strictEqual(otherwise, "Forbidden");
-        const agentRestored = yield* ran(
-          backups.restore(agent, record.id, { keepStopped: true }, restoreApproval),
-        );
-        assert.strictEqual(agentRestored.state, "done");
+        const owner = yield* TestAccess.agent(scene.admin, [
+          { scope, roleId: Access.OWNER_ROLE_ID },
+        ]);
+        const backedUp = yield* ran(backups.backup(owner, scene.volume.id));
+        assert.strictEqual(backedUp.state, "done");
+        const restored = yield* ran(backups.restore(owner, record.id, { keepStopped: true }));
+        assert.strictEqual(restored.state, "done");
       }),
     ),
   );

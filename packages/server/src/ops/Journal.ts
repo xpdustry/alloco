@@ -49,7 +49,6 @@ const OperationRow = Schema.Struct({
   id: Ids.OperationId,
   kind: Schema.String,
   actor: Access.Actor,
-  request_id: Schema.NullOr(Ids.RequestId),
   state: Events.OperationState,
   scope: Events.EventScope,
   input_json: EnvelopeJson,
@@ -86,7 +85,6 @@ export interface OperationRecord {
   readonly id: Ids.OperationId;
   readonly kind: string;
   readonly actor: Access.Actor;
-  readonly requestId: Ids.RequestId | null;
   readonly state: Events.OperationState;
   readonly scope: Events.EventScope;
   readonly input: unknown;
@@ -115,7 +113,7 @@ export const readOperation = Effect.fn("Journal.readOperation")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const found = yield* sql`
-    SELECT id, kind, actor, request_id, state, scope, input_json, error, created_at, finished_at
+    SELECT id, kind, actor, state, scope, input_json, error, created_at, finished_at
     FROM operation WHERE id = ${operationId}
   `.pipe(Rows.oneOption(OperationRow));
   if (Option.isNone(found)) return Option.none<OperationRecord>();
@@ -129,7 +127,6 @@ export const readOperation = Effect.fn("Journal.readOperation")(function* (
     id: row.id,
     kind: row.kind,
     actor: row.actor,
-    requestId: row.request_id,
     state: row.state,
     scope: row.scope,
     input: row.input_json.input,
@@ -155,7 +152,6 @@ export const insertOperation = Effect.fn("Journal.insertOperation")(function* (o
   readonly id: Ids.OperationId;
   readonly kind: string;
   readonly actor: Access.Actor;
-  readonly requestId?: Ids.RequestId | undefined;
   readonly scope: Events.EventScope;
   readonly refs?: OperationRefs | undefined;
   readonly input: unknown;
@@ -170,10 +166,9 @@ export const insertOperation = Effect.fn("Journal.insertOperation")(function* (o
   const refs = operation.refs ?? {};
   yield* sql`
     INSERT INTO operation
-      (id, kind, actor, request_id, state, scope, volume_id, source_backup_id, request_key,
-        input_json, created_at)
-    VALUES (${operation.id}, ${operation.kind}, ${operation.actor}, ${operation.requestId ?? null},
-      'running', ${operation.scope}, ${refs.volumeId ?? null}, ${refs.sourceBackupId ?? null},
+      (id, kind, actor, state, scope, volume_id, source_backup_id, request_key, input_json,
+        created_at)
+    VALUES (${operation.id}, ${operation.kind}, ${operation.actor}, 'running', ${operation.scope}, ${refs.volumeId ?? null}, ${refs.sourceBackupId ?? null},
       ${refs.requestKey ?? null}, ${envelope}, ${operation.now})
   `;
   yield* Effect.forEach(
