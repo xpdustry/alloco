@@ -349,6 +349,16 @@ describe("engine/Hardening", () => {
       Hardening.specHash({ ...server, resources: { cpuMillis: 1000, memoryBytes: 3072 * MiB } }),
       Hardening.specHash(server),
     );
+    const renamedDisplay: ContainerCreateSpec = {
+      ...server,
+      labels: {
+        ...server.labels,
+        [Label.organisationName]: "xpdustry",
+        [Label.projectName]: "games",
+        [Label.unitName]: "survival",
+      },
+    };
+    assert.strictEqual(Hardening.specHash(renamedDisplay), Hardening.specHash(server));
   });
 
   it("refuses host networking for every container kind except gateway", () => {

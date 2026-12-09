@@ -56,6 +56,7 @@ export class OperationQueries extends Context.Service<OperationQueries, Shape>()
 const isAccessScope = Schema.is(Access.Scope);
 
 const ProjectRow = Schema.Struct({ project_id: Ids.ProjectId });
+const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
 
 const deletedUnitProject = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
@@ -64,10 +65,36 @@ const deletedUnitProject = (unit: Ids.UnitId) =>
     ),
   );
 
+const deletedProjectOrg = (project: Ids.ProjectId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`SELECT organisation_id FROM project WHERE id = ${project} AND deleted_at IS NOT NULL`.pipe(
+      Rows.oneOption(OrgRow),
+    ),
+  );
+
+const readsProjectOperations = (
+  viewer: Viewer,
+  project: Ids.ProjectId,
+): Effect.Effect<boolean, SqlError.SqlError, SqlClient.SqlClient> =>
+  Effect.flatMap(deletedProjectOrg(project), (deleted) =>
+    allows(
+      Option.isSome(deleted)
+        ? viewer.decide({
+            action: "config.read",
+            targets: { scope: Access.orgScope(deleted.value.organisation_id) },
+          })
+        : viewer.decide({
+            action: "config.read",
+            targets: { scope: Access.projectScope(project) },
+          }),
+    ),
+  );
+
 /**
  * Checks whether `viewer` may read operations on `scope`: node admins for `"node"`, `power.read`
- * for live units (falling back to `config.read` on the parent project for deleted units), and
- * `config.read` for projects and organisations.
+ * for live units (falling back to `config.read` on the parent project or organisation for deleted
+ * units), and `config.read` for projects (falling back to the parent organisation once deleted)
+ * and organisations.
  */
 const readsOperationsOn = (
   viewer: Viewer,
@@ -79,18 +106,16 @@ const readsOperationsOn = (
       : Effect.succeed(false);
   }
   const place = Access.parseScope(scope);
-  if (place.kind !== "unit") {
+  if (place.kind === "org") {
     return allows(viewer.decide({ action: "config.read", targets: { scope } }));
   }
+  if (place.kind === "project") {
+    return readsProjectOperations(viewer, place.id);
+  }
   return Effect.flatMap(deletedUnitProject(place.id), (deleted) =>
-    allows(
-      Option.isSome(deleted)
-        ? viewer.decide({
-            action: "config.read",
-            targets: { scope: Access.projectScope(deleted.value.project_id) },
-          })
-        : viewer.decide({ action: "power.read", targets: { unit: place.id } }),
-    ),
+    Option.isSome(deleted)
+      ? readsProjectOperations(viewer, deleted.value.project_id)
+      : allows(viewer.decide({ action: "power.read", targets: { unit: place.id } })),
   );
 };
 

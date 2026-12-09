@@ -115,7 +115,7 @@
         ],
       },
       { "from": "events", "allow": ["contract"] },
-      { "from": "access", "allow": ["contract", "locks", "store", "events"] },
+      { "from": "access", "allow": ["contract", "contract-pure", "locks", "store", "events"] },
       {
         "from": "ops",
         "allow": [

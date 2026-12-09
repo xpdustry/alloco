@@ -177,6 +177,9 @@ describe("ReleaseVersion", () => {
           GIT_AUTHOR_EMAIL: "test@example.com",
           GIT_COMMITTER_NAME: "test",
           GIT_COMMITTER_EMAIL: "test@example.com",
+          // A developer's own git settings (signed tags, hooks, templates) stay out of the test repository.
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_SYSTEM: "/dev/null",
           ...(date === undefined ? {} : { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }),
         },
       });

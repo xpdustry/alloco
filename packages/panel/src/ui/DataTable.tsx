@@ -3,10 +3,12 @@
  * switches to ScrollArea on horizontal overflow (which disables sticky headers because the
  * viewport becomes the scroll container).
  */
+import { ArrowDown, ArrowUp, ChevronsUpDown } from "lucide-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 
 import { cn } from "./cn.ts";
 import { ScrollArea } from "./ScrollArea.tsx";
+import { useSorting, type Sorting, type SortValues } from "./tableSort.ts";
 
 export type Column =
   | string
@@ -19,11 +21,57 @@ export type Column =
 
 const headOf = (column: Column) => (typeof column === "string" ? { label: column } : column);
 
-function Th({ column }: { readonly column: Column }) {
+type Direction = "ascending" | "descending" | "none";
+
+const SORT_ICONS = { ascending: ArrowUp, descending: ArrowDown, none: ChevronsUpDown } as const;
+
+const directionOf = (sorting: Sorting | undefined, label: string): Direction | null => {
+  if (sorting === undefined || !sorting.columns.includes(label)) return null;
+  if (sorting.sort?.by !== label) return "none";
+  return sorting.sort.descending ? "descending" : "ascending";
+};
+
+function SortButton({
+  label,
+  direction,
+  end,
+  onToggle,
+}: {
+  readonly label: string;
+  readonly direction: Direction;
+  readonly end: boolean;
+  readonly onToggle: () => void;
+}) {
+  const Glyph = SORT_ICONS[direction];
+  return (
+    <button
+      type="button"
+      className={cn(
+        "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 outline-none hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+        end && "flex-row-reverse",
+        direction !== "none" && "text-foreground",
+      )}
+      onClick={onToggle}
+    >
+      {label}
+      <Glyph aria-hidden className={cn("size-3", direction === "none" && "opacity-40")} />
+    </button>
+  );
+}
+
+function Th({
+  column,
+  sorting,
+}: {
+  readonly column: Column;
+  readonly sorting: Sorting | undefined;
+}) {
   const { label, hidden = false, end = false, wide = false } = headOf(column);
+  const direction = directionOf(sorting, label);
   return (
     <th
       scope="col"
+      aria-sort={direction ?? undefined}
       className={cn(
         // Sticky cells leave collapsed borders behind, so draw the bottom rule on the cell itself.
         "sticky top-0 z-10 h-9 bg-card px-3 text-left text-xs font-medium whitespace-nowrap text-muted-foreground after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-border",
@@ -31,17 +79,59 @@ function Th({ column }: { readonly column: Column }) {
         wide && "max-sm:hidden",
       )}
     >
-      <span className={hidden ? "sr-only" : undefined}>{label}</span>
+      {direction === null || sorting === undefined ? (
+        <span className={hidden ? "sr-only" : undefined}>{label}</span>
+      ) : (
+        <SortButton
+          label={label}
+          direction={direction}
+          end={end}
+          onToggle={() => sorting.toggle(label)}
+        />
+      )}
     </th>
+  );
+}
+
+type ColumnLabel<C extends Column> = C extends string
+  ? C
+  : C extends { readonly label: infer L extends string }
+    ? L
+    : never;
+
+/**
+ * A `Table` whose headers sort its rows: `sortBy` maps a column's label to what a row sorts by
+ * there, and the columns it leaves out do not sort. Unsorted, the rows keep the order given.
+ */
+export function SortedTable<Row, const Columns extends ReadonlyArray<Column>>({
+  columns,
+  rows,
+  sortBy,
+  className,
+  children,
+}: {
+  readonly columns: Columns;
+  readonly rows: ReadonlyArray<Row>;
+  readonly sortBy: SortValues<Row, ColumnLabel<Columns[number]>>;
+  readonly className?: string | undefined;
+  readonly children: (row: Row) => ReactNode;
+}) {
+  const sorted = useSorting(rows, sortBy);
+  return (
+    <Table columns={columns} sorting={sorted.sorting} className={className}>
+      {sorted.rows.map(children)}
+    </Table>
   );
 }
 
 export function Table({
   columns,
+  sorting,
   children,
   className,
 }: {
   readonly columns: ReadonlyArray<Column>;
+  readonly sorting?: Sorting | undefined;
   readonly children: ReactNode;
   readonly className?: string | undefined;
 }) {
@@ -59,7 +149,7 @@ export function Table({
       <thead>
         <tr>
           {columns.map((column) => (
-            <Th key={headOf(column).label} column={column} />
+            <Th key={headOf(column).label} column={column} sorting={sorting} />
           ))}
         </tr>
       </thead>

@@ -11,7 +11,7 @@ import * as Client from "./Client.ts";
 import * as Input from "./Input.ts";
 import { showAccepted } from "./Operations.ts";
 import * as Render from "./Render.ts";
-import { metricsCommand, runCommand } from "./Runs.ts";
+import { logsCommand, metricsCommand, runCommand } from "./Runs.ts";
 
 const stateOf = (unit: Catalog.Unit) =>
   `${Render.orDash(unit.observedState)} (wants ${unit.wantedState})`;
@@ -240,7 +240,7 @@ const consoleCommand = Command.make("console").pipe(
 );
 
 export const unit = Command.make("unit").pipe(
-  Command.withDescription("Manage units, power state, consoles, runs, and metrics"),
+  Command.withDescription("Manage units, power state, consoles, logs, runs, and metrics"),
   Command.withSubcommands([
     unitList,
     unitGet,
@@ -256,6 +256,7 @@ export const unit = Command.make("unit").pipe(
     power("restart", "Restart a unit", "restart"),
     power("cancel-wait", "Cancel a unit's wait on startup dependencies", "cancel_wait"),
     consoleCommand,
+    logsCommand,
     runCommand,
     metricsCommand,
   ]),

@@ -10,7 +10,8 @@ import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { LoadMore } from "../ui/LoadMore.tsx";
 import { Time } from "../ui/Time.tsx";
-import { humanize, OperationBadge, OperationDetail } from "./OperationDetail.tsx";
+import { OperationBadge, OperationDetail } from "./OperationDetail.tsx";
+import { humanize } from "./words.ts";
 
 type Operation = Schemas["Operation"];
 

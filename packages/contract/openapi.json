@@ -27509,6 +27509,18 @@
           },
           "hasLogs": {
             "type": "boolean"
+          },
+          "firstSeq": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -27520,7 +27532,7 @@
           "hasLogs"
         ],
         "additionalProperties": false,
-        "description": "One inspected container run of a unit. `exitedAt` and `cause` are `null` while it runs. `hasLogs`: the console recorded where this run's output starts, so `/runs/:runId/logs` can read it back while the console still keeps it."
+        "description": "One inspected container run of a unit. `exitedAt` and `cause` are `null` while it runs. `hasLogs`: the console recorded where this run's output starts, so `/runs/:runId/logs` can read it back while the console still keeps it. `firstSeq`: the console `seq` that output starts at, `null` when not recorded; a run's output ends where the next run's starts."
       },
       "RunCause": {
         "type": "string",

@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Formatter from "effect/Formatter";
 
 import { Organisations } from "#access/Organisations.ts";
+import { ADMIN } from "#access/TestAccess.ts";
 import { as, type Sent } from "#api/TestHttp.ts";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
@@ -76,6 +77,13 @@ layer(TestStore.platform, { buildPerTest: true })("address release", (it) => {
         assert.notStrictEqual(failed.state, "done");
         const [container] = yield* (yield* Engine).listContainers({ [Label.unit]: old.id });
         assert.isDefined(container, "the container is still there");
+        assert.deepStrictEqual(
+          [Label.unit, Label.unitName, Label.projectName, Label.organisationName].map(
+            (label) => container?.labels[label],
+          ),
+          [old.id, "old", node.project.name, ADMIN.organisationName],
+          "docker ps reads by name, beside the ids that identify",
+        );
         const blocked = yield* node.send(`/v1/projects/${node.project.id}/units`, {
           method: "POST",
           cookie: node.cookie,

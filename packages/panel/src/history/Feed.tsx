@@ -29,7 +29,7 @@ import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { dayHeading, useNow } from "../ui/Time.tsx";
 import { actorDisplay, type ActorView } from "./actor.ts";
-import { namesServer, readVerb, serverTabOf, type Glyph, type Tone } from "./verbs.ts";
+import { namesServer, readVerb, runSearchOf, serverTabOf, type Glyph, type Tone } from "./verbs.ts";
 
 type Entry = Schemas["HistoryEntry"];
 
@@ -155,10 +155,14 @@ function Facts({ entry }: { readonly entry: Entry }) {
     <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
       <span className="flex min-w-0 items-center gap-1.5">
         <ActorMark actor={actor} />
-        <span className="min-w-0 wrap-anywhere">
-          <span className={actor.removed ? "italic" : "text-foreground/80"}>{actor.name}</span>
-          {actor.owner === null ? null : <> for {actor.owner}</>}
+        <span
+          className={cn("min-w-0 wrap-anywhere", actor.removed ? "italic" : "text-foreground/80")}
+        >
+          {actor.name}
         </span>
+        {actor.owner === null ? null : (
+          <span className="min-w-0 wrap-anywhere">agent of {actor.owner}</span>
+        )}
       </span>
       <Tooltip>
         <TooltipTrigger
@@ -244,7 +248,7 @@ function OperationRow({ operation, ...props }: RowProps & { readonly operation: 
       className={cn(
         "group/row relative rounded-lg ring-1 transition-colors has-[[data-row]:focus-visible]:ring-3 has-[[data-row]:focus-visible]:ring-ring",
         open
-          ? "bg-card shadow-xs ring-border"
+          ? "my-1 bg-muted/40 ring-border"
           : "ring-transparent hover:bg-muted/50 has-[[data-row]:focus-visible]:bg-muted/50",
       )}
     >
@@ -289,7 +293,7 @@ const followUp = (entry: Entry, units: UnitNames, here: string | undefined) => {
   if (unit === undefined) return null;
   const tab = serverTabOf(readingOf(entry));
   if (tab === "overview" && entry.unitId === here) return null;
-  return paths.server(unit.org, entry.unitId, tab);
+  return `${paths.server(unit.org, entry.unitId, tab)}${tab === "console" ? runSearchOf(entry) : ""}`;
 };
 
 function Row({ expand, ...props }: RowProps & { readonly expand: boolean }) {
@@ -340,18 +344,18 @@ export function Feed({
         return (
           <section
             key={day.key}
-            className="grid gap-y-1 border-b border-border/60 py-3 first:pt-0 last:border-b-0 last:pb-0"
+            className="grid gap-y-2 border-b border-border/60 py-4 first:pt-0 last:border-b-0 last:pb-0"
           >
             <h3 className="flex items-baseline gap-1.5 text-xs">
               <span className="font-medium text-foreground">{label}</span>
               <span className="text-muted-foreground">{date}</span>
             </h3>
-            <ol className="-mx-2 flex min-w-0 flex-col">
+            <ol className="-mx-2 flex min-w-0 flex-col gap-y-1">
               {day.entries.map((entry) => (
                 <li key={entry.id} className="group/entry relative">
                   <span
                     aria-hidden
-                    className="absolute top-9 -bottom-2 left-5.5 w-px bg-border group-last/entry:hidden"
+                    className="absolute top-9 -bottom-3 left-5.5 w-px bg-border group-last/entry:hidden"
                   />
                   <Row entry={entry} units={units} here={here} expand={expand} />
                 </li>

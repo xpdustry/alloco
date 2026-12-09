@@ -1,5 +1,7 @@
+import { IdPrefixes } from "@alloco/contract/pure";
+
 import type { Schemas } from "../api/client.ts";
-import { humanize } from "../operations/OperationDetail.tsx";
+import { humanize } from "../operations/words.ts";
 import { CATEGORIES, LEVEL_LABELS } from "../org/grid.ts";
 
 type Action = Schemas["Action"];
@@ -104,7 +106,7 @@ export interface Ref {
   readonly id: string;
 }
 
-const PREFIXES: Readonly<Record<string, RefKind>> = {
+const PREFIXES: { readonly [P in IdPrefixes.Prefix]?: RefKind } = {
   org: "org",
   prj: "project",
   unt: "unit",
@@ -113,23 +115,29 @@ const PREFIXES: Readonly<Record<string, RefKind>> = {
   per: "person",
 };
 
+const isNamed = (prefix: string): prefix is keyof typeof PREFIXES =>
+  Object.hasOwn(PREFIXES, prefix);
+
 const refOfId = (id: string): Ref | null => {
-  const kind = PREFIXES[id.slice(0, id.indexOf("_"))];
+  const prefix = IdPrefixes.prefixOf(id);
+  const kind = isNamed(prefix) ? PREFIXES[prefix] : undefined;
   return kind === undefined ? null : { kind, id };
 };
 
-const SCOPE_KINDS: Readonly<Record<string, RefKind>> = {
+const SCOPE_KINDS: Readonly<Record<IdPrefixes.ScopeKind, RefKind>> = {
   org: "org",
   project: "project",
   unit: "unit",
-  person: "person",
 };
+
+const isScopeKind = (kind: string): kind is IdPrefixes.ScopeKind =>
+  Object.hasOwn(SCOPE_KINDS, kind);
 
 const refOfScope = (scope: string): Ref | null => {
   if (scope === "node") return { kind: "node", id: "node" };
   const at = scope.indexOf(":");
-  const kind = at < 0 ? undefined : SCOPE_KINDS[scope.slice(0, at)];
-  return kind === undefined ? null : { kind, id: scope.slice(at + 1) };
+  const kind = scope.slice(0, at);
+  return at < 0 || !isScopeKind(kind) ? null : { kind: SCOPE_KINDS[kind], id: scope.slice(at + 1) };
 };
 
 export const KIND_WORDS: Readonly<Record<RefKind, string>> = {

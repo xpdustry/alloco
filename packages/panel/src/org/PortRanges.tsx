@@ -36,13 +36,13 @@ import { PortMap } from "./PortMap.tsx";
 import {
   boundOf,
   MAX_PORT,
-  portOf,
-  rangeError,
   rangeLabel,
+  rangeProblem,
   rangesOf,
   rangeWords,
   readsOf,
   sizeOf,
+  typedRange,
   usedIn,
 } from "./ports.ts";
 
@@ -90,21 +90,18 @@ export function AddRangeDialog({
   const add = useAddPortRange(org);
   const [fromText, setFrom] = useState("");
   const [toText, setTo] = useState("");
-  const from = portOf(fromText);
-  const to = portOf(toText);
-  const error = rangeError(from, to, [fromText, toText]);
+  const range = typedRange(fromText, toText);
+  const error = rangeProblem(fromText, toText);
   return (
     <FormDialog
       title="Add port range"
       description="Public ports available to servers in this organisation. Ranges cannot overlap across organisations."
       submitLabel="Add range"
       pending={add.isPending}
-      ready={from !== null && to !== null && error === null}
+      ready={range !== null}
       error={add.error}
       onSubmit={() => {
-        if (from !== null && to !== null) {
-          add.mutate({ fromPort: from, toPort: to }, { onSuccess: onClose });
-        }
+        if (range !== null) add.mutate(range, { onSuccess: onClose });
       }}
       onClose={onClose}
     >
@@ -121,8 +118,16 @@ export function AddRangeDialog({
             />
           )}
         </Field>
-        <Field label="End port">
-          {(id) => <PortInput id={id} placeholder="25600" value={toText} onChange={setTo} />}
+        <Field label="End port" hint="Leave empty for a single port.">
+          {(id, hint) => (
+            <PortInput
+              id={id}
+              hint={hint}
+              placeholder={fromText.trim() === "" ? "Same as start" : fromText.trim()}
+              value={toText}
+              onChange={setTo}
+            />
+          )}
         </Field>
       </div>
     </FormDialog>

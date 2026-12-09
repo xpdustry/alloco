@@ -1,4 +1,5 @@
 import { Access, type Events, Ids } from "@alloco/contract";
+import type { HistoryVerbs } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -1054,11 +1055,12 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
     );
     const detail = yield* encodeRecovery({ decision, step: stepIdx, tag });
     const place = yield* ancestryOf(operation.scope);
+    const verb: HistoryVerbs.Verb = "operation.recovered";
     yield* sql`
       INSERT INTO history_entry
         (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json, operation_id)
       VALUES (${entryId}, ${now}, ${place.org}, ${place.project}, ${place.unit},
-        ${PrincipalLoader.actorKey(actor)}, 'operation.recovered', ${detail}, ${operation.id})
+        ${PrincipalLoader.actorKey(actor)}, ${verb}, ${detail}, ${operation.id})
     `;
     const appended: Events.EventDraft = {
       type: "history.appended",

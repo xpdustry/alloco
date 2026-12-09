@@ -1,5 +1,5 @@
 import type { Schemas } from "../api/client.ts";
-import { portOf, rangeLabel } from "../org/ports.ts";
+import { outOfBounds, portOf, rangeLabel } from "../org/ports.ts";
 
 type Protocol = Schemas["Protocol"];
 type PortRange = Pick<Schemas["PortRange"], "fromPort" | "toPort">;
@@ -56,7 +56,7 @@ export const hostPortProblem = (
   if (ranges.length === 0) return "This organisation has no public port ranges yet.";
   if (typed.trim() === "") return "Enter a public port.";
   const port = portOf(typed);
-  if (port === null) return "Port must be between 1 and 65535.";
+  if (port === null) return outOfBounds("Public port");
   if (!ranges.some((range) => inRange(port, range))) {
     return `Port is outside allowed ranges (${allowedWords(ranges)}).`;
   }
@@ -101,7 +101,7 @@ export const portDraftProblem = (
   ranges: ReadonlyArray<PortRange>,
   claims: ReadonlyArray<Claim>,
 ): string | null => {
-  if (portOf(draft.container) === null) return "Container port must be between 1 and 65535.";
+  if (portOf(draft.container) === null) return outOfBounds("Container port");
   return exposureOf(draft) === "public"
     ? hostPortProblem(draft.host, protocolsOf(draft.protocol), ranges, claims)
     : null;

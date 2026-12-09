@@ -62,7 +62,7 @@ const RunRow = Schema.Struct({
   exited_at: Schema.NullOr(Schema.Int),
   exit_code: Schema.NullOr(Schema.Int),
   cause: Schema.NullOr(Schema.String),
-  has_logs: Schema.Literals([0, 1]),
+  first_seq: Schema.NullOr(Schema.Int),
 });
 
 const RangeRow = Schema.Struct({
@@ -76,7 +76,8 @@ const runOf = (row: typeof RunRow.Type): Runtime.UnitRun => ({
   exitedAt: row.exited_at === null ? null : DateTime.makeUnsafe(row.exited_at),
   exitCode: row.exit_code,
   cause: row.cause === null ? null : isStoredCause(row.cause) ? CAUSES[row.cause] : "unknown",
-  hasLogs: row.has_logs === 1,
+  hasLogs: row.first_seq !== null,
+  firstSeq: row.first_seq,
 });
 
 const make = Effect.gen(function* () {
@@ -89,7 +90,7 @@ const make = Effect.gen(function* () {
         yield* viewer.require("power.read", { unit: unitId });
         const sql = yield* SqlClient.SqlClient;
         const rows = yield* sql`
-          SELECT id, started_at, exited_at, exit_code, cause, first_seq IS NOT NULL AS has_logs
+          SELECT id, started_at, exited_at, exit_code, cause, first_seq
           FROM run
           WHERE ${sql.and([
             sql`unit_id = ${unitId}`,

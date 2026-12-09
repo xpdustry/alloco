@@ -120,6 +120,36 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
     );
   });
 
+  describe("catalog/Projects history", () => {
+    it.effect("files a project's creation, rename and deletion under it", () =>
+      world(({ admin, org }) =>
+        Effect.gen(function* () {
+          const projects = yield* Projects;
+          const project = yield* projects.create(admin, org, { name: "main" });
+          yield* projects.update(admin, project.id, { name: "primary", revision: 1 });
+          // Saving the same name changes nothing worth a line.
+          yield* projects.update(admin, project.id, { name: "primary", revision: 2 });
+          yield* projects.delete(admin, project.id);
+          const filed = yield* select`
+            SELECT verb, organisation_id, project_id, unit_id, place, detail_json
+            FROM history_entry WHERE verb LIKE 'project.%' ORDER BY at, id
+          `;
+          const place = `project:${project.id}`;
+          assert.deepStrictEqual(filed, [
+            ["project.created", org, project.id, null, place, '{"name":"main"}'],
+            ["project.renamed", org, project.id, null, place, '{"from":"main","to":"primary"}'],
+            ["project.deleted", org, project.id, null, place, '{"name":"primary"}'],
+          ]);
+          const actors = yield* select`
+            SELECT DISTINCT actor FROM history_entry WHERE verb LIKE 'project.%'
+          `;
+          assert.strictEqual(actors.length, 1);
+          assert.notStrictEqual(actors[0]?.[0], "system");
+        }),
+      ),
+    );
+  });
+
   describe("catalog/Units", () => {
     it.effect("gives every unit finite default limits and its own bridge address", () =>
       world(({ admin, org }) =>

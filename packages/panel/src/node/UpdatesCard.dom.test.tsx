@@ -7,12 +7,6 @@ import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { UpdatesCard } from "./UpdatesCard.tsx";
 
-declare global {
-  // React reads this global to know it runs under a test.
-  var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
-}
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
 type Status = Schemas["SystemUpdateStatus"];
 
 const RELEASE: Schemas["SystemRelease"] = {

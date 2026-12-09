@@ -1296,6 +1296,9 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
             const createdProjectFrame = yield* live.next;
             assert.strictEqual(typeOf(createdProjectFrame), "resource.changed");
             assert.include(createdProjectFrame, project.id);
+            // The organisation's History records the project's creation in the same commit.
+            const createdProjectEntryFrame = yield* live.next;
+            assert.strictEqual(typeOf(createdProjectEntryFrame), "history.appended");
 
             const before = yield* send(`/v1/projects/${project.id}/units`, { cookie }).pipe(
               Effect.flatMap((sent) => as(Catalog.UnitList)(sent.json)),
@@ -1678,6 +1681,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           assert.deepStrictEqual(Arr.map(seen, typeOf), [
             "capabilities.invalidated",
             "resource.deleted",
+            "history.appended",
             "resource.changed",
           ]);
           assert.include(seen[1], deleted.id);

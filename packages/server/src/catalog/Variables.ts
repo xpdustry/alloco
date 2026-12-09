@@ -1,4 +1,5 @@
 import { Access, Catalog, type Events, Ids } from "@alloco/contract";
+import type { HistoryVerbs } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -161,19 +162,19 @@ const recordReveal = Effect.fn("Variables.recordReveal")(function* (
   const id = yield* Ids.make("aud");
   const detail = yield* Effect.orDie(encodeRevealed({ key }));
   const actorKey = PrincipalLoader.actorKey(actor);
+  const verb: HistoryVerbs.Verb = "secret.revealed";
   yield* owner.kind === "project"
     ? sql`
         INSERT INTO history_entry
           (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json)
-        SELECT ${id}, ${now}, p.organisation_id, p.id, NULL, ${actorKey}, 'secret.revealed',
-          ${detail}
+        SELECT ${id}, ${now}, p.organisation_id, p.id, NULL, ${actorKey}, ${verb}, ${detail}
         FROM project p WHERE p.id = ${owner.id}
       `
     : sql`
         INSERT INTO history_entry
           (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json)
-        SELECT ${id}, ${now}, p.organisation_id, u.project_id, u.id, ${actorKey},
-          'secret.revealed', ${detail}
+        SELECT ${id}, ${now}, p.organisation_id, u.project_id, u.id, ${actorKey}, ${verb},
+          ${detail}
         FROM unit u JOIN project p ON p.id = u.project_id WHERE u.id = ${owner.id}
       `;
   const appended: Events.EventDraft = {

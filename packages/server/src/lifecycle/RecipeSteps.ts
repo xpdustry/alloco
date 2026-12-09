@@ -8,6 +8,7 @@
  * earlier step). Secret variables are decrypted only for the worker and scrubbed from its logs.
  */
 import { Ids } from "@alloco/contract";
+import { OperationSteps } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -40,13 +41,7 @@ import { recipeAt } from "./RecipeRevisions.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
 import * as VolumeMounters from "./VolumeMounters.ts";
 
-export const RECIPE_STEPS = {
-  check: "lifecycle.recipe.check",
-  stopWriters: "lifecycle.recipe.stopWriters",
-  wipe: "lifecycle.recipe.wipe",
-  step: "lifecycle.recipe.step",
-  restartWriters: "lifecycle.recipe.restartWriters",
-} as const;
+export const RECIPE_STEPS = OperationSteps.RECIPE;
 
 const RecipePhase = Schema.Literals(["install", "update", "reinstall"]);
 export type RecipePhase = typeof RecipePhase.Type;

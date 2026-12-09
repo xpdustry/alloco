@@ -232,9 +232,8 @@ test("opens a file, edits it and saves it", async ({ page }) => {
   // Save is disabled while it writes too: the write has landed once nothing is unsaved.
   await expect(unsaved).toBeHidden();
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
-  // Read back from the node, not from the editor's own state.
+  // Read back from the node, not from the editor's own state: `?file=` reopens the file on reload.
   await page.reload();
-  await properties(page).click();
   await expect(page.getByText(line)).toBeVisible();
 });
 

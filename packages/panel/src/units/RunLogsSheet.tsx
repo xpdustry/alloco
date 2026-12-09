@@ -38,7 +38,7 @@ function LogLines({ lines }: { readonly lines: RunLogs["lines"] }) {
       viewportClassName="px-4 py-3 font-mono text-xs leading-relaxed"
     >
       {lines.map((line) => (
-        <ConsoleLineRow key={line.seq} line={line} />
+        <ConsoleLineRow key={line.seq} line={line} wrap stamps />
       ))}
     </ScrollArea>
   );
@@ -87,6 +87,9 @@ function LogsBody({ unit, run }: { readonly unit: string; readonly run: string }
   );
 }
 
+export type RunSummary = Pick<Schemas["UnitRun"], "id"> &
+  Partial<Pick<Schemas["UnitRun"], "startedAt" | "exitedAt">>;
+
 export function RunLogsSheet({
   unit,
   run,
@@ -95,7 +98,7 @@ export function RunLogsSheet({
   onOpenChange,
 }: {
   readonly unit: string;
-  readonly run: Schemas["UnitRun"];
+  readonly run: RunSummary;
   readonly view: RunDescription;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -106,15 +109,21 @@ export function RunLogsSheet({
         <SheetHeader className="border-b pr-12">
           <SheetTitle>Run logs: {view.label}</SheetTitle>
           <SheetDescription>
-            Started <Time at={run.startedAt} />
-            {run.exitedAt === null ? (
-              ", still running"
+            {run.startedAt === undefined ? (
+              run.id
             ) : (
               <>
-                , ended <Time at={run.exitedAt} />
+                Started <Time at={run.startedAt} />
+                {run.exitedAt == null ? (
+                  ", still running"
+                ) : (
+                  <>
+                    , ended <Time at={run.exitedAt} />
+                  </>
+                )}
+                {view.detail === null ? "" : `. ${view.detail}.`}
               </>
             )}
-            {view.detail === null ? "" : `. ${view.detail}.`}
           </SheetDescription>
         </SheetHeader>
         {open ? <LogsBody unit={unit} run={run.id} /> : null}

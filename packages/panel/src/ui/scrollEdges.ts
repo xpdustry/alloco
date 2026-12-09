@@ -1,0 +1,43 @@
+/** Which edges of a scrolling element have more of its content beyond them, kept current as it scrolls and resizes. */
+import { useState, type UIEvent } from "react";
+
+interface Beyond {
+  /** More lies before the visible part: to the left, or above. */
+  readonly start: boolean;
+  /** More lies after it: to the right, or below. */
+  readonly end: boolean;
+}
+
+type Axis = "x" | "y";
+
+/** 1 px tolerance for subpixel layout sizes falling short of the scroll size. */
+const beyondOf = (box: HTMLElement, axis: Axis): Beyond =>
+  axis === "x"
+    ? {
+        start: box.scrollLeft > 1,
+        end: box.scrollLeft + box.clientWidth < box.scrollWidth - 1,
+      }
+    : {
+        start: box.scrollTop > 1,
+        end: box.scrollTop + box.clientHeight < box.scrollHeight - 1,
+      };
+
+/** Give `watch` as the scrolling element's `ref` and `onScroll` as its scroll handler. */
+export const useScrollEdges = (axis: Axis) => {
+  const [beyond, setBeyond] = useState<Beyond>({ start: false, end: false });
+  const read = (box: HTMLElement) => {
+    const next = beyondOf(box, axis);
+    setBeyond((old) => (old.start === next.start && old.end === next.end ? old : next));
+  };
+  return {
+    beyond,
+    watch: (box: HTMLElement | null) => {
+      if (box === null) return;
+      const observer = new ResizeObserver(() => read(box));
+      observer.observe(box);
+      if (box.firstElementChild !== null) observer.observe(box.firstElementChild);
+      return () => observer.disconnect();
+    },
+    onScroll: (event: UIEvent<HTMLElement>) => read(event.currentTarget),
+  };
+};

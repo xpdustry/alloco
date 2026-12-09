@@ -3,11 +3,11 @@ import { useState, type ReactNode } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
-import { fileRootsQuery } from "../api/files.ts";
+import { fileRootsQuery, filesQuery } from "../api/files.ts";
 import { dataOf, remoteOf, type QueryResult, type RemoteData } from "../api/remote.ts";
 import { keyPatchesQuery, managedFilesQuery } from "../api/storage.ts";
 import { useMe } from "../navigation/me.ts";
-import { guarded, useSearchParam } from "../navigation/router.ts";
+import { guarded, navigate, useRoutePath, useSearchParam } from "../navigation/router.ts";
 import { togglePin, usePins } from "../pins/pins.ts";
 import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
@@ -29,14 +29,16 @@ import { Filters, TreeHead } from "./TreeHead.tsx";
 import { TreeToggle, useTreeShown } from "./TreeToggle.tsx";
 import {
   gateOf,
+  linkedEntryOf,
   linkedOf,
+  linkSearchOf,
   openedByPick,
   openedFor,
   parentOf,
   rootOf,
   selectedEntryOf,
-  startOf,
   toggled,
+  type FileLink,
   type ManagePrompt,
   type SelectedEntry,
 } from "./workspace.ts";
@@ -150,11 +152,117 @@ function VolumePane({
   );
 }
 
+const useHydratedFile = (
+  unitId: string,
+  browsable: boolean,
+  mounts: ReadonlyArray<Schemas["UnitMount"]>,
+  linkedFile: string | null,
+  listed: ReadonlyMap<string, SelectedEntry>,
+): SelectedEntry | null => {
+  const pendingFile =
+    linkedFile !== null && rootOf(mounts, linkedFile) !== null && !listed.has(linkedFile)
+      ? linkedFile
+      : null;
+  const parent = pendingFile === null ? null : parentOf(pendingFile);
+  const listing = useQuery({
+    ...filesQuery(unitId, parent ?? "/"),
+    enabled: browsable && parent !== null && rootOf(mounts, parent) !== null,
+  });
+  if (pendingFile === null || parent === null) return null;
+  const prefix = parent === "/" ? "" : parent;
+  const hit = listing.data?.entries.find(
+    (entry) => entry.type !== "directory" && `${prefix}/${entry.name}` === pendingFile,
+  );
+  if (hit === undefined) return null;
+  return {
+    path: pendingFile,
+    folder: false,
+    size: hit.size,
+    hidden: hit.managed === "hidden",
+  };
+};
+
+const useWorkspaceNavigation = ({
+  unitId,
+  browsable,
+  mounts,
+  roots,
+  extra,
+  link,
+}: {
+  readonly unitId: string;
+  readonly browsable: boolean;
+  readonly mounts: ReadonlyArray<Schemas["UnitMount"]>;
+  readonly roots: ReadonlyArray<string>;
+  readonly extra: ReadonlyArray<string>;
+  readonly link: FileLink;
+}) => {
+  const here = useRoutePath();
+  const [listed, setListed] = useState<ReadonlyMap<string, SelectedEntry>>(() => new Map());
+  const linkedFile = linkedOf(mounts, link.file, extra);
+  const hydrated = useHydratedFile(unitId, browsable, mounts, linkedFile, listed);
+  const knownListed = hydrated === null ? listed : new Map(listed).set(hydrated.path, hydrated);
+  const linked = linkedEntryOf(mounts, link, knownListed, extra);
+  const [shown, setShown] = useState<SelectedEntry>(linked);
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => openedFor(new Set(), roots, linked));
+  const [paned, setPaned] = useState(
+    () => linkedOf(mounts, link.path, extra) !== null || linkedFile !== null,
+  );
+  // Back and Forward, or a reloaded `?file=` link whose parent listing just arrived, update `shown`.
+  const [followed, setFollowed] = useState({
+    path: link.path,
+    file: link.file,
+    target: linked.path,
+  });
+  const syncNeeded =
+    followed.path !== link.path ||
+    followed.file !== link.file ||
+    (linkedFile !== null && linked.path === linkedFile && followed.target !== linkedFile);
+  if (syncNeeded) {
+    setFollowed({ path: link.path, file: link.file, target: linked.path });
+    if (hydrated !== null) setListed(knownListed);
+    if (linked.path !== shown.path || linked.folder !== shown.folder) {
+      setShown(linked);
+      setPaned(true);
+      setOpen(openedFor(open, roots, linked));
+    }
+  }
+  const visit = (next: SelectedEntry) => {
+    setShown(next);
+    setPaned(true);
+    if (!next.folder) setListed(new Map(listed).set(next.path, next));
+    if (next.path !== shown.path) navigate(`${here}${linkSearchOf(next)}`);
+  };
+  return {
+    shown,
+    open,
+    setOpen,
+    paned,
+    setPaned,
+    show: (next: SelectedEntry) =>
+      guarded(() => {
+        visit(next);
+        setOpen(openedFor(open, roots, next));
+      }),
+    pick: (row: Row, unfold: boolean) =>
+      guarded(() => {
+        visit(selectedEntryOf(row));
+        setOpen(
+          openedByPick(open, roots, {
+            path: row.path,
+            unfold,
+            refocus: onPhone() && row.path === shown.path,
+          }),
+        );
+      }),
+  };
+};
+
 function Workspace({
   unit,
   mounts,
   browsable,
-  requested,
+  link,
   notable,
   config,
   start,
@@ -163,7 +271,7 @@ function Workspace({
   readonly unit: Schemas["Unit"];
   readonly mounts: ReadonlyArray<Schemas["UnitMount"]>;
   readonly browsable: boolean;
-  readonly requested: string | null;
+  readonly link: FileLink;
   readonly notable: ReturnType<typeof useNotables>;
   readonly config: Capability;
   readonly start: Capability;
@@ -174,31 +282,17 @@ function Workspace({
     action: "config.read",
     targets: { scope: `project:${unit.projectId}` },
   });
-  const first: SelectedEntry = { path: startOf(mounts, requested), folder: true, size: 0 };
-  const [shown, setShown] = useState<SelectedEntry>(first);
-  const [open, setOpen] = useState<ReadonlySet<string>>(() => openedFor(new Set(), roots, first));
+  const nav = useWorkspaceNavigation({
+    unitId: unit.id,
+    browsable,
+    mounts,
+    roots,
+    extra: notable.view.extra,
+    link,
+  });
   const [needle, setNeedle] = useState("");
   const [dotted, setDotted] = useState(false);
-  const [paned, setPaned] = useState(() => linkedOf(mounts, requested) !== null);
   const tree = useTreeShown();
-  const show = (next: SelectedEntry) =>
-    guarded(() => {
-      setShown(next);
-      setPaned(true);
-      setOpen(openedFor(open, roots, next));
-    });
-  const pick = (row: Row, unfold: boolean) =>
-    guarded(() => {
-      setShown(selectedEntryOf(row));
-      setPaned(true);
-      setOpen(
-        openedByPick(open, roots, {
-          path: row.path,
-          unfold,
-          refocus: onPhone() && row.path === shown.path,
-        }),
-      );
-    });
   const pane: PaneProps = {
     unit,
     mounts,
@@ -206,13 +300,15 @@ function Workspace({
     notable,
     config,
     start,
-    shown,
+    shown: nav.shown,
     dotted,
     kept: [...roots, ...notable.view.extra],
-    back: <TreeToggle shown={tree.shown} onBack={() => setPaned(false)} onToggle={tree.toggle} />,
+    back: (
+      <TreeToggle shown={tree.shown} onBack={() => nav.setPaned(false)} onToggle={tree.toggle} />
+    ),
     onDotted: () => setDotted((was) => !was),
     onAsk,
-    onShow: show,
+    onShow: nav.show,
   };
   return (
     <Card
@@ -224,7 +320,7 @@ function Workspace({
       <div
         className={cn(
           "flex min-w-0 flex-col md:min-h-0 md:border-r",
-          paned && "max-md:hidden",
+          nav.paned && "max-md:hidden",
           !tree.shown && "md:hidden",
         )}
       >
@@ -241,22 +337,22 @@ function Workspace({
           dotted={dotted}
           onNeedle={setNeedle}
           onDotted={setDotted}
-          onFold={() => setOpen(new Set())}
+          onFold={() => nav.setOpen(new Set())}
         />
         <Tree
           unit={unit.id}
           mounts={mounts}
-          open={open}
+          open={nav.open}
           view={dottedView(notable.view, dotted, needle)}
           notables={notable.notables}
-          selected={shown.path}
+          selected={nav.shown.path}
           needle={needle.trim().toLowerCase()}
           usage={readsUsage.allowed}
-          onToggle={(path, unfold) => setOpen(toggled(open, path, unfold))}
-          onSelect={pick}
+          onToggle={(path, unfold) => nav.setOpen(toggled(nav.open, path, unfold))}
+          onSelect={nav.pick}
         />
       </div>
-      <div className={cn("flex min-w-0 flex-col md:min-h-0", !paned && "max-md:hidden")}>
+      <div className={cn("flex min-w-0 flex-col md:min-h-0", !nav.paned && "max-md:hidden")}>
         <VolumePane {...pane} />
       </div>
     </Card>
@@ -279,7 +375,7 @@ function Screen({
   unit,
   mounts,
   browsable,
-  requested,
+  link,
   notable,
   config,
   onAsk,
@@ -287,7 +383,7 @@ function Screen({
   readonly unit: Schemas["Unit"];
   readonly mounts: ReadonlyArray<Schemas["UnitMount"]>;
   readonly browsable: boolean;
-  readonly requested: string | null;
+  readonly link: FileLink;
   readonly notable: ReturnType<typeof useNotables>;
   readonly config: Capability;
   readonly onAsk: (asking: ManagePrompt) => void;
@@ -314,11 +410,11 @@ function Screen({
     case "workspace":
       return (
         <Workspace
-          key={`${String(browsable)}:${requested ?? ""}`}
+          key={String(browsable)}
           unit={unit}
           mounts={mounts}
           browsable={browsable}
-          requested={requested}
+          link={link}
           notable={notable}
           config={config}
           start={start}
@@ -356,7 +452,7 @@ export function FilesTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   );
   const config = useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } });
   const [asking, setAsking] = useState<ManagePrompt>(null);
-  const requested = useSearchParam("path");
+  const link: FileLink = { path: useSearchParam("path"), file: useSearchParam("file") };
   return (
     <div className="flex flex-col gap-3">
       <Unread kept={notable.kept} />
@@ -375,7 +471,7 @@ export function FilesTab({ unit }: { readonly unit: Schemas["Unit"] }) {
           unit={unit}
           mounts={mounts}
           browsable={browsable}
-          requested={requested}
+          link={link}
           notable={notable}
           config={config}
           onAsk={setAsking}

@@ -13,6 +13,7 @@ import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
+import { stepLabel } from "./words.ts";
 
 type Operation = Schemas["Operation"];
 
@@ -39,15 +40,6 @@ export function OperationBadge({ state }: { readonly state: Schemas["OperationSt
   const view = OPERATION_STATES[state];
   return <Badge tone={view.tone}>{view.label}</Badge>;
 }
-
-export const humanize = (tag: string) => {
-  const words = tag
-    .replaceAll(/([a-z])([A-Z])/gu, "$1 $2")
-    .replaceAll(/[._-]+/gu, " ")
-    .trim()
-    .toLowerCase();
-  return words.charAt(0).toUpperCase() + words.slice(1);
-};
 
 const durationOf = (from: string, to: string) => {
   const ms = Math.max(0, Math.round(Date.parse(to) - Date.parse(from)));
@@ -88,7 +80,7 @@ function Steps({ operation }: { readonly operation: Operation }) {
           </span>
           <div className="min-w-0 flex-1">
             <p className="text-sm">
-              {humanize(step.tag)}
+              {stepLabel(step.tag)}
               {step.attempts > 1 ? (
                 <span className="ml-2 text-xs text-muted-foreground">
                   (attempt {step.attempts})
@@ -194,7 +186,7 @@ function LogEntry({ entry }: { readonly entry: Schemas["OperationOutput"] }) {
     <div className="overflow-hidden rounded-md border border-border">
       <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-3 py-1.5 text-xs">
         <span className="font-medium">
-          {humanize(entry.tag)}
+          {stepLabel(entry.tag)}
           <span className="ml-2 font-mono text-muted-foreground">
             {entry.step}:{entry.attempts}
           </span>

@@ -1,3 +1,4 @@
+import type { Schemas } from "../api/client.ts";
 import { ProblemError } from "../api/problem.ts";
 
 export type SetupStep = "code" | "account" | "organisation";
@@ -71,13 +72,16 @@ export const stepReady = (step: SetupStep, draft: SetupDraft, budgetChosen: bool
   Object.values(stepErrors(step, draft)).every((error) => error === null) &&
   (step !== "organisation" || budgetChosen);
 
-const FIELD_STEPS: Readonly<Record<string, SetupStep>> = {
+const FIELD_STEPS: Readonly<Record<keyof Schemas["Bootstrap"], SetupStep>> = {
   token: "code",
   username: "account",
   password: "account",
   organisationName: "organisation",
   budget: "organisation",
 };
+
+const isField = (segment: string | number): segment is keyof typeof FIELD_STEPS =>
+  typeof segment === "string" && Object.hasOwn(FIELD_STEPS, segment);
 
 const pathsOf = (error: ProblemError): ReadonlyArray<ReadonlyArray<string | number>> =>
   "errors" in error.problem && Array.isArray(error.problem.errors)
@@ -89,8 +93,7 @@ export const stepToFix = (error: unknown): SetupStep | null => {
   if (error.status === 401) return "code";
   for (const path of pathsOf(error)) {
     for (const segment of path) {
-      const step = typeof segment === "string" ? FIELD_STEPS[segment] : undefined;
-      if (step !== undefined) return step;
+      if (isField(segment)) return FIELD_STEPS[segment];
     }
   }
   return null;

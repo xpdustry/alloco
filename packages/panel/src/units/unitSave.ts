@@ -54,7 +54,7 @@ export const saveThenRestart = async (
 export const finished = (outcome: Outcome) =>
   outcome.kind !== "stale" && outcome.kind !== "refused" && outcome.kind !== "restart-failed";
 
-const FIELD_WORDS: Readonly<Record<string, string>> = {
+const FIELD_WORDS = {
   name: "name",
   "limits.cpuMillis": "CPU",
   "limits.memoryMiB": "memory",
@@ -71,19 +71,21 @@ const FIELD_WORDS: Readonly<Record<string, string>> = {
   "process.shmSizeBytes": "shared memory",
   mounts: "volumes",
   startsAfter: "start order",
-};
+} as const;
+
+type Field = keyof typeof FIELD_WORDS;
 
 /** Rebases a stale edit onto now: preserves fields the user changed from before (reporting fields changed by both in both) and takes now's values for untouched fields. */
 export const rebase = (edit: Edit, before: Unit, now: Unit) => {
   const both = new Set<string>();
-  const pick = <V>(field: string, mine: V, base: V, theirs: V): V => {
+  const pick = <V>(field: Field, mine: V, base: V, theirs: V): V => {
     if (same(mine, base)) return theirs;
-    if (!same(theirs, base) && !same(theirs, mine)) both.add(FIELD_WORDS[field] ?? field);
+    if (!same(theirs, base) && !same(theirs, mine)) both.add(FIELD_WORDS[field]);
     return mine;
   };
   const was = before.config;
   const is = now.config;
-  const take = <V>(field: string, mine: V | undefined, base: V, theirs: V): V =>
+  const take = <V>(field: Field, mine: V | undefined, base: V, theirs: V): V =>
     mine === undefined ? theirs : pick(field, mine, base, theirs);
   const process = (mine: Schemas["ProcessInput"]): Schemas["ProcessInput"] => {
     const base = was?.process ?? null;
@@ -162,7 +164,7 @@ const mergeMounts = (
   mine: ReadonlyArray<Mount>,
   base: ReadonlyArray<Mount>,
   theirs: ReadonlyArray<Mount>,
-  pick: <V>(field: string, mine: V, base: V, theirs: V) => V,
+  pick: <V>(field: Field, mine: V, base: V, theirs: V) => V,
 ): Array<Mount> => {
   const byVolume = (mounts: ReadonlyArray<Mount>) =>
     new Map(mounts.map((mount) => [mount.volumeId, mount]));

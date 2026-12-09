@@ -1,5 +1,7 @@
+import type { HistoryVerbs } from "@alloco/contract/pure";
+
 import type { ServerTab } from "../navigation/router.ts";
-import { humanize } from "../operations/OperationDetail.tsx";
+import { humanize } from "../operations/words.ts";
 
 export type Tone = "up" | "down" | "cycle" | "self" | "domain" | "plain";
 
@@ -43,7 +45,7 @@ const standaloneEnding = (detail: Detail) => {
   return summary === null ? null : summary.charAt(0).toUpperCase() + summary.slice(1);
 };
 
-const READINGS: Readonly<Record<string, (detail: Detail) => Reading>> = {
+const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>> = {
   "unit.created": () => ({
     before: "Created",
     after: "",
@@ -72,13 +74,6 @@ const READINGS: Readonly<Record<string, (detail: Detail) => Reading>> = {
     glyph: "lost",
     tone: "down",
     note: text(detail["reason"]),
-  }),
-  "unit.start.cancelled": () => ({
-    before: "Cancelled start of",
-    after: "",
-    glyph: "stop",
-    tone: "plain",
-    note: null,
   }),
   "unit.stop": (detail) => ({
     before: "Stopped",
@@ -144,6 +139,31 @@ const READINGS: Readonly<Record<string, (detail: Detail) => Reading>> = {
     glyph: "disk",
     tone: "self",
     note: text(detail["volumes"]),
+  }),
+  "project.created": (detail) => ({
+    before: `Created project ${text(detail["name"]) ?? ""}`.trim(),
+    after: "",
+    glyph: "other",
+    tone: "plain",
+    note: null,
+  }),
+  "project.renamed": (detail) => {
+    const from = text(detail["from"]);
+    const to = text(detail["to"]);
+    return {
+      before: to === null ? "Renamed the project" : `Renamed the project to ${to}`,
+      after: "",
+      glyph: "other",
+      tone: "plain",
+      note: from === null ? null : `Was ${from}`,
+    };
+  },
+  "project.deleted": (detail) => ({
+    before: `Deleted project ${text(detail["name"]) ?? ""}`.trim(),
+    after: "",
+    glyph: "delete",
+    tone: "plain",
+    note: null,
   }),
   "person.created": () => ({
     before: "Created an account",
@@ -224,16 +244,21 @@ const detailLine = (detail: Detail) => {
   return parts.length === 0 ? null : parts.join(", ");
 };
 
-export const readVerb = (verb: string, detail: Detail): Reading =>
-  READINGS[verb]?.(detail) ?? {
-    before: humanize(verb),
-    after: "",
-    glyph: "other",
-    tone: "plain",
-    note: detailLine(detail),
-  };
+/** Rows filed by an older or newer node may hold verbs this panel has no reading for. */
+const isKnown = (verb: string): verb is HistoryVerbs.Verb => Object.hasOwn(READINGS, verb);
 
-export const namesServer = (verb: string) => verb.startsWith("unit.") && verb in READINGS;
+export const readVerb = (verb: string, detail: Detail): Reading =>
+  isKnown(verb)
+    ? READINGS[verb](detail)
+    : {
+        before: humanize(verb),
+        after: "",
+        glyph: "other",
+        tone: "plain",
+        note: detailLine(detail),
+      };
+
+export const namesServer = (verb: string) => verb.startsWith("unit.") && isKnown(verb);
 
 const GLYPH_TAB: Readonly<Partial<Record<Glyph, ServerTab>>> = {
   halt: "console",
@@ -245,3 +270,19 @@ const GLYPH_TAB: Readonly<Partial<Record<Glyph, ServerTab>>> = {
 
 export const serverTabOf = (reading: Reading): ServerTab =>
   reading.tone === "domain" ? "network" : (GLYPH_TAB[reading.glyph] ?? "overview");
+
+/**
+ * What a line about a run that ended adds to its Console link: the run it names, else the moment
+ * it was filed, by which the Console finds the run that crashed last before it.
+ */
+export const runSearchOf = (entry: {
+  readonly verb: string;
+  readonly detail: Detail;
+  readonly at: string;
+}) => {
+  const run = text(entry.detail["runId"]);
+  if (run !== null) return `?${new URLSearchParams({ run }).toString()}`;
+  return entry.verb === "unit.halted"
+    ? `?${new URLSearchParams({ crashed: entry.at }).toString()}`
+    : "";
+};

@@ -14,7 +14,7 @@ import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableId } from "../ui/CopyButton.tsx";
-import { Table, Td, Tr } from "../ui/DataTable.tsx";
+import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -112,6 +112,11 @@ function Status({ status }: { readonly status: Schemas["SystemStatus"] }) {
   );
 }
 
+const BACKUP_SORTS = {
+  Created: (backup: Backup) => Date.parse(backup.createdAt),
+  Size: (backup: Backup) => backup.sizeBytes,
+};
+
 function BackupRow({
   backup,
   onDelete,
@@ -170,7 +175,7 @@ function Backups() {
           list.length === 0 ? (
             <EmptyState icon="archive" title="No database backups yet" />
           ) : (
-            <Table
+            <SortedTable
               columns={[
                 "Created",
                 "Type",
@@ -179,11 +184,13 @@ function Backups() {
                 "ID",
                 { label: "Actions", hidden: true },
               ]}
+              rows={list}
+              sortBy={BACKUP_SORTS}
             >
-              {list.map((backup) => (
+              {(backup) => (
                 <BackupRow key={backup.id} backup={backup} onDelete={() => setDeleting(backup)} />
-              ))}
-            </Table>
+              )}
+            </SortedTable>
           )
         }
       </Loaded>

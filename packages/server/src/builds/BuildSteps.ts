@@ -4,6 +4,7 @@
  * row so remaining steps skip to `cleanup`; only engine or journal errors pause for recovery.
  */
 import { Ids, System } from "@alloco/contract";
+import { OperationSteps } from "@alloco/contract/pure";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -37,13 +38,7 @@ import * as BuildObjects from "./BuildObjects.ts";
 import * as BuildRows from "./BuildRows.ts";
 import * as FetchScript from "./FetchScript.ts";
 
-const BUILD_STEPS = {
-  prepare: "build.prepare",
-  fetch: "build.fetch",
-  build: "build.buildkit",
-  load: "build.load",
-  cleanup: "build.cleanup",
-} as const;
+const BUILD_STEPS = OperationSteps.BUILD;
 
 const Build = Schema.Struct({ buildId: Ids.BuildId });
 const Limited = Schema.Struct({ buildId: Ids.BuildId, limits: System.BuildSettings });

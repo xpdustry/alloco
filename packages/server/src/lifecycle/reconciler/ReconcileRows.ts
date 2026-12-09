@@ -3,6 +3,7 @@
  * and history).
  */
 import { Access, Catalog, Events, Ids } from "@alloco/contract";
+import type { HistoryVerbs } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -31,6 +32,7 @@ export interface UnitRow {
   readonly facts: UnitFacts;
   readonly name: string;
   readonly projectName: string;
+  readonly organisationName: string;
   readonly bridgeIp: string;
   readonly subnet: string;
   readonly limits: Catalog.UnitLimits;
@@ -42,6 +44,7 @@ const UnitRowSchema = Schema.Struct({
   organisation_id: Ids.OrgId,
   name: Schema.String,
   project_name: Schema.String,
+  organisation_name: Schema.String,
   bridge_ip: Schema.String,
   subnet: Schema.String,
   limits_json: Schema.fromJsonString(Catalog.UnitLimits),
@@ -53,9 +56,11 @@ const UnitRowSchema = Schema.Struct({
 export const readUnit = (unitId: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT u.id, u.project_id, p.organisation_id, u.name, p.name AS project_name, u.bridge_ip,
-        p.subnet, u.limits_json, u.desired_spec_id, u.applied_spec_id, u.applied_container_id
+      SELECT u.id, u.project_id, p.organisation_id, u.name, p.name AS project_name,
+        o.name AS organisation_name, u.bridge_ip, p.subnet, u.limits_json, u.desired_spec_id,
+        u.applied_spec_id, u.applied_container_id
       FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
+        JOIN organisation o ON o.id = p.organisation_id
       WHERE u.id = ${unitId} AND u.deleted_at IS NULL
     `.pipe(
       Rows.oneOption(UnitRowSchema),
@@ -71,6 +76,7 @@ export const readUnit = (unitId: Ids.UnitId) =>
           },
           name: row.name,
           projectName: row.project_name,
+          organisationName: row.organisation_name,
           bridgeIp: row.bridge_ip,
           subnet: row.subnet,
           limits: row.limits_json,
@@ -402,7 +408,7 @@ const encodeDetail = Schema.encodeEffect(
 export const appendHistory = Effect.fn("ReconcileRows.appendHistory")(function* (entry: {
   readonly unitId: Ids.UnitId;
   readonly actor: string;
-  readonly verb: string;
+  readonly verb: HistoryVerbs.Verb;
   readonly detail: Readonly<Record<string, string | number | boolean | null>>;
   readonly at: number;
   readonly operationId?: Ids.OperationId | null | undefined;
@@ -487,8 +493,13 @@ export interface Recording {
   }) => RunSpan | null;
 }
 
+interface Note {
+  readonly verb: HistoryVerbs.Verb;
+  readonly detail: Readonly<Record<string, string | number | boolean | null>>;
+}
+
 const notesOf = ({ plan, read }: Recording) =>
-  Arr.flatten([
+  Arr.flatten<ReadonlyArray<ReadonlyArray<Note>>>([
     plan.close?.cause === "unknown"
       ? [
           {

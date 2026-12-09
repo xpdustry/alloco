@@ -12,6 +12,7 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page, Section } from "../ui/Page.tsx";
 import { Time } from "../ui/Time.tsx";
+import { toast } from "../ui/Toaster.tsx";
 import {
   actionWords,
   constraintLines,
@@ -149,12 +150,27 @@ function Lines({
   );
 }
 
+type Decision = Schemas["RequestDecision"];
+
+const DECIDED: Readonly<
+  Record<Decision, (token: string, action: string) => Parameters<typeof toast>>
+> = {
+  allow_once: (token, action) => ["success", "Approved once", `${token} may ${action} one time.`],
+  allow_session: (token, action) => [
+    "success",
+    "Approved for this session",
+    `${token} may ${action} for the next hour without asking again.`,
+  ],
+  reject: (token, action) => ["info", "Request denied", `${token} may not ${action}.`],
+};
+
 function Decisions({ request }: { readonly request: ApprovalRequest }) {
-  const decide = useDecideRequest();
-  const pending = (decision: Schemas["RequestDecision"]) =>
+  const decide = useDecideRequest((decision) =>
+    toast(...DECIDED[decision](request.tokenName, actionWords(request.action))),
+  );
+  const pending = (decision: Decision) =>
     decide.isPending && decide.variables.decision === decision;
-  const answer = (decision: Schemas["RequestDecision"]) =>
-    decide.mutate({ requestId: request.id, decision });
+  const answer = (decision: Decision) => decide.mutate({ requestId: request.id, decision });
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Button

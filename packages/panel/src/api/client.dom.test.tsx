@@ -8,12 +8,6 @@ import { AlreadySending, dropListed, useAction } from "./client.ts";
 import { ProblemError } from "./problem.ts";
 import { createQueryClient, errorToast } from "./queryClient.ts";
 
-declare global {
-  // React reads this global to know it runs under a test.
-  var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
-}
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
 /** A change whose answer the test hands back when it wants. */
 const held = () => {
   const answers: Array<(value: string) => void> = [];

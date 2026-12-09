@@ -6,6 +6,7 @@
  * use are never re-chowned.
  */
 import { FileMode, Access, Ids } from "@alloco/contract";
+import { OperationSteps } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -55,12 +56,7 @@ const VOLUME_DIRECTORY = FileMode.of({
   group: { r: true, x: true },
 });
 
-export const PREPARATION_STEPS = {
-  allocate: "storage.volume.allocate",
-  seed: "storage.volume.seed",
-  handOver: "storage.volume.handOver",
-  permissions: "storage.volume.permissions",
-} as const;
+export const PREPARATION_STEPS = OperationSteps.VOLUME;
 
 /**
  * Image source for initial volume seeding, pinned to the immutable digest from the unit's spec.

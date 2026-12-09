@@ -8,12 +8,6 @@ import { createQueryClient } from "../api/queryClient.ts";
 import { mountEdit } from "../projects/mounts.ts";
 import { useSeeded, useUnitSave, type UnitSave } from "./UnitSave.tsx";
 
-declare global {
-  // React reads this global to know it runs under a test.
-  var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
-}
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
 const json = (status: number, body: unknown, type = "application/json") =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": type } });
 

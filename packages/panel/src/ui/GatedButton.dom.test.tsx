@@ -4,12 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GatedButton } from "./GatedButton.tsx";
 
-declare global {
-  // React reads this global to know it runs under a test.
-  var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
-}
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
 const DENIED = { allowed: false, reason: "Only owners can rename the organisation." };
 const OPEN = { allowed: true, reason: null };
 

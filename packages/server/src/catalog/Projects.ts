@@ -1,4 +1,5 @@
-import { Access, type Catalog, Ids } from "@alloco/contract";
+import { Access, type Catalog, type Events, Ids } from "@alloco/contract";
+import type { HistoryVerbs } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -18,6 +19,7 @@ import {
   type Seen,
 } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
+import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
 import { NotFound, Conflict, type StoreFailure } from "#store/Errors.ts";
@@ -27,6 +29,38 @@ import * as Rows from "#store/Rows.ts";
 import * as AddressPool from "./AddressPool.ts";
 import { ProjectNetworks } from "./ProjectNetworks.ts";
 import { endScope } from "./Scopes.ts";
+
+const encodeDetail = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+);
+
+/** Files a History entry under the project, announced on `scope`. */
+const appendHistory = Effect.fn("Projects.appendHistory")(function* (entry: {
+  readonly project: Pick<Catalog.Project, "id" | "organisationId">;
+  readonly actor: PrincipalLoader.Actor;
+  readonly verb: HistoryVerbs.Verb;
+  readonly detail: Readonly<Record<string, string>>;
+  readonly scope: Events.EventScope;
+  readonly at: number;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+  const id = yield* Ids.make("aud");
+  const detail = yield* Effect.orDie(encodeDetail(entry.detail));
+  yield* sql`
+    INSERT INTO history_entry (id, at, organisation_id, project_id, actor, verb, detail_json)
+    VALUES (${id}, ${entry.at}, ${entry.project.organisationId}, ${entry.project.id},
+      ${PrincipalLoader.actorKey(entry.actor)}, ${entry.verb}, ${detail})
+  `;
+  const appended: Events.EventDraft = {
+    type: "history.appended",
+    at: DateTime.makeUnsafe(entry.at),
+    scope: entry.scope,
+    resourceId: id,
+    revision: null,
+    data: { entryId: id },
+  };
+  return appended;
+});
 
 interface Shape {
   /** Lists projects in `org` reachable by the caller (directly or via a child unit). */
@@ -250,6 +284,14 @@ const make = Effect.gen(function* () {
           VALUES (${id}, ${target}, ${input.name}, ${subnet}, ${now}, ${now})
         `;
           const created = yield* fetchProject(id);
+          const filed = yield* appendHistory({
+            project: created,
+            actor: proof.actor,
+            verb: "project.created",
+            detail: { name: created.name },
+            scope: Access.orgScope(target),
+            at: now,
+          });
           return {
             result: created,
             events: [
@@ -260,6 +302,7 @@ const make = Effect.gen(function* () {
                 kind: "project",
                 now,
               }),
+              filed,
             ],
           };
         }),
@@ -289,6 +332,19 @@ const make = Effect.gen(function* () {
           WHERE id = ${current.id}
         `;
         const updated = yield* fetchProject(current.id);
+        const filed =
+          updated.name === current.name
+            ? []
+            : [
+                yield* appendHistory({
+                  project: current,
+                  actor: proof.actor,
+                  verb: "project.renamed",
+                  detail: { from: current.name, to: updated.name },
+                  scope: Access.projectScope(current.id),
+                  at: now,
+                }),
+              ];
         return {
           result: updated,
           events: [
@@ -299,6 +355,7 @@ const make = Effect.gen(function* () {
               kind: "project",
               now,
             }),
+            ...filed,
           ],
         };
       }),
@@ -357,6 +414,14 @@ const make = Effect.gen(function* () {
           UPDATE build SET image_removed_at = ${now}
           WHERE project_id = ${target.id} AND outcome = 'succeeded' AND image_removed_at IS NULL
         `;
+        const filed = yield* appendHistory({
+          project: target,
+          actor: proof.actor,
+          verb: "project.deleted",
+          detail: { name: target.name },
+          scope: Access.orgScope(target.organisationId),
+          at: now,
+        });
         const rights = yield* endScope(
           authorizer,
           { scope: Access.projectScope(target.id), id: target.id },
@@ -371,6 +436,7 @@ const make = Effect.gen(function* () {
               resourceId: target.id,
               now,
             }),
+            filed,
           ],
         };
       }),

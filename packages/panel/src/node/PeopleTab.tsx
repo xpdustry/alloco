@@ -15,7 +15,7 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { Table, Td, Tr } from "../ui/DataTable.tsx";
+import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Field, Input } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -262,6 +262,12 @@ function AskDialog({ kind, ...props }: AskProps & { readonly kind: Asking }) {
   return <Asked {...props} />;
 }
 
+const PEOPLE_SORTS = {
+  Person: (person: Person) => person.username,
+  Sessions: (person: Person) => person.activeSessionCount,
+  Added: (person: Person) => Date.parse(person.createdAt),
+};
+
 function PersonName({ person, me }: { readonly person: Person; readonly me: string }) {
   return (
     <span className="flex flex-wrap items-center gap-1.5">
@@ -347,15 +353,17 @@ function PeopleTable({
   readonly onAsk: (person: Person, asking: Asking) => void;
 }) {
   return (
-    <Table
+    <SortedTable
       columns={[
         "Person",
         { label: "Sessions", end: true },
         "Added",
         { label: "Actions", hidden: true },
       ]}
+      rows={people}
+      sortBy={PEOPLE_SORTS}
     >
-      {people.map((person) => (
+      {(person) => (
         <Tr key={person.id}>
           <Td>
             <PersonName person={person} me={me} />
@@ -378,8 +386,8 @@ function PeopleTable({
             />
           </Td>
         </Tr>
-      ))}
-    </Table>
+      )}
+    </SortedTable>
   );
 }
 

@@ -386,10 +386,11 @@ export const UnitRun = Schema.Struct({
   exitCode: Schema.NullOr(Schema.Int),
   cause: Schema.NullOr(RunCause),
   hasLogs: Schema.Boolean,
+  firstSeq: Schema.optionalKey(Schema.NullOr(Schema.Int)),
 }).annotate({
   identifier: "UnitRun",
   description:
-    "One inspected container run of a unit. `exitedAt` and `cause` are `null` while it runs. `hasLogs`: the console recorded where this run's output starts, so `/runs/:runId/logs` can read it back while the console still keeps it.",
+    "One inspected container run of a unit. `exitedAt` and `cause` are `null` while it runs. `hasLogs`: the console recorded where this run's output starts, so `/runs/:runId/logs` can read it back while the console still keeps it. `firstSeq`: the console `seq` that output starts at, `null` when not recorded; a run's output ends where the next run's starts.",
 });
 export type UnitRun = typeof UnitRun.Type;
 

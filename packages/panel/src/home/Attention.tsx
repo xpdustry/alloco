@@ -7,7 +7,7 @@ import { operationsQuery } from "../api/operations.ts";
 import { answered, type Failure, remoteOf } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
-import { humanize } from "../operations/OperationDetail.tsx";
+import { humanize } from "../operations/words.ts";
 import type { ProjectUnits } from "../projects/orgUnits.ts";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
