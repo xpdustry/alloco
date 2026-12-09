@@ -5,15 +5,21 @@ import type { Schemas } from "../api/client.ts";
 import { PROJECT_SHARING } from "../projects/ProjectDialogs.tsx";
 import { Field, Select } from "../ui/Field.tsx";
 import type { Options } from "../ui/options.ts";
-import { inRoleOrder, roleSummaryOf } from "./grid.ts";
+import { type RoleHome, roleGroupsOf, roleSummaryOf } from "./grid.ts";
 import { useScopeOptions } from "./ScopeName.tsx";
 
 type Role = Schemas["Role"];
 
 export const useRoles = (org: string) => useQuery(rolesQuery(org)).data?.roles;
 
-export const roleOptions = (roles: ReadonlyArray<Pick<Role, "id" | "name">>): Options =>
-  inRoleOrder(roles).map((role) => ({ value: role.id, label: role.name }));
+export const roleOptions = (
+  roles: ReadonlyArray<Pick<Role, "id" | "name">>,
+  home: RoleHome = "org",
+): Options =>
+  roleGroupsOf(roles, home).flatMap(({ group, roles: grouped }): Options => {
+    const options = grouped.map((role) => ({ value: role.id, label: role.name }));
+    return group === null ? options : [{ group, options }];
+  });
 
 const CEILING = "You can only grant permissions up to your own level.";
 

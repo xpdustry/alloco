@@ -105,14 +105,15 @@ function DeleteCard({ organisation }: { readonly organisation: Organisation }) {
       {asking ? (
         <ConfirmDialog
           title={`Delete ${organisation.name}?`}
-          confirmLabel="Delete organisation"
+          confirmLabel={`Delete ${organisation.name}`}
+          typeToConfirm={organisation.name}
           pending={remove.isPending}
           error={remove.error}
           onClose={() => setAsking(false)}
           onConfirm={() => remove.mutate(undefined, { onSuccess: () => setAsking(false) })}
         >
-          All members will immediately lose access, and all organisation settings will be
-          permanently deleted. This action cannot be undone.
+          <p>Every member loses access, and its settings are deleted.</p>
+          <p className="font-medium text-foreground">This cannot be undone.</p>
         </ConfirmDialog>
       ) : null}
     </Card>

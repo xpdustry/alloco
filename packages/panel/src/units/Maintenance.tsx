@@ -126,7 +126,8 @@ export function DeleteServerDialog({
   return (
     <ConfirmDialog
       title={`Delete ${unit.name}?`}
-      confirmLabel="Delete server"
+      confirmLabel={`Delete ${unit.name}`}
+      typeToConfirm={unit.name}
       pending={remove.isPending}
       error={remove.error}
       onClose={onClose}
@@ -134,7 +135,7 @@ export function DeleteServerDialog({
     >
       <Sentences lines={deleteWords(unit)} />
       {freed === null ? null : <BudgetPreview org={org} delta={freed} className="mt-1" />}
-      <p>Deletion is permanent.</p>
+      <p className="font-medium text-foreground">This cannot be undone.</p>
     </ConfirmDialog>
   );
 }

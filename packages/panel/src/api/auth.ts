@@ -127,7 +127,7 @@ export const useUpdateToken = () =>
   useAction(
     ({ tokenId, update }: { readonly tokenId: string; readonly update: Schemas["TokenUpdate"] }) =>
       send(api.PATCH("/v1/me/tokens/{tokenId}", { params: { path: { tokenId } }, body: update })),
-    { inline: true, success: "Token saved", invalidates: () => [keys.tokens] },
+    { inline: true, invalidates: () => [keys.tokens] },
   );
 
 export const useRevokeToken = () =>

@@ -14,14 +14,9 @@ import {
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { MIN_PASSWORD } from "../auth/setup.ts";
 import { useHoldsOnNode } from "../navigation/me.ts";
-import {
-  inRoleOrder,
-  NODE_BUILT_IN_ROLES,
-  NODE_HOME,
-  roleNameOf,
-  roleSummaryOf,
-} from "../org/grid.ts";
+import { NODE_BUILT_IN_ROLES, NODE_HOME, roleNameOf, roleSummaryOf } from "../org/grid.ts";
 import { InviteDialog, InvitesCard } from "../org/Invites.tsx";
+import { roleOptions } from "../org/RoleFields.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
@@ -282,7 +277,7 @@ function NodeRoleDialog({ person, me, onClose }: AskProps) {
               value={roleId}
               options={[
                 { value: NO_ROLE, label: "No node role" },
-                ...inRoleOrder(roles).map((role) => ({ value: role.id, label: role.name })),
+                ...roleOptions(roles, NODE_HOME),
               ]}
               onValueChange={setRoleId}
             />
@@ -513,7 +508,7 @@ function PeopleCard({ me }: { readonly me: string }) {
               {powers.entrust ? (
                 <Button size="sm" onClick={() => open(() => setInviting(true))}>
                   <Icon name="link" />
-                  Invite
+                  Invite person
                 </Button>
               ) : null}
               <Button size="sm" variant="default" onClick={() => open(() => setAdding(true))}>

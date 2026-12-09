@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { inRoleOrder } from "./grid.ts";
+import { inRoleOrder, matrixRows, NODE_HOME, roleGroupsOf } from "./grid.ts";
 
 describe("roles", () => {
   it("list Owner, Host, Operator, Viewer, then custom roles by name", () => {
@@ -20,5 +20,62 @@ describe("roles", () => {
       "Builder",
       "Moderator",
     ]);
+  });
+});
+
+describe("node roles", () => {
+  it("list the node's built-ins, its own, then the organisations' built-ins", () => {
+    const roles = [
+      { id: "rol_00000000000000000000000001", name: "Owner" },
+      { id: "rol_custom_a", name: "Auditor" },
+      { id: "rol_00000000000000000000000007", name: "Node Viewer" },
+      { id: "rol_00000000000000000000000005", name: "Node Admin" },
+      { id: "rol_00000000000000000000000003", name: "Viewer" },
+    ];
+    expect(roleGroupsOf(roles, NODE_HOME)).toEqual([
+      {
+        group: "Node roles",
+        roles: [
+          { id: "rol_00000000000000000000000005", name: "Node Admin" },
+          { id: "rol_00000000000000000000000007", name: "Node Viewer" },
+          { id: "rol_custom_a", name: "Auditor" },
+        ],
+      },
+      {
+        group: "In every organisation",
+        roles: [
+          { id: "rol_00000000000000000000000001", name: "Owner" },
+          { id: "rol_00000000000000000000000003", name: "Viewer" },
+        ],
+      },
+    ]);
+  });
+});
+
+describe("matrix", () => {
+  it("shows the Node row on the node, locks it elsewhere, and leaves it off organisation roles", () => {
+    const ids = (rows: ReturnType<typeof matrixRows>) => rows.map((row) => row.id);
+    expect(ids(matrixRows({ atNode: true, nodeRow: true }))).toEqual([
+      "node",
+      "access",
+      "config",
+      "power",
+      "data",
+      "console",
+      "network",
+    ]);
+    expect(matrixRows({ atNode: false, nodeRow: true })[0]).toMatchObject({
+      id: "node",
+      locked: true,
+    });
+    expect(ids(matrixRows({ atNode: false, nodeRow: false }))).not.toContain("node");
+  });
+
+  it("offers None on every row of a token, and only where a role can hold it otherwise", () => {
+    const power = (noneAlways: boolean) =>
+      matrixRows({ atNode: false, nodeRow: false, noneAlways }).find((row) => row.id === "power");
+    expect(power(false)?.means.none).toBeUndefined();
+    expect(power(true)?.means.none).toBeDefined();
+    expect(power(true)?.means.full).toBeUndefined();
   });
 });

@@ -1,5 +1,5 @@
 import type { Schemas } from "../api/client.ts";
-import { categoriesOf, LEVEL_LABELS, NODE_HOME } from "../org/grid.ts";
+import { type Category, categoriesOf, LEVEL_LABELS, type Level, NODE_HOME } from "../org/grid.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { placeLabel, sortGrants } from "./grants.ts";
@@ -9,9 +9,11 @@ const SHOWN = 3;
 
 const CATEGORY_LABELS = new Map(categoriesOf(NODE_HOME).map((each) => [each.id, each.label]));
 
+export const categoryLabel = (category: Category) => CATEGORY_LABELS.get(category) ?? category;
+
 /** `Data write`: one level grant's category and level. */
-export const levelText = (grant: Pick<Schemas["TokenLevelGrant"], "category" | "level">) =>
-  `${CATEGORY_LABELS.get(grant.category) ?? grant.category} ${LEVEL_LABELS[grant.level].toLowerCase()}`;
+export const levelText = (grant: { readonly category: Category; readonly level: Level }) =>
+  `${categoryLabel(grant.category)} ${LEVEL_LABELS[grant.level].toLowerCase()}`;
 
 export function GrantChips({
   directory,
