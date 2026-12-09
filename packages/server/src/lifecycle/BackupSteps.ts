@@ -33,6 +33,7 @@
  * backup pinned, for a person to decide.
  */
 import { FileMode, type Events, Ids } from "@alloco/contract";
+import { OperationSteps } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -115,13 +116,7 @@ const SCRATCH_ROOT = FileMode.of({
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 const READ_ONLY = FileMode.of({ owner: { r: true } });
 
-export const STEPS = {
-  copy: "lifecycle.backup.copy",
-  store: "lifecycle.backup.store",
-  stop: "lifecycle.restore.stop",
-  replace: "lifecycle.restore.replace",
-  start: "lifecycle.restore.start",
-} as const;
+export const STEPS = OperationSteps.BACKUP;
 
 export const BackupKind = Schema.Literals(["scheduled", "manual", "safety"]);
 

@@ -1,0 +1,50 @@
+/** Canonical operation step tags shared by the server's step handlers and the panel's labels. */
+
+export const UNIT = {
+  process: "lifecycle.unit.process",
+  resolve: "lifecycle.unit.resolve",
+  commitEdit: "lifecycle.unit.commitEdit",
+  limits: "lifecycle.unit.limits",
+  delete: "lifecycle.unit.delete",
+  restart: "lifecycle.unit.restart",
+} as const;
+
+export const RECIPE = {
+  check: "lifecycle.recipe.check",
+  stopWriters: "lifecycle.recipe.stopWriters",
+  wipe: "lifecycle.recipe.wipe",
+  step: "lifecycle.recipe.step",
+  restartWriters: "lifecycle.recipe.restartWriters",
+} as const;
+
+export const BACKUP = {
+  copy: "lifecycle.backup.copy",
+  store: "lifecycle.backup.store",
+  stop: "lifecycle.restore.stop",
+  replace: "lifecycle.restore.replace",
+  start: "lifecycle.restore.start",
+} as const;
+
+export const VOLUME = {
+  allocate: "storage.volume.allocate",
+  seed: "storage.volume.seed",
+  handOver: "storage.volume.handOver",
+  permissions: "storage.volume.permissions",
+} as const;
+
+export const BUILD = {
+  prepare: "build.prepare",
+  fetch: "build.fetch",
+  build: "build.buildkit",
+  load: "build.load",
+  cleanup: "build.cleanup",
+} as const;
+
+type Values<T extends Readonly<Record<string, string>>> = T[keyof T];
+
+export type Tag =
+  | Values<typeof UNIT>
+  | Values<typeof RECIPE>
+  | Values<typeof BACKUP>
+  | Values<typeof VOLUME>
+  | Values<typeof BUILD>;

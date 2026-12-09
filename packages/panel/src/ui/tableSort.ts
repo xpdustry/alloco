@@ -39,18 +39,25 @@ export const sortedBy = <Row>(
     return descending ? compare(b, a) : compare(a, b);
   });
 
+export type SortValues<Row, K extends string = string> = Readonly<
+  Partial<Record<K, (row: Row) => SortValue>>
+>;
+
 /** `values` maps a column's label to what its rows sort by; pass `sorting` to `Table` and render `rows`. */
-export const useSorting = <Row>(
+export const useSorting = <Row, K extends string = string>(
   rows: ReadonlyArray<Row>,
-  values: Readonly<Record<string, (row: Row) => SortValue>>,
+  values: SortValues<Row, K>,
 ): { readonly rows: ReadonlyArray<Row>; readonly sorting: Sorting } => {
   const [sort, setSort] = useState<Sort | null>(null);
-  const value = sort === null ? undefined : values[sort.by];
+  const entries = Object.entries<((row: Row) => SortValue) | undefined>(values).flatMap(
+    ([column, fn]) => (fn === undefined ? [] : ([[column, fn]] as const)),
+  );
+  const value = sort === null ? undefined : entries.find(([column]) => column === sort.by)?.[1];
   return {
     rows: sort === null || value === undefined ? rows : sortedBy(rows, value, sort.descending),
     sorting: {
       sort,
-      columns: Object.keys(values),
+      columns: entries.map(([column]) => column),
       toggle: (column) => setSort(nextSort(sort, column)),
     },
   };

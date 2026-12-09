@@ -1,3 +1,5 @@
+import type { OperationSteps } from "@alloco/contract/pure";
+
 /** A tag the panel has no words for, read from its own: `unit.start.failed` as "Unit start failed". */
 export const humanize = (tag: string) => {
   const words = tag
@@ -9,7 +11,7 @@ export const humanize = (tag: string) => {
 };
 
 /** What each step of a node operation does, by the tag the node files it under. */
-const STEP_LABELS: Readonly<Record<string, string>> = {
+const STEP_LABELS: Readonly<Record<OperationSteps.Tag, string>> = {
   "lifecycle.unit.process": "Resolve the image and save the server",
   "lifecycle.unit.resolve": "Resolve the new image and claim its volumes",
   "lifecycle.unit.commitEdit": "Save the changes",
@@ -37,6 +39,6 @@ const STEP_LABELS: Readonly<Record<string, string>> = {
   "build.cleanup": "Clean up",
 };
 
-export const stepLabel = (tag: string) => STEP_LABELS[tag] ?? humanize(tag);
+const isStepTag = (tag: string): tag is OperationSteps.Tag => Object.hasOwn(STEP_LABELS, tag);
 
-export const labelledSteps: ReadonlyArray<string> = Object.keys(STEP_LABELS);
+export const stepLabel = (tag: string) => (isStepTag(tag) ? STEP_LABELS[tag] : humanize(tag));

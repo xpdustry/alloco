@@ -8,6 +8,7 @@
  * Each step is idempotent and checks the current state when it runs, not what the request saw.
  */
 import { Access, Catalog, type Events, Ids } from "@alloco/contract";
+import { OperationSteps } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -43,14 +44,7 @@ import { UnitReconciler } from "./UnitReconciler.ts";
 import { AskedSpec, recordedProcess } from "./UnitSpecs.ts";
 import * as VolumeMounters from "./VolumeMounters.ts";
 
-export const UNIT_STEPS = {
-  process: "lifecycle.unit.process",
-  resolve: "lifecycle.unit.resolve",
-  commitEdit: "lifecycle.unit.commitEdit",
-  limits: "lifecycle.unit.limits",
-  delete: "lifecycle.unit.delete",
-  restart: "lifecycle.unit.restart",
-} as const;
+export const UNIT_STEPS = OperationSteps.UNIT;
 
 const ProcessInput = Schema.Struct({
   unitId: Ids.UnitId,

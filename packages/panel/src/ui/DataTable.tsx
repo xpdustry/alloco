@@ -8,7 +8,7 @@ import { useState, type ComponentProps, type ReactNode } from "react";
 
 import { cn } from "./cn.ts";
 import { ScrollArea } from "./ScrollArea.tsx";
-import { useSorting, type Sorting, type SortValue } from "./tableSort.ts";
+import { useSorting, type Sorting, type SortValues } from "./tableSort.ts";
 
 export type Column =
   | string
@@ -93,20 +93,26 @@ function Th({
   );
 }
 
+type ColumnLabel<C extends Column> = C extends string
+  ? C
+  : C extends { readonly label: infer L extends string }
+    ? L
+    : never;
+
 /**
  * A `Table` whose headers sort its rows: `sortBy` maps a column's label to what a row sorts by
  * there, and the columns it leaves out do not sort. Unsorted, the rows keep the order given.
  */
-export function SortedTable<Row>({
+export function SortedTable<Row, const Columns extends ReadonlyArray<Column>>({
   columns,
   rows,
   sortBy,
   className,
   children,
 }: {
-  readonly columns: ReadonlyArray<Column>;
+  readonly columns: Columns;
   readonly rows: ReadonlyArray<Row>;
-  readonly sortBy: Readonly<Record<string, (row: Row) => SortValue>>;
+  readonly sortBy: SortValues<Row, ColumnLabel<Columns[number]>>;
   readonly className?: string | undefined;
   readonly children: (row: Row) => ReactNode;
 }) {
