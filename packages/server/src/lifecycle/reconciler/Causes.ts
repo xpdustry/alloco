@@ -4,6 +4,7 @@ export const HALTED_CAUSE = "Crashed 3 times within 10 minutes: alloco stopped r
 export const NOT_ENOUGH_BUDGET = "Not enough budget";
 export const DISK_LIMIT_CAUSE = "Stopped by alloco: over its disk limit.";
 export const WAITING_CAUSE = "Waiting for its dependencies.";
+export const QUEUED_CAUSE = "Waiting for its turn to start.";
 
 export const ENDED_CAUSE: Readonly<Record<RunCause, string>> = {
   crash: "Crashed.",

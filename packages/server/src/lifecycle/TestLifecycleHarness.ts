@@ -54,6 +54,7 @@ import { WriteDb } from "#store/WriteDb.ts";
 import * as ContainerSpec from "./ContainerSpec.ts";
 import * as LifecycleLayer from "./LifecycleLayer.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
+import type * as UnitProbes from "./UnitProbes.ts";
 import { type Activity, UnitReconciler, type UnitView } from "./UnitReconciler.ts";
 
 export const MiB = 1024 * 1024;
@@ -62,7 +63,7 @@ const VOLUMES = "/srv/alloco/volumes";
 export const MANAGED = "/srv/alloco/managed";
 export const CGROUP = "/sys/fs/cgroup";
 export const IMAGE = "registry.example/paper@sha256:abc";
-export const WAIT_MS = 120_000;
+export const WAIT_MS = 300_000;
 const EIGHT_DAYS = 8 * 86_400_000;
 export const RING_HORIZON_MS = 3_600_000;
 
@@ -555,3 +556,43 @@ export const startsOf = Effect.flatMap(FakeEngineControl, (control) =>
     (calls) => Arr.filter(calls, (call) => call === "start container").length,
   ),
 );
+
+/** A node-side check that answers yes only for the addresses a test opened. */
+export const doors = () => {
+  const open = new Set<string>();
+  const asked: Array<string> = [];
+  const probe: UnitProbes.Probe = (address, asking) =>
+    Effect.sync(() => {
+      asked.push(address);
+      return open.has(address)
+        ? { ok: true, detail: `Port ${asking.port} accepts connections.` }
+        : { ok: false, detail: `Port ${asking.port} refused the connection.` };
+    });
+  return { open, asked, probe };
+};
+
+/** Marks the servers wanted running without anybody starting them: the node starts them itself. */
+export const wantRunning = (units: ReadonlyArray<Ids.UnitId>) =>
+  write(
+    SqlClient.SqlClient.use(
+      (sql) => sql`UPDATE unit SET wanted_state = 'running' WHERE ${sql.in("id", units)}`,
+    ),
+  );
+
+/** Every automatic start the node owes, queued together and granted by rank, as at boot. */
+export const automatic = Effect.gen(function* () {
+  const reconciler = yield* UnitReconciler;
+  yield* reconciler.boot;
+  yield* recorded;
+});
+
+/** Each server's state, with why for one that has no run. */
+export const statesOf = (units: ReadonlyArray<Ids.UnitId>) =>
+  Effect.forEach(
+    units,
+    (unitId) =>
+      Effect.map(runtimeOf(unitId), (unit) =>
+        unit.run === null ? `${unit.state}: ${unit.cause}` : unit.state,
+      ),
+    { concurrency: 1 },
+  );

@@ -242,6 +242,38 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         }),
       ),
     );
+
+    it.effect("lists a token the organisations it holds a role in, not all its owner's", () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const other = yield* send("/v1/orgs", {
+            method: "POST",
+            cookie,
+            json: { name: "friends", budget: ADMIN.budget },
+          }).pipe(Effect.flatMap((sent) => as(Access.Organisation)(sent.json)));
+          const listed = (request: Request) =>
+            send("/v1/orgs", request).pipe(
+              Effect.flatMap((sent) => as(Access.OrganisationList)(sent.json)),
+              Effect.map(({ organisations }) => Arr.map(organisations, ({ id }) => id)),
+            );
+          const minted = yield* send("/v1/me/tokens", {
+            method: "POST",
+            cookie,
+            json: {
+              name: "narrow",
+              grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
+            },
+          }).pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
+          const owners = yield* listed({ cookie });
+          const narrow = yield* listed({ bearer: minted.secret });
+          assert.sameMembers(owners, [org, other.id]);
+          assert.deepStrictEqual(narrow, [org]);
+          yield* answersProblem(send(`/v1/orgs/${other.id}`, { bearer: minted.secret }), 404);
+        }),
+      ),
+    );
   });
 
   describe("auth", () => {

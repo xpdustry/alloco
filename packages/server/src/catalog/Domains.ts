@@ -1,4 +1,4 @@
-import { Access, type Catalog, type Events, type Gateway, Ids } from "@alloco/contract";
+import { Access, type Catalog, type Events, Gateway, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -15,24 +15,32 @@ import * as Str from "effect/String";
 
 import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
-import type { Principal } from "#access/PrincipalLoader.ts";
+import { type Principal, actorKey } from "#access/PrincipalLoader.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
 import { GatewayCertificates, type Observed } from "#gateway/Certificates.ts";
+import { CloudflareDns } from "#gateway/CloudflareDns.ts";
 import type { AcmeState } from "#gateway/Config.ts";
 import { RouteSignal } from "#gateway/RouteSignal.ts";
 import * as GatewaySettings from "#gateway/Settings.ts";
 import type { CommitFailure } from "#store/Commit.ts";
 import { type StoreFailure, NotFound, Conflict, Invalid } from "#store/Errors.ts";
+import { KeyRing } from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
+import { Secrets } from "#store/Secrets.ts";
 
-import { DnsCheck } from "./DnsCheck.ts";
+import { type AddressAnswer, DnsCheck, type Session, type TxtAnswer } from "./DnsCheck.ts";
 import { DnsRecords, type DnsState, verificationOf } from "./DnsRecords.ts";
-import { type DnsLookupFailed } from "./Errors.ts";
+import * as Diagnostics from "./DomainDiagnostics.ts";
+import * as DomainDirect from "./DomainDirect.ts";
+import * as DomainProof from "./DomainProof.ts";
+import * as DomainSettings from "./DomainSettings.ts";
 import * as Hostnames from "./Hostnames.ts";
 import { requireCloudflareZone } from "./Integrations.ts";
+import { NodeIdentity } from "./NodeIdentity.ts";
 import { fetchUnit, selectPorts, unitIn } from "./UnitRows.ts";
+import * as Zones from "./Zones.ts";
 
 type DnsProvisioning = { readonly state: DnsState; readonly detail: string | null };
 
@@ -51,8 +59,10 @@ interface HttpDomain {
   readonly routeRevision: number;
   readonly verification: Verification;
   readonly certificate: Gateway.DomainCertificate;
-  /** Set while an active claim's DNS no longer points here or its verification TXT record is missing. */
+  /** Set while an active claim's DNS no longer points here. */
   readonly dnsWarning: { readonly since: DateTime.Utc; readonly detail: string } | null;
+  /** What the latest DNS check looked at and found; `null` before the first. */
+  readonly lastCheck: Gateway.DomainLastCheck | null;
   readonly createdAt: DateTime.Utc;
   readonly updatedAt: DateTime.Utc;
 }
@@ -73,14 +83,11 @@ interface DirectDomain {
 type Domain = HttpDomain | DirectDomain;
 
 /**
- * TXT record proving DNS ownership. Unverified claims do not block other projects from claiming
- * the same hostname; the first project to verify wins and drops competing unverified claims.
+ * How a claim is shown to be its owner's: by its own TXT record (`name`, `value`), or by one of
+ * the other `method`s. Unverified claims do not block other projects from claiming the same
+ * hostname; the first project verified wins and drops competing unverified claims.
  */
-interface Verification {
-  readonly name: string;
-  readonly value: string;
-  readonly verifiedAt: DateTime.Utc | null;
-}
+type Verification = Gateway.DomainVerification;
 
 interface DomainClaim {
   readonly portId: Ids.PortId;
@@ -117,7 +124,9 @@ interface Shape {
   ) => Effect.Effect<Seen<ReadonlyArray<Domain>>, ReadFailure<Forbidden | NotFound>>;
   /**
    * Claims a hostname on an HTTP port in `waiting_for_dns` state and queues an immediate DNS
-   * verification check; on any other port, claims a `direct` domain and queues a DNS record pass.
+   * verification check; on any other port, claims a `direct` domain, asks Cloudflare at once
+   * whether its integration's zone is active, and returns the domain as that left it: holding its
+   * hostname with a DNS record pass queued, or waiting, its `dns` saying what for.
    */
   readonly claim: (
     principal: Principal,
@@ -139,8 +148,10 @@ interface Shape {
     id: Ids.DomainClaimId,
   ) => Effect.Effect<PrimaryChange, RunFailure<NotFound>>;
   /**
-   * Queues an immediate DNS check for `id`, and a pass over provisioned records, instead of waiting.
-   * A `direct` domain whose records are in `conflict` or `failed` goes back to `pending` first.
+   * Checks an `http` domain's DNS now, within bounded time, and returns it as the check left it:
+   * its `lastCheck` says what was asked and found. Also queues a pass over provisioned records. A
+   * `direct` domain that waits has Cloudflare asked about its zone now; one that holds its
+   * hostname goes back to `pending` when its records are in `conflict` or `failed`.
    */
   readonly retry: (
     principal: Principal,
@@ -148,26 +159,67 @@ interface Shape {
     id: Ids.DomainClaimId,
   ) => Effect.Effect<Domain, RunFailure<NotFound>>;
   /**
-   * Checks DNS and TXT ownership for `id`. Activates waiting claims (deleting competing unverified
-   * claims); updates `dnsWarning` on active claims without removing their route.
+   * Checks DNS and ownership for `id` and records what it found as `lastCheck`. Activates waiting
+   * claims (deleting competing unverified claims); updates `dnsWarning` on active claims without
+   * removing their route. A lookup that fails is part of what it found, never a failure of the check.
    */
   readonly checkDns: (
     id: Ids.DomainClaimId,
-  ) => Effect.Effect<AcmeState, NotFound | DnsLookupFailed | StoreFailure | CommitFailure>;
-  /** Checks all `waiting_for_dns` claims and returns how many transitioned to `active`. */
+  ) => Effect.Effect<AcmeState, NotFound | StoreFailure | CommitFailure>;
+  /**
+   * Checks all `waiting_for_dns` claims, and every `direct` claim waiting for its zone, and returns
+   * how many `http` claims transitioned to `active`.
+   */
   readonly checkWaiting: Effect.Effect<number, StoreFailure | CommitFailure>;
   /** Checks all `active` claims and returns how many carry a `dnsWarning`. */
   readonly checkServed: Effect.Effect<number, StoreFailure | CommitFailure>;
   /**
    * Needs `node: full`. Reserves the panel hostname, with the DNS integration and origin lock asked
-   * (omitted ones are kept, all cleared with the hostname); fails with `Conflict` if a verified
-   * claim overlaps it.
+   * (omitted ones are kept, all cleared with the hostname); fails with `Conflict` if a claim that
+   * holds its hostname overlaps it.
    */
   readonly setPanelHostname: (
     principal: Principal,
     input: Gateway.PanelHostname,
   ) => Effect.Effect<number, RunFailure<Conflict | Invalid | NotFound>>;
   readonly panelHostname: Effect.Effect<string | null>;
+  /**
+   * Needs `node: full`. Verifies one waiting `http` claim without proof and serves it at once,
+   * whatever its DNS says, recording who did. Fails with `Conflict` when another project holds an
+   * overlapping name or another organisation has proven the hostname's zone.
+   */
+  readonly verify: (
+    principal: Principal,
+    unit: Ids.UnitId,
+    id: Ids.DomainClaimId,
+  ) => Effect.Effect<Domain, RunFailure<ClaimFailure>>;
+  readonly orgVerification: (
+    principal: Principal,
+    org: Ids.OrgId,
+  ) => Effect.Effect<Seen<Gateway.OrgDomainVerification>, ReadFailure<Forbidden | NotFound>>;
+  /** Needs `node: full`. Sets the organisation's exemption from verification, recording who did. */
+  readonly setOrgVerification: (
+    principal: Principal,
+    org: Ids.OrgId,
+    input: Gateway.OrgDomainVerificationUpdate,
+  ) => Effect.Effect<Gateway.OrgDomainVerification, RunFailure<Conflict | Invalid | NotFound>>;
+  /**
+   * Needs `node: full`. Forgets a zone the organisation proved; claims already verified through
+   * it stay.
+   */
+  readonly revokeZone: (
+    principal: Principal,
+    org: Ids.OrgId,
+    zone: string,
+  ) => Effect.Effect<void, RunFailure<NotFound>>;
+  readonly settings: (
+    principal: Principal,
+  ) => Effect.Effect<Seen<Gateway.DomainSettings>, ReadFailure<Forbidden | NotFound>>;
+  /** Needs `node: full`. */
+  readonly updateSettings: (
+    principal: Principal,
+    input: Gateway.DomainSettingsUpdate,
+  ) => Effect.Effect<Gateway.DomainSettings, RunFailure<Conflict | Invalid>>;
 }
 
 export class Domains extends Context.Service<Domains, Shape>()("alloco/catalog/Domains") {}
@@ -176,18 +228,62 @@ export class Domains extends Context.Service<Domains, Shape>()("alloco/catalog/D
 const WILDCARD_PROBE = "alloco-dns-check";
 const SERVED_CHECK_EVERY = Duration.minutes(15);
 const DNS_MOVED = "DNS no longer points at this node.";
-const PROOF_GONE = "The verification TXT record is gone.";
+/** Bounds one domain check, so `retry` answers in time whatever DNS and Cloudflare do. */
+const CHECK_TIMEOUT = Duration.seconds(20);
+/** Bounds one lookup of a check: a slow one fails alone, and what the others found stands. */
+const LOOKUP_TIMEOUT = Duration.seconds(8);
+/** Bounds a lookup whose answer the check can conclude without. */
+const OPTIONAL_TIMEOUT = Duration.seconds(3);
+const CLOUDFLARE_TIMEOUT = Duration.seconds(6);
+
+/**
+ * Runs `lookup` for at most `share`, and gives what `late` makes of the reason when it has not
+ * answered by then.
+ */
+type Within = <A>(
+  lookup: Effect.Effect<A>,
+  share: Duration.Duration,
+  late: (reason: string) => A,
+) => Effect.Effect<A>;
+
+/** One check's time: every lookup takes its own share of what is left of `CHECK_TIMEOUT`. */
+const budget = Effect.map(Clock.currentTimeMillis, (began): Within => {
+  const deadline = began + Duration.toMillis(CHECK_TIMEOUT);
+  return (lookup, share, late) =>
+    Effect.flatMap(Clock.currentTimeMillis, (now) => {
+      if (now >= deadline) {
+        return Effect.succeed(
+          late(`the check's ${Duration.format(CHECK_TIMEOUT)} ran out before this was asked`),
+        );
+      }
+      const most = Duration.min(share, Duration.millis(deadline - now));
+      return Effect.map(
+        Effect.timeoutOption(lookup, most),
+        Option.getOrElse(() => late(`no answer in ${Duration.format(most)}`)),
+      );
+    });
+});
+
+const LastCheckJson = Schema.fromJsonString(Gateway.DomainLastCheck);
+const encodeLastCheck = Schema.encodeEffect(LastCheckJson);
+const EPOCH = DateTime.makeUnsafe(0);
 
 const DnsStateRow = Schema.Literals(["pending", "synced", "conflict", "failed"]);
 
 const HttpRow = Schema.Struct({
   id: Ids.DomainClaimId,
   unit_id: Ids.UnitId,
+  project_id: Ids.ProjectId,
+  organisation_id: Ids.OrgId,
   port_id: Ids.PortId,
   hostname: Schema.String,
   kind: Schema.Literal("http"),
   verification_token: Schema.String,
   verified_at: Schema.NullOr(Schema.Int),
+  verification_method: Schema.NullOr(Gateway.VerificationMethod),
+  verification_zone: Schema.NullOr(Schema.String),
+  verification_by: Schema.NullOr(Access.Actor),
+  last_check: Schema.NullOr(LastCheckJson),
   acme_state: Schema.Literals(["waiting_for_dns", "active"]),
   dns_integration_id: Schema.NullOr(Ids.IntegrationId),
   origin_lock: Schema.Literals([0, 1]),
@@ -218,7 +314,6 @@ type DirectRow = typeof DirectRow.Type;
 const DomainRow = Schema.Union([HttpRow, DirectRow]);
 type DomainRow = typeof DomainRow.Type;
 const ClaimIdRow = Schema.Struct({ id: Ids.DomainClaimId });
-const OwnRow = Schema.Struct({ own: Schema.Literals([0, 1]) });
 const HostnameRow = Schema.Struct({ hostname: Schema.String });
 const OwnerRow = Schema.Struct({ organisation_id: Ids.OrgId });
 
@@ -238,12 +333,14 @@ const requirePanelIntegration = Effect.fn("Domains.requirePanelIntegration")(fun
 const PanelOverlapRow = Schema.Struct({
   id: Ids.DomainClaimId,
   unit_id: Ids.UnitId,
-  verified: Schema.Literals([0, 1]),
+  held: Schema.Literals([0, 1]),
 });
 const OverlapRow = Schema.Struct({
   id: Ids.DomainClaimId,
   unit_id: Ids.UnitId,
+  kind: Schema.Literals(["http", "direct"]),
   hostname: Schema.String,
+  created_at: Schema.Int,
 });
 
 const withoutWildcard = (hostname: string) => Str.replace(/^\*\./u, "")(hostname);
@@ -253,9 +350,19 @@ const verificationName = (hostname: string) => verificationOf(hostname, "").name
 const probeName = (hostname: string) =>
   Str.startsWith("*.")(hostname) ? `${WILDCARD_PROBE}.${withoutWildcard(hostname)}` : hostname;
 
-const verificationOfRow = (row: HttpRow): Verification => ({
+/** The organisation's own TXT record at the apex of the hostname's zone; `null` on a public suffix. */
+const zoneRecordOf = (hostname: string, token: string) => {
+  const zone = Zones.of(hostname);
+  return zone === null ? null : verificationOf(zone, token);
+};
+
+const verificationOfRow = (row: HttpRow, zoneToken: string): Verification => ({
   ...verificationOf(row.hostname, row.verification_token),
   verifiedAt: row.verified_at === null ? null : DateTime.makeUnsafe(row.verified_at),
+  method: row.verification_method,
+  zone: row.verification_zone,
+  by: row.verification_by,
+  zoneRecord: zoneRecordOf(row.hostname, zoneToken),
 });
 
 const PENDING: Gateway.DomainCertificate = {
@@ -286,7 +393,20 @@ const certificateOf = (row: HttpRow, observed: Observed | undefined): Gateway.Do
   }
 };
 
-const httpDomainOf = (row: HttpRow, observed: Observed | undefined): HttpDomain => ({
+/** What a domain's row cannot say of it: its certificate, its organisation's token, and when it was last checked. */
+interface Beside {
+  readonly observed: Observed | undefined;
+  readonly zoneToken: string;
+  readonly checkedAt: number | undefined;
+}
+
+/** The stored check, as of the latest one that found the same. */
+const storedCheckOf = (row: HttpRow, checkedAt: number | undefined) =>
+  row.last_check === null || checkedAt === undefined
+    ? row.last_check
+    : { ...row.last_check, checkedAt: DateTime.makeUnsafe(checkedAt) };
+
+const httpDomainOf = (row: HttpRow, { observed, zoneToken, checkedAt }: Beside): HttpDomain => ({
   id: row.id,
   unitId: row.unit_id,
   portId: row.port_id,
@@ -299,12 +419,13 @@ const httpDomainOf = (row: HttpRow, observed: Observed | undefined): HttpDomain 
   proxied: row.dns_proxied === 1,
   dns: row.dns_state === null ? null : { state: row.dns_state, detail: row.dns_detail },
   routeRevision: row.route_revision,
-  verification: verificationOfRow(row),
+  verification: verificationOfRow(row, zoneToken),
   certificate: certificateOf(row, observed),
   dnsWarning:
     row.dns_lost_at === null || row.dns_lost_detail === null
       ? null
       : { since: DateTime.makeUnsafe(row.dns_lost_at), detail: row.dns_lost_detail },
+  lastCheck: storedCheckOf(row, checkedAt),
   createdAt: DateTime.makeUnsafe(row.created_at),
   updatedAt: DateTime.makeUnsafe(row.updated_at),
 });
@@ -329,11 +450,15 @@ interface Where {
 const rowsWhere = (where: Where & { readonly kind?: Domain["kind"] }) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      SELECT d.id, p.unit_id, d.port_id, d.hostname, d.kind, d.verification_token, d.verified_at,
+      SELECT d.id, p.unit_id, u.project_id, j.organisation_id, d.port_id, d.hostname, d.kind,
+        d.verification_token, d.verified_at, d.verification_method, d.verification_zone,
+        d.verification_by, d.last_check_json AS last_check,
         d.acme_state, d.dns_integration_id, d.origin_lock, d.route_revision,
         d.dns_lost_at, d.dns_lost_detail, d.dns_provision, d.dns_proxied, d.dns_state, d.dns_detail,
         d.created_at, d.updated_at
       FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
+      JOIN unit u ON u.id = p.unit_id
+      JOIN project j ON j.id = u.project_id
       WHERE ${sql.and([
         ...(where.unit === undefined ? [] : [sql`p.unit_id = ${where.unit}`]),
         ...(where.id === undefined ? [] : [sql`d.id = ${where.id}`]),
@@ -460,7 +585,7 @@ const provisioningMoved = (current: Flags, next: Flags) =>
   current.proxied !== next.proxied ||
   (next.provisionDns && current.dnsIntegrationId !== next.dnsIntegrationId);
 
-const checkProvisioning = (hostname: string, flags: Omit<Flags, "originLock">) => {
+const checkProvisioning = (hostname: string, flags: Flags) => {
   if (flags.provisionDns && flags.dnsIntegrationId === null) {
     return Effect.fail(
       invalid(hostname, "alloco provisions DNS records through a DNS integration. Attach one."),
@@ -471,45 +596,16 @@ const checkProvisioning = (hostname: string, flags: Omit<Flags, "originLock">) =
       invalid(hostname, "Proxying applies to the records alloco provisions. Turn provisioning on."),
     );
   }
+  if (flags.originLock && flags.provisionDns && !flags.proxied) {
+    return Effect.fail(
+      invalid(
+        hostname,
+        "Origin lock admits Cloudflare's edge alone, and the DNS-only records alloco would keep send visitors straight to this node: they would get 403. Turn proxying on, or origin lock off.",
+      ),
+    );
+  }
   return Effect.void;
 };
-
-/** Refuses a hostname a `direct` domain on this node already holds. */
-const refuseDirect = Effect.fn("Domains.refuseDirect")(function* (hostname: string) {
-  const sql = yield* SqlClient.SqlClient;
-  const held = yield* Rows.count(
-    sql`SELECT count(*) AS count FROM domain_claim WHERE hostname = ${hostname} AND kind = 'direct'`,
-  );
-  if (held > 0) {
-    return yield* Conflict.make({
-      code: "hostname_taken",
-      detail: `${hostname} is already a domain for a TCP or UDP port on this node.`,
-    });
-  }
-});
-
-/** A `direct` domain holds its hostname alone: refuses one any domain on this node holds. */
-const refuseAnyClaim = Effect.fn("Domains.refuseAnyClaim")(function* (
-  hostname: string,
-  project: Ids.ProjectId,
-) {
-  const sql = yield* SqlClient.SqlClient;
-  const held = yield* sql`
-    SELECT u.project_id = ${project} AS own FROM domain_claim d
-    JOIN unit_port p ON p.id = d.port_id
-    JOIN unit u ON u.id = p.unit_id
-    WHERE d.hostname = ${hostname}
-    ORDER BY own DESC LIMIT 1
-  `.pipe(Rows.oneOption(OwnRow));
-  if (held._tag === "None") return;
-  return yield* Conflict.make({
-    code: "hostname_taken",
-    detail:
-      held.value.own === 1
-        ? `${hostname} is already claimed in this project.`
-        : `${hostname} is already claimed on this node.`,
-  });
-});
 
 const checkIntegrationChange = Effect.fn("Domains.checkIntegrationChange")(function* (
   org: Ids.OrgId,
@@ -538,7 +634,7 @@ const refuseReserved = Effect.fn("Domains.refuseReserved")(function* (
   if (covered) return yield* invalid(hostname, "This hostname is reserved for the alloco panel.");
 });
 
-/** Validates a panel hostname, rejecting verified overlaps and deleting unverified squatting claims. */
+/** Validates a panel hostname, rejecting overlaps that hold their hostname and deleting the claims that only wait. */
 const panelHostnameOf = Effect.fn("Domains.panelHostnameOf")(function* (input: string) {
   const sql = yield* SqlClient.SqlClient;
   const checked = Hostnames.check(input);
@@ -546,16 +642,15 @@ const panelHostnameOf = Effect.fn("Domains.panelHostnameOf")(function* (input: s
   if (checked.wildcard) return yield* invalid(input, "The panel needs one exact hostname.");
   const { hostname } = checked;
   const parent = Str.slice(hostname.indexOf(".") + 1)(hostname);
-  yield* refuseDirect(hostname);
   const claimed = yield* sql`
-    SELECT d.id, p.unit_id, d.verified_at IS NOT NULL AS verified
+    SELECT d.id, p.unit_id, (d.verified_at IS NOT NULL OR d.held_at IS NOT NULL) AS held
     FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
-    WHERE d.kind = 'http' AND d.hostname IN (${hostname}, ${`*.${parent}`})
+    WHERE d.hostname IN (${hostname}, ${`*.${parent}`})
   `.pipe(Rows.all(PanelOverlapRow));
-  if (Arr.some(claimed, (row) => row.verified === 1)) {
+  if (Arr.some(claimed, (row) => row.held === 1)) {
     return yield* Conflict.make({
       code: "hostname_taken",
-      detail: `A domain claim already serves ${hostname}.`,
+      detail: `A domain on this node already holds ${hostname}.`,
     });
   }
   if (claimed.length > 0) {
@@ -567,33 +662,26 @@ const panelHostnameOf = Effect.fn("Domains.panelHostnameOf")(function* (input: s
   return { hostname, dropped: claimed };
 });
 
-const ancestry = (name: string) => {
-  const labels = Str.split(name, ".");
-  return Arr.map(Arr.range(0, labels.length - 1), (index) =>
-    Arr.join(Arr.drop(labels, index), "."),
-  );
-};
-
 /**
  * Finds other projects' claims colliding with `hostname` (same name or overlapping wildcard zone):
- * with `held`, verified `http` claims and `direct` domains (their integration's zone token is their
- * proof); without, unverified `http` claims. Within a single project, exact claims under its own
- * wildcard are allowed.
+ * with `held`, verified `http` claims and `direct` domains whose zone Cloudflare called active;
+ * without, the claims of either kind that still wait. Within a single project, exact claims under
+ * its own wildcard are allowed.
  */
 const overlapping = (hostname: string, project: Ids.ProjectId, held: boolean) =>
   SqlClient.SqlClient.use((sql) => {
     const wildcard = Str.startsWith("*.")(hostname);
     const name = withoutWildcard(hostname);
-    const coveringWildcards = Arr.map(ancestry(name), (zone) => `*.${zone}`);
+    const coveringWildcards = Arr.map(Hostnames.ancestry(name), (zone) => `*.${zone}`);
     return sql`
-      SELECT d.id, p.unit_id, d.hostname FROM domain_claim d
+      SELECT d.id, p.unit_id, d.kind, d.hostname, d.created_at FROM domain_claim d
       JOIN unit_port p ON p.id = d.port_id
       JOIN unit u ON u.id = p.unit_id
       WHERE u.project_id != ${project}
         AND ${
           held
-            ? sql`(d.verified_at IS NOT NULL OR d.kind = 'direct')`
-            : sql`(d.verified_at IS NULL AND d.kind = 'http')`
+            ? sql`(d.verified_at IS NOT NULL OR d.held_at IS NOT NULL)`
+            : sql`(d.verified_at IS NULL AND d.held_at IS NULL)`
         }
         AND (${sql.or([
           sql`d.hostname = ${hostname}`,
@@ -609,7 +697,7 @@ const fencedOverlap = (hostname: string) =>
   SqlClient.SqlClient.use((sql) => {
     const wildcard = Str.startsWith("*.")(hostname);
     const name = withoutWildcard(hostname);
-    const coveringWildcards = Arr.map(ancestry(name), (zone) => `*.${zone}`);
+    const coveringWildcards = Arr.map(Hostnames.ancestry(name), (zone) => `*.${zone}`);
     return sql`
       SELECT value AS hostname FROM gateway_fence
       WHERE kind = 'hostname' AND (${sql.or([
@@ -620,7 +708,7 @@ const fencedOverlap = (hostname: string) =>
     `.pipe(Rows.all(HostnameRow));
   });
 
-/** Refuses overlaps with what other projects hold: verified claims and `direct` domains. */
+/** Refuses overlaps with what other projects hold: verified claims, and `direct` domains whose zone was active. */
 const refuseOverlap = Effect.fn("Domains.refuseOverlap")(function* (
   hostname: string,
   project: Ids.ProjectId,
@@ -658,6 +746,239 @@ const refuseTaken = Effect.fn("Domains.refuseTaken")(function* (
   yield* refuseOverlap(hostname, project);
 });
 
+/**
+ * Whether no other project claimed an overlapping name for an HTTP port before `row` did. A
+ * `direct` claim that waits is in nobody's way: no policy serves it without its zone.
+ */
+const firstInLine = (row: HttpRow) =>
+  Effect.map(
+    overlapping(row.hostname, row.project_id, false),
+    (rivals) =>
+      !Arr.some(
+        rivals,
+        (rival) =>
+          rival.kind === "http" &&
+          (rival.created_at < row.created_at ||
+            (rival.created_at === row.created_at && rival.id < row.id)),
+      ),
+  );
+
+/**
+ * Why `org` holds no TCP or UDP port's domain at `hostname`: another organisation proved its zone.
+ * Such a domain rests on what Cloudflare says through the claimant's own token alone, so a proof on
+ * record stands against it until a node admin revokes the zone.
+ */
+const provenElsewhere = Effect.fn("Domains.provenElsewhere")(function* (
+  org: Ids.OrgId,
+  hostname: string,
+  integration: Ids.IntegrationId | null,
+) {
+  const now = yield* Clock.currentTimeMillis;
+  const { foreign } = yield* DomainProof.factsOf(org, hostname, integration, now);
+  return foreign?.by === "zone"
+    ? `${foreign.detail} No other organisation holds a TCP or UDP port's domain in it; a node admin can revoke the proven zone.`
+    : null;
+});
+
+/** The status to keep of a zone Cloudflare was asked about; `null` when it gave no answer. */
+const statusSaid = (seen: Diagnostics.CloudflareSeen) => {
+  if ("status" in seen) return seen.status;
+  return seen.absent ? DomainProof.UNSEEN : null;
+};
+
+const NO_TOKEN: Diagnostics.CloudflareSeen = {
+  error: "the integration holds no token",
+  absent: false,
+};
+
+const sameStanding = (one: DomainDirect.Standing, other: DomainDirect.Standing) =>
+  one.state === other.state && one.detail === other.detail;
+
+const sameZone = (
+  one: DomainProof.CloudflareZone | null,
+  other: DomainProof.CloudflareZone | null,
+) =>
+  one?.id === other?.id &&
+  one?.zone === other?.zone &&
+  one?.revision === other?.revision &&
+  one?.credential === other?.credential;
+
+/**
+ * Where a waiting `direct` claim stands once Cloudflare said `seen` of its zone; `null` when
+ * nothing keeps it from holding its hostname.
+ */
+const directStanding = Effect.fn("Domains.directStanding")(function* (
+  claim: DomainDirect.Claim,
+  seen: Diagnostics.CloudflareSeen,
+) {
+  const unheld = (
+    state: DomainDirect.Standing["state"],
+    detail: string,
+  ): DomainDirect.Standing => ({
+    state,
+    detail,
+  });
+  const wait = Diagnostics.zoneWait(claim.zone, seen);
+  if (wait !== null) return unheld("failed", wait);
+  const proven = yield* provenElsewhere(claim.org, claim.hostname, claim.through?.id ?? null);
+  if (proven !== null) return unheld("conflict", proven);
+  const taken = yield* overlapping(claim.hostname, claim.project, true);
+  return taken.length > 0
+    ? unheld("conflict", `Another project on this node holds a name ${claim.hostname} overlaps.`)
+    : null;
+});
+
+/** What the node's own records say of the claim's ownership at `now`, and the proof they give it, if any. */
+const standingOf = Effect.fn("Domains.standingOf")(function* (row: HttpRow, now: number) {
+  const settings = yield* DomainSettings.read;
+  const facts = yield* DomainProof.factsOf(
+    row.organisation_id,
+    row.hostname,
+    row.dns_integration_id,
+    now,
+  );
+  const first = yield* firstInLine(row);
+  return {
+    settings,
+    facts,
+    proof: DomainProof.standing(facts, settings.domainVerification, first),
+  };
+});
+
+/** Everything a check reads of the node at `now`, before it asks DNS. */
+const contextOf = Effect.fn("Domains.contextOf")(function* (id: Ids.DomainClaimId, now: number) {
+  const row = yield* selectHttpRows({ id }).pipe(
+    Effect.flatMap(Rows.firstOr(() => NotFound.make({ resource: id }))),
+  );
+  const gateway = yield* GatewaySettings.read;
+  return {
+    row,
+    at: now,
+    cloudflare: gateway.settings.cloudflare?.ranges ?? [],
+    ...(yield* standingOf(row, now)),
+  };
+});
+type Checked = Effect.Success<ReturnType<typeof contextOf>>;
+
+/**
+ * What a proof search came to: the proof, the zone it showed the organisation to hold, what it
+ * asked, and the integration Cloudflare answered through when the proof is its answer.
+ */
+interface Evidence {
+  readonly proof: DomainProof.Proof | null;
+  readonly witnessed: string | null;
+  readonly checks: ReadonlyArray<Gateway.DomainCheck>;
+  readonly through: DomainProof.CloudflareZone | null;
+}
+
+interface Findings extends Evidence {
+  readonly answer: AddressAnswer;
+  readonly address: Gateway.DomainCheck;
+}
+
+const NO_EVIDENCE: Evidence = { proof: null, witnessed: null, checks: [], through: null };
+const TXT: DomainProof.Proof = { method: "txt", zone: null };
+const MANUAL: DomainProof.Proof = { method: "manual", zone: null };
+
+/** Whether `now` is the claim `then` was: the same name on the same port, its organisation's still. */
+const sameClaim = (then: HttpRow, now: HttpRow) =>
+  now.hostname === then.hostname &&
+  now.port_id === then.port_id &&
+  now.project_id === then.project_id &&
+  now.organisation_id === then.organisation_id &&
+  now.verification_token === then.verification_token;
+
+/**
+ * Whether what a check read before it asked DNS and Cloudflare no longer holds inside the commit
+ * that would act on it: the claim is another's, the node's records no longer give the proof they
+ * gave, or the integration Cloudflare answered through is not the one it was. The records are read
+ * as of the check's own time: the lookups it waited on make no answer it rested on older.
+ */
+const movedSince = Effect.fn("Domains.movedSince")(function* (checked: Checked, seen: Evidence) {
+  const { row } = checked;
+  const current = yield* selectHttpRows({ id: row.id }).pipe(
+    Effect.flatMap(Rows.firstOr(() => NotFound.make({ resource: row.id }))),
+  );
+  if (!sameClaim(row, current)) return true;
+  if (checked.proof !== null) {
+    const stands = (yield* standingOf(current, checked.at)).proof;
+    if (stands?.method !== checked.proof.method || stands.zone !== checked.proof.zone) return true;
+  }
+  return seen.through === null
+    ? false
+    : !(yield* DomainProof.stillHolds(row.organisation_id, row.hostname, seen.through));
+});
+
+/**
+ * Why a claim whose DNS and proof are in order must still wait, read inside the commit that would
+ * serve it: another project holds an overlapping name, or the gateway has not yet let go of the
+ * name's old route.
+ */
+const blockerOf = Effect.fn("Domains.blockerOf")(function* (row: HttpRow) {
+  if ((yield* overlapping(row.hostname, row.project_id, true)).length > 0) return "taken" as const;
+  return (yield* fencedOverlap(row.hostname)).length > 0 ? ("releasing" as const) : null;
+});
+
+/** Deletes the claims of other projects that only wait for a name `hostname` overlaps, returning their deletion events. */
+const supersede = Effect.fn("Domains.supersede")(function* (
+  hostname: string,
+  project: Ids.ProjectId,
+  now: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const superseded = yield* overlapping(hostname, project, false);
+  if (superseded.length > 0) {
+    yield* sql`DELETE FROM domain_claim WHERE ${sql.in(
+      "id",
+      Arr.map(superseded, (rival) => rival.id),
+    )}`;
+  }
+  return Arr.map(superseded, (rival) =>
+    resourceDeleted({ scope: Access.unitScope(rival.unit_id), resourceId: rival.id, now }),
+  );
+});
+
+/**
+ * Marks a waiting claim verified and served, and deletes the waiting claims of other projects it
+ * overlaps, returning their deletion events; `null` when the claim no longer waits.
+ */
+const activateRow = Effect.fn("Domains.activateRow")(function* (
+  row: HttpRow,
+  proof: DomainProof.Proof,
+  by: Access.Actor | null,
+  lastCheck: string | null,
+  now: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const moved = yield* sql`
+    UPDATE domain_claim
+    SET acme_state = 'active', verified_at = ${now}, verification_method = ${proof.method},
+      verification_zone = ${proof.zone}, verification_by = ${by},
+      last_check_json = ${lastCheck === null ? sql`last_check_json` : lastCheck},
+      route_revision = route_revision + 1, updated_at = ${now}
+    WHERE id = ${row.id} AND hostname = ${row.hostname} AND acme_state = 'waiting_for_dns'
+    RETURNING id
+  `.pipe(Rows.ids);
+  if (moved.length === 0) return null;
+  return yield* supersede(row.hostname, row.project_id, now);
+});
+
+const WAITING = Schema.Struct({ id: Ids.DomainClaimId });
+
+/** Waiting `http` claims, of one organisation or of all. */
+const waitingClaims = (org?: Ids.OrgId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT d.id FROM domain_claim d
+      JOIN unit_port p ON p.id = d.port_id
+      JOIN unit u ON u.id = p.unit_id
+      JOIN project j ON j.id = u.project_id
+      WHERE d.kind = 'http' AND d.acme_state = 'waiting_for_dns'
+        ${org === undefined ? sql`` : sql`AND j.organisation_id = ${org}`}
+      ORDER BY d.id
+    `.pipe(Rows.all(WAITING)),
+  );
+
 export interface Options {
   /** Additional panel hostnames from `ALLOCO_ORIGINS` reserved alongside `settings.panelHostname`. */
   readonly panelHostnames?: ReadonlyArray<string>;
@@ -678,11 +999,28 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
   const dnsRecords = yield* DnsRecords;
   const routeSignal = yield* RouteSignal;
   const certificates = yield* GatewayCertificates;
+  const keyRing = yield* KeyRing;
+  const secrets = yield* Secrets;
+  const cloudflareDns = yield* CloudflareDns;
+  const identity = yield* NodeIdentity;
   const due = yield* Queue.unbounded<Ids.DomainClaimId>();
   const checkSoon = (id: Ids.DomainClaimId) => Effect.asVoid(Queue.offer(due, id));
+  /** When each claim was last checked since boot: a check that finds nothing new stores nothing. */
+  const checkedAt = new Map<Ids.DomainClaimId, number>();
+  /** When Cloudflare was last asked about each other organisation's zone: its token is not a claimant's to spend. */
+  const rivalAskedAt = new Map<Ids.IntegrationId, number>();
+
+  /** The value of the organisation's own TXT record, the same for as long as the node keeps its key. */
+  const zoneTokenOf = (org: Ids.OrgId) =>
+    Effect.map(keyRing.hmac("alloco/domain-zone", org), Str.slice(0, 32));
 
   const toHttp = (row: HttpRow) =>
-    Effect.map(certificates.of(row.hostname), (observed) => httpDomainOf(row, observed));
+    Effect.zipWith(
+      certificates.of(row.hostname),
+      zoneTokenOf(row.organisation_id),
+      (observed, zoneToken) =>
+        httpDomainOf(row, { observed, zoneToken, checkedAt: checkedAt.get(row.id) }),
+    );
   const toDomain = (row: DomainRow): Effect.Effect<Domain> =>
     row.kind === "direct" ? Effect.succeed(directDomainOf(row)) : toHttp(row);
   const selectDomains = (where: Where) =>
@@ -738,12 +1076,12 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     }
     yield* checkProvisioning(hostname, {
       dnsIntegrationId: integration,
+      originLock: input.originLock === true,
       provisionDns: input.provisionDns === true,
       proxied: input.proxied === true,
     });
     yield* refuseReserved(hostname, wildcard, configured);
     yield* refuseTaken(hostname, located.projectId);
-    yield* refuseDirect(hostname);
     return { hostname, integration };
   });
 
@@ -771,17 +1109,18 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     }
     yield* requireDirectIntegration(located.organisationId, integration, hostname);
     yield* refuseReserved(hostname, false, configured);
-    yield* refuseAnyClaim(hostname, located.projectId);
-    yield* refuseOverlap(hostname, located.projectId);
+    yield* refuseTaken(hostname, located.projectId);
+    const proven = yield* provenElsewhere(located.organisationId, hostname, integration);
+    if (proven !== null) return yield* Conflict.make({ code: "hostname_taken", detail: proven });
     return { hostname, integration };
   });
 
-  const claim: Shape["claim"] = (principal, unit, input) =>
+  const claimed = (principal: Principal, unit: Ids.UnitId, input: DomainClaim) =>
     authorizer.run(
       principal,
       "network.write",
       { scope: Access.unitScope(unit) },
-      Effect.fn("Domains.claim")(function* (proof) {
+      Effect.fn("Domains.claimCommit")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const target = yield* unitIn(proof.targets.scope);
         const located = yield* fetchUnit(target);
@@ -821,10 +1160,29 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         return {
           result: { domain, primary },
           events: [domainChanged(domain, now)],
-          hotUpdates: [routeSignal.wake, checkSoon(id), dnsRecords.wake],
+          // A `direct` claim's zone is asked about before `claim` answers.
+          hotUpdates: [
+            routeSignal.wake,
+            ...(domain.kind === "direct" ? [] : [checkSoon(id)]),
+            dnsRecords.wake,
+          ],
         };
       }),
     );
+
+  const claim: Shape["claim"] = Effect.fn("Domains.claim")(function* (
+    principal: Principal,
+    unit: Ids.UnitId,
+    input: DomainClaim,
+  ) {
+    const made = yield* claimed(principal, unit, input);
+    if (made.domain.kind !== "direct") return made;
+    yield* checkDirect(made.domain.id).pipe(
+      Effect.catchCause((cause) => Effect.logWarning("direct domain zone check failed", cause)),
+    );
+    const domain = yield* readDb.read(fetchDomain(made.domain.unitId, made.domain.id));
+    return { ...made, domain };
+  });
 
   const update: Shape["update"] = (principal, unit, id, input) =>
     authorizer.run(
@@ -864,7 +1222,8 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         return {
           result: domain,
           events: [domainChanged(domain, now)],
-          hotUpdates: [routeSignal.wake, dnsRecords.wake],
+          // A newly attached integration may hold the zone that proves a waiting claim.
+          hotUpdates: [routeSignal.wake, dnsRecords.wake, checkSoon(id)],
         };
       }),
     );
@@ -886,7 +1245,11 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         return {
           result: primaryChange(before, after),
           events: [resourceDeleted({ scope: Access.unitScope(target), resourceId: id, now })],
-          hotUpdates: [routeSignal.wake, dnsRecords.wake],
+          hotUpdates: [
+            routeSignal.wake,
+            dnsRecords.wake,
+            Effect.sync(() => void checkedAt.delete(id)),
+          ],
         };
       }),
     );
@@ -920,31 +1283,440 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     return {
       result: domain,
       events: [domainChanged(domain, now)],
-      hotUpdates: [dnsRecords.wake],
+      // A claim that waits is asked about again through the integration it now has.
+      hotUpdates: [dnsRecords.wake, checkSoon(current.id)],
     };
   });
 
-  const retry: Shape["retry"] = (principal, unit, id) =>
-    authorizer.run(
-      principal,
+  const cloudflareSeen = (
+    zone: Pick<DomainProof.CloudflareZone, "credential" | "zone">,
+    within: Within,
+  ) =>
+    within<Diagnostics.CloudflareSeen>(
+      secrets.decryptVersion(zone.credential).pipe(
+        Effect.flatMap((token) => cloudflareDns.readZone(token, zone.zone)),
+        Effect.match({
+          onFailure: (error) =>
+            error._tag === "CloudflareDnsError"
+              ? { error: error.detail, absent: error.status === 404 }
+              : { error: "the integration's token cannot be read", absent: false },
+          onSuccess: ({ status }) => ({ status }),
+        }),
+      ),
+      CLOUDFLARE_TIMEOUT,
+      (error) => ({ error, absent: false }),
+    );
+
+  /** Asks Cloudflare whether one of the organisation's own integrations holds the hostname in an active zone. */
+  const cloudflareProof = Effect.fn("Domains.cloudflareProof")(function* (
+    zones: ReadonlyArray<DomainProof.CloudflareZone>,
+    within: Within,
+  ) {
+    const checks: Array<Gateway.DomainCheck> = [];
+    for (const zone of Arr.take(zones, 2)) {
+      const seen = yield* cloudflareSeen(zone, within);
+      const check = Diagnostics.cloudflareCheck(zone.zone, seen);
+      checks.push(check);
+      if (check.status === "ok") {
+        const held: Evidence = {
+          proof: { method: "cloudflare", zone: zone.zone },
+          witnessed: null,
+          checks,
+          through: zone,
+        };
+        return held;
+      }
+    }
+    const none: Evidence = { ...NO_EVIDENCE, checks };
+    return none;
+  });
+
+  const txtWithin = (session: Session, within: Within, name: string, share: Duration.Duration) =>
+    within<TxtAnswer>(session.txt(name), share, (error) => ({
+      name,
+      resolver: null,
+      error,
+      values: [],
+    }));
+
+  /**
+   * Looks for the claim's own TXT record, and for the organisation's at the apex of the hostname's
+   * zone. Either one at the apex shows the organisation to hold the zone. Once the claim's own
+   * record proves it, the apex's is looked for only briefly: it can add the zone, never the proof.
+   */
+  const txtProof = Effect.fn("Domains.txtProof")(function* (
+    row: HttpRow,
+    zone: string | null,
+    session: Session,
+    within: Within,
+  ) {
+    const own = verificationOf(row.hostname, row.verification_token);
+    const asked = yield* txtWithin(session, within, own.name, LOOKUP_TIMEOUT);
+    const txt = Diagnostics.txtCheck("txt", asked, own.value);
+    const proof = txt.status === "ok" ? TXT : null;
+    if (zone === null) {
+      const lone: Evidence = { ...NO_EVIDENCE, proof, checks: [txt] };
+      return lone;
+    }
+    const zoneToken = yield* zoneTokenOf(row.organisation_id);
+    const apex = verificationOf(zone, zoneToken);
+    const atApex = apex.name === own.name;
+    const zoneTxt = Diagnostics.txtCheck(
+      "zone_txt",
+      atApex
+        ? asked
+        : yield* txtWithin(
+            session,
+            within,
+            apex.name,
+            proof === null ? LOOKUP_TIMEOUT : OPTIONAL_TIMEOUT,
+          ),
+      apex.value,
+    );
+    const proven = zoneTxt.status === "ok";
+    const found: Evidence = {
+      proof: proof ?? (proven ? { method: "zone", zone } : null),
+      witnessed: proven || (proof !== null && atApex) ? zone : null,
+      checks: [txt, zoneTxt],
+      through: null,
+    };
+    return found;
+  });
+
+  const evidenceOf = Effect.fn("Domains.evidenceOf")(function* (
+    checked: Checked,
+    session: Session,
+    within: Within,
+  ) {
+    if (checked.proof !== null) {
+      const standing: Evidence = { ...NO_EVIDENCE, proof: checked.proof };
+      return standing;
+    }
+    const held = yield* cloudflareProof(checked.facts.cloudflare, within);
+    if (held.proof !== null) return held;
+    const published = yield* txtProof(checked.row, checked.facts.zone, session, within);
+    const all: Evidence = { ...published, checks: [...held.checks, ...published.checks] };
+    return all;
+  });
+
+  const findingsOf = (checked: Checked, answer: AddressAnswer, evidence: Evidence): Findings => ({
+    ...evidence,
+    answer,
+    address: Diagnostics.addressCheck(answer, identity.addresses, checked.cloudflare),
+  });
+
+  /**
+   * Asks DNS, and Cloudflare, what the claim needs known. A waiting claim's ownership is only sought
+   * while unproven. Each question has its own time within the check's: one left unanswered is
+   * recorded as such, and takes nothing from what the others found.
+   */
+  const inspect = Effect.fn("Domains.inspect")(function* (checked: Checked, within: Within) {
+    const name = probeName(checked.row.hostname);
+    const session = yield* dns.session(checked.settings.dnsResolvers);
+    const answer = yield* within<AddressAnswer>(
+      session.addresses(name, checked.cloudflare),
+      LOOKUP_TIMEOUT,
+      (error) => ({ name, resolver: null, error, records: [] }),
+    );
+    const evidence =
+      checked.row.acme_state === "active"
+        ? NO_EVIDENCE
+        : yield* evidenceOf(checked, session, within);
+    return findingsOf(checked, answer, evidence);
+  });
+
+  const lastCheckOf = (
+    checked: Checked,
+    seen: Findings,
+    now: number,
+    stands: { readonly active: boolean; readonly held: Diagnostics.Held | null },
+  ): Gateway.DomainLastCheck => {
+    const { row } = checked;
+    return {
+      checkedAt: DateTime.makeUnsafe(now),
+      summary: Diagnostics.summarize({
+        ...stands,
+        address: seen.address,
+        proofs: seen.checks,
+        proof: seen.proof?.method ?? row.verification_method,
+        foreign: DomainProof.hindrance(checked.facts, checked.settings.domainVerification),
+      }),
+      checks: [seen.address, ...seen.checks],
+      warnings: Diagnostics.originLockWarnings(
+        {
+          hostname: row.hostname,
+          originLock: row.origin_lock === 1,
+          provisionDns: row.dns_provision === 1,
+          proxied: row.dns_proxied === 1,
+        },
+        seen.answer,
+      ),
+    };
+  };
+
+  const timeless = (lastCheck: Gateway.DomainLastCheck) =>
+    Effect.orDie(encodeLastCheck({ ...lastCheck, checkedAt: EPOCH }));
+
+  /**
+   * Stores what a check found, and `warning` as the claim's `dnsWarning`. A check nobody asked for
+   * that found what the last one did stores nothing: the claim only remembers when it ran.
+   */
+  const record = Effect.fn("Domains.record")(function* (
+    row: HttpRow,
+    lastCheck: Gateway.DomainLastCheck,
+    warning: string | null,
+    asked: boolean,
+  ) {
+    const warned = warning !== row.dns_lost_detail;
+    const same =
+      row.last_check !== null && (yield* timeless(row.last_check)) === (yield* timeless(lastCheck));
+    if (same && !warned && !asked) return;
+    const json = yield* Effect.orDie(encodeLastCheck(lastCheck));
+    yield* authorizer.runSystem(
+      !warned
+        ? "domain DNS checked"
+        : warning === null
+          ? "domain DNS points at the node again"
+          : "domain DNS moved away",
       "network.write",
-      { scope: Access.unitScope(unit) },
-      Effect.fn("Domains.retry")(function* (proof) {
+      { scope: Access.unitScope(row.unit_id) },
+      Effect.fn("Domains.recordCommit")(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const target = yield* unitIn(proof.targets.scope);
-        const current = yield* fetchDomain(target, id);
-        if (current.kind === "http") {
-          return { result: current, hotUpdates: [checkSoon(id), dnsRecords.retry] };
+        const now = yield* Clock.currentTimeMillis;
+        const moved = yield* sql`
+          UPDATE domain_claim
+          SET last_check_json = ${json},
+            dns_lost_at = ${warning === null ? null : sql`COALESCE(dns_lost_at, ${now})`},
+            dns_lost_detail = ${warning},
+            updated_at = ${warned ? now : sql`updated_at`}
+          WHERE id = ${row.id} AND acme_state = ${row.acme_state}
+          RETURNING id
+        `.pipe(Rows.ids);
+        if (moved.length === 0) return { result: undefined };
+        const changed = yield* fetchHttp({ unit: row.unit_id, id: row.id });
+        return { result: undefined, events: [domainChanged(changed, now)] };
+      }),
+    );
+  });
+
+  /** Records `zone` as proven by the claim's organisation, unless an organisation already holds it. */
+  const proveZone = Effect.fn("Domains.proveZone")(function* (
+    row: HttpRow,
+    zone: string | null,
+    now: number,
+  ) {
+    if (zone === null || !(yield* DomainProof.recordZone(zone, row.organisation_id, now))) {
+      return [];
+    }
+    return [
+      yield* DomainProof.appendHistory({
+        actor: "system",
+        verb: "domain.zone.proven",
+        detail: { zone, hostname: row.hostname },
+        at: now,
+        place: { kind: "org", org: row.organisation_id },
+      }),
+    ];
+  });
+
+  /** Serves a waiting claim whose DNS points here and whose ownership `proof` established. */
+  const activate = (checked: Checked, seen: Findings, proof: DomainProof.Proof) => {
+    const { row } = checked;
+    return authorizer.runSystem(
+      "domain DNS points at the node",
+      "network.write",
+      { scope: Access.unitScope(row.unit_id) },
+      Effect.fn("Domains.activateCommit")(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const now = yield* Clock.currentTimeMillis;
+        const held = (yield* movedSince(checked, seen)) ? "moved" : yield* blockerOf(row);
+        const lastCheck = lastCheckOf(checked, seen, now, { active: held === null, held });
+        const json = yield* Effect.orDie(encodeLastCheck(lastCheck));
+        if (held !== null) {
+          yield* sql`
+            UPDATE domain_claim SET last_check_json = ${json}
+            WHERE id = ${row.id} AND acme_state = 'waiting_for_dns'
+          `;
+          return { result: row.acme_state };
         }
+        const dropped = yield* activateRow(row, proof, null, json, now);
+        const active = yield* fetchHttp({ unit: row.unit_id, id: row.id });
+        // Another check of the same claim got there first: say what it left.
+        if (dropped === null) return { result: active.acmeState };
+        const proven = yield* proveZone(row, seen.witnessed, now);
+        return {
+          result: active.acmeState,
+          events: [domainChanged(active, now), ...dropped, ...proven],
+          hotUpdates: [routeSignal.wake],
+        };
+      }),
+    );
+  };
+
+  /**
+   * Asks Cloudflare what it now calls each of `rivals`' zones, and keeps every answer as of when it
+   * was asked: a status, or that the token reads no such zone. One that cannot be had leaves the
+   * last answer as old as it was.
+   */
+  const askRivals = Effect.fn("Domains.askRivals")(function* (
+    rivals: ReadonlyArray<DomainProof.Rival>,
+    within: Within,
+  ) {
+    const answers = yield* Effect.forEach(
+      rivals,
+      (rival) =>
+        Effect.gen(function* () {
+          const at = yield* Clock.currentTimeMillis;
+          const seen = yield* cloudflareSeen(rival, within);
+          const status = statusSaid(seen);
+          return status === null ? [] : [{ rival, status, at }];
+        }),
+      { concurrency: "unbounded" },
+    );
+    const said = Arr.flatten(answers);
+    if (said.length === 0) return;
+    yield* authorizer.runSystem("Cloudflare zone status read", "network.write", {}, () =>
+      Effect.as(
+        Effect.forEach(
+          said,
+          ({ rival, status, at }) => DomainProof.recordZoneStatus(rival, status, at),
+          {
+            concurrency: 1,
+            discard: true,
+          },
+        ),
+        { result: undefined },
+      ),
+    );
+  });
+
+  /**
+   * Everything a check reads of the node, once Cloudflare has been asked anew about the zones of
+   * other organisations that could decide a waiting claim. Those it could not ask, or got no
+   * answer about, leave the claim without a proofless way until a later check hears of them.
+   */
+  const settled = Effect.fn("Domains.settled")(function* (id: Ids.DomainClaimId, within: Within) {
+    const now = yield* Clock.currentTimeMillis;
+    const read = yield* readDb.read(contextOf(id, now));
+    if (read.row.acme_state === "active") return read;
+    const rivals = DomainProof.unsettled(
+      read.facts,
+      read.settings.domainVerification,
+      now,
+      rivalAskedAt,
+    );
+    if (rivals.length === 0) return read;
+    for (const rival of rivals) rivalAskedAt.set(rival.id, now);
+    yield* askRivals(rivals, within);
+    const answered = yield* Clock.currentTimeMillis;
+    return yield* readDb.read(contextOf(id, answered));
+  });
+
+  const check = Effect.fn("Domains.check")(function* (id: Ids.DomainClaimId, asked: boolean) {
+    const within = yield* budget;
+    const checked = yield* settled(id, within);
+    const { row } = checked;
+    const seen = yield* inspect(checked, within);
+    const now = yield* Clock.currentTimeMillis;
+    const pointing = seen.address.status === "ok";
+    const state =
+      row.acme_state === "waiting_for_dns" && pointing && seen.proof !== null
+        ? yield* activate(checked, seen, seen.proof)
+        : row.acme_state;
+    if (state === row.acme_state) {
+      const active = row.acme_state === "active";
+      // A resolver that could not be asked says nothing of where the name points: the warning stays as it was.
+      const warning =
+        !active || pointing
+          ? null
+          : seen.address.status === "lookup_failed"
+            ? row.dns_lost_detail
+            : DNS_MOVED;
+      if (!(pointing && seen.proof !== null && !active)) {
+        yield* record(row, lastCheckOf(checked, seen, now, { active, held: null }), warning, asked);
+      }
+    }
+    checkedAt.set(id, now);
+    return state;
+  });
+
+  const checkDns: Shape["checkDns"] = (id) => check(id, false);
+
+  /**
+   * Asks Cloudflare whether a waiting `direct` claim's zone is active. Once it is, and no other
+   * organisation proved the zone or holds an overlapping name, the claim holds its hostname and the
+   * waiting claims of other projects it overlaps go; until then its `dns` says what it waits for.
+   * `null` when `id` is no `direct` claim.
+   */
+  const checkDirect = Effect.fn("Domains.checkDirect")(function* (id: Ids.DomainClaimId) {
+    const read = yield* readDb.read(DomainDirect.find(id));
+    if (Option.isNone(read)) return null;
+    const claim = read.value;
+    if (claim.held) return "held" as const;
+    const { through } = claim;
+    const within = yield* budget;
+    const asked = yield* Clock.currentTimeMillis;
+    const seen = through === null ? NO_TOKEN : yield* cloudflareSeen(through, within);
+    const stands = yield* readDb.read(directStanding(claim, seen));
+    if (stands !== null && sameStanding(stands, claim.dns)) return "waiting" as const;
+    return yield* authorizer.runSystem(
+      "direct domain's Cloudflare zone read",
+      "network.write",
+      { scope: Access.unitScope(claim.unit) },
+      Effect.fn("Domains.checkDirectCommit")(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const found = yield* DomainDirect.find(id);
+        if (Option.isNone(found)) return { result: null };
+        const current = found.value;
+        if (current.held) return { result: "held" as const };
+        // Cloudflare answered through an integration that is no longer the claim's: the next check asks anew.
+        if (!sameZone(current.through, through)) return { result: "waiting" as const };
+        const said = statusSaid(seen);
+        if (through !== null && said !== null) {
+          yield* DomainProof.recordZoneStatus(through, said, asked);
+        }
+        const changed = resourceChanged({
+          scope: Access.unitScope(current.unit),
+          resourceId: id,
+          revision: null,
+          kind: "domain",
+          now,
+        });
+        const standing = yield* directStanding(current, seen);
+        if (standing !== null) {
+          if (sameStanding(standing, current.dns)) return { result: "waiting" as const };
+          yield* DomainDirect.wait(id, standing, now);
+          return { result: "waiting" as const, events: [changed] };
+        }
+        yield* DomainDirect.hold(id, now);
+        const dropped = yield* supersede(current.hostname, current.project, now);
+        return {
+          result: "held" as const,
+          events: [...(current.dns.detail === null ? [] : [changed]), ...dropped],
+          hotUpdates: [dnsRecords.wake, routeSignal.wake],
+        };
+      }),
+    );
+  });
+
+  const retryDirect = (
+    proof: Parameters<Parameters<typeof authorizer.record>[1]>[0],
+    target: Ids.UnitId,
+    current: DirectDomain,
+  ) =>
+    authorizer.record(
+      proof,
+      Effect.fn("Domains.retryDirect")(function* () {
+        const sql = yield* SqlClient.SqlClient;
         if (current.dns.state !== "conflict" && current.dns.state !== "failed") {
           return { result: current, hotUpdates: [dnsRecords.retry] };
         }
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
           UPDATE domain_claim SET dns_state = 'pending', dns_detail = NULL, updated_at = ${now}
-          WHERE id = ${id}
+          WHERE id = ${current.id}
         `;
-        const domain = yield* fetchDomain(target, id);
+        const domain = yield* fetchDomain(target, current.id);
         return {
           result: domain,
           events: [domainChanged(domain, now)],
@@ -953,107 +1725,204 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
       }),
     );
 
-  const activate = Effect.fn("Domains.activate")(function* (
-    domain: HttpDomain,
-    cloudflare: ReadonlyArray<string>,
+  const retry: Shape["retry"] = Effect.fn("Domains.retry")(function* (
+    principal: Principal,
+    unit: Ids.UnitId,
+    id: Ids.DomainClaimId,
   ) {
-    const { id } = domain;
-    if (!(yield* dns.pointsAtNode(probeName(domain.hostname), cloudflare))) {
-      return domain.acmeState;
+    const proof = yield* authorizer.authorize(principal, "network.write", {
+      scope: Access.unitScope(unit),
+    });
+    const target = yield* unitIn(proof.targets.scope);
+    const current = yield* readDb.read(fetchDomain(target, id));
+    if (current.kind === "direct") {
+      const waits = (yield* checkDirect(id)) !== "held";
+      const direct = yield* readDb.read(fetchDomain(target, id));
+      return waits || direct.kind !== "direct" ? direct : yield* retryDirect(proof, target, direct);
     }
-    const { verification } = domain;
-    if (!(yield* dns.hasTxt(verification.name, verification.value))) return domain.acmeState;
-    return yield* authorizer.runSystem(
-      "domain DNS points at the node",
-      "network.write",
-      { scope: Access.unitScope(domain.unitId) },
-      Effect.fn("Domains.activateCommit")(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const now = yield* Clock.currentTimeMillis;
-        const { unit } = yield* fetchUnit(domain.unitId);
-        // Re-check inside the write transaction in case another project verified an overlapping claim or holds a direct domain under it.
-        const held = yield* overlapping(domain.hostname, unit.projectId, true);
-        if (held.length > 0) return { result: domain.acmeState };
-        // Defer activation until Caddy confirms the old route's fence is cleared.
-        if ((yield* fencedOverlap(domain.hostname)).length > 0) return { result: domain.acmeState };
-        const moved = yield* sql`
-          UPDATE domain_claim
-          SET acme_state = 'active', verified_at = ${now},
-            route_revision = route_revision + 1, updated_at = ${now}
-          WHERE id = ${id} AND hostname = ${domain.hostname} AND acme_state = 'waiting_for_dns'
-          RETURNING id
-        `.pipe(Rows.ids);
-        if (moved.length === 0) return { result: domain.acmeState };
-        const superseded = yield* overlapping(domain.hostname, unit.projectId, false);
-        if (superseded.length > 0) {
-          yield* sql`DELETE FROM domain_claim WHERE ${sql.in(
-            "id",
-            Arr.map(superseded, (row) => row.id),
-          )}`;
+    yield* dnsRecords.retry;
+    yield* check(id, true);
+    return yield* readDb.read(fetchDomain(target, id));
+  });
+
+  const verify: Shape["verify"] = Effect.fn("Domains.verify")(function* (
+    principal: Principal,
+    unit: Ids.UnitId,
+    id: Ids.DomainClaimId,
+  ) {
+    const located = yield* readDb.read(fetchUnit(unit));
+    return yield* authorizer.run(
+      principal,
+      "org.setDomainVerification",
+      { org: located.organisationId },
+      Effect.fn("Domains.verifyCommit")(function* (proof) {
+        const [row] = yield* selectRows({ unit, id });
+        if (row === undefined || (yield* fetchUnit(unit)).organisationId !== proof.targets.org) {
+          return yield* NotFound.make({ resource: id });
         }
-        const active = yield* fetchHttp({ unit: domain.unitId, id });
+        if (row.kind === "direct") {
+          return yield* invalid(
+            row.hostname,
+            "A TCP or UDP port's domain rests on its Cloudflare integration: there is nothing to verify.",
+          );
+        }
+        if (row.acme_state === "active") return { result: yield* toHttp(row) };
+        const now = yield* Clock.currentTimeMillis;
+        const facts = yield* DomainProof.factsOf(
+          row.organisation_id,
+          row.hostname,
+          row.dns_integration_id,
+          now,
+        );
+        // A proven zone is its organisation's; what an integration holds, a node admin may overrule.
+        const proven = facts.foreign?.by === "zone" ? facts.foreign.detail : null;
+        const blocker = proven === null ? yield* blockerOf(row) : null;
+        if (proven !== null || blocker === "taken") {
+          return yield* Conflict.make({
+            code: "hostname_taken",
+            detail:
+              proven === null
+                ? `${row.hostname} overlaps a name another project holds.`
+                : `${proven} ${row.hostname} cannot be handed to this organisation without proof.`,
+          });
+        }
+        if (blocker !== null) {
+          return yield* Conflict.make({
+            code: "hostname_taken",
+            detail: `The gateway is still letting go of ${row.hostname}'s previous route. Try again in a moment.`,
+          });
+        }
+        const by = actorKey(proof.actor);
+        const dropped = (yield* activateRow(row, MANUAL, by, null, now)) ?? [];
+        const audited = yield* DomainProof.appendHistory({
+          actor: by,
+          verb: "domain.verified.manually",
+          detail: {
+            domainId: row.id,
+            hostname: row.hostname,
+            ...(facts.foreign === null ? {} : { despite: facts.foreign.detail }),
+          },
+          at: now,
+          place: { kind: "unit", unit: row.unit_id },
+        });
+        const domain = yield* fetchHttp({ unit, id });
         return {
-          result: active.acmeState,
-          events: [
-            domainChanged(active, now),
-            ...Arr.map(superseded, (row) =>
-              resourceDeleted({ scope: Access.unitScope(row.unit_id), resourceId: row.id, now }),
-            ),
-          ],
+          result: domain,
+          events: [domainChanged(domain, now), ...dropped, audited],
           hotUpdates: [routeSignal.wake],
         };
       }),
     );
   });
 
-  /** Re-checks an active claim and records `dnsWarning` on transitions without removing its route. */
-  const recheck = Effect.fn("Domains.recheck")(function* (
-    domain: HttpDomain,
-    cloudflare: ReadonlyArray<string>,
-  ) {
-    const { verification } = domain;
-    const pointing = yield* dns.pointsAtNode(probeName(domain.hostname), cloudflare);
-    const proven = yield* dns.hasTxt(verification.name, verification.value);
-    const detail = !pointing ? DNS_MOVED : !proven ? PROOF_GONE : null;
-    if (detail === (domain.dnsWarning?.detail ?? null)) return;
-    yield* authorizer.runSystem(
-      detail === null ? "domain DNS points at the node again" : "domain DNS moved away",
-      "network.write",
-      { scope: Access.unitScope(domain.unitId) },
-      Effect.fn("Domains.recordDns")(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const now = yield* Clock.currentTimeMillis;
-        const moved = yield* sql`
-          UPDATE domain_claim
-          SET dns_lost_at = ${detail === null ? null : sql`COALESCE(dns_lost_at, ${now})`},
-            dns_lost_detail = ${detail}, updated_at = ${now}
-          WHERE id = ${domain.id} AND acme_state = 'active'
-          RETURNING id
-        `.pipe(Rows.ids);
-        if (moved.length === 0) return { result: undefined };
-        const changed = yield* fetchHttp({ unit: domain.unitId, id: domain.id });
-        return { result: undefined, events: [domainChanged(changed, now)] };
-      }),
-    );
+  const orgVerificationOf = Effect.fn("Domains.orgVerificationOf")(function* (org: Ids.OrgId) {
+    const override = yield* DomainProof.overrideOf(org);
+    const zoneToken = yield* zoneTokenOf(org);
+    const verification: Gateway.OrgDomainVerification = {
+      organisationId: org,
+      exempt: override.exempt,
+      exemptHostnames: override.hostnames,
+      zoneRecordValue: verificationOf("", zoneToken).value,
+      zones: yield* DomainProof.zonesOf(org),
+      revision: override.revision,
+      updatedAt: override.updatedAt === null ? null : DateTime.makeUnsafe(override.updatedAt),
+    };
+    return verification;
   });
 
-  const checkDns: Shape["checkDns"] = Effect.fn("Domains.checkDns")(function* (id) {
-    const { domain, cloudflare } = yield* readDb.read(
-      Effect.all(
-        {
-          domain: fetchHttp({ id }),
-          cloudflare: Effect.map(
-            GatewaySettings.read,
-            ({ settings }) => settings.cloudflare?.ranges ?? [],
-          ),
-        },
-        { concurrency: 1 },
+  const orgVerification: Shape["orgVerification"] = (principal, org) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.andThen(
+        viewer.require("network.read", { scope: Access.orgScope(org) }),
+        orgVerificationOf(org),
       ),
     );
-    if (domain.acmeState === "waiting_for_dns") return yield* activate(domain, cloudflare);
-    yield* recheck(domain, cloudflare);
-    return domain.acmeState;
-  });
+
+  const setOrgVerification: Shape["setOrgVerification"] = (principal, org, input) =>
+    authorizer.run(
+      principal,
+      "org.setDomainVerification",
+      { org },
+      Effect.fn("Domains.setOrgVerification")(function* (proof) {
+        const target = proof.targets.org;
+        const now = yield* Clock.currentTimeMillis;
+        const { before, after } = yield* DomainProof.writeOverride(target, input, now);
+        const audited = yield* DomainProof.appendHistory({
+          actor: actorKey(proof.actor),
+          verb: "domain.exemption.changed",
+          detail: {
+            exempt: after.exempt,
+            hostnames: Arr.join(after.hostnames, ", "),
+            previousExempt: before.exempt,
+            previousHostnames: Arr.join(before.hostnames, ", "),
+          },
+          at: now,
+          place: { kind: "org", org: target },
+        });
+        const waiting = yield* waitingClaims(target);
+        return {
+          result: yield* orgVerificationOf(target),
+          events: [audited],
+          hotUpdates: Arr.map(waiting, (claim) => checkSoon(claim.id)),
+        };
+      }),
+    );
+
+  const revokeZone: Shape["revokeZone"] = (principal, org, zone) =>
+    authorizer.run(
+      principal,
+      "org.setDomainVerification",
+      { org },
+      Effect.fn("Domains.revokeZone")(function* (proof) {
+        const target = proof.targets.org;
+        if (!(yield* DomainProof.revokeZone(target, zone))) {
+          return yield* NotFound.make({ resource: zone });
+        }
+        const now = yield* Clock.currentTimeMillis;
+        const audited = yield* DomainProof.appendHistory({
+          actor: actorKey(proof.actor),
+          verb: "domain.zone.revoked",
+          detail: { zone },
+          at: now,
+          place: { kind: "org", org: target },
+        });
+        return { result: undefined, events: [audited] };
+      }),
+    );
+
+  const settings: Shape["settings"] = (principal) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.andThen(viewer.require("system.read", {}), DomainSettings.read),
+    );
+
+  const updateSettings: Shape["updateSettings"] = (principal, input) =>
+    authorizer.run(
+      principal,
+      "node.settings.update",
+      {},
+      Effect.fn("Domains.updateSettings")(function* (proof) {
+        const now = yield* Clock.currentTimeMillis;
+        const { before, after } = yield* DomainSettings.write(input, now);
+        const audited = yield* DomainProof.appendHistory({
+          actor: actorKey(proof.actor),
+          verb: "domain.settings.changed",
+          detail: {
+            domainVerification: after.domainVerification,
+            dnsResolvers: Arr.join(after.dnsResolvers, ", "),
+            previousDomainVerification: before.domainVerification,
+            previousDnsResolvers: Arr.join(before.dnsResolvers, ", "),
+          },
+          at: now,
+          place: { kind: "node" },
+        });
+        const waiting = yield* waitingClaims();
+        return {
+          result: after,
+          events: [audited],
+          hotUpdates: Arr.map(waiting, (claim) => checkSoon(claim.id)),
+        };
+      }),
+    );
 
   const checkAllIn = Effect.fn("Domains.checkAllIn")(function* (state: AcmeState) {
     const ids = yield* readDb.read(
@@ -1066,12 +1935,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     return yield* Effect.forEach(
       ids,
       ({ id }) =>
-        checkDns(id).pipe(
-          Effect.catchTags({
-            NotFound: () => Effect.succeed("gone" as const),
-            DnsLookupFailed: () => Effect.succeed(state),
-          }),
-        ),
+        checkDns(id).pipe(Effect.catchTags({ NotFound: () => Effect.succeed("gone" as const) })),
       { concurrency: 4 },
     );
   });
@@ -1088,10 +1952,12 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     return warned.length;
   });
 
-  const checkWaiting: Shape["checkWaiting"] = Effect.map(
-    checkAllIn("waiting_for_dns"),
-    (states) => Arr.filter(states, (state) => state === "active").length,
-  );
+  const checkWaiting: Shape["checkWaiting"] = Effect.gen(function* () {
+    const states = yield* checkAllIn("waiting_for_dns");
+    const direct = yield* readDb.read(DomainDirect.waiting);
+    yield* Effect.forEach(direct, ({ id }) => checkDirect(id), { concurrency: 4, discard: true });
+    return Arr.filter(states, (state) => state === "active").length;
+  });
 
   yield* checkServed.pipe(
     Effect.catchCause((cause) => Effect.logWarning("active domain DNS check failed", cause)),
@@ -1100,8 +1966,12 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     Effect.forkScoped,
   );
 
+  const checkQueued = Effect.fn("Domains.checkQueued")(function* (id: Ids.DomainClaimId) {
+    if ((yield* checkDirect(id)) === null) yield* checkDns(id);
+  });
+
   yield* Queue.take(due).pipe(
-    Effect.flatMap((id) => Effect.ignore(checkDns(id))),
+    Effect.flatMap((id) => Effect.ignore(checkQueued(id))),
     Effect.forever,
     Effect.forkScoped,
   );
@@ -1157,6 +2027,12 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     checkServed,
     setPanelHostname,
     panelHostname: Ref.get(panel),
+    verify,
+    orgVerification,
+    setOrgVerification,
+    revokeZone,
+    settings,
+    updateSettings,
   });
 });
 

@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema";
 
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
+import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
 
 const exitText = (run: Runtime.UnitRun) =>
@@ -32,7 +33,9 @@ const showRuns = Render.answer(Runtime.UnitRunList, (list) => [
 const logLines = (logs: Runtime.RunLogs) => [
   ...(logs.available ? [] : ["(the console no longer keeps all of this run's output)"]),
   ...(logs.truncated ? ["(earlier lines of this run were cut)"] : []),
-  ...Arr.map(logs.lines, (line) => `${line.stream === "stdin" ? "> " : ""}${line.text}`),
+  ...Arr.map(logs.lines, (line) =>
+    Render.program(`${line.stream === "stdin" ? "> " : ""}${line.text}`),
+  ),
 ];
 
 const showRunLogs = Render.answer(Runtime.RunLogs, logLines);
@@ -46,7 +49,7 @@ const showUnitLogs = Render.answer(UnitLogs, (logs) =>
 const runList = Command.make(
   "list",
   {
-    unit: Args.unit,
+    unit: Args.unitFlag,
     before: Args.flag("before", Ids.RunId, "Pagination cursor (run_...)").pipe(Flag.optional),
     limit: Args.limit,
   },
@@ -64,17 +67,18 @@ const runList = Command.make(
 const runLogs = Command.make(
   "logs",
   {
-    unit: Args.unit,
     run: Args.argument("run", Ids.RunId, "Run ID (run_...)"),
     limit: Args.outputLimit("Newest lines to return"),
   },
-  ({ unit, run, limit }) =>
+  ({ run, limit }) =>
     Calls.read(
       (api) =>
-        api.runtime.readRunLogs({
-          params: { unitId: unit, runId: run },
-          query: Args.some("limit", limit),
-        }),
+        Effect.flatMap(Parents.unitOf(api, run), (unitId) =>
+          api.runtime.readRunLogs({
+            params: { unitId, runId: run },
+            query: Args.some("limit", limit),
+          }),
+        ),
       showRunLogs,
     ),
 ).pipe(Command.withDescription("Print one run's console output, as the console still keeps it"));

@@ -3,18 +3,19 @@
  * checkpointing before resolving the image user so resumed steps always use the originally pinned
  * image.
  */
-import type { Ids } from "@alloco/contract";
+import { Errors, type Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as BuildRows from "#builds/BuildRows.ts";
-import { StepFailed } from "#ops/Errors.ts";
+import { StepFailed, StepRefused } from "#ops/Errors.ts";
 import type * as Steps from "#ops/Steps.ts";
 import type { CommitFailure } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 
 import type * as ContainerSpec from "./ContainerSpec.ts";
+import type { ImageUnresolved } from "./Errors.ts";
 import { UnitContainers } from "./UnitContainers.ts";
 import type { AskedSpec } from "./UnitSpecs.ts";
 
@@ -31,21 +32,33 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  /** An unresolved image is a refusal the caller can act on. */
+  const asRefusal = (unresolved: ImageUnresolved) =>
+    StepRefused.make({
+      reason: unresolved.message,
+      problem: Errors.Conflict.make({ code: "image_unresolved", detail: unresolved.message }),
+    });
+
   const pinned = (project: Ids.ProjectId, image: string) =>
     Option.match(BuildRows.builtFrom(image), {
-      onNone: () => containers.pin(image),
+      onNone: () =>
+        containers
+          .pin(image)
+          .pipe(Effect.catchTags({ ImageUnresolved: (error) => Effect.fail(asRefusal(error)) })),
       onSome: (build) =>
         readDb.read(deployableBuild(project, build)).pipe(Effect.map((row) => row.image_id)),
     });
 
+  /** `held` is the digest the unit already has for this very image, which an edit keeps. */
   const pinOnce = Effect.fn("ImagePins.pinOnce")(function* (
     saved: Option.Option<typeof PinnedImage.Type>,
     write: (state: typeof PinnedImage.Type) => Effect.Effect<void, StepFailed | CommitFailure>,
     project: Ids.ProjectId,
     image: string,
+    held: Option.Option<string> = Option.none(),
   ) {
     if (Option.isSome(saved)) return saved.value.imageDigest;
-    const imageDigest = yield* pinned(project, image);
+    const imageDigest = Option.isSome(held) ? held.value : yield* pinned(project, image);
     yield* write({ imageDigest });
     return imageDigest;
   });

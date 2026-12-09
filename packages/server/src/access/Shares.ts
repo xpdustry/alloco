@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { SqlClient, type Statement } from "effect/sql";
 
+import * as EndedAlerts from "#events/EndedAlerts.ts";
 import { NotFound, Conflict, Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
@@ -161,11 +162,14 @@ const make = Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const { resource } = proof.targets;
         const now = yield* Clock.currentTimeMillis;
-        const revoked = yield* sql`
-          UPDATE share SET revoked_at = ${now}
-          WHERE id = ${resource} AND revoked_at IS NULL
-          RETURNING id, scope, receiving_organisation_id
-        `.pipe(Rows.oneOr(RevokedShareRow, () => NotFound.make({ resource })));
+        // A server that started without the shared one stops waiting for it: its alert ends.
+        const [revoked, alerts] = yield* EndedAlerts.during(
+          sql`
+            UPDATE share SET revoked_at = ${now}
+            WHERE id = ${resource} AND revoked_at IS NULL
+            RETURNING id, scope, receiving_organisation_id
+          `.pipe(Rows.oneOr(RevokedShareRow, () => NotFound.make({ resource }))),
+        );
         const sourceRights = [
           yield* rightsChanged({
             scope: revoked.scope,
@@ -178,7 +182,7 @@ const make = Effect.gen(function* () {
             resourceId: resource,
           }),
         ];
-        return { result: undefined, events: [...sourceRights, ...receiverRights] };
+        return { result: undefined, events: [...sourceRights, ...receiverRights, ...alerts] };
       }),
     );
 

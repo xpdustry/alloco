@@ -71,6 +71,8 @@ export interface ContainerInspect {
     readonly startedAt: string | null;
     readonly finishedAt: string | null;
     readonly pid: number;
+    /** Docker's `State.Health.Status` (`starting`, `healthy` or `unhealthy`); `null` for an image without a `HEALTHCHECK`. */
+    readonly health: string | null;
   };
   readonly mounts: ReadonlyArray<MountInspect>;
   readonly networks: Readonly<
@@ -83,6 +85,10 @@ export interface ContainerInspect {
     readonly cpuQuota: number;
     readonly pidsLimit: number | null;
     readonly restartPolicy: string;
+    /** The tmpfs mounts as created (path to mount options, e.g. `rw,noexec,size=268435456`): resizing a container live leaves them alone. */
+    readonly tmpfs: Readonly<Record<string, string>>;
+    /** The `/dev/shm` size in bytes, as created. */
+    readonly shmSize: number;
   };
 }
 
@@ -310,6 +316,8 @@ export interface EngineShape {
   readonly removeVolume: (name: string) => Call<void>;
 
   readonly pullImage: (ref: string) => Call<ImageInspect>;
+  /** The manifest digest `ref`'s registry holds for it now, asking the registry and pulling nothing. */
+  readonly resolveImage: (ref: string) => Call<string>;
   readonly inspectImage: (ref: string) => Call<ImageInspect>;
   readonly loadImage: <E>(
     tar: Stream.Stream<Uint8Array, E>,

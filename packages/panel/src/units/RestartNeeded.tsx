@@ -13,6 +13,22 @@ type Unit = Pick<Schemas["Unit"], "id" | "name" | "config">;
 const restartNeeded = (unit: Pick<Schemas["Unit"], "config">) =>
   unit.config?.pendingRestart === true;
 
+const REASONS: Readonly<Record<Schemas["PendingRestartReason"], string>> = {
+  image: "image",
+  process: "process settings",
+  variables: "variables",
+  mounts: "volume mounts",
+  ports: "published ports",
+  files: "managed files",
+  limits_live_failed: "resource limits Docker did not take live",
+  startup_memory_flags: "memory start settings",
+};
+
+const restartText = (unit: Unit) => {
+  const reasons = unit.config?.pendingRestartReasons.map((reason) => REASONS[reason]) ?? [];
+  return `Restart ${unit.name} to apply saved changes (${reasons.join(", ")}). Automatic restarts apply them too.`;
+};
+
 export function RestartBadge({
   unit,
   className,
@@ -22,11 +38,7 @@ export function RestartBadge({
 }) {
   if (!restartNeeded(unit)) return null;
   return (
-    <Badge
-      variant="warning-light"
-      className={cn("gap-1", className)}
-      title={`Restart ${unit.name} to apply saved changes. Automatic restarts apply them too.`}
-    >
+    <Badge variant="warning-light" className={cn("gap-1", className)} title={restartText(unit)}>
       <RotateCcw aria-hidden className="size-3" />
       Restart needed
     </Badge>
@@ -53,9 +65,7 @@ export function RestartAlert({ unit }: { readonly unit: Unit }) {
     <Alert variant="warning">
       <RotateCcw />
       <AlertTitle>Restart needed</AlertTitle>
-      <AlertDescription>
-        Restart {unit.name} to apply saved changes. Automatic restarts apply them too.
-      </AlertDescription>
+      <AlertDescription>{restartText(unit)}</AlertDescription>
       <RestartNow unit={unit} />
     </Alert>
   );

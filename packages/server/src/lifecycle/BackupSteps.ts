@@ -32,7 +32,7 @@
  * cleanup restores the mounters. A restore that ends after that leaves them stopped and its safety
  * backup pinned, for a person to decide.
  */
-import { FileMode, type Events, Ids } from "@alloco/contract";
+import { Access, FileMode, type Events, Ids } from "@alloco/contract";
 import { OperationSteps } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -59,6 +59,7 @@ import {
   remapGid,
   remapUid,
 } from "#host/Ownership.ts";
+import * as Alerts from "#ops/Alerts.ts";
 import { StepFailed, StepRefused } from "#ops/Errors.ts";
 import * as Journal from "#ops/Journal.ts";
 import * as Locks from "#ops/Locks.ts";
@@ -203,6 +204,35 @@ type Mounter = (typeof StopState.Type)["mounters"][number];
  */
 const ReplaceState = Schema.Struct({ phase: Schema.Literals(["fetched", "writing", "replaced"]) });
 const decodeScratchInput = Schema.decodeUnknownEffect(Schema.Struct({ backupId: Ids.BackupId }));
+const decodeCopyInput = Schema.decodeUnknownOption(CopyInput);
+const FailedVolumeRow = Schema.Struct({ name: Schema.String, project_id: Ids.ProjectId });
+
+/**
+ * A standalone backup that ended `failed`, in whichever step, raises its volume's
+ * `backup_failed` alert, scheduled or asked for: the alert is about the volume, for everyone who
+ * reads its project. A restore's safety copy does not: the restore's own operation says it failed.
+ */
+const backupFailed = Effect.fn("BackupSteps.backupFailed")(function* (ending: Steps.Ending) {
+  const input = decodeCopyInput(ending.input);
+  if (Option.isNone(input) || input.value.kind === "safety") return [];
+  const { volumeId, kind } = input.value;
+  const sql = yield* SqlClient.SqlClient;
+  const volume = yield* sql`
+    SELECT name, project_id FROM volume WHERE id = ${volumeId} AND deleted_at IS NULL
+  `.pipe(Rows.oneOption(FailedVolumeRow));
+  if (Option.isNone(volume)) return [];
+  const { name, project_id: projectId } = volume.value;
+  const raised = yield* Alerts.raise({
+    kind: "backup_failed",
+    severity: "warning",
+    scope: Access.projectScope(projectId),
+    subject: `volume:${volumeId}`,
+    summary: `The backup of ${name} failed.`,
+    detail: { volume: name, kind, operation: ending.operationId },
+    at: ending.at,
+  });
+  return [raised];
+});
 const decodeVolumeInput = Schema.decodeUnknownEffect(VolumeInput);
 const decodeStoreInput = Schema.decodeUnknownEffect(StoreInput);
 
@@ -561,6 +591,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
   const copy = Steps.define(CopyInput, {
     state: CopyState,
     run: (context, input, checkpoint) => runCopyStep(context, input, checkpoint),
+    failed: backupFailed,
     cleanup: (context) =>
       resumeAll(context.operationId, context.writers).pipe(
         Effect.andThen(discardAbandonedScratch(context)),
@@ -597,37 +628,43 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     );
   });
 
+  /** Records how the backup ended. A stored one ends the volume's `backup_failed` alert. */
   const finish = (
     context: Steps.StepContext,
-    project: Ids.ProjectId,
+    volume: { readonly id: Ids.VolumeId; readonly name: string; readonly projectId: Ids.ProjectId },
     backup: Ids.BackupId,
     written: { readonly bytes: number; readonly sha256: string } | null,
   ) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
       context.commitStepData(
-        SqlClient.SqlClient.use((sql) =>
-          Effect.as(
-            written === null
-              ? sql`UPDATE backup SET state = 'failed', finished_at = ${now} WHERE id = ${backup}`
-              : sql`
-                UPDATE backup SET state = 'done', size_bytes = ${written.bytes},
-                  sha256 = ${written.sha256}, finished_at = ${now}
-                WHERE id = ${backup}
-              `,
-            {
-              result: undefined,
-              events: [
-                backupChanged(
-                  project,
-                  backup,
-                  written === null ? "failed" : "done",
-                  written?.bytes ?? null,
-                  now,
-                ),
-              ],
-            },
-          ),
-        ),
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const subject = `volume:${volume.id}`;
+          if (written === null) {
+            yield* sql`UPDATE backup SET state = 'failed', finished_at = ${now} WHERE id = ${backup}`;
+          } else {
+            yield* sql`
+              UPDATE backup SET state = 'done', size_bytes = ${written.bytes},
+                sha256 = ${written.sha256}, finished_at = ${now}
+              WHERE id = ${backup}
+            `;
+          }
+          const alerts =
+            written === null ? [] : yield* Alerts.resolve("backup_failed", subject, now);
+          return {
+            result: undefined,
+            events: [
+              backupChanged(
+                volume.projectId,
+                backup,
+                written === null ? "failed" : "done",
+                written?.bytes ?? null,
+                now,
+              ),
+              ...alerts,
+            ],
+          };
+        }),
       ),
     );
 
@@ -713,9 +750,9 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     if (Option.isNone(existing) || existing.value.state !== "done") {
       yield* insertRunning(context, input, volume);
       const written = yield* upload(input, volume).pipe(
-        Effect.tapError(() => finish(context, volume.projectId, input.backupId, null)),
+        Effect.tapError(() => finish(context, volume, input.backupId, null)),
       );
-      yield* finish(context, volume.projectId, input.backupId, written);
+      yield* finish(context, volume, input.backupId, written);
     }
     // Also runs on a resume past `finish`: remove the scratch copy once the record is done.
     yield* host.removeTree(`${scratchRoot}/${input.backupId}`);

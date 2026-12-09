@@ -18,10 +18,19 @@ const PORT = "prt_01m83gn9e8ef7bz15dxksj99sv";
 const POLICY = "bpl_01m83gn9e8ef7bz15dxksj99sv";
 const INTEGRATION = "int_01m83gn9e8ef7bz15dxksj99sv";
 const DOMAIN = "dom_01m83gn9e8ef7bz15dxksj99sv";
+const FILE = "mfl_01m83gn9e8ef7bz15dxksj99sv";
+const RANGE = "rng_01m83gn9e8ef7bz15dxksj99sv";
+const RUN = "run_01m83gn9e8ef7bz15dxksj99sv";
+const ROLE = "rol_01m83gn9e8ef7bz15dxksj99sv";
 const RECIPE = "rcp_01m83gn9e8ef7bz15dxksj99sv";
 const OTHER_RECIPE = "rcp_01m83gn9e8ef7bz15dxksj99sw";
 const AT = "2026-11-23T10:00:00.000Z";
 const SECRET = "cf-token-do-not-print";
+
+/** What the node answers when asked whose `id` is. */
+const parent = (id: string, parentId: string) => ({
+  [`/v1/resources/${id}/parent`]: { id, parentId },
+});
 
 const writes = (sent: ReadonlyArray<Sent>) => Arr.filter(sent, (one) => one.method !== "GET");
 
@@ -90,6 +99,7 @@ const RECIPES_READ = {
 const CREATE_INTEGRATION = [
   "integration",
   "create",
+  "--org",
   ORG,
   "--name",
   "dns",
@@ -263,6 +273,7 @@ describe("cli/api payloads", () => {
         [
           "key-patch",
           "set",
+          "--unit",
           UNIT,
           "/data/server.properties",
           "--format",
@@ -295,12 +306,15 @@ describe("cli/api payloads", () => {
           },
         ],
       ]);
-      const sent4 = yield* sentFor(["port", "edit", UNIT, PORT, "--host-port", "none"]);
+      const sent4 = yield* sentFor(
+        ["port", "edit", PORT, "--host-port", "none"],
+        parent(PORT, UNIT),
+      );
       assert.deepStrictEqual(sent4, [
         ["PATCH", `/v1/units/${UNIT}/ports/${PORT}`, { hostPort: null }],
       ]);
       const sent5 = yield* sentFor(
-        ["org", "port-range", "set", ORG, "25565", "27000-27010"],
+        ["org", "port-range", "set", "25565", "27000-27010", "--org", ORG],
         ORG_READ,
       );
       assert.deepStrictEqual(sent5, [
@@ -388,6 +402,7 @@ describe("cli/api payloads", () => {
       const claimed = yield* sentFor([
         "domain",
         "claim",
+        "--unit",
         UNIT,
         "play.example.com",
         "--port",
@@ -410,20 +425,17 @@ describe("cli/api payloads", () => {
           },
         ],
       ]);
-      const updated = yield* sentFor(["domain", "update", UNIT, DOMAIN, "--no-provision-dns"]);
+      const updated = yield* sentFor(
+        ["domain", "update", DOMAIN, "--no-provision-dns"],
+        parent(DOMAIN, UNIT),
+      );
       assert.deepStrictEqual(updated, [
         ["PATCH", `/v1/units/${UNIT}/domains/${DOMAIN}`, { provisionDns: false }],
       ]);
-      const direct = yield* sentFor([
-        "domain",
-        "claim",
-        UNIT,
-        "mc.example.com",
-        "--port",
-        PORT,
-        "--dns",
-        INTEGRATION,
-      ]);
+      const direct = yield* sentFor(
+        ["domain", "claim", "mc.example.com", "--port", PORT, "--dns", INTEGRATION],
+        parent(PORT, UNIT),
+      );
       assert.deepStrictEqual(direct, [
         [
           "POST",
@@ -463,28 +475,113 @@ describe("cli/api payloads", () => {
           ["PUT", "/v1/node/gateway/panel-hostname", { hostname: "admin.example.com" }],
         ],
       );
-      const released = yield* sentFor(["domain", "release", UNIT, DOMAIN]);
+      const released = yield* sentFor(["domain", "release", DOMAIN], parent(DOMAIN, UNIT));
       assert.deepStrictEqual(released, [
         ["DELETE", `/v1/units/${UNIT}/domains/${DOMAIN}`, undefined],
       ]);
       const asked = answering({});
-      const deleted = yield* alloco(["domain", "delete", UNIT, DOMAIN], asked);
+      const deleted = yield* alloco(["domain", "delete", DOMAIN], asked);
       assert.notStrictEqual(deleted.code, EXIT.ok, "a domain is released, not deleted");
-      const gone = yield* alloco(["dns-name", "list", UNIT], asked);
+      const gone = yield* alloco(["dns-name", "list", "--unit", UNIT], asked);
       assert.notStrictEqual(gone.code, EXIT.ok, "the dns-name command is gone");
       assert.deepStrictEqual(asked.sent, []);
     }),
   );
 
-  it.effect("exits with the usage error a request raised, not as an unreadable answer", () =>
+  it.effect("finds the parent a route needs from the ID it acts on", () =>
+    Effect.gen(function* () {
+      const reads = {
+        ...parent(INTEGRATION, ORG),
+        ...parent(POLICY, ORG),
+        ...parent(FILE, UNIT),
+        ...parent(RANGE, ORG),
+        ...parent(RUN, UNIT),
+        ...parent(ROLE, ORG),
+        [`/v1/orgs/${ORG}/integrations`]: { cursor: CURSOR, integrations: [INTEGRATION_WIRE] },
+      };
+      const renamed = yield* sentFor(["integration", "update", INTEGRATION, "--name", "x"], reads);
+      assert.deepStrictEqual(renamed, [
+        ["PATCH", `/v1/orgs/${ORG}/integrations/${INTEGRATION}`, { name: "x", revision: 1 }],
+      ]);
+      const removed = [
+        yield* sentFor(["integration", "delete", INTEGRATION], reads),
+        yield* sentFor(["managed-file", "delete", FILE, "--revision", "2"], reads),
+        yield* sentFor(["org", "port-range", "release", RANGE], reads),
+        yield* sentFor(["role", "delete", ROLE], reads),
+      ];
+      assert.deepStrictEqual(
+        removed.flat().map(([method, path]) => `${String(method)} ${String(path)}`),
+        [
+          `DELETE /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
+          `DELETE /v1/units/${UNIT}/managed-files/${FILE}?revision=2`,
+          `DELETE /v1/orgs/${ORG}/port-ranges/${RANGE}`,
+          `DELETE /v1/orgs/${ORG}/roles/${ROLE}`,
+        ],
+      );
+      const logs = answering({}, reads);
+      yield* alloco(["unit", "run", "logs", RUN], logs);
+      assert.include(
+        logs.sent.map((one) => one.path),
+        `/v1/units/${UNIT}/runs/${RUN}/logs`,
+      );
+    }),
+  );
+
+  it.effect("asks for the organisation of a built-in role's copy", () =>
     Effect.gen(function* () {
       const fake = answering({});
-      const ran = yield* alloco(["backup", "policy", "update", POLICY, "--name", "weekly"], fake);
+      const ran = yield* alloco(
+        ["role", "duplicate", Access.OPERATOR_ROLE_ID, "--name", "Mine"],
+        fake,
+      );
       assert.strictEqual(ran.code, EXIT.invalid);
-      assert.deepStrictEqual(ran.err, [
-        "error: pass --revision, or --org to read the policy's revision",
-      ]);
       assert.deepStrictEqual(fake.sent, []);
+      const copied = yield* sentFor([
+        "role",
+        "duplicate",
+        Access.OPERATOR_ROLE_ID,
+        "--name",
+        "Mine",
+        "--org",
+        ORG,
+      ]);
+      assert.deepStrictEqual(copied, [
+        ["POST", `/v1/orgs/${ORG}/roles/${Access.OPERATOR_ROLE_ID}/duplicate`, { name: "Mine" }],
+      ]);
+    }),
+  );
+
+  it.effect("refuses a scope given twice, or not at all", () =>
+    Effect.gen(function* () {
+      for (const argv of [
+        ["member", "list"],
+        ["member", "list", "--org", ORG, "--unit", UNIT],
+        ["history", "list"],
+        ["operation", "list", "--node", "--org", ORG],
+      ]) {
+        const fake = answering({});
+        const ran = yield* alloco(argv, fake);
+        assert.strictEqual(ran.code, EXIT.invalid, argv.join(" "));
+        assert.deepStrictEqual(fake.sent, []);
+      }
+      for (const [argv, query] of [
+        [["history", "list", "--project", PROJECT], `scope=project%3A${PROJECT}`],
+        [["history", "list", "--node"], "scope=node"],
+      ] as const) {
+        const fake = answering({});
+        yield* alloco(argv, fake);
+        assert.include(fake.sent[0]?.path ?? "", query);
+      }
+    }),
+  );
+
+  it.effect("exits with the usage error a request raised, not as an unreadable answer", () =>
+    Effect.gen(function* () {
+      const fake = answering({}, { ...ORG_READ, ...RECIPES_READ });
+      const ran = yield* alloco(["org", "recipe-policy", ORG, "--allow", "vanilla"], fake);
+      assert.strictEqual(ran.code, EXIT.invalid);
+      assert.deepStrictEqual(ran.err, ['error: no recipe has the slug "vanilla"']);
+      assert.deepStrictEqual(writes(fake.sent), []);
     }),
   );
 });

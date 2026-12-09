@@ -5,7 +5,7 @@ import {
   Catalog,
   Files,
   Gateway,
-  type Ids as ContractIds,
+  Ids as ContractIds,
   type Principal,
   Runtime,
   System,
@@ -17,6 +17,7 @@ import * as Formatter from "effect/Formatter";
 import { HttpApi, OpenApi } from "effect/http-api";
 import * as Option from "effect/Option";
 import * as Rec from "effect/Record";
+import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 import * as Tuple from "effect/Tuple";
 
@@ -24,9 +25,12 @@ import { ADMIN, NOWHERE } from "#access/TestAccess.ts";
 import * as TestBuilds from "#builds/TestBuilds.ts";
 import { recipeYaml } from "#catalog/TestRecipes.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import * as TestOps from "#ops/TestOps.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import {
+  answersProblem,
   answers,
   as,
   Created,
@@ -59,6 +63,7 @@ type IdName =
   | "volumeId"
   | "fileId"
   | "operationId"
+  | "alertId"
   | "integrationId"
   | "domainId"
   | "uploadId"
@@ -131,6 +136,10 @@ const by = (who: Who, status: number): Refusal => ({ who, status });
 /** Whoever holds anything in Org A may read it: concealment from strangers is its guard. */
 const SEEN = { refused: by("stranger", 404) } as const;
 /** A server's own reads: a share names it to its receivers, and shows them nothing of it. */
+/** Changing an alert: concealed from whoever cannot read it, refused to whoever only reads it. */
+const ALERT_CHANGE = {
+  refused: [by("stranger", 404), by("receiver", 404), by("member", 403), by("viewer", 403)],
+} as const;
 const SERVER_READ = { refused: [by("stranger", 404), by("receiver", 404)] } as const;
 /** Someone else's own: whoever is not its person finds nothing, a member of Org A included. */
 const PERSONAL = { refused: by("member", 404) } as const;
@@ -155,7 +164,7 @@ const NODE = {
   refused: ADMIN_ONLY,
 } as const;
 const ANY_NODE = {
-  untenanted: "node-wide, for every signed-in person",
+  untenanted: "node-wide, for every member of the node",
   refused: SIGNED_IN,
 } as const;
 const RECIPES = { untenanted: "recipes are the node's catalog, not an organisation's" } as const;
@@ -350,6 +359,11 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "catalog.getRecipeRevision": RECIPE_READ,
   "catalog.updateRecipe": { ...RECIPE_WRITE, request: body({ ...RECIPE, revision: 1 }) },
   "catalog.deleteRecipe": RECIPE_WRITE,
+  // Hidden reads as missing: whoever may not list the parent gets 404, never 403.
+  "catalog.getResourceParent": {
+    ...SERVER_READ,
+    params: (ids) => ({ resourceId: ids.portId }),
+  },
   "catalog.getNode": ANY_NODE,
   "catalog.getNodeHealth": NODE,
   "storage.listVolumes": {},
@@ -401,6 +415,9 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "operations.readOperationLog": {},
   "operations.recoverOperation": { ...WRITER, request: body({ decision: "abandon" }) },
   "history.listHistory": { ...FILTER, query: (ids) => `?scope=unit:${ids.unitId}` },
+  "alerts.listAlerts": { ...FILTER, query: (ids) => `?scope=unit:${ids.unitId}` },
+  "alerts.acknowledgeAlert": ALERT_CHANGE,
+  "alerts.resolveAlert": ALERT_CHANGE,
   "console.sendConsoleCommand": { ...WRITER, request: body({ command: "list" }) },
   "console.readConsoleOutput": {},
   "gateway.listIntegrations": SEEN,
@@ -418,6 +435,15 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "gateway.updateDomain": { ...ADMINISTERS, request: body({ originLock: true }) },
   "gateway.releaseDomain": ADMINISTERS,
   "gateway.retryDomain": ADMINISTERS,
+  "gateway.verifyDomain": ORG_ADMIN,
+  "gateway.getOrgDomainVerification": SEEN,
+  "gateway.setOrgDomainVerification": {
+    ...ORG_ADMIN,
+    request: body({ exempt: "none", revision: 0 }),
+  },
+  "gateway.revokeProvenZone": { ...ORG_ADMIN, params: () => ({ zone: "example.com" }) },
+  "gateway.getDomainSettings": NODE,
+  "gateway.updateDomainSettings": { ...NODE, request: body({ revision: 1 }) },
   "gateway.getGateway": NODE,
   "gateway.setPanelHostname": { ...NODE, request: body({ hostname: null }) },
   "gateway.reconcileGateway": NODE,
@@ -485,6 +511,11 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "system.getSystemUpdate": NODE,
   "system.checkSystemUpdate": NODE,
   "system.startSystemUpdate": { ...NODE, request: body({}) },
+  "system.getStartSettings": NODE,
+  "system.updateStartSettings": {
+    ...NODE,
+    request: body({ maxConcurrentStarts: 2, readyTimeoutSeconds: 60, revision: 1 }),
+  },
   "system.getBuildSettings": NODE,
   "system.updateBuildSettings": {
     ...NODE,
@@ -744,6 +775,7 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
     Effect.flatMap(decoded(as(System.SystemBackup))),
   );
   const operationId = yield* TestLifecycle.stuckOperation(admin, unit.id);
+  const alertId = yield* TestOps.alerted(Access.unitScope(unit.id), `unit:${unit.id}`);
   const recipe = yield* post("/v1/recipes", { ...RECIPE, slug: "paper", name: "Paper" }).pipe(
     Effect.flatMap(decoded(as(Catalog.Recipe))),
   );
@@ -766,6 +798,7 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
     volumeId: volume.id,
     fileId: file.id,
     operationId,
+    alertId,
     integrationId: integration.id,
     domainId: domain.id,
     uploadId: upload.id,
@@ -823,6 +856,58 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
       [...Object.keys(CASES), "events.stream", "console.connect"].toSorted(),
     );
   });
+
+  it.effect("names the parent of every kind of child ID to who may list it", () =>
+    TestLifecycle.world(({ admin, org }) =>
+      Effect.gen(function* () {
+        const { send } = yield* harness;
+        const cookie = yield* signIn(send);
+        const ids = yield* orgA(send, cookie, admin, org);
+        const run = yield* ContractIds.make("run");
+        yield* (yield* CommitCoordinator).commit(
+          SqlClient.SqlClient.use((sql) =>
+            Effect.as(
+              sql`
+                INSERT INTO run
+                  (id, unit_id, container_id, generation, started_at, engine_started_at)
+                VALUES (${run}, ${ids.unitId}, 'c0ffee', 1, 1, '1')
+              `,
+              { result: undefined },
+            ),
+          ),
+        );
+        const parentOf = (id: string, who = cookie) =>
+          send(`/v1/resources/${id}/parent`, { cookie: who });
+        for (const [id, parentId] of [
+          [ids.portId, ids.unitId],
+          [ids.domainId, ids.unitId],
+          [ids.fileId, ids.unitId],
+          [run, ids.unitId],
+          [ids.integrationId, ids.orgId],
+          [ids.policyId, ids.orgId],
+          [ids.roleId, ids.orgId],
+          [ids.rangeId, ids.orgId],
+        ] as const) {
+          const answered = yield* parentOf(id);
+          assert.deepStrictEqual(answered.json, { id, parentId }, id);
+        }
+        yield* answersProblem(parentOf(Access.VIEWER_ROLE_ID), 404);
+        const viewer = yield* signIn(send, "carol");
+        for (const id of [ids.fileId, ids.roleId]) {
+          assert.strictEqual((yield* parentOf(id, viewer)).status, 200, id);
+        }
+        // A role of Power read alone keeps the Network floor, but reads neither files nor roles:
+        // those parents are as missing to it as no ID.
+        const member = yield* holding(send, cookie, "dave", org, ids.roleId);
+        for (const id of [run, ids.domainId]) {
+          assert.strictEqual((yield* parentOf(id, member)).status, 200, id);
+        }
+        for (const id of [ids.fileId, ids.roleId]) {
+          yield* answersProblem(parentOf(id, member), 404);
+        }
+      }),
+    ),
+  );
 
   it.effect(
     "refuse every endpoint to whoever lacks its grant, conceal Org A from strangers, and decide both before the engine",

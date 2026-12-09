@@ -218,11 +218,11 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           const whoami = yield* expect(0, ["auth", "whoami"], env);
           assert.match(whoami.out, /person: +admin/u);
           const table = yield* expect(0, ["unit", "list", "--project", seeded.project], env);
-          assert.match(table.out, /^UNIT +NAME +KIND +STATE +LIMITS$/mu);
+          assert.match(table.out, /^UNIT +NAME +KIND +STATE +READY +LIMITS$/mu);
           // Limits as the table writes them: another row edits paper's on the file's shared node.
           assert.match(
             table.out,
-            /paper +game +running \(wants running\) +\d+ mCPU, \d+ [MG]iB$/mu,
+            /paper +game +running \(wants running\) +(?:yes|no) +\d+ mCPU, \d+ [MG]iB$/mu,
           );
           const volumes = yield* expect(0, ["volume", "list", "--project", seeded.project], env);
           assert.match(volumes.out, /world +2 GiB +1000:1000 +paper/u);
@@ -555,6 +555,35 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
         }).pipe(Effect.scoped),
       );
 
+      it.effect("reads alerts and the start settings, and changes the settings once", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          yield* expect(3, ["alert", "list"], env);
+          yield* signedIn(env);
+
+          const none = yield* expect(0, ["alert", "list"], env);
+          assert.strictEqual(none.out.trim(), "no open alerts");
+          yield* expect(4, ["alert", "resolve", "alr_01m83gn9e8ef7bz15dxksj99sv"], env);
+
+          const starts = yield* expect(0, ["system", "starts", "get"], env);
+          assert.match(starts.out, /^max concurrent starts: +4$/mu);
+          assert.match(starts.out, /^ready timeout: +5m$/mu);
+          const set = yield* expect(
+            0,
+            ["system", "starts", "set", "--max-concurrent-starts", "2", "--ready-timeout", "10m"],
+            env,
+          );
+          assert.match(set.out, /^max concurrent starts: +2$/mu);
+          assert.match(set.out, /^revision: +2$/mu);
+          const read = yield* answer(System.RevisedStartSettings)(["system", "starts", "get"], env);
+          assert.deepStrictEqual(read, {
+            maxConcurrentStarts: 2,
+            readyTimeoutSeconds: 600,
+            revision: 2,
+          });
+        }).pipe(Effect.scoped),
+      );
+
       it.effect("checks for a release, starts the update, and refuses a second one", () =>
         Effect.gen(function* () {
           const env = yield* environment();
@@ -719,7 +748,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             "alloco_capabilities_check",
             "alloco_token_extend_url",
           ]);
-          assert.strictEqual(names.length, 42);
+          assert.strictEqual(names.length, 58);
           const changing = Arr.filter(listed.tools, (tool) => !tool.annotations.readOnlyHint);
           assert.isFalse(Arr.some(listed.tools, (tool) => /approv/iu.test(tool.description)));
           assert.includeMembers(
@@ -733,6 +762,13 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
 
           const unit = yield* mcp.call("alloco_unit_get", { unitId: paper });
           assert.include(unit.text, '"containerPort":25565');
+
+          const status = yield* mcp.call("alloco_node_status", {});
+          assert.notStrictEqual(status.isError, true);
+          assert.include(status.text, '"engineUp":true');
+          const report = yield* mcp.call("alloco_node_health", {});
+          assert.isTrue(report.isError);
+          assert.include((yield* decodeProblem(report.text)).hint, "alloco_node_status");
 
           const hidden = yield* mcp.call("alloco_unit_get", { unitId: MISSING_UNIT });
           assert.isTrue(hidden.isError);

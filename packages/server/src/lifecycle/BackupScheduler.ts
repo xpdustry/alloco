@@ -3,7 +3,9 @@
  *
  * Submits a scheduled backup for each prepared volume whose last backup is older than its
  * policy's shortest kept tier interval (skipping busy volumes and cooling down failed ones for
- * `RETRY_AFTER` so an unreachable destination does not repeatedly pause writers).
+ * `RETRY_AFTER` so an unreachable destination does not repeatedly pause writers). After a boot it
+ * submits nothing until the servers that boot starts are through their start queue, for
+ * `STARTS_WAIT` at most. Only scheduled backups wait: one a person asks for is never held.
  *
  * Age is the max of monotonic elapsed time since first observation and wall-clock elapsed time:
  * monotonic time prevents backward wall-clock jumps from stalling backups, while wall-clock time
@@ -48,6 +50,12 @@ const PASS_TIMEOUT = Duration.minutes(5);
 /** Interval between destination inventory listings (each listing costs paginated S3 requests). */
 const CHECK_EVERY = HOUR;
 const OVERDUE_INTERVALS = 2;
+/**
+ * How long scheduled backups wait for a boot's starts, from the first pass that found them
+ * pending. Half the shortest interval a policy can ask for: a start that never ends costs a volume
+ * half an interval at worst, which alone never makes it overdue (`OVERDUE_INTERVALS`).
+ */
+const STARTS_WAIT = INTERVALS.hourly / 2;
 /** Re-write interval for unchanged Node Health findings so they do not go stale. */
 const REFRESH_EVERY = 15 * 60 * 1000;
 export const HEALTH_FINDING = "scheduled-backups";
@@ -120,6 +128,11 @@ export interface Options {
    * would bring back a store naming backups a scheduled one pruned meanwhile.
    */
   readonly held?: Effect.Effect<boolean> | undefined;
+  /**
+   * Whether the servers this boot starts are still starting: a backup pauses its volume's
+   * writers, so the overdue ones wait until the node is up, or `STARTS_WAIT` at most.
+   */
+  readonly starting?: Effect.Effect<boolean> | undefined;
 }
 
 export class BackupScheduler extends Context.Service<BackupScheduler, Shape>()(
@@ -162,6 +175,8 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
   const backups = yield* Backups;
   const age = ages();
   let checkedAt: number | undefined;
+  /** When a pass first found the boot's starts pending. */
+  let startsSeenAt: number | undefined;
   let reported: { readonly said: string; readonly at: number } | undefined;
 
   const ofVolume = (sql: SqlClient.SqlClient, column: string, where: string) =>
@@ -268,6 +283,18 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
       }),
     );
 
+  /** Whether this pass still waits for the boot's starts: never past `STARTS_WAIT`. */
+  const awaitingStarts = Effect.fnUntraced(function* (current: Now) {
+    if (options.starting === undefined || !(yield* options.starting)) return false;
+    const first = startsSeenAt === undefined;
+    startsSeenAt ??= current.mono;
+    if (current.mono - startsSeenAt < STARTS_WAIT) {
+      if (first) yield* Effect.logInfo("scheduled backups held: servers are still starting");
+      return true;
+    }
+    return false;
+  });
+
   const tickOnce: Shape["tickOnce"] = Effect.gen(function* () {
     const rows = yield* candidates;
     const current = yield* now;
@@ -286,6 +313,7 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
       yield* Effect.logInfo("scheduled backups held: an update is still settling");
       return [];
     }
+    if (yield* awaitingStarts(current)) return [];
     const due = Arr.filter(paced, ({ row, every }) => isDue(row, every, current));
     const submitted = yield* Effect.forEach(due, ({ row }) => submit(row.volume_id), {
       concurrency: 1,

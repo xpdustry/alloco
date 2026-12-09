@@ -54,6 +54,7 @@ import * as KeyedLock from "#locks/KeyedLock.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { Logger } from "#observability/Logger.ts";
 import * as Metrics from "#observability/Metrics.ts";
+import * as Alerts from "#ops/Alerts.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import type { BudgetExceeded } from "#ops/Errors.ts";
 import { OperationBusy } from "#ops/Errors.ts";
@@ -78,9 +79,11 @@ import * as GracefulStop from "./GracefulStop.ts";
 import { DISK_LIMIT_CAUSE, NOT_ENOUGH_BUDGET } from "./reconciler/Causes.ts";
 import * as Decisions from "./reconciler/Decisions.ts";
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
+import * as StartQueue from "./reconciler/StartQueue.ts";
 import * as StartUnit from "./reconciler/StartUnit.ts";
 import * as Supervision from "./reconciler/Supervision.ts";
 import * as StartOrder from "./StartOrder.ts";
+import * as UnitProbes from "./UnitProbes.ts";
 
 /** The unit's current run, identified by Docker's `StartedAt` from `docker inspect`. */
 export interface UnitRun {
@@ -102,6 +105,8 @@ export interface UnitView {
   /** The container with the unit's name, as alloco last recorded it. */
   readonly containerId: string | null;
   readonly run: UnitRun | null;
+  /** When the run passed its readiness check, in epoch milliseconds; `null` until it does. */
+  readonly readyAt: number | null;
   /**
    * A start has attached the console but not recorded its run yet, so the start owns the console.
    */
@@ -170,21 +175,27 @@ interface Strays {
 interface Shape {
   /** Loads the SQLite state and starts watching the engine; later calls only re-watch if needed. */
   readonly boot: Effect.Effect<void, StoreFailure>;
-  /** `power.start`: marks the unit wanted running and admits it; it starts in the background. */
+  /**
+   * `power.start`: marks the unit wanted running and admits it; it starts in the background.
+   * Returns the run it found running, `null` when its run opens later.
+   */
   readonly start: (
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
-  ) => Effect.Effect<void, PowerFailure>;
+  ) => Effect.Effect<Ids.RunId | null, PowerFailure>;
   /** `power.stop`: marks the unit wanted stopped and returns once its container has stopped. */
   readonly stop: (
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
   ) => Effect.Effect<void, PowerFailure>;
-  /** `power.restart`: stops and starts the unit, returning once the start has run. */
+  /**
+   * `power.restart`: stops and starts the unit, returning once the start has run with the run it
+   * opened or adopted.
+   */
   readonly restart: (
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
-  ) => Effect.Effect<void, PowerFailure>;
+  ) => Effect.Effect<Ids.RunId | null, PowerFailure>;
   /**
    * "Start anyway": lets a waiting start go ahead once, before its `Starts after` servers are
    * running. Refused unless the unit is waiting.
@@ -256,9 +267,20 @@ interface Shape {
   readonly wake: (unitId: Ids.UnitId) => Effect.Effect<void>;
   /**
    * The scheduled cheap check: lists the engine's containers once and runs a pass only for units
-   * whose container no longer matches their view. Nearly free when nothing changed.
+   * whose container no longer matches their view, and for those waiting to start, whose wait
+   * depends on other units. Nearly free when nothing changed.
    */
   readonly sweep: Effect.Effect<void>;
+  /** Hands out the free start slots again: the node's limit on automatic starts changed. */
+  readonly dispatch: Effect.Effect<void>;
+  /**
+   * Whether the starts this process's boot owes are still to come or under way: a unit that was
+   * wanted running as the boot first read the store has had no pass succeed yet, waits for the
+   * units it starts after or for a start slot, or holds a slot for a run that is not ready. No
+   * other unit counts, and neither does a start owed later. `true` until that first read; once
+   * every such unit is through it stays `false`.
+   */
+  readonly startsPending: Effect.Effect<boolean>;
   readonly strays: Effect.Effect<Strays>;
   readonly activity: Effect.Effect<PubSub.Subscription<Activity>, never, Scope.Scope>;
 }
@@ -269,6 +291,8 @@ export class UnitReconciler extends Context.Service<UnitReconciler, Shape>()(
 
 export interface Options extends StartUnit.Options {
   readonly policy?: Partial<Supervision.Policy>;
+  /** How a `tcp` or `http` readiness check asks the unit; the node's own sockets by default. */
+  readonly probe?: UnitProbes.Probe | undefined;
 }
 
 const SYSTEM = "system";
@@ -289,6 +313,9 @@ const seenFields = (seen: Decisions.ObservedContainer | null) => ({
   running: seen?.running ?? false,
   startedAt: seen?.startedAt?.toString() ?? null,
 });
+/** Docker reports a health change as the action `health_status: <status>` (moby `daemon/health.go`). */
+const HEALTH_STATUS = "health_status: ";
+
 /**
  * Container events that may change what is running or explain how a run ended. Each wakes a pass.
  */
@@ -319,10 +346,22 @@ const causeOf = (error: { readonly _tag: string; readonly message: string }) => 
 
 /**
  * Unit states that already count against the budget. A crash restart or reboot recovery from these
- * states skips re-admission, so lowering a budget never evicts a server that is already running.
- * `starting` is excluded because a crash before `admitOwnStart` leaves it unadmitted.
+ * states skips re-admission, so lowering a budget never evicts a server that is already running;
+ * a start that waited for its dependencies or its turn in between remembers that it came from
+ * one (`Supervision.Memory.admitted`). `starting` is excluded because a crash before
+ * `admitOwnStart` leaves it unadmitted.
  */
 const ADMITTED_STATES: ReadonlySet<Events.UnitState> = new Set(["running", "stopping"]);
+
+/**
+ * An automatic start begins to wait, for the units it starts after or for a start slot, from a
+ * state that holds no budget. A waiting unit counts against its organisation's budget, so it is
+ * admitted as it begins to: once the wait is over, nothing is left to refuse.
+ */
+const entersWait = (read: ReconcileRows.Read, plan: Decisions.Plan, memory: Supervision.Memory) =>
+  (plan.row === "queued" || plan.row === "waitingOnDependencies") &&
+  !memory.admitted &&
+  !BudgetUsage.holdsBudget(read.rows.state);
 
 const seenOf = (found: ContainerInspect): Decisions.ObservedContainer => ({
   containerId: found.id,
@@ -332,6 +371,7 @@ const seenOf = (found: ContainerInspect): Decisions.ObservedContainer => ({
   finishedAt: found.state.running ? null : EngineTime.nanos(found.state.finishedAt),
   exitCode: found.state.running ? null : found.state.exitCode,
   oomKilled: found.state.oomKilled,
+  health: found.state.health,
 });
 
 const runOf = (row: ReconcileRows.ViewRow): UnitRun | null =>
@@ -359,6 +399,7 @@ const viewOf = (
   since: row.observed_at ?? 0,
   containerId: row.run_container_id ?? row.applied_container_id,
   run: runOf(row),
+  readyAt: row.run_id === null ? null : row.run_ready_at,
   starting,
 });
 
@@ -377,8 +418,38 @@ const merged = (
     ...planned,
     events: Arr.filter(now.events, (event) => !dropped.has(event)),
     oom: now.oom === seen.oom ? planned.oom : now.oom,
+    ...slotOf(seen, planned, now),
   };
 };
+
+/**
+ * The unit's place in the start queue after a pass. The queue changed it meanwhile if it granted
+ * the unit a slot, which is then the unit's with the deadline it came with, or took an overdue
+ * one back, which the pass must not hand out again.
+ */
+const slotOf = (
+  seen: Supervision.Memory,
+  planned: Supervision.Memory,
+  now: Supervision.Memory,
+): Pick<Supervision.Memory, "slot" | "readyWithinMs" | "readyBy"> => {
+  if (planned.slot === "queued" && now.slot === "held") {
+    return { slot: "held", readyWithinMs: null, readyBy: now.readyBy };
+  }
+  const takenBack = seen.slot === "held" && now.slot === "none" && planned.slot === "held";
+  return {
+    slot: takenBack ? "none" : planned.slot,
+    readyWithinMs: planned.readyWithinMs,
+    readyBy: planned.readyBy,
+  };
+};
+
+const NOT_CAPTURED: Decisions.ProbeAnswer = {
+  ok: false,
+  detail: "The console of this run is not captured yet.",
+};
+/** How many console pages one readiness check reads; the next check carries on from there. */
+const CONSOLE_PAGES = 4;
+const CONSOLE_PAGE_LINES = 5000;
 
 const describeOverCap = (volume: OverCap) => {
   const inodesCap = inodeCapOf(volume.capBytes);
@@ -391,6 +462,13 @@ const describeOverCap = (volume: OverCap) => {
   return `${volume.name}: ${volume.bytesUsed} of ${volume.capBytes} bytes`;
 };
 
+const now = Clock.clockWith((clock) =>
+  Effect.sync((): Decisions.Now => ({
+    wall: clock.currentTimeMillisUnsafe(),
+    mono: Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n),
+  })),
+);
+
 const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) {
   const commits = yield* CommitCoordinator;
   const readDb = yield* ReadDb;
@@ -401,6 +479,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   const graceful = yield* GracefulStop.make;
   const starter = yield* StartUnit.make(options);
   const policy: Supervision.Policy = { ...Supervision.POLICY, ...options.policy };
+  const probe = options.probe ?? UnitProbes.live;
   const activity = yield* PubSub.unbounded<Activity>();
   const views = yield* SubscriptionRef.make<ReadonlyMap<Ids.UnitId, UnitView>>(new Map());
   const memories = new Map<Ids.UnitId, Supervision.Memory>();
@@ -412,6 +491,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   const failures = new Map<Ids.UnitId, number>();
   /** Who admitted the unit's latest start, so a failure is reported to them. */
   const startedBy = new Map<Ids.UnitId, string>();
+  /** Pre-allocated run ID for an admitted manual start, consumed by its launch. */
+  const admittedRuns = new Map<Ids.UnitId, Ids.RunId>();
   /** Events read since the unit's last pass, reported after the next pass runs. */
   const unseen = new Map<Ids.UnitId, Array<Activity>>();
   const wakes = new Map<Ids.UnitId, Queue.Queue<void>>();
@@ -428,15 +509,19 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   const consumerEnded = yield* Ref.make(false);
   const booted = yield* Ref.make(false);
   const strays = yield* Ref.make<Strays>({ observedAt: null, containers: [] });
+  const queue = yield* StartQueue.make({
+    memories,
+    wake: (unitId) => wake(unitId),
+    mono: Effect.map(now, (clock) => clock.mono),
+  });
+  /**
+   * The units this process's boot owes a start, each until a pass finds it through one or with
+   * none to come; `null` until the boot first read the store.
+   */
+  let owed: Set<Ids.UnitId> | null = null;
 
   const tell = (entry: Activity) => Effect.asVoid(PubSub.publish(activity, entry));
   const memoryOf = (unitId: Ids.UnitId) => memories.get(unitId) ?? Supervision.EMPTY;
-  const now = Clock.clockWith((clock) =>
-    Effect.sync((): Decisions.Now => ({
-      wall: clock.currentTimeMillisUnsafe(),
-      mono: Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n),
-    })),
-  );
   const spanOf =
     (unitId: Ids.UnitId) => (run: { readonly containerId: string; readonly generation: number }) =>
       Option.match(broker, {
@@ -505,9 +590,11 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
         refusing.delete(unitId);
         failures.delete(unitId);
         startedBy.delete(unitId);
+        admittedRuns.delete(unitId);
         wakes.delete(unitId);
+        owed?.delete(unitId);
       }),
-      putView(unitId, undefined),
+      Effect.andThen(putView(unitId, undefined), queue.passed(unitId)),
     );
 
   const inspect = (unitId: Ids.UnitId) =>
@@ -610,6 +697,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     const reason = causeOf(error);
     const clock = yield* now;
     memories.set(unitId, Supervision.startFailed(memoryOf(unitId), clock.mono, policy));
+    admittedRuns.delete(unitId);
     const actor = startedBy.get(unitId) ?? SYSTEM;
     yield* recordFor(
       unitId,
@@ -646,6 +734,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       }),
     ).pipe(Effect.ignore);
     yield* logger.emit("unit.start.failed", { unitId, reason, error: error._tag }, "error");
+    // The units that start after this one no longer wait for a start that is under way.
+    yield* wakeWaiting;
     if (request.reuse) yield* tell({ _tag: "restartFailed", unitId, reason });
   });
 
@@ -667,6 +757,9 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     },
   ) {
     const generation = read.rows.generation + 1;
+    // The run is given the wait of the process its container runs: the saved one, unless reused.
+    const { timeoutMs } = request.reuse ? read.rows.readiness : read.rows.savedReadiness;
+    memories.set(unitId, Supervision.slotted(memoryOf(unitId), (yield* now).mono, timeoutMs));
     const setStarting = (on: boolean) =>
       Effect.andThen(
         Effect.sync(() => (on ? starting.add(unitId) : starting.delete(unitId))),
@@ -674,9 +767,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       );
     const launched = yield* Effect.gen(function* () {
       yield* starter.preflight(unitId);
-      if (request.admitted !== true && !ADMITTED_STATES.has(read.rows.state)) {
-        yield* admitOwnStart(unitId);
-      }
+      const counted = ADMITTED_STATES.has(read.rows.state) || memoryOf(unitId).admitted;
+      if (request.admitted !== true && !counted) yield* admitOwnStart(unitId);
       return yield* starter.start(unitId, {
         reuse: request.reuse,
         operationId: request.operationId,
@@ -685,8 +777,12 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       });
     }).pipe(Effect.tapError((error) => startFailed(unitId, request, error)));
     if (launched._tag === "alreadyRunning") return { _tag: "alreadyRunning" } as const;
-    const runId = yield* Ids.make("run");
+    const reserved = admittedRuns.get(unitId);
+    admittedRuns.delete(unitId);
+    const runId = reserved ?? (yield* Ids.make("run"));
     const clock = yield* now;
+    const ready = (yield* readDb.read(ReconcileRows.readinessOf(unitId))).type === "running";
+    const readyBy = memoryOf(unitId).readyBy ?? clock.mono + timeoutMs;
     yield* recordFor(
       unitId,
       Effect.gen(function* () {
@@ -698,6 +794,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
             generation,
             engineStartedAt: launched.engineStartedAt,
             span: spanOf(unitId)({ containerId: launched.containerId, generation }),
+            ready,
+            readyBy: clock.wall + readyBy - clock.mono,
           },
           clock.wall,
         );
@@ -708,6 +806,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
           at: clock.wall,
           runId,
         });
+        // A run that is ready as it opens may be the last one a unit started without was missing.
+        const settled = ready ? yield* Alerts.settleWaits(clock.wall) : [];
         const applied =
           request.applies === true
             ? [
@@ -720,15 +820,17 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
                 }),
               ]
             : [];
-        return [state, ...applied];
+        return [state, ...settled, ...applied];
       }),
     ).pipe(Effect.ensuring(setStarting(false)));
-    const ran = Supervision.seen(
+    const started = Supervision.seen(
       Supervision.ran(memoryOf(unitId)),
       launched.containerId,
       launched.engineStartedAt,
       clock.mono,
     );
+    // A run that is ready as it starts needs its start slot no longer.
+    const ran: Supervision.Memory = ready ? { ...started, slot: "none" } : started;
     memories.set(
       unitId,
       launched.oomBaseline === null
@@ -775,8 +877,104 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
           applies: action.applies,
           operationId: null,
         }).pipe(Effect.ignore, Effect.andThen(wake(unitId)));
+      case "probe":
+        return probing(unitId, read);
     }
   };
+
+  /** What the run's console shows of `doneLine`, read on from where the last check stopped. */
+  const consoleAnswer = Effect.fn("UnitReconciler.consoleAnswer")(function* (
+    unitId: Ids.UnitId,
+    read: ReconcileRows.Read,
+    run: Decisions.OpenRun,
+    doneLine: string,
+  ) {
+    if (Option.isNone(broker)) return NOT_CAPTURED;
+    const first =
+      read.firstSeq ??
+      broker.value.runLines(unitId, run.containerId, run.generation)?.firstSeq ??
+      null;
+    if (first === null) return NOT_CAPTURED;
+    let cursor = memoryOf(unitId).probeSeq ?? first - 1;
+    for (let page = 0; page < CONSOLE_PAGES; page += 1) {
+      const found = yield* Effect.option(
+        broker.value.readAfter(unitId, cursor, CONSOLE_PAGE_LINES),
+      );
+      if (Option.isNone(found)) return NOT_CAPTURED;
+      const lines = found.value.lines;
+      const printed = Arr.some(
+        lines,
+        (line) => line.stream !== "stdin" && Str.includes(doneLine)(line.text),
+      );
+      if (printed) return { ok: true, detail: `The console printed "${doneLine}".` };
+      const last = Arr.last(lines);
+      if (Option.isNone(last)) break;
+      cursor = last.value.seq;
+    }
+    memories.set(unitId, { ...memoryOf(unitId), probeSeq: cursor });
+    return { ok: false, detail: `The console has not printed "${doneLine}" yet.` };
+  });
+
+  const answerOf = (
+    unitId: Ids.UnitId,
+    read: ReconcileRows.Read,
+    run: Decisions.OpenRun,
+  ): Effect.Effect<Decisions.ProbeAnswer | null> => {
+    const check = read.readiness;
+    switch (check.type) {
+      case "tcp":
+      case "http":
+        return probe(read.bridgeIp, check);
+      case "console":
+        return consoleAnswer(unitId, read, run, check.doneLine);
+      case "running":
+      case "docker":
+        return Effect.succeed(null);
+    }
+  };
+
+  /**
+   * Asks the unready run once, and keeps the answer if it is news. A yes gives back the unit's
+   * start slot and wakes the units that start after it.
+   */
+  const probing = Effect.fn("UnitReconciler.probing")(function* (
+    unitId: Ids.UnitId,
+    read: ReconcileRows.Read,
+  ) {
+    const run = read.rows.openRun;
+    if (run === null) return;
+    const answer = yield* answerOf(unitId, read, run);
+    if (answer === null) return;
+    const said = run.probe;
+    if (!answer.ok && said !== null && !said.ok && said.detail === answer.detail) return;
+    const clock = yield* now;
+    yield* recordFor(
+      unitId,
+      ReconcileRows.recordReadiness(
+        unitId,
+        run.runId,
+        { ready: answer.ok, probe: answer },
+        clock.wall,
+      ),
+    );
+    if (!answer.ok) return;
+    memories.set(unitId, { ...memoryOf(unitId), slot: "none", probedAt: null, probeSeq: null });
+    yield* wakeWaiting;
+    yield* wake(unitId);
+  });
+
+  /**
+   * The budget's refusal of this unit, if it does not fit, read inside the pass's transaction so
+   * that no other start is admitted in between.
+   */
+  const overBudget = Effect.fn("UnitReconciler.overBudget")(function* (unitId: Ids.UnitId) {
+    const unit = yield* ReconcileRows.readUnit(unitId);
+    if (Option.isNone(unit)) return null;
+    return yield* BudgetUsage.admitUnit(unitId, unit.value.limits).pipe(
+      Effect.as(null),
+      Effect.catchTags({ BudgetExceeded: (error) => Effect.succeed(error) }),
+    );
+  });
 
   /** One pass: read, decide, record, then act (at most one Docker action, after the commit). */
   const pass = (unitId: Ids.UnitId) =>
@@ -792,7 +990,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     unitId: Ids.UnitId,
     tellSeen: Effect.Effect<void>,
   ) {
-    const found = yield* readDb.read(ReconcileRows.read(unitId));
+    const readAt = yield* now;
+    const found = yield* readDb.read(ReconcileRows.read(unitId, memoryOf, readAt));
     if (Option.isNone(found)) {
       yield* forget(unitId);
       return null;
@@ -806,24 +1005,42 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     // No container has the name, or a different one than recorded: the record follows the name.
     const moved = (seen?.containerId ?? null) !== read.appliedContainerId;
     const quiet = Decisions.isQuiet(plan);
+    const admits = entersWait(read, plan, memory);
     if (!quiet || read.unconfirmed || moved) {
       const runId = yield* Ids.make("run");
+      const budget: { over: BudgetExceeded | null } = { over: null };
       yield* recordFor(
         unitId,
-        ReconcileRows.record({
-          read,
-          plan,
-          holder: seen?.containerId ?? null,
-          at: clock.wall,
-          runId,
-          spanOf: spanOf(unitId),
+        Effect.gen(function* () {
+          budget.over = admits ? yield* overBudget(unitId) : null;
+          if (budget.over !== null) return [];
+          return yield* ReconcileRows.record({
+            read,
+            plan,
+            holder: seen?.containerId ?? null,
+            at: clock.wall,
+            runId,
+            spanOf: spanOf(unitId),
+          });
         }),
       );
-      if (plan.state?.state === "running") yield* wakeWaiting;
+      if (budget.over !== null) {
+        yield* startFailed(unitId, { reuse: false, operationId: null }, budget.over);
+        yield* tellSeen;
+        return { ...plan, wakeAt: memoryOf(unitId).due };
+      }
+    }
+    if (plan.healthy && (yield* readDb.read(ReconcileRows.haltAlerted(unitId)))) {
+      yield* recordFor(unitId, ReconcileRows.resolveHalt(unitId, clock.wall));
     }
     // Only after the record commits: if it was refused, the next pass judges the same evidence
     // again.
-    memories.set(unitId, merged(memory, plan.memory, memoryOf(unitId)));
+    const planned = admits ? { ...plan.memory, admitted: true } : plan.memory;
+    memories.set(unitId, merged(memory, planned, memoryOf(unitId)));
+    // What a unit that starts after this one waits for may have changed.
+    if (plan.state !== null || plan.close !== null || plan.ready || plan.readyLate) {
+      yield* wakeWaiting;
+    }
     // Report what woke the pass first, then what it decided.
     yield* tellSeen;
     if (!quiet) {
@@ -834,6 +1051,14 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     yield* act(unitId, read, plan);
     return plan;
   });
+
+  /** A pass over the unit succeeded: the boot owes it no start once none is to come or under way. */
+  const through = (unitId: Ids.UnitId, plan: Decisions.Plan) =>
+    Effect.map(now, (clock) => {
+      if (Decisions.awaitsStart(plan) || Supervision.holdsSlot(memoryOf(unitId), clock.mono))
+        return;
+      owed?.delete(unitId);
+    });
 
   /** Runs one pass under the unit's lock; `false` once the unit is gone. Failed passes retry. */
   const runPass = (unitId: Ids.UnitId) =>
@@ -858,9 +1083,10 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
             Effect.andThen(
               Effect.sync(() => failures.delete(unitId)),
               arm(unitId, plan?.wakeAt ?? null),
-            ),
+            ).pipe(Effect.andThen(plan === null ? Effect.void : through(unitId, plan))),
         }),
       ),
+      Effect.tap((done) => (Option.isSome(done) ? queue.passed(unitId) : Effect.void)),
       Effect.map((done) =>
         Option.match(done, { onNone: () => true, onSome: (plan) => plan !== null }),
       ),
@@ -875,6 +1101,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
             "warn",
           );
           yield* arm(unitId, (yield* now).mono + delayMs);
+          yield* queue.passed(unitId);
           return true;
         }),
       ),
@@ -928,6 +1155,13 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       seen !== null && seen.running ? seen.containerId : null,
     );
 
+  /** The unit's run as its view last recorded it; `null` unless the unit is running. */
+  const runningRun = (unitId: Ids.UnitId) =>
+    Effect.map(SubscriptionRef.get(views), (current) => {
+      const view = current.get(unitId);
+      return view?.state === "running" ? (view.run?.runId ?? null) : null;
+    });
+
   const actorOf = (proof: { readonly actor: PrincipalLoader.Actor }) =>
     PrincipalLoader.actorKey(proof.actor);
 
@@ -963,6 +1197,13 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       current.observed_state === "running"
         ? []
         : yield* ReconcileRows.changeState({ unitId, state: "starting", cause: null, at });
+    const reserved = admittedRuns.get(unitId);
+    const pendingRunId =
+      current.observed_state === "running"
+        ? null
+        : reserved !== undefined
+          ? reserved
+          : yield* Ids.make("run");
     const history = yield* ReconcileRows.appendHistory({
       unitId,
       actor: by.actor,
@@ -972,12 +1213,14 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       operationId: by.operationId,
     });
     return {
-      result: undefined,
+      result: pendingRunId,
       events: [...state, history],
       hotUpdates: [
         Effect.sync(() => {
           memories.set(unitId, Supervision.admitted(memoryOf(unitId)));
           startedBy.set(unitId, by.actor);
+          if (pendingRunId !== null) admittedRuns.set(unitId, pendingRunId);
+          else admittedRuns.delete(unitId);
         }),
       ],
     };
@@ -1032,7 +1275,17 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       at,
       operationId: stop.operationId,
     });
-    return { result: undefined, events: [...state, history] };
+    // A unit no longer wanted running holds nobody back, whether or not its state changed.
+    const settled = stop.wanted === null ? [] : yield* Alerts.settleWaits(at);
+    return {
+      result: undefined,
+      events: [...state, ...settled, history],
+      hotUpdates: [
+        Effect.sync(() => {
+          admittedRuns.delete(unitId);
+        }),
+      ],
+    };
   });
 
   /** Under the unit's lock, after the intent: stops the container, then a pass records it. */
@@ -1044,6 +1297,9 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     if (containerId !== null) yield* stopContainer(unitId, containerId);
     const plan = yield* pass(unitId);
     yield* arm(unitId, plan?.wakeAt ?? null);
+    // A stop of a unit that was not running is recorded whole by its intent, so the pass has no
+    // change to tell: the units that start after this one learn of it here.
+    yield* wakeWaiting;
   });
 
   /** Under the unit's lock: admits the start for `by` and starts now, ignoring dependencies. */
@@ -1053,7 +1309,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   ) {
     yield* authorizer.runSystem("start", "power.start", { unit: unitId }, () => admit(unitId, by));
     yield* refreshView(unitId);
-    const found = yield* readDb.read(ReconcileRows.read(unitId));
+    const readAt = yield* now;
+    const found = yield* readDb.read(ReconcileRows.read(unitId, memoryOf, readAt));
     if (Option.isNone(found)) {
       return yield* Conflict.make({
         code: "unit_not_startable",
@@ -1075,16 +1332,21 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     yield* authorizer.read(principal, (viewer) => viewer.require("power.start", { unit: unitId }));
     // Interrupt any pass in progress (e.g. a crash restart stuck in `docker start`) for the
     // person's start.
-    yield* quiesced(
+    return yield* quiesced(
       unitId,
       unitLocks.withKey(
         unitId,
         Effect.gen(function* () {
           yield* starter.preflight(unitId);
-          yield* authorizer.run(principal, "power.start", { unit: unitId }, (proof) =>
-            admit(proof.targets.unit, { actor: actorOf(proof), operationId: null }),
+          const admitted = yield* authorizer.run(
+            principal,
+            "power.start",
+            { unit: unitId },
+            (proof) => admit(proof.targets.unit, { actor: actorOf(proof), operationId: null }),
           );
           yield* refreshView(unitId);
+          // A start leaves a running unit's run alone; otherwise it names the run it admitted.
+          return (yield* runningRun(unitId)) ?? admitted;
         }),
       ),
     );
@@ -1177,7 +1439,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
               ),
           );
           yield* settleStop(unitId, containerId);
-          yield* startNow(unitId, { actor, operationId: null });
+          const started = yield* startNow(unitId, { actor, operationId: null });
+          return started._tag === "started" ? started.runId : yield* runningRun(unitId);
         }),
       ),
     );
@@ -1313,7 +1576,11 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   );
 
   const retired: Shape["retired"] = (unitId) =>
-    Effect.andThen(FiberMap.remove(loops, unitId), forget(unitId));
+    FiberMap.remove(loops, unitId).pipe(
+      Effect.andThen(forget(unitId)),
+      // A unit that started after this one waits for it no longer.
+      Effect.andThen(wakeWaiting),
+    );
 
   const oomSample: Shape["oomSample"] = Effect.fn("UnitReconciler.oomSample")(function* (sample) {
     const current = yield* SubscriptionRef.get(views);
@@ -1347,9 +1614,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       timeNano: event.timeNano,
     };
     const named = event.attributes[Label.unit];
-    if (named === undefined || !isUnitId(named) || !WAKES.has(event.action)) {
-      return yield* tell(told);
-    }
+    const wakes = WAKES.has(event.action) || Str.startsWith(HEALTH_STATUS)(event.action);
+    if (named === undefined || !isUnitId(named) || !wakes) return yield* tell(told);
     const evidence = Supervision.evidenceOf({
       containerId: event.id,
       action: event.action,
@@ -1416,6 +1682,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       yield* Deferred.succeed(opened, undefined);
       // Wake every unit, since events may have been missed while disconnected.
       const current = yield* SubscriptionRef.get(views);
+      yield* queue.gather(current.keys());
       yield* Effect.forEach(current.keys(), wake, { concurrency: 1, discard: true });
       yield* events.pipe(Stream.runForEach(handle));
     },
@@ -1453,11 +1720,21 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
           ),
         );
       yield* refreshAll.pipe(Effect.tapError(() => Ref.set(booted, false)));
+      const read = yield* SubscriptionRef.get(views);
+      owed = new Set(
+        Arr.map(
+          Arr.filter(Array.from(read.values()), (unit) => unit.wanted === "running"),
+          (unit) => unit.unitId,
+        ),
+      );
     }
     yield* watchEngine;
     const current = yield* SubscriptionRef.get(views);
+    yield* queue.gather(current.keys());
     yield* Effect.forEach(current.keys(), wake, { concurrency: 1, discard: true });
   });
+
+  const startsPending: Shape["startsPending"] = Effect.sync(() => owed === null || owed.size > 0);
 
   /**
    * Updates the strays from a fresh list; if listing fails, keeps the previous strays and
@@ -1520,7 +1797,11 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     yield* Effect.forEach(
       current.values(),
       (view) =>
-        listed === null || stale(view, listed) || !wakes.has(view.unitId)
+        listed === null ||
+        stale(view, listed) ||
+        !wakes.has(view.unitId) ||
+        // What a waiting unit waits for is not its own: an edit of its start order wakes nothing.
+        view.state === "waiting"
           ? wake(view.unitId)
           : Effect.void,
       { concurrency: 1, discard: true },
@@ -1553,6 +1834,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     reconcile: (unitId) => Effect.andThen(runPass(unitId), ensureLoop(unitId)),
     wake,
     sweep,
+    dispatch: queue.grant,
+    startsPending,
     strays: Ref.get(strays),
     activity: PubSub.subscribe(activity),
   });

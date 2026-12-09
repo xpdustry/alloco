@@ -99,6 +99,57 @@ const MiB = 1024 * 1024;
 /** `/dev/shm` bounds: at least 1 MiB, at most the largest memory limit a unit may have. */
 export const SHM_BOUNDS = { min: MiB, max: LIMIT_BOUNDS.memoryMiB.max * MiB } as const;
 
+/** Bounds of a readiness check's pacing, in seconds. */
+export const READINESS_BOUNDS = {
+  intervalSeconds: { min: 1, max: 60 },
+  probeTimeoutSeconds: { min: 1, max: 30 },
+  timeoutSeconds: { min: 5, max: 3600 },
+} as const;
+
+/** What a `tcp` or `http` check uses where its pacing is left out. */
+export const READINESS_DEFAULTS = { intervalSeconds: 2, probeTimeoutSeconds: 2 } as const;
+
+const ReadinessTimeout = Schema.optionalKey(between(READINESS_BOUNDS.timeoutSeconds));
+const readinessPacing = {
+  intervalSeconds: Schema.optionalKey(between(READINESS_BOUNDS.intervalSeconds)),
+  probeTimeoutSeconds: Schema.optionalKey(between(READINESS_BOUNDS.probeTimeoutSeconds)),
+  timeoutSeconds: ReadinessTimeout,
+};
+
+const ReadinessPath = Schema.String.check(
+  Schema.isPattern(/^\/[\x21-\x7e]*$/u, {
+    message: "must start with / and hold no spaces or control characters",
+  }),
+  Schema.isMaxLength(2048),
+);
+
+export const UnitReadiness = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("running") }),
+  Schema.Struct({ type: Schema.Literal("tcp"), port: Port, ...readinessPacing }),
+  Schema.Struct({
+    type: Schema.Literal("http"),
+    port: Port,
+    path: ReadinessPath,
+    expectedStatus: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 200, maximum: 599 })).annotate({
+        description:
+          "A final status, 200 to 599. The check reads only the final response, never an interim 1xx, and follows no redirect.",
+      }),
+    ),
+    ...readinessPacing,
+  }),
+  Schema.Struct({ type: Schema.Literal("docker"), timeoutSeconds: ReadinessTimeout }),
+  Schema.Struct({
+    type: Schema.Literal("console"),
+    doneLine: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),
+    timeoutSeconds: ReadinessTimeout,
+  }),
+]).annotate({
+  identifier: "UnitReadiness",
+  description: `When a run counts as ready, which is what servers that start after this one wait for. \`running\`: as soon as its container runs. \`tcp\`: once \`port\` accepts a connection on the server's own address. \`http\`: once a GET of \`path\` on \`port\` answers \`expectedStatus\`, or any 2xx or 3xx without one. \`docker\`: once the image's \`HEALTHCHECK\` reports healthy. \`console\`: once a line of its output holds \`doneLine\`. A check is tried every \`intervalSeconds\` (default ${READINESS_DEFAULTS.intervalSeconds}) and given \`probeTimeoutSeconds\` (default ${READINESS_DEFAULTS.probeTimeoutSeconds}) to answer. \`timeoutSeconds\` after the start got its turn, alloco stops waiting: the servers after it start anyway and an alert says so, while the run is still checked, less often, and is ready if it passes. Left out, the node's start settings decide. Readiness is decided once per run and is not a health check: a run that passed stays ready until it ends and is not checked again, so a check that would fail later neither stops the server nor holds back one that starts after it. Each new run starts unready.`,
+});
+export type UnitReadiness = typeof UnitReadiness.Type;
+
 const ProcessUser = Schema.Struct({ uid: ContainerUid, gid: ContainerGid });
 const ResolvedUser = Schema.Struct({ uid: Schema.Int, gid: Schema.Int });
 
@@ -116,10 +167,11 @@ export const UnitProcess = Schema.Struct({
   tmpfs: Schema.Array(UnitTmpfs),
   capAdd: Schema.Array(UnitCapability),
   shmSizeBytes: Schema.NullOr(Schema.Int),
+  readiness: UnitReadiness,
 }).annotate({
   identifier: "UnitProcess",
   description:
-    "What the unit runs, as last saved: `image` as given (a build's own image for `buildId`), `imageDigest` what it was pinned to. `user` is `null` when the image's `USER` applies; `runsAs` is who it runs as. `null` lists keep the image's own. `shmSizeBytes` is `null` when `/dev/shm` takes its default size. Sent back as `ProcessInput`, it changes nothing.",
+    "What the unit runs, as last saved: `image` as given (a build's own image for `buildId`), `imageDigest` what it was pinned to. `user` is `null` when the image's `USER` applies; `runsAs` is who it runs as. `null` lists keep the image's own. `shmSizeBytes` is `null` when `/dev/shm` takes its default size. `readiness` is what its runs are checked by: `running` unless one was saved, and for a server made from a recipe before recipes named one, its recipe's console line. Sent back as an edit's `process`, it changes nothing.",
 });
 export type UnitProcess = typeof UnitProcess.Type;
 
@@ -131,15 +183,45 @@ export const UnitMount = Schema.Struct({
 }).annotate({ identifier: "UnitMount" });
 export type UnitMount = typeof UnitMount.Type;
 
+export const PendingRestartReason = Schema.Literals([
+  "image",
+  "process",
+  "variables",
+  "mounts",
+  "ports",
+  "files",
+  "limits_live_failed",
+  "startup_memory_flags",
+]).annotate({
+  identifier: "PendingRestartReason",
+  description:
+    "What a restart would apply. `image`: the image reference, build or digest. `process`: command, user, tmpfs, shared memory, capabilities, other process settings and the server's name; it also stands for any change to a server an earlier alloco started that cannot be told apart. `variables`, `mounts`, published `ports`, managed `files`. `limits_live_failed`: Docker did not take the saved limits on the running server. `startup_memory_flags`: start settings rendered from the memory limit changed; reserved, as no setting is rendered from it today.",
+});
+export type PendingRestartReason = typeof PendingRestartReason.Type;
+
+export const RestartNote = Schema.Struct({
+  code: Schema.Literal("tmp_size_stale"),
+  paths: Schema.Array(Schema.String),
+  sizeMiB: Schema.Int,
+  nextSizeMiB: Schema.Int,
+}).annotate({
+  identifier: "RestartNote",
+  description:
+    "Something the next restart changes that does not call for one. `tmp_size_stale`: limits were applied live, but `paths` (`/tmp`, `/var/tmp` and `/dev/shm`, where the process does not size them) keep their `sizeMiB` until the next restart gives them `nextSizeMiB`.",
+});
+export type RestartNote = typeof RestartNote.Type;
+
 export const UnitConfig = Schema.Struct({
   process: Schema.NullOr(UnitProcess),
   pinnedRecipeRevisionId: Schema.NullOr(Ids.RecipeRevisionId),
   mounts: Schema.Array(UnitMount),
   pendingRestart: Schema.Boolean,
+  pendingRestartReasons: Schema.Array(PendingRestartReason),
+  restartNotes: Schema.Array(RestartNote),
 }).annotate({
   identifier: "UnitConfig",
   description:
-    "Configuration edited by `PATCH /v1/units/:unitId`. `process` is `null` until a process is saved and its image pinned. `pendingRestart` means the running server differs from its saved configuration: process, mounts, ports, referenced variables, files or limits Docker has not applied. Stopped servers start with the saved configuration.",
+    "Configuration edited by `PATCH /v1/units/:unitId`. `process` is `null` until a process is saved and its image pinned. `pendingRestart` means the running server differs from its saved configuration, and `pendingRestartReasons` says how; it is empty exactly when `pendingRestart` is false. `restartNotes` are advisories that do not set it. Stopped servers start with the saved configuration.",
 });
 export type UnitConfig = typeof UnitConfig.Type;
 
@@ -155,15 +237,29 @@ export const UnitSetup = Schema.Struct({
 });
 export type UnitSetup = typeof UnitSetup.Type;
 
+export const UnitReadinessProbe = Schema.Struct({
+  at: Schema.DateTimeUtcFromString,
+  ok: Schema.Boolean,
+  detail: Schema.String,
+}).annotate({
+  identifier: "UnitReadinessProbe",
+  description:
+    "What the run's readiness check last answered, kept when the answer changes. No check is made once the run is ready, so a passing answer dates from then.",
+});
+export type UnitReadinessProbe = typeof UnitReadinessProbe.Type;
+
 export const UnitRuntime = Schema.Struct({
   cause: Schema.NullOr(Schema.String),
   runId: Schema.NullOr(Ids.RunId),
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   observedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  ready: Schema.Boolean,
+  readyAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  readinessProbe: Schema.NullOr(UnitReadinessProbe),
 }).annotate({
   identifier: "UnitRuntime",
   description:
-    "Beside `observedState`, what the supervisor last saw: `cause` explains a halt or stop, `runId` names the run it belongs to and `startedAt` when that run started, so a running unit has been up since then. `observedAt` is when it entered `observedState`.",
+    "Beside `observedState`, what the supervisor last saw: `cause` explains a halt, a stop or a wait, `runId` names the run it belongs to and `startedAt` when that run started, so a running unit has been up since then. `observedAt` is when it entered `observedState`. `ready` says the current run passed its `config.process.readiness` check, once, at `readyAt`: it stays `true` until that run ends, whatever the check would answer later, and a new run starts unready. `readinessProbe` is the last answer the check gave, up to the one that made the run ready: nothing is checked after `readyAt`, so neither says the server is healthy now. It is `null` when the run needs no check or has had none.",
 });
 export type UnitRuntime = typeof UnitRuntime.Type;
 
@@ -403,7 +499,7 @@ export const ProcessTmpfs = Schema.Struct({
 });
 export type ProcessTmpfs = typeof ProcessTmpfs.Type;
 
-const imageIssue = (process: {
+const imageClash = (process: {
   readonly image?: string | undefined;
   readonly buildId?: Ids.BuildId | null | undefined;
 }) => {
@@ -412,17 +508,27 @@ const imageIssue = (process: {
       ? undefined
       : "name an image or a buildId, not both";
   }
-  if (process.image === undefined) return "name an image or a buildId";
-  return NODE_LOCAL_IMAGE.test(process.image)
+  return process.image !== undefined && NODE_LOCAL_IMAGE.test(process.image)
     ? "must name a registry image, not a local image id or an alloco.local/ build"
     : undefined;
 };
+
+const imageIssue = (process: Parameters<typeof imageClash>[0]) =>
+  process.image === undefined && (process.buildId ?? null) === null
+    ? "name an image or a buildId"
+    : imageClash(process);
+
+const imageCheck = (issueOf: (process: Parameters<typeof imageClash>[0]) => string | undefined) =>
+  Schema.makeFilter((process: Parameters<typeof imageClash>[0]) => {
+    const issue = issueOf(process);
+    return issue === undefined ? undefined : { path: ["image"], issue };
+  });
 
 export const ProcessInput = Schema.Struct({
   image: Schema.optionalKey(Text),
   buildId: Ids.BuildId.pipe(Schema.NullOr, Schema.optionalKey),
   imageDigest: Schema.optionalKey(Schema.String).annotate({
-    description: "Ignored: a process is pinned again only when it changes.",
+    description: "Ignored: a saved digest is kept for as long as `image` stays the same.",
   }),
   user: ProcessUser.pipe(Schema.NullOr, Schema.optionalKey),
   runsAs: Schema.optionalKey(ResolvedUser).annotate({ description: "Ignored." }),
@@ -447,19 +553,39 @@ export const ProcessInput = Schema.Struct({
       description:
         "Size of `/dev/shm` in bytes, at most the server's memory limit: the container's memory is charged for what it holds. Left out or `null`, a quarter of the memory limit, and at least 64 MiB.",
     }),
+  readiness: UnitReadiness.pipe(Schema.NullOr, Schema.optionalKey).annotate({
+    description:
+      "When a run counts as ready. Left out or `null`, as soon as its container runs. It applies from the server's next start.",
+  }),
 })
-  .check(
-    Schema.makeFilter((process) => {
-      const issue = imageIssue(process);
-      return issue === undefined ? undefined : { path: ["image"], issue };
-    }),
-  )
+  .check(imageCheck(imageIssue))
   .annotate({
     identifier: "ProcessInput",
     description:
-      "What an app runs: a registry `image`, pinned to a digest by the operation that saves it, or a succeeded build of the same project by `buildId` (`image` may then repeat that build's own image). Without `user`, or with `null`, it runs as the image's `USER`, or as 10000:10000 when the image names none or root. A left-out or `null` field keeps the image's own. A read's `config.process` is one: sent back unchanged, nothing is pinned again.",
+      "What an app runs: a registry `image`, or a succeeded build of the same project by `buildId` (`image` may then repeat that build's own image). Without `user`, or with `null`, it runs as the image's `USER`, or as 10000:10000 when the image names none or root. A left-out or `null` field keeps the image's own. A new or changed `image` tag is asked at its registry, and the operation that saves it pins that digest; it fails with `image_unresolved` when the registry does not give one. Restarts run the pinned digest. A read's `config.process` is one: sent back unchanged, nothing is pinned again.",
   });
 export type ProcessInput = typeof ProcessInput.Type;
+
+export const ProcessPatch = Schema.Struct({
+  ...ProcessInput.fields,
+  console: Schema.Boolean.pipe(Schema.NullOr, Schema.optionalKey),
+  tmpfs: ProcessTmpfs.pipe(
+    Schema.Array,
+    Schema.check(Schema.isMaxLength(16)),
+    Schema.NullOr,
+    Schema.optionalKey,
+  ),
+  capAdd: UnitCapability.pipe(Schema.Array, Schema.NullOr, Schema.optionalKey).annotate({
+    description: "Replaces the added capabilities; `null` or `[]` adds none.",
+  }),
+})
+  .check(imageCheck(imageClash))
+  .annotate({
+    identifier: "ProcessPatch",
+    description:
+      "Changes what an app runs one field at a time: a left-out field keeps its saved value, a given one replaces it (lists whole), and `null` resets it to what a new server gets. Naming `image` or `buildId` replaces both. A server without a process yet needs one of them. The rules of `ProcessInput` apply to the result. A read's `config.process` sent back unchanged pins nothing again.",
+  });
+export type ProcessPatch = typeof ProcessPatch.Type;
 
 export const MountInput = Schema.Struct({
   volumeId: Ids.VolumeId,
@@ -538,14 +664,14 @@ export const UnitUpdate = Schema.Struct({
   name: Schema.optionalKey(Name),
   revision: Revision,
   limits: Schema.optionalKey(UnitLimits),
-  process: Schema.optionalKey(ProcessInput),
+  process: Schema.optionalKey(ProcessPatch),
   recipeRevisionId: Schema.optionalKey(Ids.RecipeRevisionId),
   startsAfter: Ids.UnitId.pipe(Schema.Array, Schema.optionalKey),
   mounts: MountInput.pipe(Schema.Array, Schema.check(Schema.isMaxLength(64)), Schema.optionalKey),
 }).annotate({
   identifier: "UnitUpdate",
   description:
-    "Replaces each supplied field. `mounts` replaces the full mount list; omitted volumes are detached without deleting their data. Returns `stale_revision` without changes if the server changed since `revision`. Values from `config.process` and `config.mounts` can be sent back unchanged. A game's process must match its recipe. An unchanged save writes nothing and starts no operation. Limits apply to running servers immediately (if Docker refuses live limits, the new limits stay saved and `config.pendingRestart` is true). Process, recipe and mount changes apply on the next restart (`config.pendingRestart`); saving does not restart the server. When an edit needs image pinning or volume preparation, the catalog changes commit atomically once preparation finishes; follow `operationId` to see when the edit lands. While an operation runs, an identical request returns that operation; other requests return `busy` with its ID. Use start and stop actions for power, and `DELETE` for deletion.",
+    "Replaces each supplied field, except `process`, which merges field by field (`ProcessPatch`). `mounts` replaces the full mount list; omitted volumes are detached without deleting their data. Returns `stale_revision` without changes if the server changed since `revision`. Values from `config.process` and `config.mounts` can be sent back unchanged. A game's process must match its recipe. An unchanged save writes nothing and starts no operation. Limits apply to running servers immediately (if Docker refuses live limits, the new limits stay saved and `config.pendingRestart` is true). Process, recipe and mount changes apply on the next restart (`config.pendingRestart`); saving does not restart the server. When an edit needs image pinning or volume preparation, the catalog changes commit atomically once preparation finishes; follow `operationId` to see when the edit lands. While an operation runs, an identical request returns that operation; other requests return `busy` with its ID. Use start and stop actions for power, and `DELETE` for deletion.",
 });
 export type UnitUpdate = typeof UnitUpdate.Type;
 

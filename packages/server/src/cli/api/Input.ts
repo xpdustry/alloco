@@ -28,13 +28,18 @@ export const text = Effect.fn("Input.text")(function* (from: string) {
   );
 });
 
-/** A JSON payload read with {@link text}, decoded by the endpoint's own schema. */
+/**
+ * A JSON payload read with {@link text}, decoded by the endpoint's own schema; `strict` refuses
+ * keys the schema does not name instead of dropping them.
+ */
 export const json = Effect.fn("Input.json")(function* <A>(
   schema: Schema.Codec<A, unknown>,
   from: string,
+  mode: "lenient" | "strict" = "lenient",
 ) {
   const read = yield* text(from);
-  return yield* Schema.decodeEffect(Schema.fromJsonString(schema))(read).pipe(
+  const options = mode === "strict" ? { onExcessProperty: "error" as const } : {};
+  return yield* Schema.decodeEffect(Schema.fromJsonString(schema))(read, options).pipe(
     Effect.catchTags({
       SchemaError: (error) => usage(`${from === STDIN ? "stdin" : from}: ${error.message}`),
     }),

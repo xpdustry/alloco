@@ -5,6 +5,7 @@ import * as ImageCollector from "./ImageCollector.ts";
 import * as MetricsLoop from "./MetricsLoop.ts";
 import * as NodeProbe from "./NodeProbe.ts";
 import type * as Supervision from "./reconciler/Supervision.ts";
+import type * as UnitProbes from "./UnitProbes.ts";
 import * as UnitReconciler from "./UnitReconciler.ts";
 
 export interface Options {
@@ -14,6 +15,8 @@ export interface Options {
   /** Pinned worker image used by `NodeProbe`'s live seccomp guard probe. */
   readonly workerImage?: string | undefined;
   readonly policy?: Partial<Supervision.Policy>;
+  /** How `tcp` and `http` readiness checks ask a unit; a fake node has no bridge to ask over. */
+  readonly probe?: UnitProbes.Probe | undefined;
   readonly metrics?: Omit<MetricsLoop.Options, "cgroupRoot">;
   readonly engineWatcher?: EngineWatcher.Options;
 }
@@ -34,6 +37,7 @@ export const core = (options: Options = {}) => {
     ...cgroupRootOf(options),
     ...remap,
     ...(options.policy === undefined ? {} : { policy: options.policy }),
+    probe: options.probe,
   }).pipe(Layer.provideMerge(base));
 };
 

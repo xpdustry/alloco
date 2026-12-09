@@ -10,6 +10,7 @@ import * as Calls from "./Calls.ts";
 import type * as Client from "./Client.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
+import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
 
 const integrationRow = (integration: Gateway.Integration) => [
@@ -43,14 +44,14 @@ const credential = Input.secretFlags(
   "the credential (API token, Git token, or S3 secret access key)",
 );
 
-const integrationList = Command.make("list", { org: Args.org }, ({ org }) =>
+const integrationList = Command.make("list", { org: Args.orgFlag }, ({ org }) =>
   Calls.read((api) => api.gateway.listIntegrations({ params: { orgId: org } }), showIntegrations),
 ).pipe(Command.withDescription("List an organisation's integrations; credentials never show"));
 
 const integrationCreate = Command.make(
   "create",
   {
-    org: Args.org,
+    org: Args.orgFlag,
     name: Args.name("Integration name"),
     kind: Flag.Literals("kind", Gateway.IntegrationKind.literals).pipe(
       Flag.withDescription("cloudflare (DNS certificates), git (private builds), or s3 (backups)"),
@@ -80,7 +81,7 @@ const integrationCreate = Command.make(
     }),
 ).pipe(Command.withDescription("Connect an organisation to Cloudflare, a Git host, or S3"));
 
-const integrationRevision = (api: Client.V1, org: Ids.OrgId, integration: Ids.IntegrationId) =>
+const listedRevision = (api: Client.V1, org: Ids.OrgId, integration: Ids.IntegrationId) =>
   api.gateway.listIntegrations({ params: { orgId: org } }).pipe(
     Effect.flatMap((list) =>
       Option.match(
@@ -93,10 +94,22 @@ const integrationRevision = (api: Client.V1, org: Ids.OrgId, integration: Ids.In
     ),
   );
 
+/** The integration's organisation, and the revision a change to it is based on. */
+const basis = Effect.fn("Integrations.basis")(function* (
+  api: Client.V1,
+  integration: Ids.IntegrationId,
+  revision: Option.Option<number>,
+) {
+  const orgId = yield* Parents.orgOf(api, integration);
+  const based = Option.isSome(revision)
+    ? revision.value
+    : yield* listedRevision(api, orgId, integration);
+  return { orgId, based };
+});
+
 const integrationUpdate = Command.make(
   "update",
   {
-    org: Args.org,
     integration: integrationId,
     name: Args.name("New integration name").pipe(Flag.optional),
     address: Args.flag("address", Address, ADDRESS).pipe(Flag.optional),
@@ -106,7 +119,7 @@ const integrationUpdate = Command.make(
     ...credential,
     revision: Args.revision,
   },
-  ({ org, integration, name, address, accessKeyId, file, env, revision }) =>
+  ({ integration, name, address, accessKeyId, file, env, revision }) =>
     Effect.gen(function* () {
       const secret = yield* Input.secret("credential", { file, env });
       if (
@@ -119,12 +132,10 @@ const integrationUpdate = Command.make(
           "pass --name, --address, --access-key-id, --credential-file, or --credential-env",
         );
       }
-      const updated = yield* Calls.revise(
-        revision,
-        (api) => integrationRevision(api, org, integration),
-        (api, based) =>
+      const updated = yield* Calls.send((api) =>
+        Effect.flatMap(basis(api, integration, revision), ({ orgId, based }) =>
           api.gateway.updateIntegration({
-            params: { orgId: org, integrationId: integration },
+            params: { orgId, integrationId: integration },
             payload: {
               revision: based,
               ...Args.some("name", name),
@@ -133,6 +144,7 @@ const integrationUpdate = Command.make(
               ...Args.some("credential", Option.map(secret, Redacted.value)),
             },
           }),
+        ),
       );
       yield* showIntegration(updated);
     }),
@@ -144,12 +156,14 @@ const integrationUpdate = Command.make(
 
 const integrationDelete = Command.make(
   "delete",
-  { org: Args.org, integration: integrationId },
-  ({ org, integration }) =>
+  { integration: integrationId },
+  ({ integration }) =>
     Calls.send((api) =>
-      api.gateway.deleteIntegration({
-        params: { orgId: org, integrationId: integration },
-      }),
+      Effect.flatMap(Parents.orgOf(api, integration), (orgId) =>
+        api.gateway.deleteIntegration({
+          params: { orgId, integrationId: integration },
+        }),
+      ),
     ).pipe(Effect.andThen(Render.done(`deleted ${integration}`, { integrationId: integration }))),
 ).pipe(Command.withDescription("Delete an integration nothing uses"));
 

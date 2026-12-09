@@ -53,20 +53,28 @@ export const layer = HttpApiBuilder.group(
             Effect.catchTags({ ConsoleRingError: () => Effect.succeed(UNAVAILABLE) }),
           );
 
-    const resultOf = (unitId: Ids.UnitId, action: Runtime.PowerAction) =>
-      Effect.map(reconciler.view(unitId), (view): Runtime.PowerActionResult => ({
+    const resultOf = (
+      unitId: Ids.UnitId,
+      action: Runtime.PowerAction,
+      runId?: Ids.RunId | null,
+    ): Effect.Effect<Runtime.PowerActionResult> =>
+      Effect.map(reconciler.view(unitId), (view) => ({
         unitId,
         action,
         state: Option.match(view, {
           onNone: () => null,
           onSome: (unit) => unit.state,
         }),
+        ...(runId === undefined ? {} : { runId }),
       }));
 
     const powered =
-      <A, E extends Known>(
+      <E extends Known>(
         action: "start" | "stop" | "restart",
-        run: (principal: Principal, unitId: Ids.UnitId) => Effect.Effect<A, E>,
+        run: (
+          principal: Principal,
+          unitId: Ids.UnitId,
+        ) => Effect.Effect<Ids.RunId | null | undefined, E>,
       ) =>
       ({ params }: { readonly params: UnitParams }) =>
         asCaller((principal) =>
@@ -74,7 +82,9 @@ export const layer = HttpApiBuilder.group(
             .gated(
               principal,
               [{ action: `power.${action}`, targets: { unit: params.unitId } }],
-              Effect.flatMap(run(principal, params.unitId), () => resultOf(params.unitId, action)),
+              Effect.flatMap(run(principal, params.unitId), (runId) =>
+                resultOf(params.unitId, action, runId),
+              ),
             )
             .pipe(concealed(params.unitId)),
         );
@@ -96,7 +106,12 @@ export const layer = HttpApiBuilder.group(
 
     return handlers
       .handle("startUnit", powered("start", reconciler.start))
-      .handle("stopUnit", powered("stop", reconciler.stop))
+      .handle(
+        "stopUnit",
+        powered("stop", (principal, unitId) =>
+          Effect.as(reconciler.stop(principal, unitId), undefined),
+        ),
+      )
       .handle("restartUnit", powered("restart", reconciler.restart))
       .handle("runInstall", recipeRun("install"))
       .handle("runUpdate", recipeRun("update"))

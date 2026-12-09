@@ -1,5 +1,7 @@
 import type { Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
+import * as Order from "effect/Order";
+import * as Result from "effect/Result";
 
 import type * as Deps from "#catalog/Deps.ts";
 
@@ -25,4 +27,43 @@ export const startRounds = (
     left = Arr.filter(left, (unit) => !started.has(unit));
   }
   return rounds;
+};
+
+/** How many units start after `unit`, directly or through others. */
+const dependentsOf = (unit: Ids.UnitId, all: ReadonlyArray<Deps.Edge>) => {
+  const found = new Set<string>();
+  let frontier: ReadonlyArray<string> = [unit];
+  while (frontier.length > 0) {
+    const next = Arr.filterMap(all, ([waiting, after]) =>
+      frontier.includes(after) && waiting !== unit && !found.has(waiting)
+        ? Result.succeed(waiting)
+        : Result.failVoid,
+    );
+    for (const waiting of next) found.add(waiting);
+    frontier = Arr.dedupe(next);
+  }
+  return found.size;
+};
+
+interface Queued {
+  readonly unitId: Ids.UnitId;
+  readonly name: string;
+}
+
+/**
+ * The queued automatic starts in the order they get a start slot: the units most others start
+ * after first, then by name.
+ */
+export const startQueue = (
+  queued: ReadonlyArray<Queued>,
+  all: ReadonlyArray<Deps.Edge>,
+): ReadonlyArray<Ids.UnitId> => {
+  const ranked = Arr.map(queued, (unit) => ({ ...unit, rank: -dependentsOf(unit.unitId, all) }));
+  type Ranked = (typeof ranked)[number];
+  const order = Order.combineAll<Ranked>([
+    Order.mapInput(Order.Number, (unit) => unit.rank),
+    Order.mapInput(Order.String, (unit) => unit.name),
+    Order.mapInput(Order.String, (unit) => unit.unitId),
+  ]);
+  return Arr.map(Arr.sort(ranked, order), (unit) => unit.unitId);
 };

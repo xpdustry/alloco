@@ -468,11 +468,13 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
     Layer.provideMerge(
       DnsCheck.layer({
         nodeAddresses: ["127.0.0.1"],
-        resolver: {
+        connect: () => ({
           resolve4: () => Promise.resolve(["127.0.0.1"]),
           resolve6: () => Promise.resolve([]),
           resolveTxt: (name) => Promise.resolve(txtRecords.get(name) ?? []),
-        },
+          resolveNs: () => Promise.resolve([]),
+          resolveCname: () => Promise.resolve([]),
+        }),
       }),
     ),
   );

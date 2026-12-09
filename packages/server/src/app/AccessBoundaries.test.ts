@@ -239,6 +239,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
             return yield* Effect.die("no container received the marker");
           const { Env: _environment, ...metadata } = withSecret.body;
 
+          yield* (yield* FakeEngineControl).addImage("alpine:3.20");
           const created = yield* send(`/v1/projects/${project.id}/units`, {
             method: "POST",
             cookie,

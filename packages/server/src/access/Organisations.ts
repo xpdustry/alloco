@@ -12,6 +12,7 @@ import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
+import * as EndedAlerts from "#events/EndedAlerts.ts";
 import { NotFound, Conflict, Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
@@ -548,11 +549,22 @@ const make = Effect.gen(function* () {
             detail: `This organisation contains ${left.join(", ")}. Delete them first.`,
           });
         }
-        yield* sql`
-          UPDATE organisation SET deleted_at = ${now}, updated_at = ${now}
-          WHERE id = ${target} AND deleted_at IS NULL
-          RETURNING id
-        `.pipe(Rows.orNotFound(target));
+        // Its own alerts end with it, and with its shares the waits of servers elsewhere on them.
+        const [revokedShares, alerts] = yield* EndedAlerts.during(
+          Effect.andThen(
+            sql`
+              UPDATE organisation SET deleted_at = ${now}, updated_at = ${now}
+              WHERE id = ${target} AND deleted_at IS NULL
+              RETURNING id
+            `.pipe(Rows.orNotFound(target)),
+            sql`
+              UPDATE share SET revoked_at = ${now}
+              WHERE (source_organisation_id = ${target} OR receiving_organisation_id = ${target})
+                AND revoked_at IS NULL
+              RETURNING source_organisation_id, receiving_organisation_id
+            `.pipe(Rows.all(ShareOrgRow)),
+          ),
+        );
         yield* sql`DELETE FROM membership WHERE scope = ${scope}`;
         yield* sql`DELETE FROM token_grant WHERE scope = ${scope}`;
         yield* sql`
@@ -564,12 +576,6 @@ const make = Effect.gen(function* () {
           UPDATE port_range SET released_at = ${now}
           WHERE organisation_id = ${target} AND released_at IS NULL
         `;
-        const revokedShares = yield* sql`
-          UPDATE share SET revoked_at = ${now}
-          WHERE (source_organisation_id = ${target} OR receiving_organisation_id = ${target})
-            AND revoked_at IS NULL
-          RETURNING source_organisation_id, receiving_organisation_id
-        `.pipe(Rows.all(ShareOrgRow));
         const rights = [yield* rightsChanged({ scope, resourceId: target })];
         const counterparts = [
           ...new Set(
@@ -590,7 +596,7 @@ const make = Effect.gen(function* () {
         }));
         return {
           result: undefined,
-          events: [...rights, ...counterpartRights, deleted(target, now)],
+          events: [...rights, ...counterpartRights, ...alerts, deleted(target, now)],
         };
       }),
     );

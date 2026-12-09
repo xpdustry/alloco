@@ -427,6 +427,21 @@ describe("gateway/Config", () => {
     }),
   );
 
+  it.effect("drops the logs of the files let go, and keeps Caddy from saving what is left", () =>
+    Effect.gen(function* () {
+      const rendered = Redacted.value(GatewayConfig.render(desired()).json);
+      const files = GatewayConfig.logFilesOf(rendered).map(([file]) => file);
+      assert.lengthOf(files, 2);
+      const released = yield* decodeJson(
+        GatewayConfig.withoutLogFiles(rendered, files.slice(0, 1)),
+      );
+      assert.lengthOf(Object.keys(Object(at(released, "logging", "logs"))), 2);
+      assert.deepStrictEqual(at(released, "admin", "config"), { persist: false });
+      const bare = yield* decodeJson(GatewayConfig.withoutLogFiles(rendered, files));
+      assert.lengthOf(Object.keys(Object(at(bare, "logging", "logs"))), 1);
+    }),
+  );
+
   it.effect("merges an overlay under alloco's apps and before tenant proxies only", () =>
     Effect.gen(function* () {
       const handler = { handler: "appsec" };
@@ -486,6 +501,23 @@ describe("gateway/Config", () => {
     }),
   );
 
+  it.effect("bounds the access log to five 25 MiB files kept a week, in Caddy's JSON keys", () =>
+    Effect.gen(function* () {
+      const config = yield* parse(GatewayConfig.render(desired()));
+      const writer = at(config, "logging", "logs", "alloco", "writer");
+      assert.deepStrictEqual(writer, {
+        output: "file",
+        filename: GatewayConfig.ACCESS_LOG,
+        mode: "0644",
+        roll_size_mb: 25,
+        roll_keep: 5,
+        roll_keep_days: 7,
+      });
+      // `roll_keep_for` is Caddyfile-only: Caddy refuses a JSON config that names it.
+      assert.isFalse(isRecord(writer) && Object.hasOwn(writer, "roll_keep_for"));
+    }),
+  );
+
   it.effect("renders the same bytes whatever order domains arrive in, exact names first", () =>
     Effect.gen(function* () {
       const domains = [
@@ -513,6 +545,9 @@ describe("gateway/Config", () => {
         output: "file",
         filename: "/var/log/alloco/gateway/access.log",
         mode: "0644",
+        roll_size_mb: 25,
+        roll_keep: 5,
+        roll_keep_days: 7,
       });
       assert.strictEqual(
         at(config, "apps", "http", "servers", "alloco", "logs", "default_logger_name"),

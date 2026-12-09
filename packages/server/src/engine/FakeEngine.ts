@@ -29,9 +29,11 @@ import {
   EngineError,
   EngineNotFound,
   EngineOffline,
+  registryTimeout,
   RootlessEngine,
 } from "./Errors.ts";
 import * as Hardening from "./Hardening.ts";
+import { repositoryOf } from "./ImageRef.ts";
 import { Label, type Labels, type ResourceType, carries, isOwned, isOwnedEvent } from "./Labels.ts";
 import {
   ContainerId,
@@ -72,6 +74,7 @@ interface FakeContainer {
   stats: ContainerStats;
   readonly detachedFrom: Set<string>;
   ignoresStop: boolean;
+  health: string | null;
 }
 
 interface CreatedBody {
@@ -101,14 +104,16 @@ interface Shape {
   readonly addImage: (ref: string, image?: Partial<ImageInspect>) => Effect.Effect<void>;
   /** Declares `VOLUME` paths on an image already added, found by ref, ID or digest. */
   readonly declareVolumes: (ref: string, volumes: ReadonlyArray<string>) => Effect.Effect<void>;
+  /** Moves the registry's `ref` to a new image, leaving what the engine holds; answers its digest. */
+  readonly publish: (ref: string, image?: Partial<ImageInspect>) => Effect.Effect<string>;
   /** Marks `ref` absent until pulled (as `image` says), causing `createContainer` to fail with `EngineNotFound`. */
   readonly missingImage: (ref: string, image?: Partial<ImageInspect>) => Effect.Effect<void>;
   readonly setImageSize: (ref: string, bytes: number) => Effect.Effect<void>;
-  /** Fails the next `times` calls to `operation` before acting (`"offline"` -> `EngineOffline`, `"server"` -> HTTP 500). */
+  /** Fails the next `times` calls to `operation` before acting (`"offline"` -> `EngineOffline`, `"server"` -> HTTP 500, `"registry-timeout"` -> a registry that stayed silent). */
   readonly failNext: (
     operation: string,
     times?: number,
-    as?: "offline" | "server",
+    as?: "offline" | "server" | "registry-timeout",
   ) => Effect.Effect<void>;
   /** Creates the container on the next `times` calls, then fails with `EngineOffline` to simulate a lost response. */
   readonly loseCreateAnswers: (times?: number) => Effect.Effect<void>;
@@ -123,6 +128,8 @@ interface Shape {
   readonly detachNetwork: (id: ContainerId, network: string) => Effect.Effect<void>;
   /** Makes `id` ignore SIGTERM so `stopContainer` waits out its timeout before sending SIGKILL. */
   readonly ignoreStopSignal: (id: ContainerId) => Effect.Effect<void>;
+  /** Sets what the container's `HEALTHCHECK` reports, saying so as Docker does (`health_status: …`). */
+  readonly setHealth: (id: ContainerId, status: string | null) => Effect.Effect<void>;
   readonly exit: (
     id: ContainerId,
     outcome: { readonly exitCode: number; readonly oomKilled?: boolean },
@@ -246,6 +253,7 @@ const stateOf = (container: FakeContainer): ContainerInspect["state"] => ({
   startedAt: container.startedAt,
   finishedAt: container.finishedAt,
   pid: isUp(container.status) ? 4242 : 0,
+  health: container.health,
 });
 
 const networksOf = (container: FakeContainer): ContainerInspect["networks"] =>
@@ -281,6 +289,8 @@ const inspectOf = (container: FakeContainer): ContainerInspect => ({
     cpuQuota: container.resources.CpuQuota,
     pidsLimit: container.resources.PidsLimit,
     restartPolicy: container.body.HostConfig.RestartPolicy.Name,
+    tmpfs: container.body.HostConfig.Tmpfs,
+    shmSize: container.body.HostConfig.ShmSize ?? 0,
   },
 });
 
@@ -291,6 +301,9 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
   const networks = new Map<NetworkId, NetworkInspect>();
   const volumes = new Map<string, VolumeInspect>();
   const images = new Map<string, ImageInspect>();
+  /** What the registry holds: each tag's digest, and what pulling `repository@digest` gives. */
+  const published = new Map<string, string>();
+  const manifests = new Map<string, Partial<ImageInspect>>();
   const missingImages = new Map<string, Partial<ImageInspect>>();
   const imageSizes = new Map<string, number>();
   const archives = new Map<string, Archive>();
@@ -335,7 +348,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       return PubSub.publish(events, stamped);
     });
 
-  const failing = new Map<string, Array<"offline" | "server">>();
+  const failing = new Map<string, Array<"offline" | "server" | "registry-timeout">>();
   let lostCreates = 0;
 
   const reach = (operation: string) =>
@@ -349,6 +362,9 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
           const due = failing.get(operation)?.shift();
           if (due === "server") {
             return Effect.fail(EngineError.make({ operation, detail: "HTTP 500" }));
+          }
+          if (due === "registry-timeout") {
+            return Effect.fail(registryTimeout(operation, "2 minutes"));
           }
           return due === undefined
             ? Effect.void
@@ -458,6 +474,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       stats: emptyStats,
       detachedFrom: new Set(),
       ignoresStop: false,
+      health: null,
     };
     return container;
   });
@@ -543,8 +560,26 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       (found) => found.id === ref || found.repoDigests.includes(ref),
     );
 
+  const publishAs = (ref: string, partial: Partial<ImageInspect>) => {
+    const digest = `sha256:${hexId("f", manifests.size + 1)}`;
+    published.set(ref, digest);
+    manifests.set(`${repositoryOf(ref)}@${digest}`, partial);
+    return digest;
+  };
+
+  /** A tag never published resolves to what the engine already holds under it. */
+  const resolved = (ref: string) => {
+    const known = published.get(ref);
+    if (known !== undefined) return known;
+    const prefix = `${repositoryOf(ref)}@`;
+    const held = images.get(ref)?.repoDigests.find((digest) => digest.startsWith(prefix));
+    if (held !== undefined) return held.slice(prefix.length);
+    const missing = missingImages.get(ref);
+    return missing === undefined ? undefined : publishAs(ref, missing);
+  };
+
   const pulledImage = (ref: string): ImageInspect => {
-    const partial = missingImages.get(ref);
+    const partial = missingImages.get(ref) ?? manifests.get(ref);
     missingImages.delete(ref);
     const pulled: ImageInspect = {
       id: `sha256:${hexId("", images.size + 1)}`,
@@ -663,9 +698,14 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       volumes.delete(name);
     }),
 
+    resolveImage: Effect.fn("FakeEngine.resolveImage")(function* (ref) {
+      yield* gate("resolve image");
+      const digest = resolved(ref);
+      return digest === undefined ? yield* notFound("resolve image", "image", ref) : digest;
+    }),
     pullImage: (ref) =>
       Effect.suspend(() =>
-        missingImages.has(ref)
+        missingImages.has(ref) || (manifests.has(ref) && lookupImage(ref) === undefined)
           ? Effect.andThen(
               gate("pull image"),
               Effect.sync(() => pulledImage(ref)),
@@ -800,6 +840,8 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       container.oomKilled = false;
       container.startedAt = yield* now;
       container.exited = yield* Deferred.make<number>();
+      // A new run's `HEALTHCHECK` starts over.
+      if (container.health !== null) container.health = "starting";
       yield* containerEvent(container, "start");
     }),
     stopContainer: Effect.fn("FakeEngine.stopContainer")(function* (id, stop) {
@@ -971,7 +1013,9 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       Effect.sync(() => {
         images.set(ref, {
           id: `sha256:${hexId("", images.size + 1)}`,
-          repoDigests: [`${ref}@sha256:${hexId("", images.size + 1)}`],
+          repoDigests: [
+            ref.includes("@") ? ref : `${repositoryOf(ref)}@sha256:${hexId("", images.size + 1)}`,
+          ],
           volumes: [],
           user: "",
           entrypoint: [],
@@ -979,6 +1023,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
           ...partial,
         });
       }),
+    publish: (ref, image = {}) => Effect.sync(() => publishAs(ref, image)),
     declareVolumes: (ref, volumes) =>
       Effect.sync(() => {
         const found = lookupImage(ref);
@@ -1033,6 +1078,13 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     ignoreStopSignal: (id) =>
       Effect.map(existing(id), (container) => {
         container.ignoresStop = true;
+      }),
+    setHealth: (id, status) =>
+      Effect.flatMap(existing(id), (container) => {
+        container.health = status;
+        return status === null
+          ? Effect.void
+          : Effect.asVoid(containerEvent(container, `health_status: ${status}`));
       }),
     exitUnseen: (id) =>
       Effect.flatMap(existing(id), (container) =>

@@ -22,6 +22,7 @@ import * as TestStore from "./TestStore.ts";
 import { WriteDb } from "./WriteDb.ts";
 
 const TABLES = [
+  "alert",
   "backup",
   "backup_policy",
   "bootstrap_token",
@@ -29,6 +30,8 @@ const TABLES = [
   "build_quota",
   "dns_record",
   "domain_claim",
+  "domain_verification_override",
+  "domain_zone",
   "effective_spec",
   "file_redaction",
   "gateway_fence",
@@ -80,9 +83,13 @@ const SECRET_REF_SCANNED = [
 
 /** The other `*_json` and `*secret_version_id` columns, and why none names a secret version. */
 const SECRET_REF_EXEMPT: Readonly<Record<string, string>> = {
+  "alert.detail_json": "names and counts an alert shows, never a value",
+  "alert.related_json": "the ids of units an alert also concerns",
   "backup_policy.destination_json": "a bucket and the integration id reaching it",
   "backup_policy.tiers_json": "retention counts",
   "backup.destination_json": "a bucket and the integration id reaching it",
+  "domain_claim.last_check_json": "what a DNS check asked and heard, all of it public DNS",
+  "domain_verification_override.hostnames_json": "hostnames a node admin exempted",
   "health_finding.check_json": "a finding's text",
   "history_entry.detail_json": "history redacts secret values before it records",
   "history_entry.targets_json": "the ids an entry names",
@@ -92,6 +99,7 @@ const SECRET_REF_EXEMPT: Readonly<Record<string, string>> = {
   "operation_step.writer_states_json": "units and their states",
   "organisation.allowed_recipe_ids_json": "recipe ids",
   "recipe.share_groups_json": "group names and ids",
+  "run.ready_probe_json": "a readiness check's answer",
   "unit.applied_limits_json": "resource limits",
   "unit.limits_json": "resource limits",
   "volume_allocation.preparation_json": "how a volume was prepared",

@@ -2,8 +2,10 @@
  * Wire schemas for the gateway: organisation DNS integrations, unit domains, and node gateway
  * state. Integration credentials are write-only and never returned.
  */
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { Actor } from "./Access.ts";
 import { Cursor } from "./Events.ts";
 import * as Ids from "./Ids.ts";
 import { Name, Revision } from "./Scalars.ts";
@@ -77,18 +79,50 @@ export const IntegrationList = Schema.Struct({
 export const AcmeState = Schema.Literals(["waiting_for_dns", "active"]).annotate({
   identifier: "AcmeState",
   description:
-    "`waiting_for_dns` until the name resolves to this node and its verification TXT record is published, then `active`.",
+    "`waiting_for_dns` until the name resolves to this node and its ownership is established (see `DomainVerification`), then `active`.",
 });
 export type AcmeState = typeof AcmeState.Type;
+
+export const VerificationMethod = Schema.Literals([
+  "txt",
+  "cloudflare",
+  "zone",
+  "org_override",
+  "first_claim",
+  "manual",
+]).annotate({
+  identifier: "VerificationMethod",
+  description:
+    "Why a claim counts as its owner's. `txt`: its own TXT record was published. `cloudflare`: a Cloudflare integration of the claim's organisation holds the hostname in an active zone. `zone`: the organisation proved the hostname's zone at its apex. `org_override`: a node admin lifted verification for the organisation, or for a name covering this one. `first_claim`: the node runs `first_claim_wins` and this was the first claim of the name. `manual`: a node admin verified this one claim without proof, which only a name another project holds or a zone another organisation proved refuses.",
+});
+export type VerificationMethod = typeof VerificationMethod.Type;
+
+export const DnsTxtRecord = Schema.Struct({
+  name: Schema.String,
+  value: Schema.String,
+}).annotate({ identifier: "DnsTxtRecord" });
+export type DnsTxtRecord = typeof DnsTxtRecord.Type;
 
 export const DomainVerification = Schema.Struct({
   name: Schema.String,
   value: Schema.String,
   verifiedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  method: Schema.NullOr(VerificationMethod),
+  zone: Schema.NullOr(Schema.String).annotate({
+    description:
+      "What the method rested on: the proven zone (`zone`), the Cloudflare zone (`cloudflare`), or the exempt name covering the hostname (`org_override`); `null` otherwise.",
+  }),
+  by: Schema.NullOr(Actor).annotate({
+    description: "The node admin who verified the claim without proof; `null` unless `manual`.",
+  }),
+  zoneRecord: Schema.NullOr(DnsTxtRecord).annotate({
+    description:
+      "The organisation's own TXT record at the apex of the hostname's zone: publishing it once proves the whole zone, for this claim and every later one of the organisation beneath it. `null` when the hostname is itself a public suffix.",
+  }),
 }).annotate({
   identifier: "DomainVerification",
   description:
-    "The TXT record at `name` reading `value` that proves the claim's DNS is its owner's: `_alloco-verify.` in front of the hostname, without its `*.`. Until `verifiedAt`, the claim holds nothing: another project may claim the same name, and the first to prove it keeps it and drops the others.",
+    "How the claim's DNS is shown to be its owner's. The TXT record at `name` reading `value` proves this one claim: `_alloco-verify.` in front of the hostname, without its `*.`. `zoneRecord` proves its whole zone instead. Neither is needed when `method` could be established another way. Until `verifiedAt`, the claim holds nothing: another project may claim the same name, and the first verified keeps it and drops the others. Once verified, a claim stays verified: its records may be deleted.",
 });
 export type DomainVerification = typeof DomainVerification.Type;
 
@@ -115,20 +149,91 @@ export const DomainCertificate = Schema.Struct({
 export type DomainCertificate = typeof DomainCertificate.Type;
 
 export const DomainDnsWarning = Schema.Struct({
-  /** Timestamp when periodic DNS checks first saw the record stop pointing here or lose its proof. */
+  /** Timestamp when periodic DNS checks first saw the record stop pointing here. */
   since: Schema.DateTimeUtcFromString,
   detail: Schema.String,
 }).annotate({
   identifier: "DomainDnsWarning",
   description:
-    "An active domain whose DNS moved away, or whose verification TXT record was deleted. The route stays, so a brief DNS change does not take the site down; the claim is not revoked.",
+    "An active domain whose DNS moved away. The route stays, so a brief DNS change does not take the site down; the claim is not revoked.",
 });
 export type DomainDnsWarning = typeof DomainDnsWarning.Type;
+
+export const DnsResolver = Schema.Struct({
+  kind: Schema.Literals(["authoritative", "recursive"]),
+  server: Schema.String,
+  name: Schema.NullOr(Schema.String),
+  zone: Schema.NullOr(Schema.String),
+  // A check stored before the field existed holds none.
+  reason: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
+}).annotate({
+  identifier: "DnsResolver",
+  description:
+    "The DNS server at IP address `server` that gave an answer. `authoritative`: one of the nameservers of `zone`, named `name`, asked directly, so the answer is what the zone holds now. `recursive`: one of the node's fallback resolvers, whose answer may be minutes old; `reason` says why no nameserver of the zone answered in its stead (`null` otherwise). A nameserver is only ever asked at a globally routable address: one whose name resolves into a private, loopback, link-local or reserved range is never contacted, and `reason` names it.",
+});
+export type DnsResolver = typeof DnsResolver.Type;
+
+export const DomainCheckRecord = Schema.Struct({
+  type: Schema.Literals(["A", "AAAA", "TXT", "zone"]),
+  value: Schema.String,
+  matches: Schema.Boolean,
+}).annotate({
+  identifier: "DomainCheckRecord",
+  description:
+    "One record a check found, and whether it is one the check expected. An `A` or `AAAA` record that does not match points somewhere other than this node or Cloudflare's edge. `zone` is a Cloudflare zone's status.",
+});
+export type DomainCheckRecord = typeof DomainCheckRecord.Type;
+
+export const ZoneName = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,252}$/u),
+).annotate({
+  identifier: "ZoneName",
+  description: "A zone as alloco names one: a lowercase registrable domain such as `example.com`.",
+});
+
+export const DomainCheck = Schema.Struct({
+  check: Schema.Literals(["address", "txt", "zone_txt", "cloudflare"]),
+  status: Schema.Literals(["ok", "missing", "wrong_value", "points_elsewhere", "lookup_failed"]),
+  name: Schema.String,
+  expected: Schema.Array(Schema.String),
+  found: Schema.Array(DomainCheckRecord),
+  resolver: Schema.NullOr(DnsResolver),
+  error: Schema.NullOr(Schema.String),
+  omitted: Count.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))),
+}).annotate({
+  identifier: "DomainCheck",
+  description:
+    "One thing a domain check looked at. `address`: the hostname's `A`/`AAAA` records, which must all be this node's or Cloudflare's edge (`points_elsewhere` names each one that is not in `found`). `txt`: the claim's verification record. `zone_txt`: the organisation's record at the zone apex. `cloudflare`: the zone as the organisation's Cloudflare integration sees it. `missing`: nothing is published at `name`. `wrong_value`: records are there, none of them `expected`. `lookup_failed`: nobody could be asked, and `error` says why; `resolver` is who answered otherwise. `found` keeps at most 32 of the records published at `name`, those that do not match first, each value cut to 512 characters and ended with `…`; `omitted` counts the records left out. Record values, `error` and the resolver's `name` are what DNS or the provider said, character for character: escape control and text-direction characters before showing them on a terminal.",
+});
+export type DomainCheck = typeof DomainCheck.Type;
+
+export const DomainCheckWarning = Schema.Struct({
+  code: Schema.Literals(["origin_lock_unproxied"]),
+  source: Schema.Literals(["provider", "dns"]),
+  detail: Schema.String,
+}).annotate({
+  identifier: "DomainCheckWarning",
+  description:
+    "Something a check noticed that serves visitors badly without stopping the claim. `origin_lock_unproxied`: origin lock is on, yet the hostname resolves straight to this node, so visitors are refused with 403. `source` says how it is known: `provider` when the record alloco itself keeps at Cloudflare is DNS-only, `dns` when it is inferred from what the hostname resolved to.",
+});
+export type DomainCheckWarning = typeof DomainCheckWarning.Type;
+
+export const DomainLastCheck = Schema.Struct({
+  checkedAt: Schema.DateTimeUtcFromString,
+  summary: Schema.String,
+  checks: Schema.Array(DomainCheck),
+  warnings: Schema.Array(DomainCheckWarning),
+}).annotate({
+  identifier: "DomainLastCheck",
+  description:
+    "What the latest DNS check of the domain looked at and found. `summary` says in one sentence where the domain stands and what it still waits for; control and text-direction characters in what it quotes are spelled `\\u{hex}`.",
+});
+export type DomainLastCheck = typeof DomainLastCheck.Type;
 
 export const DnsState = Schema.Literals(["pending", "synced", "conflict", "failed"]).annotate({
   identifier: "DnsState",
   description:
-    "`pending` until alloco writes the records, `synced` while Cloudflare matches desired state, `conflict` when a pre-existing record not created by alloco occupies the name (alloco never modifies it), or `failed` when Cloudflare refused or was unreachable (retried automatically).",
+    "`pending` until alloco writes the records, `synced` while Cloudflare matches desired state, `conflict` when a pre-existing record not created by alloco occupies the name (alloco never modifies it), or `failed` when Cloudflare refused or was unreachable (retried automatically). A `direct` domain that does not hold its hostname yet reports `failed` until Cloudflare calls its integration's zone `active` (asked again every minute), and `conflict` while another organisation's proven zone or another project's domain holds the name.",
 });
 export type DnsState = typeof DnsState.Type;
 
@@ -167,6 +272,9 @@ export const HttpDomain = Schema.Struct({
   verification: DomainVerification,
   certificate: DomainCertificate,
   dnsWarning: Schema.NullOr(DomainDnsWarning),
+  lastCheck: Schema.NullOr(DomainLastCheck).annotate({
+    description: "`null` until the domain's DNS was first checked.",
+  }),
   ...DomainTimes,
 }).annotate({
   identifier: "HttpDomain",
@@ -184,18 +292,18 @@ export const DirectDomain = Schema.Struct({
 }).annotate({
   identifier: "DirectDomain",
   description:
-    "A hostname attached to a unit's published TCP or UDP port, reached at `hostname:hostPort`. alloco manages DNS-only `A`/`AAAA` records pointing at the node's public addresses through the Cloudflare integration (`dns` reports their status). Changing the public port keeps the domain attached; unpublishing or deleting the port, or deleting the unit, deletes the domain and any records alloco created.",
+    "A hostname attached to a unit's published TCP or UDP port, reached at `hostname:hostPort`. alloco manages DNS-only `A`/`AAAA` records pointing at the node's public addresses through the Cloudflare integration (`dns` reports their status). The domain holds its hostname, and alloco writes its records, once Cloudflare has called the integration's zone `active`: a zone merely added to a Cloudflare account shows nothing. Until then it waits, `dns` says what for, it keeps no other domain off the hostname, and it is deleted once another project's domain of an overlapping name is verified. What it holds it keeps, whatever becomes of the zone. Changing the public port keeps the domain attached; unpublishing or deleting the port, or deleting the unit, deletes the domain and any records alloco created.",
 });
 export type DirectDomain = typeof DirectDomain.Type;
 
 export const Domain = Schema.Union([HttpDomain, DirectDomain]).annotate({
   identifier: "Domain",
   description:
-    "A hostname attached to a unit port, discriminated by `kind`: `http` for an HTTP port served over HTTPS by the gateway, or `direct` for a published TCP/UDP port. Each hostname is unique across all domains and the panel hostname.",
+    "A hostname attached to a unit port, discriminated by `kind`: `http` for an HTTP port served over HTTPS by the gateway, or `direct` for a published TCP/UDP port. One domain holds a hostname across the node, beside the panel hostname: an `http` domain once verified, a `direct` one once its zone was active.",
 });
 export type Domain = typeof Domain.Type;
 
-const DomainSettings = {
+const DomainFlags = {
   dnsIntegrationId: Ids.IntegrationId.pipe(Schema.NullOr, Schema.optionalKey),
   originLock: Schema.optionalKey(Schema.Boolean),
   provisionDns: Schema.optionalKey(Schema.Boolean),
@@ -205,15 +313,15 @@ const DomainSettings = {
 export const DomainClaim = Schema.Struct({
   portId: Ids.PortId,
   hostname: Hostname,
-  ...DomainSettings,
+  ...DomainFlags,
 }).annotate({
   identifier: "DomainClaim",
   description:
-    "Claims a hostname on `portId`; the port determines the domain kind. On an HTTP port (`http`): `dnsIntegrationId` enables DNS-01 certificate issuance via an organisation Cloudflare integration, `originLock` restricts traffic to Cloudflare's edge, `provisionDns` (requires `dnsIntegrationId`) lets alloco manage DNS records, and `proxied` (requires `provisionDns`) enables Cloudflare proxying; all default to off. On a published TCP/UDP port (`direct`): the hostname must be exact (no `*.`) inside the zone of the required Cloudflare `dnsIntegrationId`; `originLock`, `proxied`, and `provisionDns: false` are rejected.",
+    "Claims a hostname on `portId`; the port determines the domain kind. On an HTTP port (`http`): `dnsIntegrationId` enables DNS-01 certificate issuance via an organisation Cloudflare integration, `originLock` restricts traffic to Cloudflare's edge, `provisionDns` (requires `dnsIntegrationId`) lets alloco manage DNS records, and `proxied` (requires `provisionDns`) enables Cloudflare proxying; all default to off. `originLock` with `provisionDns` requires `proxied`: a DNS-only record sends visitors straight to the node, which the lock refuses. On a published TCP/UDP port (`direct`): the hostname must be exact (no `*.`) inside the zone of the required Cloudflare `dnsIntegrationId`, and outside any zone another organisation proved; `originLock`, `proxied`, and `provisionDns: false` are rejected. Cloudflare is asked at once whether that zone is `active`, and the answer is in the returned domain's `dns`.",
 });
 export type DomainClaim = typeof DomainClaim.Type;
 
-export const DomainUpdate = Schema.Struct(DomainSettings).annotate({
+export const DomainUpdate = Schema.Struct(DomainFlags).annotate({
   identifier: "DomainUpdate",
   description:
     "Updates domain settings. On an `http` domain, disabling `provisionDns` deletes only the DNS records alloco created. On a `direct` domain, only switching to another Cloudflare `dnsIntegrationId` whose zone contains the hostname is allowed (`null`, `originLock`, `proxied`, and `provisionDns: false` are rejected).",
@@ -273,3 +381,80 @@ export const PanelHostname = Schema.Struct({
     "The hostname the panel is served at; no unit may claim it. `dnsIntegrationId` issues its certificate through DNS-01 with any organisation's Cloudflare integration whose zone holds it, so the panel can sit behind Cloudflare's proxy; `originLock` then refuses requests from outside Cloudflare's edge. Both are left as they are when omitted, and cleared with `hostname: null`.",
 });
 export type PanelHostname = typeof PanelHostname.Type;
+
+export const DomainVerificationPolicy = Schema.Literals(["required", "first_claim_wins"]).annotate({
+  identifier: "DomainVerificationPolicy",
+  description:
+    "`required`: a claim is served once its ownership is established. `first_claim_wins`: the first claim of a hostname is served without proof, unless another organisation holds the name, has proven its zone, or holds that zone active at Cloudflare through an integration; a later claim of the same name still needs proof. Meant for a node whose organisations trust one another: whoever claims a name first is served as soon as its DNS points here.",
+});
+export type DomainVerificationPolicy = typeof DomainVerificationPolicy.Type;
+
+const DnsResolvers = Schema.Array(Schema.String.check(Schema.isMaxLength(45))).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(4),
+);
+
+export const DomainSettings = Schema.Struct({
+  domainVerification: DomainVerificationPolicy,
+  dnsResolvers: DnsResolvers.annotate({
+    description:
+      "IP addresses of the recursive resolvers a domain check falls back to, in order, when a zone's own nameservers cannot be asked. Never the host's own resolver. Any address a resolver can listen on is taken, a private one included; the unspecified address, a multicast address and the IPv4 broadcast address are refused.",
+  }),
+  revision: Revision,
+}).annotate({
+  identifier: "DomainSettings",
+  description: "How this node verifies domain claims and looks up their DNS.",
+});
+export type DomainSettings = typeof DomainSettings.Type;
+
+export const DomainSettingsUpdate = Schema.Struct({
+  revision: Revision,
+  domainVerification: Schema.optionalKey(DomainVerificationPolicy),
+  dnsResolvers: Schema.optionalKey(DnsResolvers),
+}).annotate({
+  identifier: "DomainSettingsUpdate",
+  description: "Fields left out keep their value.",
+});
+export type DomainSettingsUpdate = typeof DomainSettingsUpdate.Type;
+
+export const DomainExemption = Schema.Literals(["none", "all", "listed"]).annotate({
+  identifier: "DomainExemption",
+  description:
+    "`none`: the organisation's claims are verified like anyone's. `all`: every claim of the organisation counts as verified. `listed`: claims of the listed names, and of names beneath them, do.",
+});
+export type DomainExemption = typeof DomainExemption.Type;
+
+export const ProvenZone = Schema.Struct({
+  zone: Schema.String,
+  verifiedAt: Schema.DateTimeUtcFromString,
+}).annotate({ identifier: "ProvenZone" });
+export type ProvenZone = typeof ProvenZone.Type;
+
+export const OrgDomainVerification = Schema.Struct({
+  organisationId: Ids.OrgId,
+  exempt: DomainExemption,
+  exemptHostnames: Schema.Array(Schema.String),
+  zoneRecordValue: Schema.String.annotate({
+    description:
+      "The value of the organisation's own TXT record. Published at `_alloco-verify.` in front of a zone's apex, it proves that zone for every claim of the organisation.",
+  }),
+  zones: Schema.Array(ProvenZone),
+  revision: Count,
+  updatedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+}).annotate({
+  identifier: "OrgDomainVerification",
+  description:
+    "How an organisation's domain claims are verified: the exemption a node admin granted it, and the `zones` it has proven, whose names need no further proof. No exemption lets it take a name another organisation holds, or a name in a zone another organisation has proven or holds active at Cloudflare through an integration. A zone merely added to a Cloudflare account, which Cloudflare does not call `active`, stops nothing, but it may become active at any moment: alloco keeps the status Cloudflare last gave each integration's zone, asks again when a claim depends on an `active` older than five minutes or on any other answer older than a minute, and lets the claim go without proof only once Cloudflare has answered for every such zone. `revision` is `0` until an exemption was first set.",
+});
+export type OrgDomainVerification = typeof OrgDomainVerification.Type;
+
+export const OrgDomainVerificationUpdate = Schema.Struct({
+  revision: Count,
+  exempt: DomainExemption,
+  exemptHostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMaxLength(64))),
+}).annotate({
+  identifier: "OrgDomainVerificationUpdate",
+  description:
+    "Takes Node full on the node. `exemptHostnames` is required, and only taken, with `listed`: exact hostnames, each standing for itself and every name beneath it; a public suffix is refused.",
+});
+export type OrgDomainVerificationUpdate = typeof OrgDomainVerificationUpdate.Type;

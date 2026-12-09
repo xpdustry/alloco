@@ -14,6 +14,7 @@ import * as Calls from "./Calls.ts";
 import type * as Client from "./Client.ts";
 import { type CliExit, EXIT, stop, usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
+import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
 
 const membershipRow = (membership: Access.Membership) => [
@@ -169,6 +170,10 @@ const listRoles = (api: Client.V1, home: Home) =>
     ? api.access.listNodeRoles()
     : api.access.listRoles({ params: { orgId: home } });
 
+/** The node's when `--node` says so, else the organisation the role belongs to. */
+const roleHome = (api: Client.V1, role: Ids.RoleId, node: boolean) =>
+  node ? Effect.succeed<Home>(Access.NODE_SCOPE) : Parents.orgOf(api, role);
+
 /** One of the roles `home` can grant, built-in ones included. */
 const roleOf = (api: Client.V1, home: Home, role: Ids.RoleId) =>
   listRoles(api, home).pipe(
@@ -211,22 +216,39 @@ const roleCreate = Command.make(
   ),
 );
 
+const BUILT_IN: ReadonlySet<Ids.RoleId> = new Set(
+  Arr.map(Access.BUILT_IN_ROLES, (builtIn) => builtIn.id),
+);
+
 const roleDuplicate = Command.make(
   "duplicate",
   { role: roleId, ...homeFlags, name: Args.name("The copy's name") },
   ({ role, name, ...where }) =>
     Effect.gen(function* () {
-      const home = yield* homeOf(where);
+      const given = yield* maybeHome(where);
+      if (Option.isNone(given) && BUILT_IN.has(role)) {
+        return yield* usage("pass --org or --node: a built-in role belongs to neither");
+      }
       const copy = yield* Calls.send((api) =>
-        home === Access.NODE_SCOPE
-          ? api.access.duplicateNodeRole({ params: { roleId: role }, payload: { name } })
-          : api.access.duplicateRole({ params: { orgId: home, roleId: role }, payload: { name } }),
+        Effect.flatMap(
+          Option.match(given, {
+            onNone: () => Parents.orgOf(api, role),
+            onSome: Effect.succeed<Home>,
+          }),
+          (home) =>
+            home === Access.NODE_SCOPE
+              ? api.access.duplicateNodeRole({ params: { roleId: role }, payload: { name } })
+              : api.access.duplicateRole({
+                  params: { orgId: home, roleId: role },
+                  payload: { name },
+                }),
+        ),
       );
       return yield* showRole(copy);
     }),
 ).pipe(
   Command.withDescription(
-    "Copy a role, built-in ones included, into an organisation (--org) or onto the node (--node), to edit the copy",
+    "Copy a role, built-in ones included, to edit the copy; --org or --node says where the copy goes",
   ),
 );
 
@@ -234,17 +256,17 @@ const roleUpdate = Command.make(
   "update",
   {
     role: roleId,
-    ...homeFlags,
+    node: nodeFlag,
     name: Args.name("New role name").pipe(Flag.optional),
     levels,
     revision: Args.revision,
   },
-  ({ role, name, levels: given, revision, ...where }) =>
+  ({ role, node, name, levels: given, revision }) =>
     Option.isNone(name) && Option.isNone(given)
       ? usage("pass --name, --level, or both")
       : Calls.send((api) =>
           Effect.gen(function* () {
-            const home = yield* homeOf(where);
+            const home = yield* roleHome(api, role, node);
             const current = yield* roleOf(api, home, role);
             const payload = {
               name: Option.getOrElse(name, () => current.name),
@@ -256,23 +278,17 @@ const roleUpdate = Command.make(
               : api.access.updateRole({ params: { orgId: home, roleId: role }, payload });
           }),
         ).pipe(Effect.flatMap(showRole)),
-).pipe(
-  Command.withDescription(
-    "Rename a role of an organisation (--org) or the node (--node), or change some of its levels",
-  ),
-);
+).pipe(Command.withDescription("Rename a role or change some of its levels"));
 
-const roleDelete = Command.make("delete", { role: roleId, ...homeFlags }, ({ role, ...where }) =>
-  Effect.flatMap(homeOf(where), (home) =>
-    Calls.send((api) =>
+const roleDelete = Command.make("delete", { role: roleId, node: nodeFlag }, ({ role, node }) =>
+  Calls.send((api) =>
+    Effect.flatMap(roleHome(api, role, node), (home) =>
       home === Access.NODE_SCOPE
         ? api.access.deleteNodeRole({ params: { roleId: role } })
         : api.access.deleteRole({ params: { orgId: home, roleId: role } }),
     ),
   ).pipe(Effect.andThen(Render.done(`deleted ${role}`, { roleId: role }))),
-).pipe(
-  Command.withDescription("Delete a custom role of an organisation (--org) or the node (--node)"),
-);
+).pipe(Command.withDescription("Delete a custom role"));
 
 export const role = Command.make("role").pipe(
   Command.withDescription("Manage the custom roles of an organisation or of the node"),

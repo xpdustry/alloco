@@ -12,7 +12,12 @@ export type MetricsEvent = typeof Events.UnitMetricsEvent.Type;
 
 /** Subscriber signal. `overflow` terminates the subscription; the client must resync from a fresh snapshot. */
 export type Signal =
-  | { readonly _tag: "event"; readonly event: Events.CommittedEvent }
+  | {
+      readonly _tag: "event";
+      readonly event: Events.CommittedEvent;
+      /** The sequence of its commit's first event: the same for every event of one commit. */
+      readonly commit: number;
+    }
   | { readonly _tag: "metrics"; readonly event: MetricsEvent }
   | { readonly _tag: "reset"; readonly reason: Exclude<Events.ResetReason, "overflow"> }
   | { readonly _tag: "overflow" };
@@ -46,6 +51,7 @@ export class EventBus extends Context.Service<EventBus, Shape>()("alloco/events/
 
 interface Entry {
   readonly eventSeq: number;
+  readonly commit: number;
   readonly publishedAt: number;
   readonly event: Events.CommittedEvent;
 }
@@ -118,14 +124,20 @@ const make = Effect.fn("EventBus.make")(function* (options: Options = {}) {
       return;
     }
     subscriber.afterSeq = entry.eventSeq;
-    Queue.offerUnsafe(subscriber.queue, { _tag: "event", event: entry.event });
+    Queue.offerUnsafe(subscriber.queue, {
+      _tag: "event",
+      event: entry.event,
+      commit: entry.commit,
+    });
   };
 
   const publish: Shape["publish"] = (events) =>
     Effect.map(Clock.currentTimeMillis, (now) => {
+      const commit = events[0]?.eventSeq ?? 0;
       for (const { draft, eventSeq } of events) {
         const entry: Entry = {
           eventSeq,
+          commit,
           publishedAt: now,
           event: { ...draft, id: Events.formatCursor(bootEpoch, eventSeq) },
         };

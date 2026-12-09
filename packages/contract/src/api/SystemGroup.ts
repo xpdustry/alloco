@@ -89,6 +89,15 @@ export class SystemGroup extends HttpApiGroup.make("system")
       success: System.RevisedBuildSettings,
       error: Refusals,
     }),
+    HttpApiEndpoint.get("getStartSettings", "/system/starts", {
+      success: System.RevisedStartSettings,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.put("updateStartSettings", "/system/starts", {
+      payload: System.RevisedStartSettings,
+      success: System.RevisedStartSettings,
+      error: Refusals,
+    }),
     HttpApiEndpoint.get("listSystemBackups", "/system/backups", {
       success: System.SystemBackupList,
       error: UpstreamRefusals,

@@ -14,14 +14,15 @@ import * as Struct from "effect/Struct";
 import { imageTag } from "#builds/BuildKit.ts";
 import * as BuildRows from "#builds/BuildRows.ts";
 import * as Environment from "#catalog/Environment.ts";
+import { recipeAt } from "#catalog/RecipeRevisions.ts";
 import * as RecipeCompile from "#recipe-core/Steps.ts";
+import { readinessOfRecipe } from "#recipe-format/Readiness.ts";
 import type { Recipe, Volume as RecipeVolume } from "#recipe-format/Schema.ts";
 import { Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 import type { Secrets } from "#store/Secrets.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
-import { recipeAt } from "./RecipeRevisions.ts";
 
 export const invalid = (detail: string) => Invalid.make({ code: "invalid_unit", detail });
 
@@ -82,6 +83,7 @@ export const specOfRecipe = (recipe: Recipe): ContainerSpec.UnitSpec => {
     ...(runtime.stopGraceSeconds === undefined
       ? {}
       : { stopGraceSeconds: runtime.stopGraceSeconds }),
+    ...readinessOfRecipe(recipe),
   };
 };
 
@@ -140,6 +142,7 @@ const capabilitiesOf = (asked: ReadonlyArray<Catalog.UnitCapability>) =>
 export const askedSpec = (process: Catalog.ProcessInput): AskedSpec => {
   const { user, entrypoint, cmd, workingDir, stopGraceSeconds, tmpfs, capAdd, shmSizeBytes } =
     process;
+  const { readiness } = process;
   return {
     image:
       process.buildId === undefined || process.buildId === null
@@ -154,6 +157,10 @@ export const askedSpec = (process: Catalog.ProcessInput): AskedSpec => {
     ...(stopGraceSeconds === undefined || stopGraceSeconds === null ? {} : { stopGraceSeconds }),
     ...(capAdd === undefined || capAdd.length === 0 ? {} : { capAdd: capabilitiesOf(capAdd) }),
     ...(shmSizeBytes === undefined || shmSizeBytes === null ? {} : { shmSizeBytes }),
+    // `running` is what a spec without one means.
+    ...(readiness === undefined || readiness === null || readiness.type === "running"
+      ? {}
+      : { readiness }),
   };
 };
 
@@ -542,6 +549,24 @@ export const recordedProcess = Effect.fn("UnitSpecs.recordedProcess")(function* 
     Option.flatMap(current, (row) => Option.fromNullishOr(row.recipe_revision_id)),
   );
   return { before, from };
+});
+
+const PinRow = Schema.Struct({ image_ref: Schema.String, image_digest: Schema.String });
+
+/** The digest the unit's saved process holds for `image`, if that is the image it names. */
+export const heldDigest = Effect.fn("UnitSpecs.heldDigest")(function* (
+  unit: Ids.UnitId,
+  image: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const row = yield* sql`
+    SELECT s.image_ref, s.image_digest FROM unit u
+    JOIN effective_spec s ON s.id = u.desired_spec_id WHERE u.id = ${unit}
+  `.pipe(Rows.oneOption(PinRow));
+  return Option.map(
+    Option.filter(row, (pin) => pin.image_ref === image),
+    (pin) => pin.image_digest,
+  );
 });
 
 export const runningRecipe = Effect.fn("UnitSpecs.runningRecipe")(function* (

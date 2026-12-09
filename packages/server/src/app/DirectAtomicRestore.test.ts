@@ -410,7 +410,7 @@ layer(TestStore.platform, { buildPerTest: true })("a direct change that fails", 
             // One edit: a process whose user must be resolved (held, then failing), the mount dropped.
             const sent = yield* patch(node, unit.id, {
               revision: current.revision,
-              process: { image: NAMED },
+              process: { image: NAMED, user: null },
               mounts: [],
             });
             yield* status(sent, 200);
@@ -541,7 +541,7 @@ layer(TestStore.platform, { buildPerTest: true })("a direct change that fails", 
           held.armed = true;
           const sent = yield* patch(node, unit, {
             revision: read.revision,
-            process: { image: NAMED },
+            process: { image: NAMED, user: null },
             mounts: [{ volumeId: fresh.id, target: "/srv" }],
             startsAfter: [other.id],
           });

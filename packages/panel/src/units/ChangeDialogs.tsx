@@ -10,11 +10,10 @@ import { Checkbox, Field, Input } from "../ui/Field.tsx";
 import { customized, ProcessAdvanced, TextArgs } from "./ProcessFields.tsx";
 import { processDraftOf, processEditProblem, processInput, shmProblem } from "./processText.ts";
 import { choicesFor, outsideLabel, sameOrder, toggled, type OrderedServer } from "./startOrder.ts";
+import type { Edit } from "./unitSave.ts";
 import { SaveFooter, SaveNotice, useSeeded, useUnitSave, type UnitSave } from "./UnitSave.tsx";
 
 type Unit = Schemas["Unit"];
-
-type Edit = Omit<Schemas["UnitUpdate"], "revision">;
 
 function EditDialog({
   save,

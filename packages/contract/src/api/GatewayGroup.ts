@@ -57,6 +57,39 @@ export class GatewayGroup extends HttpApiGroup.make("gateway")
       success: Gateway.Domain,
       error: Refusals,
     }),
+    HttpApiEndpoint.post("verifyDomain", "/units/:unitId/domains/:domainId/verify", {
+      params: { ...UnitParams, domainId: Ids.DomainClaimId },
+      success: Gateway.Domain,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.get("getOrgDomainVerification", "/orgs/:orgId/domain-verification", {
+      params: OrgParams,
+      success: Gateway.OrgDomainVerification,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.put("setOrgDomainVerification", "/orgs/:orgId/domain-verification", {
+      params: OrgParams,
+      payload: Gateway.OrgDomainVerificationUpdate,
+      success: Gateway.OrgDomainVerification,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.delete("revokeProvenZone", "/orgs/:orgId/domain-verification/zones/:zone", {
+      params: {
+        ...OrgParams,
+        zone: Gateway.ZoneName,
+      },
+      success: removed,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.get("getDomainSettings", "/node/gateway/domains", {
+      success: Gateway.DomainSettings,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.put("updateDomainSettings", "/node/gateway/domains", {
+      payload: Gateway.DomainSettingsUpdate,
+      success: Gateway.DomainSettings,
+      error: Refusals,
+    }),
     HttpApiEndpoint.get("getGateway", "/node/gateway", {
       success: Gateway.GatewayStatus,
       error: Refusals,

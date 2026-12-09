@@ -2,6 +2,7 @@
 import { HttpApi, HttpApiMiddleware, OpenApi } from "effect/http-api";
 
 import { AccessGroup } from "./api/AccessGroup.ts";
+import { AlertsGroup } from "./api/AlertsGroup.ts";
 import { AuthGroup } from "./api/AuthGroup.ts";
 import { BackupsGroup } from "./api/BackupsGroup.ts";
 import { BuildsGroup } from "./api/BuildsGroup.ts";
@@ -35,6 +36,7 @@ export {
 export { Undeclared } from "./api/Undeclared.ts";
 export {
   AccessGroup,
+  AlertsGroup,
   AuthGroup,
   BackupsGroup,
   BuildsGroup,
@@ -59,6 +61,7 @@ export class Api extends HttpApi.make("alloco")
   .add(RuntimeGroup)
   .add(OperationsGroup)
   .add(HistoryGroup)
+  .add(AlertsGroup)
   .add(ConsoleGroup)
   .add(GatewayGroup)
   .add(FilesGroup)

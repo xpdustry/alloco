@@ -156,6 +156,7 @@ const recipeRun = (
   writable: ReadonlyArray<Ids.VolumeId>,
   workerImage: string,
   between: ReadonlyArray<Steps.StepDefinition>,
+  beforeRestart: ReadonlyArray<Steps.StepDefinition> = [],
 ): ReadonlyArray<Steps.StepDefinition> => [
   { tag: RECIPE_STEPS.stopWriters, input: { unitId, volumeIds: writable } },
   ...between,
@@ -166,6 +167,7 @@ const recipeRun = (
       input: { unitId, recipeRevisionId: revision, phase, index, workerImage },
     }),
   ),
+  ...beforeRestart,
   { tag: RECIPE_STEPS.restartWriters, input: { unitId } },
 ];
 
@@ -732,9 +734,10 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
   };
 
   /**
-   * Install, update or reinstall: checks the values the run hands its workers, prepares the unit's
-   * volumes, stops their writers, takes a verified safety backup of each writable volume (except
-   * on install), and wipes the wipe set on a reinstall.
+   * Install, update or reinstall: checks the values the run hands its workers, asks the registry
+   * for the server's image again, prepares the unit's volumes, stops their writers, takes a
+   * verified safety backup of each writable volume (except on install), and wipes the wipe set on
+   * a reinstall. The server restarts on the image found.
    */
   const runRecipe = Effect.fn("UnitChanges.runRecipe")(function* (
     principal: PrincipalLoader.Principal,
@@ -790,18 +793,28 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
         ],
         steps: [
           { tag: RECIPE_STEPS.check, input: { unitId, recipeRevisionId: revision } },
+          { tag: UNIT_STEPS.repin, input: { unitId } },
           ...prepareAll(
             unitId,
             Arr.map(mounts, (mount) => ({ volumeId: mount.volume_id, target: mount.target })),
             true,
             workerImage,
           ),
-          ...recipeRun(unitId, revision, recipe, phase, writable, workerImage, [
-            ...Arr.flatMap(backups, (backup) => backup.steps),
-            ...(phase === "reinstall"
-              ? [{ tag: RECIPE_STEPS.wipe, input: { unitId, recipeRevisionId: revision } }]
-              : []),
-          ]),
+          ...recipeRun(
+            unitId,
+            revision,
+            recipe,
+            phase,
+            writable,
+            workerImage,
+            [
+              ...Arr.flatMap(backups, (backup) => backup.steps),
+              ...(phase === "reinstall"
+                ? [{ tag: RECIPE_STEPS.wipe, input: { unitId, recipeRevisionId: revision } }]
+                : []),
+            ],
+            [{ tag: UNIT_STEPS.repinned, input: { unitId } }],
+          ),
         ],
         // The steps stop only the locked writers, so refuse if a new writer appeared since.
         write: Effect.fn("UnitChanges.recheckWriters")(function* () {

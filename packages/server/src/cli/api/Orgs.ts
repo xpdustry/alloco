@@ -10,7 +10,9 @@ import * as SchemaGetter from "effect/SchemaGetter";
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
+import { orgDomainVerification } from "./Domains.ts";
 import { usage } from "./Exit.ts";
+import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
 
 const mibText = (mib: number | null) =>
@@ -299,7 +301,7 @@ const showRange = Render.answer(Access.PortRange, (range) => [
 
 const rangeAdd = Command.make(
   "add",
-  { org: Args.org, range: portRange("Public ports to add") },
+  { range: portRange("Public ports to add"), org: Args.orgFlag },
   ({ org, range }) =>
     Calls.send((api) => api.access.addPortRange({ params: { orgId: org }, payload: range })).pipe(
       Effect.flatMap(showRange),
@@ -311,8 +313,8 @@ const rangeAdd = Command.make(
 const rangeSet = Command.make(
   "set",
   {
-    org: Args.org,
     ranges: portRange("Every range the organisation keeps").pipe(Argument.atLeast(0)),
+    org: Args.orgFlag,
     revision: Args.revision,
   },
   ({ org, ranges, revision }) =>
@@ -334,12 +336,13 @@ const rangeSet = Command.make(
 const rangeRelease = Command.make(
   "release",
   {
-    org: Args.org,
     range: Args.argument("range", Ids.PortRangeId, "Port range ID (rng_...), as org get lists it"),
   },
-  ({ org, range }) =>
+  ({ range }) =>
     Calls.send((api) =>
-      api.access.releasePortRange({ params: { orgId: org, rangeId: range } }),
+      Effect.flatMap(Parents.orgOf(api, range), (orgId) =>
+        api.access.releasePortRange({ params: { orgId, rangeId: range } }),
+      ),
     ).pipe(Effect.andThen(Render.done(`released ${range}`, { rangeId: range }))),
 ).pipe(Command.withDescription("Take a port range back from an organisation (Node write)"));
 
@@ -359,6 +362,7 @@ export const org = Command.make("org").pipe(
     orgUsage,
     orgRecipePolicy,
     portRanges,
+    orgDomainVerification,
     orgDelete,
   ]),
 );

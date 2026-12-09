@@ -235,6 +235,171 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
   );
 
   it.effect(
+    "keeps the domains migration 1 verified, records the zones they proved, and drops only their proof-gone warnings",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const file = TestStore.databaseFile(directory);
+        yield* builtThrough(directory, 1);
+        withFile(file, (db) => {
+          for (const statement of [...SEED, ...DOMAINS]) db.exec(statement);
+        });
+
+        yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+        const claims = withFile(file, (db) =>
+          db
+            .prepare(
+              `SELECT hostname, acme_state, verified_at, verification_method, verification_zone,
+               verification_by, dns_lost_detail, last_check_json
+             FROM domain_claim ORDER BY id LIMIT 3`,
+            )
+            .all()
+            .map((row) => ({ ...row })),
+        );
+        const kept = { verification_zone: null, verification_by: null, last_check_json: null };
+        assert.deepStrictEqual(claims, [
+          {
+            hostname: "proof-gone.example.com",
+            acme_state: "active",
+            verified_at: 5,
+            verification_method: "txt",
+            dns_lost_detail: null,
+            ...kept,
+          },
+          {
+            hostname: "moved.example.com",
+            acme_state: "active",
+            verified_at: 6,
+            verification_method: "txt",
+            dns_lost_detail: "DNS no longer points at this node.",
+            ...kept,
+          },
+          {
+            hostname: "waiting.example.com",
+            acme_state: "waiting_for_dns",
+            verified_at: null,
+            verification_method: null,
+            dns_lost_detail: null,
+            ...kept,
+          },
+        ]);
+        const zones = withFile(file, (db) =>
+          db
+            .prepare("SELECT zone, organisation_id, verified_at FROM domain_zone ORDER BY zone")
+            .all()
+            .map((row) => ({ ...row })),
+        );
+        const organisation_id = "org_00000000000000000000000001";
+        assert.deepStrictEqual(
+          zones,
+          [
+            { zone: "example.net", organisation_id, verified_at: 11 },
+            { zone: "example.org", organisation_id, verified_at: 9 },
+          ],
+          "a claim verified at a zone's apex proved the zone; one beneath it, or unverified, did not",
+        );
+        const violations = withFile(file, (db) => db.prepare("PRAGMA foreign_key_check").all());
+        assert.deepStrictEqual(violations, []);
+      }),
+  );
+
+  it.effect("carries an integration over with nothing yet said of its zone", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 4);
+      withFile(file, (db) => {
+        for (const statement of SEED) db.exec(statement);
+        db.exec(
+          `INSERT INTO integration (id, organisation_id, name, kind, address, created_at, updated_at)
+           VALUES ('int_00000000000000000000000001', 'org_00000000000000000000000001', 'dns',
+             'cloudflare', 'example.com', 3, 3)`,
+        );
+      });
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+      assert.deepStrictEqual(
+        rowsOf(file, "SELECT id, address, revision, zone_status, zone_status_at FROM integration"),
+        [
+          {
+            id: "int_00000000000000000000000001",
+            address: "example.com",
+            revision: 1,
+            zone_status: null,
+            zone_status_at: null,
+          },
+        ],
+      );
+    }),
+  );
+
+  it.effect(
+    "carries a direct claim over holding nothing, beside the claims that share its name",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const file = TestStore.databaseFile(directory);
+        yield* builtThrough(directory, 4);
+        const claim = (id: number, port: number, kind: string, columns: string, values: string) =>
+          `INSERT INTO domain_claim (id, port_id, kind, hostname, created_at, updated_at, ${columns})
+         VALUES ('dom_0000000000000000000000000${id}', 'prt_0000000000000000000000000${port}',
+           '${kind}', 'play.example.com', 1, 1, ${values})`;
+        const direct = claim(
+          8,
+          2,
+          "direct",
+          "dns_integration_id, dns_provision, dns_state",
+          "'int_00000000000000000000000001', 1, 'synced'",
+        );
+        const http = claim(
+          9,
+          1,
+          "http",
+          "verification_token, acme_state",
+          "'7123456789abcdef0123456789abcdef', 'waiting_for_dns'",
+        );
+        withFile(file, (db) => {
+          for (const statement of [...SEED, ...DOMAINS]) db.exec(statement);
+          db.exec(
+            `INSERT INTO integration (id, organisation_id, name, kind, address, created_at, updated_at)
+           VALUES ('int_00000000000000000000000001', 'org_00000000000000000000000001', 'dns',
+             'cloudflare', 'example.com', 3, 3)`,
+          );
+          db.exec(
+            `INSERT INTO unit_port (id, unit_id, container_port, protocol, http, created_at)
+           VALUES ('prt_00000000000000000000000002', 'unt_00000000000000000000000001', 25565,
+             'tcp', 0, 1)`,
+          );
+          db.exec(direct);
+          assert.throws(() => db.exec(http), /shares its hostname/u, "as migration 1 had it");
+        });
+
+        yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+        assert.deepStrictEqual(
+          rowsOf(file, "SELECT id, dns_state, held_at FROM domain_claim WHERE kind = 'direct'"),
+          [{ id: "dom_00000000000000000000000008", dns_state: "synced", held_at: null }],
+          "nothing says its zone was ever active",
+        );
+        const held = "UPDATE domain_claim SET held_at = 2 WHERE kind = 'direct'";
+        withFile(file, (db) => {
+          db.exec(http);
+          db.exec(
+            "UPDATE domain_claim SET verified_at = 2, acme_state = 'active' WHERE id LIKE '%9'",
+          );
+          assert.throws(() => db.exec(held), /UNIQUE/u, "one claim holds a hostname");
+          assert.throws(
+            () => db.exec("UPDATE domain_claim SET held_at = 2 WHERE id LIKE '%9'"),
+            /CHECK/u,
+            "only a direct claim is held by its zone",
+          );
+        });
+      }),
+  );
+
+  it.effect(
     "makes every node admin a Node Admin on the node, keeps every other right, and drops approvals",
     () =>
       Effect.gen(function* () {

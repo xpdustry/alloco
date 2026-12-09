@@ -41,6 +41,7 @@ import { BackupPolicies } from "#lifecycle/BackupPolicies.ts";
 import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
 import * as FakeHelpers from "#lifecycle/FakeHelpers.ts";
 import { UnitChanges } from "#lifecycle/UnitChanges.ts";
+import * as UnitProbes from "#lifecycle/UnitProbes.ts";
 import * as Logger from "#observability/Logger.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
@@ -194,6 +195,7 @@ const domainOf = (options: Options) =>
       buildKit: FakeBuildKit.layer,
       selfContainers: FakeUpdates.selfContainers(options.dataDir),
       releases: FakeUpdates.releases,
+      probe: UnitProbes.accepting,
     },
   );
 

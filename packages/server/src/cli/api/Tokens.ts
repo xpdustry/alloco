@@ -2,7 +2,6 @@ import { Access, Ids } from "@alloco/contract";
 import { TokenExtension } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Command, Flag } from "effect/cli";
-import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -252,7 +251,7 @@ const tokensExtendUrl = Command.make(
         );
       }
       if (yield* Settings.Json) return yield* Render.json({ url });
-      yield* Console.log(url);
+      yield* Render.out(url);
     }),
 ).pipe(
   Command.withDescription(

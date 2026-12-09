@@ -39,6 +39,7 @@ import * as RecipeSteps from "#lifecycle/RecipeSteps.ts";
 import * as RunLines from "#lifecycle/RunLines.ts";
 import * as UnitChanges from "#lifecycle/UnitChanges.ts";
 import * as UnitContainers from "#lifecycle/UnitContainers.ts";
+import type * as UnitProbes from "#lifecycle/UnitProbes.ts";
 import { UnitReconciler } from "#lifecycle/UnitReconciler.ts";
 import * as UnitSteps from "#lifecycle/UnitSteps.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
@@ -53,6 +54,7 @@ import * as SystemLayer from "#system/SystemLayer.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
 import type { WorkerRunner } from "#worker/WorkerRunner.ts";
 
+import { convertLegacyFingerprints } from "./LegacyConversion.ts";
 import * as ProjectBridges from "./ProjectBridges.ts";
 import * as AppSteps from "./Steps.ts";
 
@@ -122,6 +124,8 @@ export const buildDomain = <
     readonly selfContainers: Layer.Layer<SelfContainers, SE, SR>;
     /** Reaches the release feed on the public internet. */
     readonly releases: Layer.Layer<HttpClient.HttpClient, RE, RR>;
+    /** How readiness checks ask a server on its bridge; the node's own sockets unless given. */
+    readonly probe?: UnitProbes.Probe;
   },
 ) => {
   const lifecycle = {
@@ -129,6 +133,7 @@ export const buildDomain = <
     cgroupRoot: node.cgroupRoot,
     usernsRemapOffset: node.usernsRemapOffset,
     workerImage: node.workerImage,
+    probe: platform.probe,
     ...(node.metrics === undefined ? {} : { metrics: node.metrics }),
   };
   const services = Layer.mergeAll(
@@ -176,16 +181,19 @@ export const buildDomain = <
     ),
   );
   const dataDir = node.dataDir;
-  const scheduler =
-    dataDir === undefined
-      ? BackupScheduler.layer()
-      : Layer.unwrap(
-          Effect.map(Host, (host) =>
-            BackupScheduler.layer({
-              held: Effect.provideService(UpdateRecord.unsettled(dataDir), Host, host),
-            }),
-          ),
-        );
+  const scheduler = Layer.unwrap(
+    Effect.gen(function* () {
+      const host = yield* Host;
+      const reconciler = yield* UnitReconciler;
+      return BackupScheduler.layer({
+        starting: reconciler.startsPending,
+        held:
+          dataDir === undefined
+            ? undefined
+            : Effect.provideService(UpdateRecord.unsettled(dataDir), Host, host),
+      });
+    }),
+  );
   const retention = Retention.layer({ volumesDir: node.volumesDir });
   return Layer.mergeAll(scheduler, retention).pipe(
     Layer.provideMerge(services),
@@ -284,6 +292,7 @@ export const background = Layer.effectDiscard(
     const metrics = yield* MetricsLoop;
     const scheduler = yield* BackupScheduler.BackupScheduler;
     const systemBackups = yield* SystemBackups;
+    yield* convertLegacyFingerprints;
     yield* reconciler.boot;
     yield* watcher.start;
     yield* metrics.start;

@@ -11,7 +11,7 @@
  * `applied_limits_json`, so an unapplied shrink never undercounts. Admission reads this sum inside
  * `CommitCoordinator`'s serialized write transaction so concurrent starts cannot oversubscribe.
  */
-import { Access, Catalog, Ids, type Runtime } from "@alloco/contract";
+import { Access, Catalog, type Events, Ids, type Runtime } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -40,8 +40,20 @@ interface Shape {
 
 export class BudgetUsage extends Context.Service<BudgetUsage, Shape>()("alloco/ops/BudgetUsage") {}
 
+const ACTIVE: ReadonlySet<Events.UnitState> = new Set([
+  "starting",
+  "running",
+  "stopping",
+  "waiting",
+]);
 /** Unit states that hold organisation budget even without an active operation lock. */
-const ACTIVE_STATES = "('starting', 'running', 'stopping', 'waiting')";
+const ACTIVE_STATES = `(${Arr.join(
+  Arr.map(Array.from(ACTIVE), (state) => `'${state}'`),
+  ", ",
+)})`;
+
+/** Whether a unit in `state` counts against its organisation's budget. */
+export const holdsBudget = (state: Events.UnitState) => ACTIVE.has(state);
 
 const heldUnits = (sql: SqlClient.SqlClient, org: Ids.OrgId | undefined) => sql`
   SELECT u.id, p.organisation_id,

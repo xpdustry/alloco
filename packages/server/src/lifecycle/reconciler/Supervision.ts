@@ -82,6 +82,38 @@ export interface Memory {
   readonly exitSeenAt: number | null;
   /** Actor who requested bypassing dependency wait once; cleared after use. */
   readonly startAnyway: string | null;
+  /**
+   * A person, a token or an operation asked for the next start: it takes no start slot. Used up
+   * by that start, or by a pass that finds the unit running already.
+   */
+  readonly manual: boolean;
+  /**
+   * The unit ran when its start began to wait, so it counts against its organisation's budget
+   * already: the start is not admitted again, and a budget lowered meanwhile does not evict it.
+   */
+  readonly admitted: boolean;
+  /**
+   * The unit's place in the node's queue of automatic starts: `queued` waits for a slot, `held`
+   * has one, from its grant until its run is ready or `readyBy` at the latest.
+   */
+  readonly slot: "none" | "queued" | "held";
+  /** While `queued`: how long the start's run may take to become ready once it has its slot. */
+  readonly readyWithinMs: number | null;
+  /**
+   * When the current start's readiness wait runs out. Set once, as the start gets its turn: with
+   * its slot for an automatic start, as it begins for one somebody asked for, as it is found for a
+   * container adopted running. The run row keeps it for a later process. `null` with no start
+   * under way.
+   */
+  readonly readyBy: number | null;
+  /** The readiness wait ran out, and History was told. */
+  readonly readyLate: boolean;
+  /** When the run's readiness was last probed. */
+  readonly probedAt: number | null;
+  /** The last console line a `console` readiness check read. */
+  readonly probeSeq: number | null;
+  /** The run has lasted `healthyRunMs`, and the alerts a healthy run ends were resolved. */
+  readonly healthy: boolean;
 }
 
 export const EMPTY: Memory = {
@@ -96,7 +128,58 @@ export const EMPTY: Memory = {
   oom: null,
   exitSeenAt: null,
   startAnyway: null,
+  manual: false,
+  admitted: false,
+  slot: "none",
+  readyWithinMs: null,
+  readyBy: null,
+  readyLate: false,
+  probedAt: null,
+  probeSeq: null,
+  healthy: false,
 };
+
+/** Drops what belongs to a start or a run, for a unit that has neither. */
+export const idle = (memory: Memory): Memory =>
+  memory.slot === "none" &&
+  memory.readyWithinMs === null &&
+  memory.readyBy === null &&
+  !memory.readyLate &&
+  memory.probedAt === null &&
+  memory.probeSeq === null &&
+  !memory.healthy
+    ? memory
+    : {
+        ...memory,
+        slot: "none",
+        readyWithinMs: null,
+        readyBy: null,
+        readyLate: false,
+        probedAt: null,
+        probeSeq: null,
+        healthy: false,
+      };
+
+/** The unit has one of the node's start slots at `now`: never past its readiness deadline. */
+export const holdsSlot = (memory: Memory, now: number) =>
+  memory.slot === "held" && memory.readyBy !== null && memory.readyBy > now;
+
+/** The node grants a queued start one of its slots: the start's readiness wait runs from here. */
+export const granted = (memory: Memory, now: number): Memory => ({
+  ...memory,
+  slot: "held",
+  readyWithinMs: null,
+  readyBy: now + (memory.readyWithinMs ?? 0),
+});
+
+/**
+ * A start gets its turn at `now`. One that holds a slot keeps it, and the deadline its grant set;
+ * any other may take `withinMs` from here to become ready.
+ */
+export const slotted = (memory: Memory, now: number, withinMs: number): Memory =>
+  holdsSlot(memory, now)
+    ? { ...idle(memory), slot: "held", readyBy: memory.readyBy }
+    : { ...idle(memory), readyBy: now + withinMs };
 
 /** Bounds buffered Docker events per unit (covers several `kill`/`stop`/`die`/`start` bursts). */
 const EVIDENCE_KEPT = 64;
@@ -159,6 +242,13 @@ export const judged = (memory: Memory, containerId: string, endedAt: bigint | nu
   runSeen: null,
   exitSeenAt: null,
   oom: null,
+  slot: "none",
+  readyWithinMs: null,
+  readyBy: null,
+  readyLate: false,
+  probedAt: null,
+  probeSeq: null,
+  healthy: false,
 });
 
 export const dieOf = (memory: Memory, containerId: string, startedAt: bigint) =>
@@ -217,12 +307,21 @@ export const ran = (memory: Memory): Memory => ({
   waitingSince: null,
   drift: null,
   startAnyway: null,
+  manual: false,
+  admitted: false,
 });
 
+/**
+ * Somebody asked for the unit's start. It takes no start slot, so one the node's own start of the
+ * unit waited for or held goes back to the queue.
+ */
 export const admitted = (memory: Memory): Memory => ({
   ...ran(memory),
   crashes: [],
   streak: 0,
+  manual: true,
+  slot: "none",
+  readyWithinMs: null,
 });
 
 export interface Crash {
@@ -261,7 +360,14 @@ export const quietlyEnded = (memory: Memory, unknown: boolean): Memory =>
 export const startFailed = (memory: Memory, now: number, policy: Policy = POLICY): Memory => {
   const retries = memory.retries + 1;
   const delay = Math.min(policy.retryBaseMs * 2 ** (retries - 1), policy.retryMaxMs);
-  return { ...memory, retries, due: now + delay, waitingSince: null };
+  return {
+    ...idle(memory),
+    retries,
+    due: now + delay,
+    waitingSince: null,
+    manual: false,
+    admitted: false,
+  };
 };
 
 /**

@@ -2,6 +2,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Console from "effect/Console";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
@@ -30,6 +31,8 @@ export interface Answer {
   readonly json?: unknown;
   /** Bytes sent as a stream, one chunk per element. */
   readonly chunks?: ReadonlyArray<Uint8Array>;
+  /** How long the node takes to answer. */
+  readonly delay?: Duration.Input;
 }
 
 const NOT_FOUND: Answer = {
@@ -60,6 +63,35 @@ export const operationAt = (
       finishedAt: state === "running" ? null : "2026-12-06T12:00:01.000Z",
     },
   },
+});
+
+export const UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
+
+/** A stopped app with no process, as `GET /v1/units/:unitId` reads it. */
+export const unitJson = (revision: number) => ({
+  id: UNIT,
+  projectId: "prj_01m83gn9e8ef7bz15dxksj99sv",
+  name: "web",
+  kind: "app",
+  recipeId: null,
+  bridgeIp: "10.80.0.2",
+  limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
+  wantedState: "stopped",
+  observedState: null,
+  runtime: {
+    cause: null,
+    runId: null,
+    startedAt: null,
+    observedAt: null,
+    ready: false,
+    readyAt: null,
+    readinessProbe: null,
+  },
+  setup: null,
+  config: null,
+  startsAfter: [],
+  revision,
+  createdAt: "2026-12-06T12:00:00.000Z",
 });
 
 const decoder = new TextDecoder();
@@ -97,6 +129,7 @@ export const node = (script: (sent: Sent) => Answer | undefined) => {
       };
       sent.push(one);
       const answer = script(one) ?? NOT_FOUND;
+      if (answer.delay !== undefined) yield* Effect.sleep(answer.delay);
       if (answer.status === 0) {
         return yield* new HttpClientError.HttpClientError({
           reason: new HttpClientError.TransportError({ request, description: "connection reset" }),
@@ -129,6 +162,8 @@ export type Node = ReturnType<typeof node>;
 export interface Options {
   /** What stdin holds. */
   readonly stdin?: string;
+  /** Where the run prints, for one the test interrupts. */
+  readonly printed?: ReturnType<typeof capturing>;
   /** Environment variables besides the node's URL and an agent token. */
   readonly env?: Readonly<Record<string, string>>;
 }
@@ -137,7 +172,7 @@ const encoder = new TextEncoder();
 
 /** One `alloco` run against `fake` as an agent token: its exit code and what it printed. */
 export const alloco = (argv: ReadonlyArray<string>, fake: Node, options: Options = {}) => {
-  const printed = capturing();
+  const printed = options.printed ?? capturing();
   const stdout: Array<Uint8Array> = [];
   return run(Commands.root([]), argv).pipe(
     Effect.provideService(Console.Console, printed.console),

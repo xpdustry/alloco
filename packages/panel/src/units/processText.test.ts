@@ -28,6 +28,7 @@ const built: Schemas["UnitProcess"] = {
   tmpfs: [{ path: "/run/app", sizeMiB: 16, mode: "0755" }],
   capAdd: [],
   shmSizeBytes: null,
+  readiness: { type: "running" },
 };
 
 const draft = processDraftOf(built);

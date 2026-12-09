@@ -173,6 +173,37 @@ export const layer = HttpApiBuilder.group(
           domains.retry(principal, params.unitId, params.domainId),
         ),
       )
+      .handle("verifyDomain", ({ params }) =>
+        changeDomain(params, (principal) =>
+          Effect.andThen(
+            authorizer.sees(principal, [{ id: params.unitId }]),
+            domains.verify(principal, params.unitId, params.domainId),
+          ),
+        ),
+      )
+      .handle("getOrgDomainVerification", ({ params }) =>
+        asCaller((principal) =>
+          problems(domains.orgVerification(principal, params.orgId)).pipe(
+            Effect.map(({ value }) => value),
+          ),
+        ),
+      )
+      .handle("setOrgDomainVerification", ({ params, payload }) =>
+        asCaller((principal) =>
+          problems(domains.setOrgVerification(principal, params.orgId, payload)),
+        ),
+      )
+      .handle("revokeProvenZone", ({ params }) =>
+        asCaller((principal) => problems(domains.revokeZone(principal, params.orgId, params.zone))),
+      )
+      .handle("getDomainSettings", () =>
+        asCaller((principal) =>
+          problems(domains.settings(principal)).pipe(Effect.map(({ value }) => value)),
+        ),
+      )
+      .handle("updateDomainSettings", ({ payload }) =>
+        asCaller((principal) => problems(domains.updateSettings(principal, payload))),
+      )
       .handle("getGateway", () => asCaller((principal) => problems(statusFor(principal))))
       .handle("setPanelHostname", ({ payload }) =>
         asCaller((principal) =>

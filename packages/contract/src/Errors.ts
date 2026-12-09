@@ -50,6 +50,7 @@ export const ConflictCode = Schema.Literals([
   "console_write_failed",
   "disk_limit_exceeded",
   "hostname_taken",
+  "image_unresolved",
   "integration_in_use",
   "key_patch_conflict",
   "last_node_admin",
@@ -84,7 +85,7 @@ export const ConflictCode = Schema.Literals([
 ]).annotate({
   identifier: "ConflictCode",
   description:
-    "Reason for a conflict. For `stale_revision`, read the latest value before retrying. `budget_exceeded` and `disk_limit_exceeded` include `capacity`.",
+    "Reason for a conflict. For `stale_revision`, read the latest value before retrying. `budget_exceeded` and `disk_limit_exceeded` include `capacity`. `image_unresolved`: the image's registry did not give its digest, so nothing was changed.",
 });
 export type ConflictCode = typeof ConflictCode.Type;
 

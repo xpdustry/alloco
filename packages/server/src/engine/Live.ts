@@ -24,6 +24,7 @@ import {
   type EngineFailure,
   EngineNotFound,
   EngineOffline,
+  registryTimeout,
   RootlessEngine,
 } from "./Errors.ts";
 import * as Hardening from "./Hardening.ts";
@@ -64,6 +65,8 @@ const PATH_STAT_HEADER = "x-docker-container-path-stat";
 const STOP_TIMEOUT_SECONDS = 10;
 const CONTROL_TIMEOUT = Duration.seconds(30);
 const STOP_SLACK = Duration.seconds(15);
+// Longer than the daemon takes to give up on a registry, so its own answer is what fails.
+const RESOLVE_TIMEOUT = Duration.minutes(2);
 const UNPACK_FAILED = "Error unpacking image ";
 
 /* Go's `os.FileMode` type bits, as the archive path-stat header carries them. */
@@ -225,6 +228,8 @@ const hostConfigOf = (
   cpuQuota: host.CpuQuota ?? 0,
   pidsLimit: host.PidsLimit ?? null,
   restartPolicy: host.RestartPolicy?.Name ?? "no",
+  tmpfs: host.Tmpfs ?? {},
+  shmSize: host.ShmSize ?? 0,
 });
 
 const mountsOf = (mounts: Wire.ContainerInspect["Mounts"]): ContainerInspect["mounts"] =>
@@ -244,6 +249,10 @@ const networksOf = (
     aliases: network.Aliases ?? [],
   }));
 
+/** Docker reports `none`, or an empty status, for a container whose image has no `HEALTHCHECK`. */
+const healthOf = (status: string | undefined) =>
+  status === undefined || status === "" || status === "none" ? null : status;
+
 const containerOf = (raw: Wire.ContainerInspect): ContainerInspect => ({
   id: raw.Id,
   name: unslashed(raw.Name),
@@ -258,6 +267,7 @@ const containerOf = (raw: Wire.ContainerInspect): ContainerInspect => ({
     startedAt: timeOrNull(raw.State.StartedAt),
     finishedAt: timeOrNull(raw.State.FinishedAt),
     pid: raw.State.Pid,
+    health: healthOf(raw.State.Health?.Status),
   },
   mounts: mountsOf(raw.Mounts),
   networks: networksOf(raw.NetworkSettings),
@@ -647,6 +657,31 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
     }).pipe(Effect.flatMap(decoded("inspect image", Wire.Image)), Effect.map(imageOf));
   }, bounded("inspect image"));
 
+  const resolveImage: EngineShape["resolveImage"] = Effect.fn("Engine.resolveImage")(
+    function* (ref) {
+      yield* node;
+      return yield* get("resolve image", dockerPath`/distribution/${ref}/json`, {
+        target: { kind: "image", id: ref },
+      }).pipe(
+        Effect.flatMap(decoded("resolve image", Wire.Distribution)),
+        Effect.map((found) => found.Descriptor.digest),
+        // The daemon waits on the registry as long as it is asked to: a daemon that still
+        // answers a ping is only passing on the registry's silence, one that does not is away.
+        Effect.timeoutOrElse({
+          duration: RESOLVE_TIMEOUT,
+          orElse: () =>
+            Effect.andThen(
+              ping,
+              Effect.fail(
+                registryTimeout("resolve image", `${Duration.toMinutes(RESOLVE_TIMEOUT)} minutes`),
+              ),
+            ),
+        }),
+        dropOnOffline,
+      );
+    },
+  );
+
   const pullImage: EngineShape["pullImage"] = Effect.fn("Engine.pullImage")(function* (ref) {
     yield* node;
     yield* Effect.scoped(
@@ -822,6 +857,7 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
       ),
 
     pullImage,
+    resolveImage,
     inspectImage,
     loadImage,
     listImageTags: (repository) =>

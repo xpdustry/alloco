@@ -1,4 +1,4 @@
-import { Access, type Events, type Ids } from "@alloco/contract";
+import { Access, type Events, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -18,6 +18,7 @@ import * as TestStore from "#store/TestStore.ts";
 import * as TestWorker from "#worker/TestWorker.ts";
 import * as WorkerRunner from "#worker/WorkerRunner.ts";
 
+import * as Alerts from "./Alerts.ts";
 import * as BudgetUsage from "./BudgetUsage.ts";
 import * as Journal from "./Journal.ts";
 import * as Locks from "./Locks.ts";
@@ -128,6 +129,30 @@ export const write = Effect.fn("TestOps.write")(function* (
 ) {
   const commits = yield* CommitCoordinator;
   yield* commits.commit(Effect.as(statement, { result: undefined }));
+});
+
+/** Raises a warning about `subject` on `scope`, as a pass or a step would, and names the alert. */
+export const alerted = Effect.fn("TestOps.alerted")(function* (
+  scope: Alerts.Raised["scope"],
+  subject: string,
+  at = 0,
+  kind: Alerts.Raised["kind"] = "dependency_ready_timeout",
+) {
+  const commits = yield* CommitCoordinator;
+  return yield* commits.commit(
+    Effect.map(
+      Alerts.raise({
+        kind,
+        severity: "warning",
+        scope,
+        subject,
+        summary: "Started without waiting any longer.",
+        detail: { dependencies: 1 },
+        at,
+      }),
+      (event) => ({ result: Ids.AlertId.make(event.resourceId ?? ""), events: [event] }),
+    ),
+  );
 });
 
 export const scene = Effect.fn("TestOps.scene")(function* () {

@@ -101,6 +101,8 @@ const id = <const Name extends string>(
     .pipe(Schema.brand<Name>(name))
     .annotate({ identifier: name });
 
+export const AlertId = id("alr", "AlertId");
+export type AlertId = typeof AlertId.Type;
 export const HistoryEntryId = id("aud", "HistoryEntryId");
 export type HistoryEntryId = typeof HistoryEntryId.Type;
 export const BackupId = id("bak", "BackupId");
@@ -167,6 +169,7 @@ export const VolumeId = id("vol", "VolumeId");
 export type VolumeId = typeof VolumeId.Type;
 
 const idSchemas = {
+  alr: AlertId,
   aud: HistoryEntryId,
   bak: BackupId,
   bld: BuildId,
