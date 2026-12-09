@@ -22,6 +22,7 @@ import { Loaded } from "../ui/Loaded.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { RunSettings } from "./RunSettings.tsx";
 import { UpdatesCard } from "./UpdatesCard.tsx";
 
 type Backup = Schemas["SystemBackup"];
@@ -236,6 +237,7 @@ export function SystemTab() {
     <>
       <Loaded query={status}>{(loaded) => <Status status={loaded} />}</Loaded>
       <UpdatesCard />
+      <RunSettings />
       <Backups />
     </>
   );

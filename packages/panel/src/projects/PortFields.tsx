@@ -32,14 +32,21 @@ export interface OrgPorts {
   readonly org: string;
   readonly ranges: ReadonlyArray<PortRange> | undefined;
   readonly claims: ReadonlyArray<Claim>;
+  readonly ready: boolean;
   readonly addRange: Capability;
 }
 
 export const useOrgPorts = (org: string): OrgPorts => {
-  const organisation = useQuery(orgQuery(org)).data?.organisation;
+  const orgRead = useQuery(orgQuery(org));
   const published = usePublished(org);
   const addRange = useCapability({ action: "org.addPortRange", targets: { org } });
-  return { org, ranges: organisation?.portRanges, claims: published.claims, addRange };
+  return {
+    org,
+    ranges: orgRead.data?.organisation.portRanges,
+    claims: published.claims,
+    ready: !orgRead.isPending && (published.complete || published.failure !== null),
+    addRange,
+  };
 };
 
 const PROTOCOLS: ReadonlyArray<Choice<ProtocolChoice>> = [

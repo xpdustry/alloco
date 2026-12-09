@@ -20,6 +20,7 @@ import { Loaded } from "../ui/Loaded.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { DomainPolicy } from "./DomainPolicy.tsx";
 import { PanelHostname } from "./PanelHostname.tsx";
 
 type Check = Schemas["NodeHealthCheck"];
@@ -340,6 +341,7 @@ export function HealthTab() {
       <Loaded query={health}>{({ report }) => <Health report={report} />}</Loaded>
       <Loaded query={identity}>{({ node }) => <Identity node={node} />}</Loaded>
       <Loaded query={gateway}>{(status) => <Gateway gateway={status} />}</Loaded>
+      <DomainPolicy />
     </>
   );
 }

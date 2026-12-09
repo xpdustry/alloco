@@ -13,11 +13,11 @@ import {
 import type { Schemas } from "../api/client.ts";
 import { operationQuery } from "../api/operations.ts";
 import { ProblemError } from "../api/problem.ts";
-import { dataOf, remoteOf } from "../api/remote.ts";
+import { dataOf, remoteOf, answered } from "../api/remote.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { useSessionDraft } from "../drafts/sessionDraft.ts";
 import { useHoldsOnNode } from "../navigation/me.ts";
-import { navigate, paths } from "../navigation/router.ts";
+import { navigate, paths, useSearchParam } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
@@ -264,6 +264,42 @@ const useWizard = (org: string, project: string, custom: Capability) => {
   const catalog = useCatalog(org, project);
   const ports = useOrgPorts(org);
   const { draft, change, set } = useServerDraft(project);
+  const wantedRecipe = useSearchParam("recipe");
+  const appliedRecipe = useRef<string | null>(null);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- seeds the wizard from a ?recipe= link only once recipes and port allocations have loaded, then clears the query param.
+  useEffect(() => {
+    if (
+      wantedRecipe === null ||
+      appliedRecipe.current === wantedRecipe ||
+      !answered(catalog.recipesRead) ||
+      !ports.ready
+    ) {
+      return;
+    }
+    appliedRecipe.current = wantedRecipe;
+    const picked = catalog.recipes.find(
+      (each) => each.latestRevision.id === wantedRecipe || each.id === wantedRecipe,
+    );
+    if (picked !== undefined) {
+      change(() =>
+        withRecipe(EMPTY, picked.latestRevision.id, recipeFactsOf(picked.latestRevision.yaml), {
+          ranges: listOf(ports.ranges),
+          claims: ports.claims,
+        }),
+      );
+    }
+    navigate(paths.newServer(org, project), { replace: true });
+  }, [
+    wantedRecipe,
+    catalog.recipesRead,
+    catalog.recipes,
+    ports.ready,
+    ports.ranges,
+    ports.claims,
+    change,
+    org,
+    project,
+  ]);
   const recipe = catalog.recipes.find((each) => each.latestRevision.id === draft.recipe);
   const facts = factsOf(recipe);
   const context: DraftContext = {

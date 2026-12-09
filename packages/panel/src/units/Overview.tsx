@@ -29,6 +29,7 @@ import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Duration, Time, useNow } from "../ui/Time.tsx";
 import { cores } from "../ui/Usage.tsx";
 import { ADDRESS_WORD, AddressLine, useAddressRead } from "./Addresses.tsx";
+import { ImageCard } from "./ImageCard.tsx";
 import { DeleteServerDialog, RecipeRunDialog } from "./Maintenance.tsx";
 import {
   hasData,
@@ -40,7 +41,7 @@ import {
   type Range,
 } from "./metrics.ts";
 import { useUnitPower } from "./PowerControls.tsx";
-import { RestartAlert } from "./RestartNeeded.tsx";
+import { RestartAlert, RestartNotes } from "./RestartNeeded.tsx";
 import { outOfMemory } from "./runs.ts";
 import { isActive, stateView } from "./UnitState.tsx";
 
@@ -606,12 +607,14 @@ export function Overview({ org, unit }: { readonly org: string; readonly unit: U
       <StoppedAlert unit={unit} />
       <WaitingAlert unit={unit} />
       <RestartAlert unit={unit} />
+      <RestartNotes unit={unit} />
       <Stats unit={unit} last={last} />
       <Metrics unit={unit} />
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid items-start gap-6 lg:grid-cols-2">
+        <ImageCard org={org} unit={unit} />
         <AddressesCard org={org} unit={unit} />
-        <Activity org={org} unit={unit} />
       </div>
+      <Activity org={org} unit={unit} />
     </>
   );
 }

@@ -12,6 +12,7 @@ import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { togglePin, usePins } from "../pins/pins.ts";
+import { lookOf, useLooks } from "../projects/look.ts";
 import { unitNamesOf, useOrgUnits, type ProjectUnits } from "../projects/orgUnits.ts";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -174,6 +175,7 @@ function Tiles({
   readonly pins: ReadonlyArray<string>;
   readonly person: string;
 }) {
+  const looks = useLooks();
   if (shown.length > 0) {
     return (
       <div className="grid grid-tiles gap-3">
@@ -184,6 +186,7 @@ function Tiles({
             summary={summary}
             needle={needle}
             only={only}
+            look={lookOf(looks, summary.project.id)}
             pinned={pins.includes(summary.project.id)}
             onTogglePin={() => togglePin(person, summary.project.id)}
           />

@@ -87,3 +87,82 @@ export const useUpdateDomain = (unit: string) =>
       ),
     { inline: true, success: "Domain saved", invalidates: () => [keys.domains(unit)] },
   );
+
+/** Asks DNS again now, and re-syncs records alloco keeps at Cloudflare. */
+export const useCheckDomain = (unit: string) =>
+  useAction(
+    (domainId: string) =>
+      read(
+        api.POST("/v1/units/{unitId}/domains/{domainId}/retry", {
+          params: { path: { unitId: unit, domainId } },
+        }),
+      ),
+    { inline: true, invalidates: () => [keys.domains(unit)] },
+  );
+
+/** Marks one claim verified without its TXT record (node admins only). */
+export const useSkipVerification = (unit: string) =>
+  useAction(
+    (domainId: string) =>
+      send(
+        api.POST("/v1/units/{unitId}/domains/{domainId}/verify", {
+          params: { path: { unitId: unit, domainId } },
+        }),
+      ),
+    { inline: true, success: "Domain verified", invalidates: () => [keys.domains(unit)] },
+  );
+
+export const domainSettingsQuery = queryOptions({
+  queryKey: keys.domainSettings,
+  queryFn: ({ signal }) => read(api.GET("/v1/node/gateway/domains", { signal })),
+});
+
+export const useUpdateDomainSettings = () =>
+  useAction(
+    (body: Based<Schemas["DomainSettingsUpdate"]>) =>
+      send(api.PUT("/v1/node/gateway/domains", { body })),
+    { inline: true, success: "Domain settings saved", invalidates: () => [keys.domainSettings] },
+  );
+
+export const orgDomainVerificationQuery = (org: string) =>
+  queryOptions({
+    queryKey: keys.orgDomainVerification(org),
+    queryFn: ({ signal }) =>
+      read(
+        api.GET("/v1/orgs/{orgId}/domain-verification", {
+          params: { path: { orgId: org } },
+          signal,
+        }),
+      ),
+  });
+
+export const useSetOrgDomainVerification = (org: string) =>
+  useAction(
+    (body: Based<Schemas["OrgDomainVerificationUpdate"]>) =>
+      send(
+        api.PUT("/v1/orgs/{orgId}/domain-verification", {
+          params: { path: { orgId: org } },
+          body,
+        }),
+      ),
+    {
+      inline: true,
+      success: "Domain verification saved",
+      invalidates: () => [keys.orgDomainVerification(org), roots.domains],
+    },
+  );
+
+export const useRevokeProvenZone = (org: string) =>
+  useAction(
+    (zone: string) =>
+      send(
+        api.DELETE("/v1/orgs/{orgId}/domain-verification/zones/{zone}", {
+          params: { path: { orgId: org, zone } },
+        }),
+      ),
+    {
+      inline: true,
+      success: "Zone revoked",
+      invalidates: () => [keys.orgDomainVerification(org), roots.domains],
+    },
+  );

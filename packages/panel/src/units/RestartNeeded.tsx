@@ -1,33 +1,20 @@
-import { RotateCcw } from "lucide-react";
+import { Info, RotateCcw } from "lucide-react";
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
+import { Badge as Chip } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/reui/alert.tsx";
 import { Badge } from "../ui/reui/badge.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
 import { useUnitPower } from "./PowerControls.tsx";
+import { restartChips, restartNoteText, restartTitle } from "./restart.ts";
 
 type Unit = Pick<Schemas["Unit"], "id" | "name" | "config">;
 
-const restartNeeded = (unit: Pick<Schemas["Unit"], "config">) =>
-  unit.config?.pendingRestart === true;
-
-const REASONS: Readonly<Record<Schemas["PendingRestartReason"], string>> = {
-  image: "image",
-  process: "process settings",
-  variables: "variables",
-  mounts: "volume mounts",
-  ports: "published ports",
-  files: "managed files",
-  limits_live_failed: "resource limits Docker did not take live",
-  startup_memory_flags: "memory start settings",
-};
-
-const restartText = (unit: Unit) => {
-  const reasons = unit.config?.pendingRestartReasons.map((reason) => REASONS[reason]) ?? [];
-  return `Restart ${unit.name} to apply saved changes (${reasons.join(", ")}). Automatic restarts apply them too.`;
-};
+const reasonsOf = (unit: Unit) =>
+  unit.config?.pendingRestart === true ? unit.config.pendingRestartReasons : null;
 
 export function RestartBadge({
   unit,
@@ -36,12 +23,15 @@ export function RestartBadge({
   readonly unit: Unit;
   readonly className?: string;
 }) {
-  if (!restartNeeded(unit)) return null;
+  const reasons = reasonsOf(unit);
+  if (reasons === null) return null;
   return (
-    <Badge variant="warning-light" className={cn("gap-1", className)} title={restartText(unit)}>
-      <RotateCcw aria-hidden className="size-3" />
-      Restart needed
-    </Badge>
+    <Tooltip content={`${restartTitle(reasons)}: ${restartChips(reasons).join(", ")}.`}>
+      <Badge variant="warning-light" className={cn("gap-1", className)}>
+        <RotateCcw aria-hidden className="size-3" />
+        Restart needed
+      </Badge>
+    </Tooltip>
   );
 }
 
@@ -60,13 +50,34 @@ function RestartNow({ unit }: { readonly unit: Unit }) {
 }
 
 export function RestartAlert({ unit }: { readonly unit: Unit }) {
-  if (!restartNeeded(unit)) return null;
+  const reasons = reasonsOf(unit);
+  if (reasons === null) return null;
   return (
     <Alert variant="warning">
       <RotateCcw />
-      <AlertTitle>Restart needed</AlertTitle>
-      <AlertDescription>{restartText(unit)}</AlertDescription>
+      <AlertTitle>{restartTitle(reasons)}</AlertTitle>
+      <AlertDescription>
+        <ul aria-label="Changes to apply" className="flex flex-wrap gap-1.5">
+          {restartChips(reasons).map((chip) => (
+            <li key={chip}>
+              <Chip tone="outline">{chip}</Chip>
+            </li>
+          ))}
+        </ul>
+        <p className="text-xs">Saved, not running yet. Automatic restarts apply them too.</p>
+      </AlertDescription>
       <RestartNow unit={unit} />
     </Alert>
   );
+}
+
+/** Advisories the next restart settles on its own: never a warning, and never an alert. */
+export function RestartNotes({ unit }: { readonly unit: Unit }) {
+  const notes = unit.config?.restartNotes ?? [];
+  return notes.map((note) => (
+    <Alert key={note.code} variant="info" role="status">
+      <Info />
+      <AlertDescription>{restartNoteText(note)}</AlertDescription>
+    </Alert>
+  ));
 }

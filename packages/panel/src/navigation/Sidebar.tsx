@@ -4,13 +4,15 @@ import {
   Building2,
   Check,
   ChevronsUpDown,
-  Folder,
+  Palette,
   Globe,
   History,
   House,
   KeyRound,
   LogOut,
   MoreHorizontal,
+  Pin,
+  PinOff,
   Plus,
   ScrollText,
   Server,
@@ -33,7 +35,11 @@ import { answered, type RemoteData, remoteOf } from "../api/remote.ts";
 import { orgSharesQuery } from "../api/shares.ts";
 import { NewOrgDialog } from "../org/NewOrgDialog.tsx";
 import { ORG_TAB_LABELS, useOrgTabGates, visibleTabs } from "../org/tabs.ts";
+import { togglePin, usePins } from "../pins/pins.ts";
+import { IconPicker } from "../projects/IconPicker.tsx";
+import { type Look, lookOf, useLooks } from "../projects/look.ts";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
+import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
 import { activeShares } from "../shares/shares.ts";
 import { cn } from "../ui/cn.ts";
 import { useScrollEdges } from "../ui/scrollEdges.ts";
@@ -141,14 +147,21 @@ function ProjectItem({
   project,
   units,
   active,
+  look,
+  pinned,
+  onTogglePin,
 }: {
   readonly org: string;
   readonly project: Schemas["Project"];
   readonly units: number | undefined;
   readonly active: boolean;
+  readonly look: Look;
+  readonly pinned: boolean;
+  readonly onTogglePin: () => void;
 }) {
   const close = useClose();
   const create = useCapability({ action: "unit.create", targets: { project: project.id } });
+  const [picking, setPicking] = useState(false);
   const go = (to: string) => {
     close();
     navigate(to);
@@ -166,7 +179,7 @@ function ProjectItem({
         isActive={active}
         tooltip={project.name}
       >
-        <Folder />
+        <ProjectGlyph look={look} />
         <span>{project.name}</span>
       </SidebarMenuButton>
       <DropdownMenu>
@@ -182,19 +195,25 @@ function ProjectItem({
           <MoreHorizontal />
         </DropdownMenuTrigger>
         <DropdownMenuContent side="right" align="start" className="w-auto min-w-44">
+          <DropdownMenuItem onClick={onTogglePin}>
+            {pinned ? <PinOff /> : <Pin />}
+            {pinned ? "Unpin from sidebar" : "Pin to sidebar"}
+          </DropdownMenuItem>
           <DropdownMenuItem onClick={() => go(paths.project(org, project.id))}>
             <Server />
             Servers
           </DropdownMenuItem>
           {create.allowed ? (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => go(paths.newServer(org, project.id))}>
-                <Plus />
-                New server
-              </DropdownMenuItem>
-            </>
+            <DropdownMenuItem onClick={() => go(paths.newServer(org, project.id))}>
+              <Plus />
+              New server
+            </DropdownMenuItem>
           ) : null}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => setPicking(true)}>
+            <Palette />
+            Change icon…
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       {/* ! overrides shadcn's md:opacity-0 regardless of Tailwind output order. */}
@@ -203,6 +222,14 @@ function ProjectItem({
           {units}
         </SidebarMenuBadge>
       )}
+      {picking ? (
+        <IconPicker
+          project={project.id}
+          name={project.name}
+          look={look}
+          onClose={() => setPicking(false)}
+        />
+      ) : null}
     </SidebarMenuItem>
   );
 }
@@ -218,9 +245,28 @@ function Unread({ what, retry }: { readonly what: string; readonly retry: () => 
   );
 }
 
-function ProjectNav({ org, route }: { readonly org: string; readonly route: Route }) {
+/** Pinned projects first, in the order they were pinned, then the rest as listed. */
+const pinnedFirst = <T extends { readonly id: string }>(
+  projects: ReadonlyArray<T>,
+  pins: ReadonlyArray<string>,
+): ReadonlyArray<T> => [
+  ...pins.flatMap((pin) => projects.filter((project) => project.id === pin)),
+  ...projects.filter((project) => !pins.includes(project.id)),
+];
+
+function ProjectNav({
+  org,
+  person,
+  route,
+}: {
+  readonly org: string;
+  readonly person: string;
+  readonly route: Route;
+}) {
   const read = remoteOf(useQuery(projectsQuery(org)), (data) => data.projects);
-  const projects = answered(read) ? read.data : [];
+  const pins = usePins(person);
+  const looks = useLooks();
+  const projects = pinnedFirst(answered(read) ? read.data : [], pins);
   const counts = useQueries({
     queries: projects.map((project) => unitsQuery(project.id)),
     combine: (results) => results.map((result) => result.data?.units.length),
@@ -259,6 +305,9 @@ function ProjectNav({ org, route }: { readonly org: string; readonly route: Rout
               project={project}
               units={counts[index]}
               active={current === project.id}
+              look={lookOf(looks, project.id)}
+              pinned={pins.includes(project.id)}
+              onTogglePin={() => togglePin(person, project.id)}
             />
           ))}
           {read.state === "empty" ? (
@@ -529,7 +578,7 @@ export function Sidebar({
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-        {org === null ? null : <ProjectNav org={org} route={route} />}
+        {org === null ? null : <ProjectNav org={org} person={me.person.id} route={route} />}
         {org === null ? null : <OrgNav org={org} route={route} />}
       </NavScroll>
       <SidebarFooter>
