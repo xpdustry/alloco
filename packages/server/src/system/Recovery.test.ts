@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
 import * as Credentials from "#access/Credentials.ts";
+import { CHEAP_PASSWORD_HASH } from "#access/TestAccess.ts";
 import { ContainerId } from "#engine/Objects.ts";
 import { ImageId } from "#engine/SelfContainers.ts";
 import { HostFsError, QuotaUnavailable } from "#host/Errors.ts";
@@ -78,6 +79,7 @@ describe("recover reset-password", () => {
           dataDir,
           username: USERNAME,
           password: Redacted.make("correct horse battery staple"),
+          passwordHash: CHEAP_PASSWORD_HASH,
         });
         assert.deepStrictEqual(reset, {
           personId: PERSON_ID,
@@ -114,6 +116,7 @@ describe("recover reset-password", () => {
           dataDir,
           username: USERNAME,
           password: Redacted.make("correct horse battery staple"),
+          passwordHash: CHEAP_PASSWORD_HASH,
         });
         assert.deepStrictEqual(again, {
           personId: PERSON_ID,
