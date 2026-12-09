@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { cn } from "./cn.ts";
 import { Icon } from "./Icons.tsx";
+import { useScrollEdges } from "./scrollEdges.ts";
 import { Tabs as Root, TabsList, TabsTrigger } from "./shadcn/tabs.tsx";
 
 export interface TabItem<Id extends string> {
@@ -9,19 +10,8 @@ export interface TabItem<Id extends string> {
   readonly label: ReactNode;
 }
 
-interface More {
-  readonly left: boolean;
-  readonly right: boolean;
-}
-
 const scrollIntoReach = (node: HTMLElement | null) =>
   node?.scrollIntoView({ block: "nearest", inline: "center" });
-
-/** 1 px tolerance for subpixel layout widths falling short of scrollWidth. */
-const moreOf = (strip: HTMLElement): More => ({
-  left: strip.scrollLeft > 1,
-  right: strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1,
-});
 
 const CUE =
   "pointer-events-none absolute inset-y-0 z-10 flex w-12 items-center from-background from-55% to-transparent text-muted-foreground";
@@ -37,18 +27,7 @@ export function Tabs<Id extends string>({
   readonly onChange: (id: Id) => void;
   readonly label: string;
 }) {
-  const [more, setMore] = useState<More>({ left: false, right: false });
-  const read = (strip: HTMLElement) => {
-    const next = moreOf(strip);
-    setMore((old) => (old.left === next.left && old.right === next.right ? old : next));
-  };
-  const watch = (strip: HTMLDivElement | null) => {
-    if (strip === null) return;
-    const observer = new ResizeObserver(() => read(strip));
-    observer.observe(strip);
-    if (strip.firstElementChild !== null) observer.observe(strip.firstElementChild);
-    return () => observer.disconnect();
-  };
+  const strip = useScrollEdges("x");
   return (
     <Root
       value={value}
@@ -59,16 +38,16 @@ export function Tabs<Id extends string>({
       }}
     >
       <div
-        ref={watch}
-        onScroll={(event) => read(event.currentTarget)}
-        className="-mx-4 no-scrollbar overflow-x-auto border-b px-4 md:mx-0 md:px-0"
+        ref={strip.watch}
+        onScroll={strip.onScroll}
+        className="-mx-4 no-scrollbar overflow-x-auto overflow-y-hidden px-4 rule-below md:mx-0 md:px-0"
       >
-        <TabsList variant="line" aria-label={label} activateOnFocus className="-mb-px">
+        <TabsList variant="line" aria-label={label} activateOnFocus>
           {items.map((item) => (
             <TabsTrigger
               key={item.id}
               value={item.id}
-              className="flex-none px-2"
+              className="h-full flex-none px-2 group-data-horizontal/tabs:after:-bottom-1"
               ref={item.id === value ? scrollIntoReach : undefined}
             >
               {item.label}
@@ -76,7 +55,7 @@ export function Tabs<Id extends string>({
           ))}
         </TabsList>
       </div>
-      {more.left ? (
+      {strip.beyond.start ? (
         <span
           aria-hidden
           className={cn(CUE, "-left-4 justify-start bg-linear-to-r pl-1 md:left-0")}
@@ -84,7 +63,7 @@ export function Tabs<Id extends string>({
           <Icon name="chevronLeft" className="size-4" />
         </span>
       ) : null}
-      {more.right ? (
+      {strip.beyond.end ? (
         <span
           aria-hidden
           className={cn(CUE, "-right-4 justify-end bg-linear-to-l pr-1 md:right-0")}

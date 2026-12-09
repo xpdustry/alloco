@@ -1,4 +1,4 @@
-import { MAX_PORT, portOf, rangeLabel, sizeOf } from "./ports.ts";
+import { MAX_PORT, portOf, rangeLabel, rangeProblem, sizeOf, typedRange } from "./ports.ts";
 
 export interface Span {
   readonly fromPort: number;
@@ -7,7 +7,8 @@ export interface Span {
 
 export const POOL_START = 1024;
 const GATEWAY_PORTS: ReadonlyArray<number> = [80, 443];
-const RESERVED_WEIGHT = 3;
+const RESERVED_SHARE = 0.1;
+const POOL_SPAN = Math.log((MAX_PORT + 1) / POOL_START);
 export const NEW_RANGE_SIZE = 100;
 
 export const possessive = (name: string) => (name.endsWith("s") ? `${name}'` : `${name}'s`);
@@ -73,25 +74,29 @@ export interface Placed extends Piece {
   readonly width: number;
 }
 
-const weightOf = (piece: Span) => 1 + Math.log10(sizeOf(piece));
+/**
+ * Where a port starts along the bar, from 0 at port 1 to 1 past the last port. One scale for every
+ * piece: the system ports share a fixed slice evenly, and the pool beyond is laid out by the
+ * logarithm of the port, so each doubling (1024, 2048, 4096...) takes the same width. Where a
+ * port sits never depends on how the ports around it are split up.
+ */
+export const positionOf = (port: number) =>
+  port <= POOL_START
+    ? ((port - 1) / (POOL_START - 1)) * RESERVED_SHARE
+    : RESERVED_SHARE + ((1 - RESERVED_SHARE) * Math.log(port / POOL_START)) / POOL_SPAN;
 
-/** Allocates bar width logarithmically (1 + log10(size)) for pool pieces so narrow ranges remain visible beside 60,000 free ports. */
-export const placePieces = (pieces: ReadonlyArray<Piece>): ReadonlyArray<Placed> => {
-  const reservedSize = POOL_START - 1;
-  const inPool = pieces.filter((piece) => piece.fromPort >= POOL_START);
-  const poolWeight = inPool.reduce((sum, piece) => sum + weightOf(piece), 0);
-  const total = RESERVED_WEIGHT + poolWeight;
-  let at = RESERVED_WEIGHT / total;
-  return pieces.map((piece): Placed => {
-    if (piece.fromPort < POOL_START) {
-      const scale = RESERVED_WEIGHT / total / reservedSize;
-      return { ...piece, left: (piece.fromPort - 1) * scale, width: sizeOf(piece) * scale };
-    }
-    const width = weightOf(piece) / total;
-    const left = at;
-    at += width;
-    return { ...piece, left, width };
-  });
+const placeOf = (span: Span) => {
+  const left = positionOf(span.fromPort);
+  return { left, width: positionOf(span.toPort + 1) - left };
+};
+
+export const placePieces = (pieces: ReadonlyArray<Piece>): ReadonlyArray<Placed> =>
+  pieces.map((piece) => ({ ...piece, ...placeOf(piece) }));
+
+/** Where a run of ports sits inside the piece that holds it, as fractions of the piece. */
+export const placeWithin = (piece: Placed, run: Span) => {
+  const place = placeOf(run);
+  return { left: (place.left - piece.left) / piece.width, width: place.width / piece.width };
 };
 
 export interface HintView {
@@ -122,8 +127,6 @@ const HINTS: Readonly<Record<PieceKind, (piece: Piece, view: HintView) => string
 };
 
 export const pieceHint = (piece: Piece, view: HintView) => HINTS[piece.kind](piece, view);
-
-export const offsetIn = (piece: Span, port: number) => (port - piece.fromPort) / sizeOf(piece);
 
 export const runsOf = (ports: ReadonlyArray<number>): ReadonlyArray<Span> => {
   const runs: Array<Span> = [];
@@ -216,11 +219,7 @@ export const laneOf = (span: Span, key: number): Lane => ({
   to: String(span.toPort),
 });
 
-export const spanOf = (lane: Lane): Span | null => {
-  const fromPort = portOf(lane.from);
-  const toPort = portOf(lane.to);
-  return fromPort === null || toPort === null || fromPort > toPort ? null : { fromPort, toPort };
-};
+export const spanOf = (lane: Lane): Span | null => typedRange(lane.from, lane.to);
 
 export interface Neighbour {
   readonly name: string | null;
@@ -260,15 +259,10 @@ export const laneProblem = (
 ): LaneProblem | null => {
   const lane = lanes[index];
   if (lane === undefined) return null;
-  const fromPort = portOf(lane.from);
-  const toPort = portOf(lane.to);
-  if (fromPort === null || toPort === null) {
-    return { message: `Ports must be between 1 and ${MAX_PORT}.`, fix: null };
+  const span = spanOf(lane);
+  if (span === null) {
+    return { message: rangeProblem(lane.from, lane.to) ?? "Enter a start port.", fix: null };
   }
-  if (fromPort > toPort) {
-    return { message: "End port must be greater than or equal to start port.", fix: null };
-  }
-  const span = { fromPort, toPort };
   const message = reasonOf(lanes, index, span, neighbours);
   if (message === null) return null;
   const held = [
@@ -278,7 +272,7 @@ export const laneProblem = (
       return taken === null ? [] : [taken];
     }),
   ];
-  return { message, fix: freeBlock(held, sizeOf(span), fromPort) };
+  return { message, fix: freeBlock(held, sizeOf(span), span.fromPort) };
 };
 
 export const strandedPorts = (lanes: ReadonlyArray<Lane>, used: ReadonlyArray<number>) => {

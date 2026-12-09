@@ -9,7 +9,7 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { Table, Td, Tr } from "../ui/DataTable.tsx";
+import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded, Remote } from "../ui/Loaded.tsx";
@@ -47,6 +47,14 @@ const isLive = (token: Schemas["AgentToken"], now: number) =>
 function TokenState({ token }: { readonly token: Schemas["AgentToken"] }) {
   return token.revokedAt === null ? <Badge>Expired</Badge> : <Badge>Revoked</Badge>;
 }
+
+const TOKEN_SORTS = {
+  Name: (token: Schemas["AgentToken"]) => token.name,
+  "Last used": (token: Schemas["AgentToken"]) =>
+    token.lastUsedAt === null ? null : Date.parse(token.lastUsedAt),
+  Expires: (token: Schemas["AgentToken"]) =>
+    token.expiresAt === null ? null : Date.parse(token.expiresAt),
+};
 
 function TokenRow({
   token,
@@ -150,7 +158,7 @@ export function Tokens({ org }: { readonly org: string | null }) {
                 permissions.
               </EmptyState>
             ) : (
-              <Table
+              <SortedTable
                 columns={[
                   "Name",
                   "Permissions",
@@ -158,8 +166,10 @@ export function Tokens({ org }: { readonly org: string | null }) {
                   "Expires",
                   { label: "Actions", hidden: true },
                 ]}
+                rows={list}
+                sortBy={TOKEN_SORTS}
               >
-                {list.map((token) => (
+                {(token) => (
                   <TokenRow
                     key={token.id}
                     token={token}
@@ -167,8 +177,8 @@ export function Tokens({ org }: { readonly org: string | null }) {
                     onEdit={() => setEditing(token)}
                     onRevoke={() => setRevoking(token)}
                   />
-                ))}
-              </Table>
+                )}
+              </SortedTable>
             )
           }
         </Loaded>

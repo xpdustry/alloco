@@ -5,6 +5,7 @@ import {
   lazy,
   Suspense,
   useDeferredValue,
+  useEffect,
   useLayoutEffect,
   useRef,
   type ReactNode,
@@ -43,6 +44,7 @@ import { StatusDot } from "../ui/StatusDot.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { usePlaceCrumbs, type Crumb } from "./crumbs.ts";
+import { orgOr, rememberOrg, useLastOrg } from "./lastOrg.ts";
 import { Link } from "./Link.tsx";
 import { MeContext } from "./me.ts";
 import { setPalette } from "./palette.ts";
@@ -112,22 +114,18 @@ function OrgStream({ org }: { readonly org: string }) {
   return <AwaitedStream scope={scope} failed={snapshot.isError} />;
 }
 
-const firstOrg = (list: Schemas["OrganisationList"] | undefined) =>
-  list?.organisations[0]?.id ?? null;
-
-function Root() {
+function Root({ org }: { readonly org: string | null }) {
   return (
     <Loaded query={useQuery(orgsQuery)} className="m-6">
-      {(list) => {
-        const first = firstOrg(list);
-        return first === null ? (
+      {() =>
+        org === null ? (
           <EmptyState icon="folder" title="You're not in an organisation yet" className="py-24">
             Ask an organisation owner for an invite link to get started.
           </EmptyState>
         ) : (
-          <Home org={first} />
-        );
-      }}
+          <Home org={org} />
+        )
+      }
     </Loaded>
   );
 }
@@ -159,7 +157,7 @@ interface Frame {
 type RouteOf = { readonly [R in Route as R["page"]]: R };
 
 const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame) => ReactNode } = {
-  root: () => <Root />,
+  root: (_route, { org }) => <Root org={org} />,
   home: (route) => <Home org={route.org} />,
   projects: (route) => <Projects org={route.org} />,
   history: (route) => <OrgHistory org={route.org} />,
@@ -374,8 +372,14 @@ export function Shell({ me }: { readonly me: Schemas["Me"] }) {
   const route = parseRoute(path);
   const shown = parseRoute(shownPath);
   const orgs = useQuery(orgsQuery);
-  const org = "org" in route ? route.org : firstOrg(orgs.data);
-  const shownOrg = "org" in shown ? shown.org : firstOrg(orgs.data);
+  const fallback = orgOr(orgs.data?.organisations, useLastOrg());
+  const org = "org" in route ? route.org : fallback;
+  const shownOrg = "org" in shown ? shown.org : fallback;
+  const visited = "org" in route ? route.org : null;
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- records the organisation being visited in localStorage, outside React, for pages without one in their path.
+  useEffect(() => {
+    if (visited !== null) rememberOrg(visited);
+  }, [visited]);
   const pending = shownPath !== path;
   const shownKey = screenKey(shown);
   const leaving = shownKey !== screenKey(route);

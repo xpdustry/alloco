@@ -9,6 +9,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "./shadcn/dropdown-menu.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./shadcn/tooltip.tsx";
 
 export interface MenuEntry {
   readonly key: string;
@@ -30,6 +31,40 @@ const triggerOf = (trigger: ReactNode, className: string | undefined) =>
       className={cn("outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
     />
   );
+
+/** A disabled entry says why on hover and focus (and inline on touch devices where hover is unavailable). */
+function Entry({ entry }: { readonly entry: MenuEntry }) {
+  const blocked = entry.disabled === true && entry.reason ? entry.reason : null;
+  const item = (
+    <DropdownMenuItem
+      disabled={entry.disabled}
+      aria-description={blocked ?? undefined}
+      variant={entry.danger === true ? "destructive" : "default"}
+      onClick={entry.onSelect}
+    >
+      {entry.icon === undefined ? null : <Icon name={entry.icon} />}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{entry.label}</span>
+        {blocked === null ? null : (
+          <span className="hidden text-xs font-normal whitespace-normal text-muted-foreground [@media(hover:none)]:block">
+            {blocked}
+          </span>
+        )}
+      </span>
+      {entry.current === true ? <Icon name="check" className="opacity-70" /> : null}
+    </DropdownMenuItem>
+  );
+  if (blocked === null) return item;
+  return (
+    <Tooltip>
+      {/* A disabled item ignores the pointer: its wrapper takes the hover. */}
+      <TooltipTrigger render={<div />}>{item}</TooltipTrigger>
+      <TooltipContent side="left" className="max-w-64">
+        {blocked}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 export function Menu({
   label,
@@ -53,21 +88,7 @@ export function Menu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align={align} className="w-auto min-w-44">
         {entries.map((entry) => (
-          <DropdownMenuItem
-            key={entry.key}
-            disabled={entry.disabled}
-            variant={entry.danger === true ? "destructive" : "default"}
-            onClick={entry.onSelect}
-          >
-            {entry.icon === undefined ? null : <Icon name={entry.icon} />}
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate">{entry.label}</span>
-              {entry.disabled === true && entry.reason ? (
-                <span className="max-w-64 text-xs text-muted-foreground">{entry.reason}</span>
-              ) : null}
-            </span>
-            {entry.current === true ? <Icon name="check" className="opacity-70" /> : null}
-          </DropdownMenuItem>
+          <Entry key={entry.key} entry={entry} />
         ))}
       </DropdownMenuContent>
     </DropdownMenu>

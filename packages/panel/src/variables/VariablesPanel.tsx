@@ -21,7 +21,7 @@ import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { Table, Td, Tr } from "../ui/DataTable.tsx";
+import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Checkbox, Field, Input } from "../ui/Field.tsx";
@@ -539,6 +539,11 @@ const rowsOf = (
 };
 
 const COLUMNS = ["Name", "Value"] as const;
+
+const VARIABLE_SORTS = {
+  Name: (row: Row) => row.variable.key,
+  Source: (row: Row) => row.from ?? "",
+};
 const ACTIONS = { label: "Actions", hidden: true } as const;
 
 export function VariablesPanel({
@@ -584,8 +589,12 @@ export function VariablesPanel({
           return rows.length === 0 ? (
             <EmptyState icon="key" title="No variables yet" />
           ) : (
-            <Table columns={inherits ? [...COLUMNS, "Source", ACTIONS] : [...COLUMNS, ACTIONS]}>
-              {rows.map((row) => (
+            <SortedTable
+              columns={inherits ? [...COLUMNS, "Source", ACTIONS] : [...COLUMNS, ACTIONS]}
+              rows={rows}
+              sortBy={VARIABLE_SORTS}
+            >
+              {(row) => (
                 <VariableRow
                   key={`${row.from ?? "own"}:${row.variable.key}`}
                   row={row}
@@ -593,8 +602,8 @@ export function VariablesPanel({
                   write={write}
                   onAct={setPending}
                 />
-              ))}
-            </Table>
+              )}
+            </SortedTable>
           );
         }}
       </Loaded>

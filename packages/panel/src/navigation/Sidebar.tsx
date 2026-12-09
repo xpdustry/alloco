@@ -22,7 +22,7 @@ import {
   Wallet,
   type LucideIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { requestsQuery, useSignOut } from "../api/auth.ts";
 import { useCapability } from "../api/capabilities.ts";
@@ -38,6 +38,7 @@ import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { activeShares } from "../shares/shares.ts";
 import { cn } from "../ui/cn.ts";
 import { Badge } from "../ui/reui/badge.tsx";
+import { useScrollEdges } from "../ui/scrollEdges.ts";
 import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import {
   DropdownMenu,
@@ -62,7 +63,6 @@ import {
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
-  SidebarRail,
   useSidebar,
 } from "../ui/shadcn/sidebar.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
@@ -515,6 +515,25 @@ function AccountMenu({ me }: { readonly me: Schemas["Me"] }) {
   );
 }
 
+const FADES = {
+  none: "",
+  above: "fade-above",
+  below: "fade-below",
+  both: "fade-both",
+} as const;
+
+/** The scrolling middle of the sidebar; its edges fade where more of the list lies beyond them. */
+function NavScroll({ children }: { readonly children: ReactNode }) {
+  const list = useScrollEdges("y");
+  const { start, end } = list.beyond;
+  const fade = start ? (end ? "both" : "above") : end ? "below" : "none";
+  return (
+    <SidebarContent ref={list.watch} onScroll={list.onScroll} className={FADES[fade]}>
+      <div className="flex min-h-full flex-col">{children}</div>
+    </SidebarContent>
+  );
+}
+
 const askedOf = (list: Schemas["RequestList"] | undefined) =>
   (list?.requests ?? []).filter((request) => request.state === "asked").length;
 
@@ -533,7 +552,7 @@ export function Sidebar({
       <SidebarHeader>
         <OrgSwitcher org={org} />
       </SidebarHeader>
-      <SidebarContent>
+      <NavScroll>
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu>
@@ -564,13 +583,14 @@ export function Sidebar({
           </SidebarGroupContent>
         </SidebarGroup>
         {org === null ? null : <ProjectNav org={org} route={route} />}
-        {org === null ? null : <OrgNav org={org} route={route} />}
-        {me.person.nodeAdmin ? <NodeNav route={route} /> : null}
-      </SidebarContent>
+        <div className="mt-auto">
+          {org === null ? null : <OrgNav org={org} route={route} />}
+          {me.person.nodeAdmin ? <NodeNav route={route} /> : null}
+        </div>
+      </NavScroll>
       <SidebarFooter>
         <AccountMenu me={me} />
       </SidebarFooter>
-      <SidebarRail />
     </Frame>
   );
 }

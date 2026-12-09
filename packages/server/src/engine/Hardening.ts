@@ -233,11 +233,23 @@ export const LOG_CONFIG: HostConfigBody["LogConfig"] & { readonly Type: "json-fi
 const portKey = (port: { readonly containerPort: number; readonly protocol: string }) =>
   `${port.containerPort}/${port.protocol}`;
 
-/** SHA-256 of canonical spec JSON for `alloco.spec`. Hashes secrets by version ID only, never by plaintext. */
+const DISPLAY_LABELS: ReadonlySet<string> = new Set([
+  Label.organisationName,
+  Label.projectName,
+  Label.unitName,
+]);
+
+const hashedLabels = (labels: Labels | undefined): Labels | undefined =>
+  labels === undefined
+    ? undefined
+    : Record.fromEntries(Object.entries(labels).filter(([key]) => !DISPLAY_LABELS.has(key)));
+
+/** SHA-256 of canonical spec JSON for `alloco.spec`. Hashes secrets by version ID only, never by plaintext, and ignores display-only name labels. */
 export const specHash = (spec: ContainerCreateSpec): string =>
   Crypto.sha256Hex(
     canonicalJson({
       ...spec,
+      ...(spec.labels === undefined ? {} : { labels: hashedLabels(spec.labels) }),
       tmpfsPolicy: TMPFS_POLICY_VERSION,
       env: Record.map(spec.env ?? {}, (value) =>
         typeof value === "string" ? value : { secretVersion: value.version },

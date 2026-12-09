@@ -73,6 +73,33 @@ export const outOfMemory = (runs: ReadonlyArray<Pick<UnitRun, "exitedAt" | "caus
   return !up || ended.slice(0, 3).filter((run) => run.cause === "oom").length >= 2;
 };
 
+/** What a link to the Console asks to open: a run by id, or the run that crashed last by a moment. */
+export interface RunLink {
+  readonly run: string | null;
+  readonly crashed: string | null;
+}
+
+/** A history line is filed moments after its run's exit is recorded, by another clock's reading. */
+const FILED_SLACK_MS = 5000;
+
+const crashed = (run: Pick<UnitRun, "cause">) => run.cause === "crash" || run.cause === "oom";
+
+/** The saved run a Console link opens, if it still has logs. Runs come newest first. */
+export const linkedRunOf = <Run extends Pick<UnitRun, "id" | "cause" | "exitedAt" | "hasLogs">>(
+  runs: ReadonlyArray<Run>,
+  link: RunLink,
+): Run | undefined => {
+  const kept = runs.filter((run) => run.hasLogs);
+  if (link.run !== null) return kept.find((run) => run.id === link.run);
+  if (link.crashed === null) return undefined;
+  const by = Date.parse(link.crashed);
+  const crashes = kept.filter(crashed);
+  if (!Number.isFinite(by)) return crashes[0];
+  return crashes.find(
+    (run) => run.exitedAt !== null && Date.parse(run.exitedAt) <= by + FILED_SLACK_MS,
+  );
+};
+
 export const logsText = (lines: RunLogs["lines"]): string =>
   lines.map((line) => stripAnsi(line.stream === "stdin" ? `> ${line.text}` : line.text)).join("\n");
 

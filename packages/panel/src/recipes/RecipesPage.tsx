@@ -11,7 +11,7 @@ import { navigate, paths } from "../navigation/router.ts";
 import { FormDialog } from "../org/FormDialog.tsx";
 import { Card } from "../ui/Card.tsx";
 import { CodeArea } from "../ui/CodeArea.tsx";
-import { Table, Td, Tr } from "../ui/DataTable.tsx";
+import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -182,6 +182,12 @@ function RecipeRow({
 
 const COLUMNS = ["Recipe", "Share groups", { label: "Revision", end: true }, "Updated"] as const;
 
+const RECIPE_SORTS = {
+  Recipe: (recipe: Recipe) => recipe.name,
+  Revision: (recipe: Recipe) => recipe.latestRevision.number,
+  Updated: (recipe: Recipe) => Date.parse(recipe.latestRevision.createdAt),
+};
+
 export function RecipesPage({ me }: { readonly me: Schemas["Me"] }) {
   const recipes = useQuery(recipesQuery);
   const nodeName = useQuery(nodeIdentityQuery).data?.node.name;
@@ -231,13 +237,15 @@ export function RecipesPage({ me }: { readonly me: Schemas["Me"] }) {
                 <EmptyState icon="file" title="No recipes yet" />
               )
             ) : (
-              <Table
+              <SortedTable
                 columns={gate === null ? COLUMNS : [...COLUMNS, { label: "Actions", hidden: true }]}
+                rows={list}
+                sortBy={RECIPE_SORTS}
               >
-                {list.map((recipe) => (
+                {(recipe) => (
                   <RecipeRow key={recipe.id} recipe={recipe} gate={gate} onAsk={setAsking} />
-                ))}
-              </Table>
+                )}
+              </SortedTable>
             )
           }
         </Loaded>

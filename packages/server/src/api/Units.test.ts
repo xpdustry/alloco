@@ -336,6 +336,8 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           const [current, crashed] = runs;
           if (current === undefined || crashed === undefined) return assert.fail("two runs");
           assert.deepStrictEqual([current.hasLogs, crashed.hasLogs], [true, true]);
+          // A run's output starts at its first line's seq, after the run before it.
+          assert.isTrue((crashed.firstSeq ?? Infinity) < (current.firstSeq ?? -Infinity));
 
           const crash = yield* read(crashed.id);
           assert.deepStrictEqual(

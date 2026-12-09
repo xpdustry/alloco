@@ -12,15 +12,25 @@ export const portOf = (value: string) => {
     : null;
 };
 
-export const rangeError = (
-  from: number | null,
-  to: number | null,
-  typed: readonly [string, string],
-) => {
-  if (typed.some((value) => value !== "" && portOf(value) === null)) {
-    return `Ports must be between 1 and ${MAX_PORT}.`;
+/** The one wording for a port number outside 1 to 65535, whatever field holds it. */
+export const outOfBounds = (what: string) => `${what} must be between 1 and ${MAX_PORT}.`;
+
+const blank = (typed: string) => typed.trim() === "";
+
+/** A typed range: an empty end port means the single port typed as the start. */
+export const typedRange = (from: string, to: string): PortRange | null => {
+  const fromPort = portOf(from);
+  const toPort = blank(to) ? fromPort : portOf(to);
+  return fromPort === null || toPort === null || fromPort > toPort ? null : { fromPort, toPort };
+};
+
+/** What keeps a typed range from being one; `null` while it is one, or still entirely empty. */
+export const rangeProblem = (from: string, to: string): string | null => {
+  if ([from, to].some((typed) => !blank(typed) && portOf(typed) === null)) {
+    return outOfBounds("Ports");
   }
-  return from !== null && to !== null && from > to
+  if (blank(from)) return blank(to) ? null : "Enter a start port.";
+  return typedRange(from, to) === null
     ? "End port must be greater than or equal to start port."
     : null;
 };

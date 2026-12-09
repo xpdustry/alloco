@@ -148,23 +148,25 @@ export function ServerCard({ org, unit }: { readonly org: string; readonly unit:
         <StateBadge unit={unit} className="shrink-0" />
       </div>
       <Addresses unit={unit} />
-      {view.note === null ? (
-        <Meters unit={unit} />
-      ) : (
-        <p
-          className={cn(
-            "min-h-10 text-xs",
-            view.note.tone === "danger" ? "text-destructive-foreground" : "text-muted-foreground",
-          )}
-        >
-          {view.note.text}
-        </p>
-      )}
-      <div className="mt-auto flex min-h-7 items-center justify-between gap-2 border-t pt-3">
-        <span className="min-w-0">
-          <RestartBadge unit={unit} />
-        </span>
-        {view.action === null ? null : <PowerAction unit={unit} action={view.action} />}
+      <div className="mt-auto flex flex-col gap-3">
+        {view.note === null ? (
+          <Meters unit={unit} />
+        ) : (
+          <p
+            className={cn(
+              "min-h-10 text-xs",
+              view.note.tone === "danger" ? "text-destructive-foreground" : "text-muted-foreground",
+            )}
+          >
+            {view.note.text}
+          </p>
+        )}
+        <div className="flex min-h-7 items-center justify-between gap-2 border-t pt-3">
+          <span className="min-w-0">
+            <RestartBadge unit={unit} />
+          </span>
+          {view.action === null ? null : <PowerAction unit={unit} action={view.action} />}
+        </div>
       </div>
     </Card>
   );

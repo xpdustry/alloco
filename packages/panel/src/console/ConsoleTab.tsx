@@ -1,6 +1,7 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ChevronDown, CornerDownLeft } from "lucide-react";
+import { ChevronDown, Clock, CornerDownLeft, WrapText } from "lucide-react";
 import {
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -13,6 +14,7 @@ import { useCapability, type Capability } from "../api/capabilities.ts";
 import { unitRunsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { rowsOf, useConsole, type ConsoleStatus, type Hole } from "../api/console.ts";
+import { useSearchParam } from "../navigation/router.ts";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -27,13 +29,16 @@ import {
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
-import { RunLogsSheet } from "../units/RunLogsSheet.tsx";
-import { describeRun, type RunDescription } from "../units/runs.ts";
+import { RunLogsSheet, type RunSummary } from "../units/RunLogsSheet.tsx";
+import { describeRun, linkedRunOf, type RunDescription, type RunLink } from "../units/runs.ts";
 import { isActive } from "../units/UnitState.tsx";
-import { ConsoleLineRow, HoleRow } from "./ConsoleLine.tsx";
+import { ConsoleLineRow, HoleRow, RunMarkRow } from "./ConsoleLine.tsx";
 import { repliesTo } from "./replies.ts";
+import { withRunMarks } from "./runMarks.ts";
+import { useConsoleView } from "./viewPrefs.ts";
 
 type Line = Schemas["ConsoleLine"];
 
@@ -44,16 +49,34 @@ interface PastRun {
 
 const PAST_RUNS = 10;
 
-const usePastRuns = (unit: string): ReadonlyArray<PastRun> => {
+const NO_RUNS: ReadonlyArray<Schemas["UnitRun"]> = [];
+
+const MAX_CRASH_PAGES = 5;
+
+const useRuns = (unit: string) => {
   const reads = useCapability({ action: "power.read", targets: { unit } });
-  const runs = useInfiniteQuery({ ...unitRunsQuery(unit), enabled: reads.allowed, retry: false });
-  if (!reads.allowed) return [];
-  // oxlint-disable-next-line alloco/no-empty-query-fallback -- past runs only add context to the console; omit them when unreadable.
-  return (runs.data?.pages[0]?.runs ?? [])
-    .map((run, index) => ({ run, view: describeRun(run, index > 0) }))
+  const query = useInfiniteQuery({ ...unitRunsQuery(unit), enabled: reads.allowed, retry: false });
+  const pages = query.data?.pages;
+  return {
+    runs: reads.allowed && pages !== undefined ? pages.flatMap((page) => page.runs) : NO_RUNS,
+    loaded: reads.state !== "checking" && (!reads.allowed || !query.isPending),
+    hasMore:
+      reads.allowed &&
+      query.hasNextPage &&
+      !query.isFetchNextPageError &&
+      (pages?.length ?? 0) < MAX_CRASH_PAGES,
+    fetchingMore: query.isFetchingNextPage,
+    fetchMore: query.fetchNextPage,
+  };
+};
+
+const describedOf = (runs: ReadonlyArray<Schemas["UnitRun"]>): ReadonlyArray<PastRun> =>
+  runs.map((run, index) => ({ run, view: describeRun(run, index > 0) }));
+
+const pastOf = (runs: ReadonlyArray<Schemas["UnitRun"]>): ReadonlyArray<PastRun> =>
+  describedOf(runs)
     .filter((past) => past.run.exitedAt !== null)
     .slice(0, PAST_RUNS);
-};
 
 function PastRunsMenu({
   runs,
@@ -139,9 +162,15 @@ function Output({
   follow,
   onFollow,
   lastRun,
+  runs,
+  wrap,
+  stamps,
 }: {
   readonly lines: ReadonlyArray<Line>;
   readonly holes: ReadonlyArray<Hole>;
+  readonly runs: ReadonlyArray<Schemas["UnitRun"]>;
+  readonly wrap: boolean;
+  readonly stamps: boolean;
   readonly connecting: boolean;
   readonly follow: boolean;
   readonly onFollow: (follow: boolean) => void;
@@ -159,6 +188,7 @@ function Output({
   }, [lines, holes, follow]);
   return (
     <ScrollArea
+      axis={wrap ? "y" : "both"}
       viewportRef={viewportRef}
       role="log"
       aria-live="off"
@@ -184,11 +214,13 @@ function Output({
           )}
         </div>
       ) : null}
-      {rowsOf(lines, holes).map((row) =>
+      {withRunMarks(rowsOf(lines, holes), runs).map((row) =>
         row.kind === "line" ? (
-          <ConsoleLineRow key={row.line.seq} line={row.line} />
-        ) : (
+          <ConsoleLineRow key={row.line.seq} line={row.line} wrap={wrap} stamps={stamps} />
+        ) : row.kind === "hole" ? (
           <HoleRow key={`hole-${row.hole.from}`} hole={row.hole} />
+        ) : (
+          <RunMarkRow key={`${row.mark.kind}-${row.mark.run.id}`} mark={row.mark} />
         ),
       )}
     </ScrollArea>
@@ -295,6 +327,37 @@ function CommandBar({
   );
 }
 
+function ViewToggle({
+  pressed,
+  label,
+  onToggle,
+  children,
+}: {
+  readonly pressed: boolean;
+  readonly label: string;
+  readonly onToggle: () => void;
+  readonly children: ReactNode;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            size="icon-sm"
+            variant={pressed ? "secondary" : "ghost"}
+            aria-label={label}
+            aria-pressed={pressed}
+            onClick={onToggle}
+          />
+        }
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
 function Header({
   view,
   notice,
@@ -347,8 +410,8 @@ function PastRunSheet({
   return (
     <RunLogsSheet
       unit={unit}
-      run={opened.past.run}
-      view={opened.past.view}
+      run={opened.run}
+      view={opened.view}
       open={opened.open}
       onOpenChange={(open) => {
         if (!open) onClose();
@@ -395,16 +458,53 @@ const viewOf = (status: ConsoleStatus, running: boolean): StatusView =>
     ? { tone: "idle", label: "Connected (server stopped)" }
     : statusAs(status.kind, status);
 
-type Opened = { readonly past: PastRun; readonly open: boolean } | null;
+type Opened = {
+  readonly run: RunSummary;
+  readonly view: RunDescription;
+  readonly open: boolean;
+} | null;
 
-const useRunLogs = (unit: string, quiet: boolean) => {
-  const past = usePastRuns(unit);
+const useRunLogs = (history: ReturnType<typeof useRuns>, quiet: boolean) => {
+  const { runs, loaded, hasMore, fetchingMore, fetchMore } = history;
+  const described = describedOf(runs);
+  const past = pastOf(runs);
   const [opened, setOpened] = useState<Opened>(null);
+  // A History line about a crash links here naming its run: open that run's logs once they load.
+  const link: RunLink = { run: useSearchParam("run"), crashed: useSearchParam("crashed") };
+  const asked = link.run ?? link.crashed;
+  const [followed, setFollowed] = useState<string | null>(null);
+  const linked = linkedRunOf(runs, link);
+  const found = described.find((each) => each.run.id === linked?.id);
+  const searchingOlder =
+    asked !== followed && link.crashed !== null && found === undefined && loaded && hasMore;
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- advances TanStack Query pagination to locate an older crashed run named by `?crashed=`.
+  useEffect(() => {
+    if (searchingOlder && !fetchingMore) void fetchMore();
+  }, [searchingOlder, fetchingMore, fetchMore]);
+  if (asked !== followed) {
+    if (asked === null) {
+      setFollowed(null);
+      setOpened(null);
+    } else if (found !== undefined) {
+      setFollowed(asked);
+      setOpened({ run: found.run, view: found.view, open: true });
+    } else if (loaded && link.run !== null) {
+      // Older runs beyond the newest page still resolve directly against the run-logs endpoint.
+      setFollowed(asked);
+      setOpened({
+        run: { id: link.run },
+        view: { label: "Past run", detail: null, tone: "neutral" },
+        open: true,
+      });
+    } else if (loaded && !hasMore) {
+      setFollowed(asked);
+    }
+  }
   const offered = quiet ? past.find((each) => each.run.hasLogs) : undefined;
   return {
     past,
     opened,
-    open: (run: PastRun) => setOpened({ past: run, open: true }),
+    open: (target: PastRun) => setOpened({ run: target.run, view: target.view, open: true }),
     close: () => setOpened(opened === null ? null : { ...opened, open: false }),
     offered,
   };
@@ -434,8 +534,10 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const shown = afterCleared(lines, (line) => line.seq, stream, cleared);
   const shownHoles = afterCleared(holes, (hole) => hole.to, stream, cleared);
   const connecting = status.kind === "connecting";
-  const logs = useRunLogs(unit.id, !running && shown.length === 0 && !connecting);
+  const history = useRuns(unit.id);
+  const logs = useRunLogs(history, !running && shown.length === 0 && !connecting);
   const offered = logs.offered;
+  const look = useConsoleView();
   return (
     <Card className="overflow-hidden">
       <Header
@@ -449,6 +551,12 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
         }}
       >
         <PastRunsMenu runs={logs.past} onOpen={logs.open} />
+        <ViewToggle pressed={look.wrap} label="Wrap long lines" onToggle={look.toggleWrap}>
+          <WrapText />
+        </ViewToggle>
+        <ViewToggle pressed={look.stamps} label="Show timestamps" onToggle={look.toggleStamps}>
+          <Clock />
+        </ViewToggle>
       </Header>
       <Output
         lines={shown}
@@ -456,6 +564,9 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
         connecting={connecting}
         follow={follow}
         onFollow={setFollow}
+        runs={history.runs}
+        wrap={look.wrap}
+        stamps={look.stamps}
         lastRun={
           offered === undefined
             ? null

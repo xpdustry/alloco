@@ -43,11 +43,13 @@ function ErrorWithFix({
 function PortBox({
   label,
   value,
+  placeholder,
   invalid,
   onChange,
 }: {
   readonly label: string;
   readonly value: string;
+  readonly placeholder?: string;
   readonly invalid: boolean;
   readonly onChange: (value: string) => void;
 }) {
@@ -59,6 +61,7 @@ function PortBox({
       max={MAX_PORT}
       aria-label={label}
       aria-invalid={invalid || undefined}
+      placeholder={placeholder}
       className="h-8 w-24 font-mono tabular-nums"
       value={value}
       onChange={(event) => onChange(event.target.value)}
@@ -140,6 +143,7 @@ function LaneRow({
           <PortBox
             label={`End port of ${named}`}
             value={lane.to}
+            placeholder={lane.from.trim()}
             invalid={problem !== null}
             onChange={(to) => onLane({ ...lane, to })}
           />

@@ -8,6 +8,10 @@ export const Label = {
   organisation: "alloco.organisation",
   project: "alloco.project",
   unit: "alloco.unit",
+  /** Names as they read when the container was created, for people reading `docker ps`: only the IDs identify. */
+  organisationName: "alloco.organisation.name",
+  projectName: "alloco.project.name",
+  unitName: "alloco.unit.name",
   volume: "alloco.volume",
   spec: "alloco.spec",
   operation: "alloco.operation",

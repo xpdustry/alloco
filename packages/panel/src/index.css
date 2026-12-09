@@ -216,9 +216,32 @@
 @utility h-files {
   height: calc(100dvh - 17rem);
 }
-/* The console's output: 32 rem on a desktop, about half the visible height on a phone, less once its keyboard opens. */
+/* The console's output: the screen less the shell's frame, a server page's header, tabs and padding, and the console's own header and command bar, so the page around it does not scroll; a phone stacks that header, which takes more. */
 @utility h-console {
-  height: clamp(12rem, 55dvh, 32rem);
+  height: max(12rem, calc(100dvh - 28.5rem));
+  @variant md {
+    height: max(12rem, calc(100dvh - 25rem));
+  }
+}
+/* A rule under a scrolling strip, drawn inside its box: the strip clips at its padding edge, and what sits on the rule (a tab's indicator) must cover it there, which a border would not allow. */
+@utility rule-below {
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+/* A scrolling list fades out over its last 2 rem towards an edge that more of it lies beyond. */
+@utility fade-above {
+  mask-image: linear-gradient(to bottom, transparent, black 2rem);
+}
+@utility fade-below {
+  mask-image: linear-gradient(to top, transparent, black 2rem);
+}
+@utility fade-both {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black 2rem,
+    black calc(100% - 2rem),
+    transparent
+  );
 }
 /* A volume row: identity, usage, backup policy, menu; on a phone identity and menu, the rest under. */
 @utility grid-cols-volume {

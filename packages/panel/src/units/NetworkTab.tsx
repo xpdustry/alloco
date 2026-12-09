@@ -17,7 +17,7 @@ import { PortFields, useOrgPorts, type OrgPorts } from "../projects/PortFields.t
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
-import { Table, Td, Tr } from "../ui/DataTable.tsx";
+import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -193,6 +193,12 @@ function PublicCell({ port }: { readonly port: Schemas["UnitPort"] }) {
   );
 }
 
+const PORT_SORTS = {
+  Port: (port: Schemas["UnitPort"]) => port.containerPort,
+  "Internal address": (port: Schemas["UnitPort"]) => port.containerPort,
+  Public: (port: Schemas["UnitPort"]) => port.hostPort,
+};
+
 function PortRow({
   unit,
   port,
@@ -271,10 +277,12 @@ function Ports({
               to expose it to the internet.
             </EmptyState>
           ) : (
-            <Table
+            <SortedTable
               columns={["Port", "Internal address", "Public", { label: "Actions", hidden: true }]}
+              rows={list}
+              sortBy={PORT_SORTS}
             >
-              {list.map((port) => (
+              {(port) => (
                 <PortRow
                   key={port.id}
                   unit={unit}
@@ -284,8 +292,8 @@ function Ports({
                   onEdit={() => setEditing(port)}
                   onRemove={() => remove.mutate(port.id)}
                 />
-              ))}
-            </Table>
+              )}
+            </SortedTable>
           )
         }
       </Loaded>

@@ -1,5 +1,5 @@
 import type { Schemas } from "../api/client.ts";
-import { humanize } from "../operations/OperationDetail.tsx";
+import { humanize } from "../operations/words.ts";
 import { CATEGORIES, LEVEL_LABELS } from "../org/grid.ts";
 
 type Action = Schemas["Action"];

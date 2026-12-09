@@ -6,7 +6,9 @@ import type { Schemas } from "../api/client.ts";
 import type { Hole } from "../api/console.ts";
 import { cn } from "../ui/cn.ts";
 import { Clock } from "../ui/Time.tsx";
+import { describeRun } from "../units/runs.ts";
 import { ansiSpans } from "./ansi.ts";
+import type { RunMark } from "./runMarks.ts";
 
 const STREAM_INK: Readonly<Record<Schemas["ConsoleStream"], string>> = {
   stdout: "text-foreground/90",
@@ -27,15 +29,30 @@ export function AnsiText({ text }: { readonly text: string }) {
   );
 }
 
-export function ConsoleLineRow({ line }: { readonly line: Schemas["ConsoleLine"] }) {
+export function ConsoleLineRow({
+  line,
+  wrap,
+  stamps,
+}: {
+  readonly line: Schemas["ConsoleLine"];
+  readonly wrap: boolean;
+  readonly stamps: boolean;
+}) {
   return (
     <div className="flex gap-3">
-      <Clock
-        at={line.at}
-        precision="seconds"
-        className="shrink-0 text-muted-foreground select-none"
-      />
-      <span className={cn("min-w-0 break-all whitespace-pre-wrap", STREAM_INK[line.stream])}>
+      {stamps ? (
+        <Clock
+          at={line.at}
+          precision="seconds"
+          className="shrink-0 text-muted-foreground select-none"
+        />
+      ) : null}
+      <span
+        className={cn(
+          wrap ? "min-w-0 break-all whitespace-pre-wrap" : "shrink-0 whitespace-pre",
+          STREAM_INK[line.stream],
+        )}
+      >
         {line.stream === "stdin" ? "> " : ""}
         <AnsiText text={line.text} />
       </span>
@@ -64,6 +81,36 @@ export function HoleRow({ hole }: { readonly hole: Hole }) {
       )}
     >
       {holeText(hole)}
+    </div>
+  );
+}
+
+const CODED: ReadonlySet<Schemas["RunCause"] | null> = new Set(["crash", "oom", "manual_stop"]);
+
+const MARK_INK: Readonly<Partial<Record<ReturnType<typeof describeRun>["tone"], string>>> = {
+  danger: "text-destructive",
+  warning: "text-warning-foreground",
+};
+
+export function RunMarkRow({ mark }: { readonly mark: RunMark<Schemas["UnitRun"]> }) {
+  const { run } = mark;
+  const ended = mark.kind === "exited" && run.exitedAt !== null;
+  const view = describeRun(run, false);
+  const code = CODED.has(run.cause) && run.exitCode !== null ? ` (code ${run.exitCode})` : "";
+  return (
+    <div
+      role="note"
+      className={cn(
+        "flex items-center gap-2 py-1 font-sans select-none",
+        (ended ? MARK_INK[view.tone] : undefined) ?? "text-muted-foreground",
+      )}
+    >
+      <span aria-hidden className="h-px w-6 shrink-0 bg-current opacity-30" />
+      <span className="shrink-0">
+        {ended ? `${view.label}${code} at ` : "Started at "}
+        <Clock at={ended ? (run.exitedAt ?? run.startedAt) : run.startedAt} precision="seconds" />
+      </span>
+      <span aria-hidden className="h-px min-w-6 flex-1 bg-current opacity-30" />
     </div>
   );
 }

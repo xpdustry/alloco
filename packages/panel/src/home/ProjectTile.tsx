@@ -178,15 +178,24 @@ function ServerRow({
   const address = useAddresses(unit, network.allowed).find((each) => each.kind !== "inside");
   const view = stateView(unit.observedState);
   return (
-    <li className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+    <li className="flex min-w-0 items-center gap-x-2 text-xs">
       <StatusDot tone={view.tone} label={view.label} />
-      <Link
-        to={paths.server(org, unit.id)}
-        className="min-w-0 flex-1 font-medium wrap-anywhere hover:underline"
-      >
-        <Highlight text={unit.name} needle={needle} />
-      </Link>
-      {address === undefined ? null : <AddressLine address={address} className="max-w-full" />}
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Link
+              to={paths.server(org, unit.id)}
+              className="min-w-0 flex-1 truncate font-medium hover:underline"
+            />
+          }
+        >
+          <Highlight text={unit.name} needle={needle} />
+        </TooltipTrigger>
+        <TooltipContent>{unit.name}</TooltipContent>
+      </Tooltip>
+      {address === undefined ? null : (
+        <AddressLine address={address} className="max-w-3/5 shrink-0" />
+      )}
     </li>
   );
 }

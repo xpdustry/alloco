@@ -18,7 +18,7 @@ import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { Table, Td, Tr } from "../ui/DataTable.tsx";
+import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Checkbox } from "../ui/Field.tsx";
@@ -245,6 +245,12 @@ const useBackupActions = (project: string, backup: Backup) => {
   };
 };
 
+const BACKUP_SORTS = {
+  Created: (backup: Backup) => Date.parse(backup.createdAt),
+  Volumes: (backup: Backup) => backup.volume.name,
+  Size: (backup: Backup) => backup.sizeBytes,
+};
+
 function BackupRow({
   project,
   backup,
@@ -367,7 +373,7 @@ function Backups({
               Back up now, or pick a backup schedule for the volume on the Volumes tab.
             </EmptyState>
           ) : (
-            <Table
+            <SortedTable
               columns={[
                 "Created",
                 "Type",
@@ -376,8 +382,10 @@ function Backups({
                 "Destination",
                 { label: "Actions", hidden: true },
               ]}
+              rows={mine}
+              sortBy={BACKUP_SORTS}
             >
-              {mine.map((backup) => (
+              {(backup) => (
                 <BackupRow
                   key={backup.id}
                   project={project}
@@ -385,8 +393,8 @@ function Backups({
                   onRestore={() => setPending({ kind: "restore", backup })}
                   onDelete={() => setPending({ kind: "delete", backup })}
                 />
-              ))}
-            </Table>
+              )}
+            </SortedTable>
           );
         }}
       </Loaded>

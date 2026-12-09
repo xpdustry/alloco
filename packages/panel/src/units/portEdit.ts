@@ -1,6 +1,6 @@
 import type { Schemas } from "../api/client.ts";
 import { covers, freeSpans, possessive, spansWords, type Span } from "../org/portMap.ts";
-import { portOf } from "../org/ports.ts";
+import { outOfBounds, portOf } from "../org/ports.ts";
 import { nextFreePort, type Claim } from "../projects/portDraft.ts";
 
 type Protocol = Schemas["Protocol"];
@@ -28,7 +28,7 @@ const publicPortProblem = (typed: string, context: PortContext): string | null =
     return `${context.orgName} has no public port ranges configured.`;
   if (typed.trim() === "") return "Enter a public port.";
   const port = portOf(typed);
-  if (port === null) return "Port must be between 1 and 65535.";
+  if (port === null) return outOfBounds("Public port");
   if (!covers(context.ranges, port)) {
     return `Outside ${possessive(context.orgName)} allowed port ranges.`;
   }

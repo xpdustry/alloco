@@ -148,7 +148,8 @@ export const allowancesQuery = queryOptions({
   queryFn: ({ signal }) => read(api.GET("/v1/me/allowances", { signal })),
 });
 
-export const useDecideRequest = () =>
+/** `decided` runs once the node recorded the answer, even after the request's card left the page. */
+export const useDecideRequest = (decided: (decision: Schemas["RequestDecision"]) => void) =>
   useAction(
     ({
       requestId,
@@ -164,7 +165,8 @@ export const useDecideRequest = () =>
         }),
       ),
     {
-      success: "Decision recorded",
+      detail: true,
+      leave: (_data, { decision }) => decided(decision),
       invalidates: () => [keys.requests, keys.allowances],
     },
   );
