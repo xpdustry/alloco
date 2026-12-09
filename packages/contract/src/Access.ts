@@ -8,6 +8,7 @@ import * as Str from "effect/String";
 
 import { Cursor } from "./Events.ts";
 import * as Ids from "./Ids.ts";
+import * as BuiltInRoles from "./pure/BuiltInRoles.ts";
 import { MAX_MIB, MiB } from "./pure/Bytes.ts";
 import type * as IdPrefixes from "./pure/IdPrefixes.ts";
 import { Name, Port, Revision } from "./Scalars.ts";
@@ -45,13 +46,13 @@ export const Levels = Schema.Struct({
 export type Levels = typeof Levels.Type;
 
 /** Built-in roles use fixed IDs on every node so grants can reference them without a lookup. */
-export const OWNER_ROLE_ID = Ids.RoleId.make("rol_00000000000000000000000001");
-export const OPERATOR_ROLE_ID = Ids.RoleId.make("rol_00000000000000000000000002");
-export const VIEWER_ROLE_ID = Ids.RoleId.make("rol_00000000000000000000000003");
-export const HOST_ROLE_ID = Ids.RoleId.make("rol_00000000000000000000000004");
-export const NODE_ADMIN_ROLE_ID = Ids.RoleId.make("rol_00000000000000000000000005");
-export const NODE_OPERATOR_ROLE_ID = Ids.RoleId.make("rol_00000000000000000000000006");
-export const NODE_VIEWER_ROLE_ID = Ids.RoleId.make("rol_00000000000000000000000007");
+export const OWNER_ROLE_ID = Ids.RoleId.make(BuiltInRoles.OWNER_ROLE_ID);
+export const OPERATOR_ROLE_ID = Ids.RoleId.make(BuiltInRoles.OPERATOR_ROLE_ID);
+export const VIEWER_ROLE_ID = Ids.RoleId.make(BuiltInRoles.VIEWER_ROLE_ID);
+export const HOST_ROLE_ID = Ids.RoleId.make(BuiltInRoles.HOST_ROLE_ID);
+export const NODE_ADMIN_ROLE_ID = Ids.RoleId.make(BuiltInRoles.NODE_ADMIN_ROLE_ID);
+export const NODE_OPERATOR_ROLE_ID = Ids.RoleId.make(BuiltInRoles.NODE_OPERATOR_ROLE_ID);
+export const NODE_VIEWER_ROLE_ID = Ids.RoleId.make(BuiltInRoles.NODE_VIEWER_ROLE_ID);
 
 interface BuiltInRole {
   readonly id: Ids.RoleId;
@@ -59,99 +60,11 @@ interface BuiltInRole {
   readonly levels: Levels;
 }
 
-export const BUILT_IN_ROLES: ReadonlyArray<BuiltInRole> = [
-  {
-    id: OWNER_ROLE_ID,
-    name: "Owner",
-    levels: {
-      console: "write",
-      power: "write",
-      data: "full",
-      config: "full",
-      network: "write",
-      access: "write",
-      node: "none",
-    },
-  },
-  {
-    id: HOST_ROLE_ID,
-    name: "Host",
-    levels: {
-      console: "write",
-      power: "write",
-      data: "full",
-      config: "write",
-      network: "write",
-      access: "read",
-      node: "none",
-    },
-  },
-  {
-    id: OPERATOR_ROLE_ID,
-    name: "Operator",
-    levels: {
-      console: "write",
-      power: "write",
-      data: "write",
-      config: "read",
-      network: "read",
-      access: "read",
-      node: "none",
-    },
-  },
-  {
-    id: VIEWER_ROLE_ID,
-    name: "Viewer",
-    levels: {
-      console: "read",
-      power: "read",
-      data: "read",
-      config: "read",
-      network: "read",
-      access: "read",
-      node: "none",
-    },
-  },
-  {
-    id: NODE_ADMIN_ROLE_ID,
-    name: "Node Admin",
-    levels: {
-      console: "write",
-      power: "write",
-      data: "full",
-      config: "full",
-      network: "write",
-      access: "full",
-      node: "full",
-    },
-  },
-  {
-    id: NODE_OPERATOR_ROLE_ID,
-    name: "Node Operator",
-    levels: {
-      console: "none",
-      power: "read",
-      data: "none",
-      config: "none",
-      network: "read",
-      access: "none",
-      node: "write",
-    },
-  },
-  {
-    id: NODE_VIEWER_ROLE_ID,
-    name: "Node Viewer",
-    levels: {
-      console: "none",
-      power: "read",
-      data: "none",
-      config: "none",
-      network: "read",
-      access: "none",
-      node: "read",
-    },
-  },
-];
+export const BUILT_IN_ROLES: ReadonlyArray<BuiltInRole> = BuiltInRoles.ALL_ROLES.map((role) => ({
+  id: Ids.RoleId.make(role.id),
+  name: role.name,
+  levels: role.levels,
+}));
 
 /** A place inside an organisation: all a share or a recipe policy can name. */
 export const TenantScope = Schema.Union([

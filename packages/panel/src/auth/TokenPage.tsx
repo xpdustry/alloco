@@ -3,21 +3,26 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { tokensQuery, useUpdateToken } from "../api/auth.ts";
+import { useCapabilities } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
+import { useMe } from "../navigation/me.ts";
 import { navigate, paths, useRoutePath, useRouteSearch } from "../navigation/router.ts";
 import { LEVEL_LABELS } from "../org/grid.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
+import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { Icon } from "../ui/Icons.tsx";
+import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { Checkbox } from "../ui/shadcn/checkbox.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
-import { byPlace, type Change, planExtension } from "./extension.ts";
-import { GrantChips, levelText } from "./GrantChips.tsx";
+import { toast } from "../ui/Toaster.tsx";
+import { type Change, planExtension } from "./extension.ts";
+import { categoryLabel, GrantChips } from "./GrantChips.tsx";
 import { placeLabel } from "./grants.ts";
 import { EditTokenDialog } from "./TokenDialog.tsx";
 import { isLive, RevokeDialog, TokenState } from "./Tokens.tsx";
@@ -25,11 +30,19 @@ import { type GrantDirectory, useGrantDirectory } from "./useGrantDirectory.ts";
 
 type Token = Schemas["AgentToken"];
 
-function InvalidLink() {
+function Gone({
+  icon,
+  title,
+  children,
+}: {
+  readonly icon: IconName;
+  readonly title: string;
+  readonly children: string;
+}) {
   return (
     <EmptyState
-      icon="alert"
-      title="This link is not valid for your account"
+      icon={icon}
+      title={title}
       className="py-16"
       action={
         <Link to={paths.account} className="text-sm underline">
@@ -37,33 +50,113 @@ function InvalidLink() {
         </Link>
       }
     >
-      It may be incomplete, ask for a token that is not yours, or name one that was revoked or has
-      expired. Nothing was changed.
+      {children}
     </EmptyState>
   );
 }
 
-function ChangeLine({ change }: { readonly change: Change }) {
-  const what = levelText(change.addition);
-  if (change.state === "held") {
-    return (
-      <li className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-        <span>{what}</span>
-        <Badge tone="neutral">Already granted</Badge>
-      </li>
-    );
-  }
+const slotOf = (addition: TokenExtension.Addition) => `${addition.category}@${addition.scope}`;
+
+/** The link's `?reason=`: whoever made the link wrote it, so it is set apart and never styled as ours. */
+function NoteFromLink({ reason }: { readonly reason: string }) {
   return (
-    <li className="flex flex-wrap items-center gap-2 text-sm">
-      <span className="font-medium">{what}</span>
-      {change.from === null ? (
-        <Badge tone="success">New</Badge>
-      ) : (
-        <Badge tone="warning">Raised from {LEVEL_LABELS[change.from].toLowerCase()}</Badge>
+    <figure className="flex flex-col gap-1.5 rounded-md border border-dashed border-border px-3 py-2.5">
+      <figcaption className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <Icon name="link" className="size-3.5" />
+        Note from link
+        <span className="rounded border border-border px-1.5 text-2xs">Not written by alloco</span>
+      </figcaption>
+      <blockquote className="font-mono text-xs break-words whitespace-pre-wrap text-foreground/90">
+        “{reason}”
+      </blockquote>
+    </figure>
+  );
+}
+
+type Row =
+  | { readonly kind: "add"; readonly change: Change; readonly picked: boolean }
+  | { readonly kind: "checking" | "held" | "above"; readonly change: Change };
+
+function ChangeRow({
+  row,
+  place,
+  onPick,
+}: {
+  readonly row: Row;
+  readonly place: string;
+  readonly onPick: (picked: boolean) => void;
+}) {
+  const { addition, from } = row.change;
+  const category = categoryLabel(addition.category);
+  const level = LEVEL_LABELS[addition.level];
+  const what = `${category} ${level.toLowerCase()} on ${place}`;
+  const muted = row.kind === "held" || row.kind === "above";
+  return (
+    <li
+      className={cn(
+        "flex items-start gap-3 px-3 py-2.5",
+        row.kind === "add" && !row.picked && "opacity-60",
       )}
+    >
+      <Checkbox
+        aria-label={what}
+        className={cn(
+          "mt-0.5 data-disabled:cursor-not-allowed data-disabled:opacity-50",
+          row.kind === "held" &&
+            "data-checked:border-border data-checked:bg-muted data-checked:text-muted-foreground dark:data-checked:bg-muted",
+        )}
+        checked={row.kind === "add" ? row.picked : row.kind === "held"}
+        disabled={row.kind !== "add"}
+        onCheckedChange={(checked) => onPick(checked)}
+      />
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <span
+            className={cn(
+              "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1",
+              muted && "opacity-60",
+            )}
+          >
+            <span className="text-sm font-medium">{category}</span>
+            <span className="text-sm">{level}</span>
+            <Badge tone="outline" className="max-w-full">
+              <span className="truncate">{place}</span>
+            </Badge>
+          </span>
+          {row.kind === "held" ? (
+            <Badge tone="success">
+              <Icon name="check" />
+              Already granted
+            </Badge>
+          ) : null}
+          {row.kind === "above" ? (
+            <Badge tone="warning">
+              <Icon name="lock" />
+              Above your access
+            </Badge>
+          ) : null}
+          {row.kind === "add" || row.kind === "checking" ? (
+            <span
+              aria-label={`${from === null ? "None" : LEVEL_LABELS[from]} to ${level}`}
+              className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground"
+            >
+              {from === null ? "None" : LEVEL_LABELS[from]}
+              <span aria-hidden>→</span>
+              <b className="font-medium text-foreground">{level}</b>
+            </span>
+          ) : null}
+        </div>
+        {row.kind === "above" ? (
+          <span className="text-xs text-muted-foreground">
+            Your account doesn't have this permission.
+          </span>
+        ) : null}
+      </div>
     </li>
   );
 }
+
+const plural = (count: number) => `${count} permission${count === 1 ? "" : "s"}`;
 
 function ExtensionCard({
   token,
@@ -74,67 +167,123 @@ function ExtensionCard({
   readonly extension: TokenExtension.Extension;
   readonly directory: GrantDirectory;
 }) {
+  const me = useMe();
   const update = useUpdateToken();
+  const [unpicked, setUnpicked] = useState<ReadonlySet<string>>(() => new Set());
   const plan = planExtension(token.grants, extension.add);
+  const asked = plan.changes.filter((change) => change.state !== "held");
+  const gates = useCapabilities(
+    asked.map(({ addition }) => ({
+      action: "token.update",
+      targets: { resource: token.id, grants: [{ ...addition }] },
+    })),
+  );
+  const rows = plan.changes.map((change): Row => {
+    if (change.state === "held") return { kind: "held", change };
+    const gate = gates[asked.indexOf(change)];
+    if (gate?.allowed === true) {
+      return { kind: "add", change, picked: !unpicked.has(slotOf(change.addition)) };
+    }
+    return { kind: gate?.state === "denied" ? "above" : "checking", change };
+  });
+  const picked = rows.flatMap((row) => (row.kind === "add" && row.picked ? [row.change] : []));
   const done = () => navigate(paths.token(token.id), { replace: true });
   return (
     <Card>
-      <CardHeader
-        title={`Add permissions to ${token.name}?`}
-        description="An agent using this token asked for more than it holds. It gets them only if you confirm, and never more than you hold yourself."
-      />
       <CardBody className="flex flex-col gap-4">
-        <div className="flex flex-col gap-1">
-          <span className="text-xs font-medium text-muted-foreground">
-            Reason written by the agent
-          </span>
-          {extension.reason === null ? (
-            <p className="text-sm text-muted-foreground">The agent gave no reason.</p>
-          ) : (
-            <blockquote className="rounded-md border border-border bg-muted/40 px-3 py-2 text-sm break-words whitespace-pre-wrap">
-              {extension.reason}
-            </blockquote>
-          )}
-        </div>
-        <ul className="flex flex-col gap-3">
-          {[...byPlace(plan.changes)].map(([scope, changes]) => (
-            <li key={scope} className="flex flex-col gap-1.5">
-              <span className="text-xs font-medium text-muted-foreground">
-                On {placeLabel(directory.places, scope)}
-              </span>
-              <ul className="flex flex-col gap-1">
-                {changes.map((change) => (
-                  <ChangeLine key={change.addition.category} change={change} />
-                ))}
-              </ul>
-            </li>
-          ))}
-        </ul>
-        {plan.adds ? null : (
-          <p className="text-sm text-muted-foreground">
-            This token already holds everything this link asks for.
+        <header className="flex flex-col gap-1">
+          <h2 className="text-base font-semibold break-words">
+            Add permissions to <span className="font-mono">{token.name}</span>?
+          </h2>
+          <p className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+            <span>
+              Owner <span className="text-foreground">{me.person.username}</span>
+            </span>
+            <span className="inline-flex gap-1">
+              Expires
+              {token.expiresAt === null ? (
+                <span className="text-foreground">never</span>
+              ) : (
+                <Time at={token.expiresAt} className="text-foreground" />
+              )}
+            </span>
           </p>
-        )}
+        </header>
+        {extension.reason === null ? null : <NoteFromLink reason={extension.reason} />}
+        <section aria-labelledby="requested" className="flex flex-col gap-1.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 id="requested" className="text-sm font-medium">
+              Requested changes
+            </h3>
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {picked.length} selected
+            </span>
+          </div>
+          <ul className="divide-y divide-border rounded-md border border-border">
+            {rows.map((row) => (
+              <ChangeRow
+                key={slotOf(row.change.addition)}
+                row={row}
+                place={placeLabel(directory.places, row.change.addition.scope)}
+                onPick={(next) =>
+                  setUnpicked((was) => {
+                    const slot = slotOf(row.change.addition);
+                    const kept = new Set(was);
+                    if (next) kept.delete(slot);
+                    else kept.add(slot);
+                    return kept;
+                  })
+                }
+              />
+            ))}
+          </ul>
+        </section>
+        <section aria-labelledby="current" className="flex flex-col gap-1.5">
+          <h3 id="current" className="text-xs font-medium text-muted-foreground">
+            Current permissions
+          </h3>
+          <GrantChips directory={directory} grants={token.grants} all />
+        </section>
         <ProblemBanner error={update.error} />
-        <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" disabled={update.isPending} onClick={done}>
-            {plan.adds ? "Cancel" : "Close"}
-          </Button>
-          {plan.adds ? (
+        <footer className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Icon name="shield" className="size-3.5 shrink-0" />
+            Bounded by your own access.
+          </span>
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="ghost" disabled={update.isPending} onClick={done}>
+              Cancel
+            </Button>
             <Button
               variant="default"
               loading={update.isPending}
+              disabled={picked.length === 0}
               onClick={() =>
                 update.mutate(
-                  { tokenId: token.id, update: { grants: [...plan.grants] } },
-                  { onSuccess: done },
+                  {
+                    tokenId: token.id,
+                    update: {
+                      grants: [
+                        ...planExtension(
+                          token.grants,
+                          picked.map((change) => change.addition),
+                        ).grants,
+                      ],
+                    },
+                  },
+                  {
+                    onSuccess: () => {
+                      toast("success", `Updated ${token.name}`);
+                      done();
+                    },
+                  },
                 )
               }
             >
-              Confirm
+              {picked.length === 0 ? "Add permissions" : `Add ${plural(picked.length)}`}
             </Button>
-          ) : null}
-        </div>
+          </div>
+        </footer>
       </CardBody>
     </Card>
   );
@@ -218,35 +367,30 @@ export function TokenPage({ token: tokenId }: { readonly token: string }) {
       <Loaded query={tokens}>
         {({ tokens: list }) => {
           const found = list.find((each) => each.id === tokenId);
-          if (asked) {
-            return extension === undefined ||
-              found === undefined ||
-              extension.tokenId !== found.id ||
-              !isLive(found, now) ? (
-              <InvalidLink />
-            ) : (
-              <>
-                <ExtensionCard token={found} extension={extension} directory={directory} />
-                <TokenCard token={found} directory={directory} />
-              </>
+          if (asked && extension === undefined) {
+            return (
+              <Gone icon="alert" title="This permission link isn't valid">
+                Ask the sender for a new one.
+              </Gone>
             );
           }
-          return found === undefined ? (
-            <EmptyState
-              icon="key"
-              title="Token not found"
-              className="py-16"
-              action={
-                <Link to={paths.account} className="text-sm underline">
-                  Go to your tokens
-                </Link>
-              }
-            >
-              It is not one of your agent tokens.
-            </EmptyState>
-          ) : (
-            <TokenCard token={found} directory={directory} />
-          );
+          if (found === undefined) {
+            return (
+              <Gone icon="key" title="Token not found">
+                It isn't one of your tokens. Sign in as its owner to update it.
+              </Gone>
+            );
+          }
+          if (extension !== undefined) {
+            return isLive(found, now) ? (
+              <ExtensionCard token={found} extension={extension} directory={directory} />
+            ) : (
+              <Gone icon="key" title={`${found.name} is no longer active`}>
+                It was revoked or has expired, so nothing can be added.
+              </Gone>
+            );
+          }
+          return <TokenCard token={found} directory={directory} />;
         }}
       </Loaded>
     </Page>

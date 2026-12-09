@@ -1,3 +1,5 @@
+import { BuiltInRoles } from "@alloco/contract/pure";
+
 import type { Schemas } from "../api/client.ts";
 import type { IconName } from "../ui/Icons.tsx";
 
@@ -71,7 +73,7 @@ const TENANT_CATEGORIES: ReadonlyArray<CategoryInfo> = [
   },
   {
     id: "config",
-    label: "Configuration",
+    label: "Config",
     icon: "sliders",
     means: {
       none: "No access",
@@ -133,6 +135,68 @@ export const categoriesOf = (home: RoleHome): ReadonlyArray<CategoryInfo> =>
       ]
     : TENANT_CATEGORIES;
 
+/** The matrix's row order: the node first, then from who decides to what runs. */
+const MATRIX_ORDER: ReadonlyArray<Category> = [
+  "node",
+  "access",
+  "config",
+  "power",
+  "data",
+  "console",
+  "network",
+];
+
+const SUBTITLES: Readonly<Record<Category, string>> = {
+  node: "Orgs, budgets, recipes, updates",
+  access: "Members, roles, invites",
+  config: "Variables, process, resources",
+  power: "Start, stop, restart, alerts",
+  data: "Files, volumes, backups",
+  console: "Live logs and commands",
+  network: "Ports and domains",
+};
+
+export interface MatrixRow {
+  readonly id: Category;
+  readonly label: string;
+  readonly subtitle: string;
+  /** What each level gives here; a level left out does not exist for this category. */
+  readonly means: Partial<Readonly<Record<Level, string>>>;
+  /** The Node row outside the node scope: shown, but nothing can be picked. */
+  readonly locked: boolean;
+}
+
+/**
+ * The matrix's rows at a place. `atNode` is whether it is the whole node; `nodeRow` whether the Node
+ * row shows at all (an organisation's roles never hold it). `noneAlways` offers None on every row,
+ * as a token holds nothing of a category it is not granted.
+ */
+export const matrixRows = ({
+  atNode,
+  nodeRow,
+  noneAlways = false,
+}: {
+  readonly atNode: boolean;
+  readonly nodeRow: boolean;
+  readonly noneAlways?: boolean;
+}): ReadonlyArray<MatrixRow> => {
+  const infos = new Map(categoriesOf(atNode ? NODE_HOME : "org").map((info) => [info.id, info]));
+  const node = categoriesOf(NODE_HOME).find((info) => info.id === "node");
+  return MATRIX_ORDER.flatMap((id) => {
+    const info = id === "node" ? node : infos.get(id);
+    if (info === undefined || (id === "node" && !nodeRow)) return [];
+    return [
+      {
+        id,
+        label: info.label,
+        subtitle: id === "access" && atNode ? "Members, roles, people" : SUBTITLES[id],
+        means: noneAlways ? { none: "No access", ...info.means } : info.means,
+        locked: id === "node" && !atNode,
+      },
+    ];
+  });
+};
+
 export const withLevel = (
   levels: Schemas["Levels"],
   category: Category,
@@ -149,50 +213,35 @@ export const LOWEST: Schemas["Levels"] = {
   node: "none",
 };
 
-interface BuiltInRole extends Pick<Schemas["Role"], "id" | "name"> {
+interface BuiltInRole extends Pick<Schemas["Role"], "id" | "name" | "levels"> {
   readonly summary: string;
 }
 
-export const BUILT_IN_ROLES: ReadonlyArray<BuiltInRole> = [
-  {
-    id: "rol_00000000000000000000000001",
-    name: "Owner",
-    summary: "Everything where they are invited: custom images, Git builds, settings and access.",
-  },
-  {
-    id: "rol_00000000000000000000000004",
-    name: "Host",
-    summary: "Create and run game servers from recipes; cannot run custom images or builds.",
-  },
-  {
-    id: "rol_00000000000000000000000002",
-    name: "Operator",
-    summary: "Run servers, use their console, edit files and back up; cannot change settings.",
-  },
-  {
-    id: "rol_00000000000000000000000003",
-    name: "Viewer",
-    summary: "See everything, change nothing.",
-  },
-];
+const ROLE_SUMMARIES: Readonly<Record<BuiltInRoles.BuiltInRoleId, string>> = {
+  [BuiltInRoles.OWNER_ROLE_ID]:
+    "Everything where they are invited: custom images, Git builds, settings and access.",
+  [BuiltInRoles.HOST_ROLE_ID]:
+    "Create and run game servers from recipes; cannot run custom images or builds.",
+  [BuiltInRoles.OPERATOR_ROLE_ID]:
+    "Run servers, use their console, edit files and back up; cannot change settings.",
+  [BuiltInRoles.VIEWER_ROLE_ID]: "See everything, change nothing.",
+  [BuiltInRoles.NODE_ADMIN_ROLE_ID]: "Full control of this node and all organisations.",
+  [BuiltInRoles.NODE_OPERATOR_ROLE_ID]: "Manages orgs, budgets, recipes, builds, and gateway.",
+  [BuiltInRoles.NODE_VIEWER_ROLE_ID]: "Read-only view of node health, logs, and status.",
+};
 
-export const NODE_BUILT_IN_ROLES: ReadonlyArray<BuiltInRole> = [
-  {
-    id: "rol_00000000000000000000000005",
-    name: "Node Admin",
-    summary: "Everything on the node: settings, updates, people, organisations and recipes.",
-  },
-  {
-    id: "rol_00000000000000000000000006",
-    name: "Node Operator",
-    summary: "Create organisations, set budgets and ports, and edit recipes.",
-  },
-  {
-    id: "rol_00000000000000000000000007",
-    name: "Node Viewer",
-    summary: "See the node's health, logs and history.",
-  },
-];
+const withSummary = (role: BuiltInRoles.BuiltInRoleSpec): BuiltInRole => ({
+  ...role,
+  summary: ROLE_SUMMARIES[role.id],
+});
+
+export const BUILT_IN_ROLES: ReadonlyArray<BuiltInRole> =
+  BuiltInRoles.TENANT_ROLES.map(withSummary);
+
+export const NODE_VIEWER_ROLE = BuiltInRoles.NODE_VIEWER_ROLE_ID;
+
+export const NODE_BUILT_IN_ROLES: ReadonlyArray<BuiltInRole> =
+  BuiltInRoles.NODE_ROLES.map(withSummary);
 
 export const builtInRolesOf = (home: RoleHome): ReadonlyArray<BuiltInRole> =>
   home === NODE_HOME ? NODE_BUILT_IN_ROLES : BUILT_IN_ROLES;
@@ -205,16 +254,37 @@ const BUILT_IN_NAMES = new Map(ALL_BUILT_IN.map((role) => [role.id, role.name] a
 export const roleSummaryOf = (id: string): string | null =>
   ALL_BUILT_IN.find((role) => role.id === id)?.summary ?? null;
 
-const rankOf = (id: string) => {
-  const rank = ALL_BUILT_IN.findIndex((role) => role.id === id);
-  return rank === -1 ? ALL_BUILT_IN.length : rank;
+const isTenantBuiltIn = (id: string) => BUILT_IN_ROLES.some((role) => role.id === id);
+
+/** An organisation's: its built-ins, then its own. The node's: its built-ins, its own, then the organisations' built-ins. */
+const rankOf = (id: string, home: RoleHome) => {
+  const builtIn = builtInRolesOf(home).findIndex((role) => role.id === id);
+  if (builtIn !== -1) return builtIn;
+  const custom = ALL_BUILT_IN.length;
+  return isTenantBuiltIn(id)
+    ? custom + 1 + BUILT_IN_ROLES.findIndex((role) => role.id === id)
+    : custom;
 };
 
-/** Built-in roles first, from most to least power, then custom roles by name. */
+/** Built-in roles of `home` first, from most to least power, then custom roles by name. */
 export const inRoleOrder = <R extends Pick<Schemas["Role"], "id" | "name">>(
   roles: ReadonlyArray<R>,
+  home: RoleHome = "org",
 ): ReadonlyArray<R> =>
-  roles.toSorted((a, b) => rankOf(a.id) - rankOf(b.id) || a.name.localeCompare(b.name));
+  roles.toSorted((a, b) => rankOf(a.id, home) - rankOf(b.id, home) || a.name.localeCompare(b.name));
+
+/** On the node, its own roles and the organisations' built-ins, which it holds in every organisation. */
+export const roleGroupsOf = <R extends Pick<Schemas["Role"], "id" | "name">>(
+  roles: ReadonlyArray<R>,
+  home: RoleHome,
+): ReadonlyArray<{ readonly group: string | null; readonly roles: ReadonlyArray<R> }> => {
+  const ordered = inRoleOrder(roles, home);
+  if (home !== NODE_HOME) return [{ group: null, roles: ordered }];
+  return [
+    { group: "Node roles", roles: ordered.filter((role) => !isTenantBuiltIn(role.id)) },
+    { group: "In every organisation", roles: ordered.filter((role) => isTenantBuiltIn(role.id)) },
+  ].filter((each) => each.roles.length > 0);
+};
 
 export const roleNameOf = (roles: ReadonlyArray<Schemas["Role"]> | undefined, id: string) =>
   roles?.find((role) => role.id === id)?.name ?? BUILT_IN_NAMES.get(id) ?? "Custom role";

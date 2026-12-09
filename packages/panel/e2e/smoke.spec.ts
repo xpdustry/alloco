@@ -780,7 +780,11 @@ test("drops an abandoned setup's warning, and leaves a server once it is deleted
     await expect(attention).toBeHidden();
     await page.goto(`/o/${node.org}/servers/${unit}/settings`);
     await page.getByRole("button", { name: "Delete server" }).first().click();
-    await page.getByRole("alertdialog").getByRole("button", { name: "Delete server" }).click();
+    const removal = page.getByRole("alertdialog", { name: `Delete ${slug}?` });
+    const go = removal.getByRole("button", { name: `Delete ${slug}`, exact: true });
+    await expect(go).toBeDisabled();
+    await removal.getByRole("textbox", { name: `Type ${slug} to confirm` }).fill(slug);
+    await go.click();
     // Straight to its project, never through a page for a server that is gone.
     await expect(page).toHaveURL(new RegExp(`/o/${node.org}/projects/${node.project}`, "u"));
     await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
@@ -1725,11 +1729,11 @@ test("invites a new node admin from the node's people, who joins with the link",
   const password = "second-admin-password-123";
   await signIn(page);
   await page.goto("/node/people");
-  await page.getByRole("button", { name: "Invite", exact: true }).click();
-  const form = page.getByRole("dialog", { name: "Create invite link" });
+  await page.getByRole("button", { name: "Invite person", exact: true }).click();
+  const form = page.getByRole("dialog", { name: "Invite to this node" });
   await form.getByLabel("Role", { exact: true }).click();
   await page.getByRole("option", { name: "Node Admin", exact: true }).click();
-  await expect(form.getByText("Whole node", { exact: true })).toBeVisible();
+  await expect(form.getByText("Node (all organisations)", { exact: true })).toBeVisible();
   await form.getByRole("button", { name: "Create invite link", exact: true }).click();
   const made = page.getByRole("dialog", { name: "Invite link created" });
   const link = await made.locator("code").innerText();
@@ -1753,7 +1757,7 @@ test("invites a new node admin from the node's people, who joins with the link",
     await guest.goto("/node/people");
     await expect(guest.getByRole("main").getByText(username, { exact: true })).toBeVisible();
     // A Node Admin hands the same on.
-    await expect(guest.getByRole("button", { name: "Invite", exact: true })).toBeVisible();
+    await expect(guest.getByRole("button", { name: "Invite person", exact: true })).toBeVisible();
     await page.reload();
     await expect(page.getByRole("main").getByText(username, { exact: true })).toBeVisible();
     await expect(invites.getByText("Used", { exact: true }).first()).toBeVisible();

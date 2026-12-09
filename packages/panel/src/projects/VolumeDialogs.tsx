@@ -545,7 +545,10 @@ export function DeleteVolume({
   return (
     <ConfirmDialog
       title={`Delete ${volume.name}?`}
-      confirmLabel={deleteBackups ? "Delete volume and backups" : "Delete volume"}
+      confirmLabel={
+        deleteBackups ? `Delete ${volume.name} and its backups` : `Delete ${volume.name}`
+      }
+      typeToConfirm={volume.name}
       pending={remove.isPending}
       confirmDisabled={undecided}
       error={remove.error}
@@ -556,6 +559,7 @@ export function DeleteVolume({
         All files in <span className="font-mono wrap-anywhere text-foreground">{volume.name}</span>{" "}
         will be deleted. Its disk allocation returns to your organisation’s budget.
       </p>
+      <p className="font-medium text-foreground">This cannot be undone.</p>
       {held !== 0 && (
         <BackupsChoice held={held} checked={deleteBackups} onCheckedChange={setDeleteBackups} />
       )}

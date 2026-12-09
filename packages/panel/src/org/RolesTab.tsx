@@ -27,15 +27,17 @@ import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { NameDialog } from "../ui/NameDialog.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
-import { Spinner } from "../ui/shadcn/spinner.tsx";
 import {
   builtInRolesOf,
+  type Category,
   categoriesOf,
   FULL_MEANS,
   inRoleOrder,
   LEVEL_LABELS,
   LEVELS,
+  type Level,
   LOWEST,
+  matrixRows,
   homeScope,
   homeTargets,
   NODE_HOME,
@@ -43,7 +45,7 @@ import {
   roleSummaryOf,
   withLevel,
 } from "./grid.ts";
-import { LevelSteps } from "./LevelSteps.tsx";
+import { PermissionMatrix, useMatrixGates } from "./PermissionMatrix.tsx";
 
 type Role = Schemas["Role"];
 
@@ -125,14 +127,23 @@ function CardActions({
   const duplicate = useCapability({ action: "role.create", targets: at });
   const rename = useCapability({ action: "role.update", targets: { ...at, role: role.id } });
   const remove = useCapability({ action: "role.delete", targets: { ...at, role: role.id } });
+  if (role.builtIn) {
+    return (
+      <GatedButton
+        gate={duplicate}
+        size="xs"
+        className="ml-auto"
+        onClick={() => onAsk("duplicate")}
+      >
+        <Icon name="copy" />
+        Duplicate
+      </GatedButton>
+    );
+  }
   const entries = [
     entryOf("duplicate", "Duplicate", duplicate, onAsk),
-    ...(role.builtIn
-      ? []
-      : [
-          entryOf("rename", "Rename", rename, onAsk),
-          entryOf("delete", "Delete", deletable(remove, role), onAsk),
-        ]),
+    entryOf("rename", "Rename", rename, onAsk),
+    entryOf("delete", "Delete", deletable(remove, role), onAsk),
   ];
   return (
     <Menu label={`Actions for ${role.name}`} align="end" className="ml-auto" entries={entries} />
@@ -154,68 +165,59 @@ function RoleCard({
   // Follows the live role directly; each step saves one change immediately.
   const shown = useEdit(role, levelsOf);
   /** Locks all category controls while a level change is in flight because each save advances the role revision. */
-  const [saving, setSaving] = useState<string | null>(null);
+  const [saving, setSaving] = useState<Category | null>(null);
   const busy = update.isPending;
   const summary = role.builtIn ? roleSummaryOf(role.id) : null;
+  const rows = matrixRows({ atNode: home === NODE_HOME, nodeRow: home === NODE_HOME });
+  const gateOf = useMatrixGates(
+    rows,
+    role.builtIn
+      ? null
+      : (category, level) => ({
+          action: "role.update",
+          targets: {
+            ...homeTargets(home),
+            role: role.id,
+            levels: withLevel(shown.value, category, level),
+          },
+        }),
+  );
   return (
     <Card className="flex flex-col">
-      <header className="flex min-h-14 items-center gap-2 border-b border-border px-4 py-3">
+      <header className="flex min-h-14 flex-wrap items-center gap-2 border-b border-border px-4 py-3">
         <h3 className="min-w-0 text-sm font-medium break-words md:truncate">{role.name}</h3>
         {role.builtIn ? <Badge tone="outline">Built-in</Badge> : null}
         <CardActions home={home} role={role} onAsk={onAsk} />
       </header>
       {summary === null ? null : (
-        <p className="border-b border-border px-4 py-2.5 text-xs text-muted-foreground">
-          {summary}
-        </p>
+        <p className="px-4 pt-3 text-xs text-muted-foreground">{summary}</p>
       )}
-      <fieldset disabled={busy} aria-busy={busy || undefined} className="min-w-0">
-        <ul className="divide-y divide-border/60">
-          {categoriesOf(home).map((category) => (
-            <li key={category.id} className="flex h-11 items-center justify-between gap-3 px-4">
-              <span className="flex min-w-0 items-center gap-2 text-sm">
-                {busy && saving === category.id ? (
-                  <Spinner className="shrink-0 text-muted-foreground" />
-                ) : (
-                  <Icon name={category.icon} className="shrink-0 text-muted-foreground" />
-                )}
-                <span className="truncate">{category.label}</span>
-              </span>
-              <LevelSteps
-                means={category.means}
-                warns={category.warns}
-                value={shown.value[category.id]}
-                label={`${category.label} for ${role.name}`}
-                {...(role.builtIn
-                  ? {}
-                  : {
-                      checkOf: (level) => ({
-                        action: "role.update",
-                        targets: {
-                          ...homeTargets(home),
-                          role: role.id,
-                          levels: withLevel(shown.value, category.id, level),
-                        },
-                      }),
-                      onChange: (level) => {
-                        if (busy) return;
-                        setSaving(category.id);
-                        update.mutate({
-                          role: role.id,
-                          update: {
-                            name: shown.base.name,
-                            levels: withLevel(shown.value, category.id, level),
-                            revision: shown.revision,
-                          },
-                        });
-                      },
-                    })}
-              />
-            </li>
-          ))}
-        </ul>
-      </fieldset>
-      <ProblemBanner error={update.error} className="mx-4 mt-3" />
+      <div className="p-4 pb-3">
+        <PermissionMatrix
+          label={`Permissions for ${role.name}`}
+          rows={rows}
+          levels={shown.value}
+          busy={busy ? saving : null}
+          {...(role.builtIn
+            ? {}
+            : {
+                gateOf,
+                onChange: (category: Category, level: Level) => {
+                  if (busy) return;
+                  setSaving(category);
+                  update.mutate({
+                    role: role.id,
+                    update: {
+                      name: shown.base.name,
+                      levels: withLevel(shown.value, category, level),
+                      revision: shown.revision,
+                    },
+                  });
+                },
+              })}
+        />
+      </div>
+      <ProblemBanner error={update.error} className="mx-4 mb-3" />
       <footer className="mt-auto flex flex-wrap gap-x-4 gap-y-1 border-t border-border px-4 py-3 text-sm">
         <Holders home={home} role={role} members={members} />
       </footer>
@@ -386,7 +388,10 @@ function RoleCards({
 }) {
   const counts = useMemberCounts(home);
   const needle = find.trim().toLowerCase();
-  const shownRoles = inRoleOrder(roles.filter((role) => role.name.toLowerCase().includes(needle)));
+  const shownRoles = inRoleOrder(
+    roles.filter((role) => role.name.toLowerCase().includes(needle)),
+    home,
+  );
   if (shownRoles.length === 0) {
     return <p className="text-sm text-muted-foreground">No roles match your search.</p>;
   }
@@ -453,6 +458,9 @@ export function RolesTab({ home }: { readonly home: RoleHome }) {
           />
         )}
       </Loaded>
+      <p className="text-xs text-muted-foreground">
+        Built-in roles are read-only. Duplicate one to customise.
+      </p>
       {dialog === "create" ? (
         <CreateRoleDialog home={home} onClose={() => setDialog(null)} />
       ) : null}

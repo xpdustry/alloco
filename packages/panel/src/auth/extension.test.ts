@@ -1,7 +1,7 @@
 import { TokenExtension } from "@alloco/contract/pure";
 import { describe, expect, it } from "vitest";
 
-import { byPlace, planExtension } from "./extension.ts";
+import { planExtension } from "./extension.ts";
 import type { TokenGrant } from "./grants.ts";
 
 const ORG = "org_01kbx6z1yq8wqz3y3m2v9n4t5c";
@@ -46,18 +46,5 @@ describe("planExtension", () => {
     expect(plan.changes).toEqual([expect.objectContaining({ state: "held", from: "full" })]);
     expect(plan.adds).toBe(false);
     expect(plan.grants).toEqual([held]);
-  });
-
-  it("groups what is asked by place", () => {
-    const plan = planExtension(
-      [],
-      additions(`data:write:${UNIT}`, "node:read", `power:write:${UNIT}`),
-    );
-    expect(
-      [...byPlace(plan.changes).entries()].map(([scope, changes]) => [scope, changes.length]),
-    ).toEqual([
-      [`unit:${UNIT}`, 2],
-      ["node", 1],
-    ]);
   });
 });

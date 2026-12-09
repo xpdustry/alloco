@@ -22,6 +22,7 @@ import { FormDialog } from "./FormDialog.tsx";
 import {
   builtInRolesOf,
   homeScope,
+  NODE_VIEWER_ROLE,
   homeTargets,
   NODE_HOME,
   type RoleHome,
@@ -79,10 +80,11 @@ function InviteForm({
   const fixed = home === NODE_HOME ? NODE_HOME : fixedScope;
   const [scope, setScope] = useState(fixed ?? homeScope(home));
   const [role, setRole] = useState("");
-  const roleId = selected(role, roles);
+  // On the node, the least it can give: who gets more is picked on purpose.
+  const roleId = role === "" && home === NODE_HOME ? NODE_VIEWER_ROLE : selected(role, roles);
   return (
     <FormDialog
-      title="Create invite link"
+      title={home === NODE_HOME ? "Invite to this node" : "Create invite link"}
       description="Generates a single-use link. Anyone with the link can sign in or create an account to join with this role."
       submitLabel="Create invite link"
       pending={create.isPending}
@@ -110,15 +112,19 @@ function InviteForm({
                 id={id}
                 aria-describedby={hint}
                 value={roleId}
-                options={roleOptions(roles)}
+                options={roleOptions(roles, home)}
                 onValueChange={setRole}
               />
             )}
           </Field>
           <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            <span>Scope</span>
+            <span>Scope:</span>
             <span className="text-foreground">
-              <ScopeName org={home} scope={fixed} />
+              {fixed === NODE_HOME ? (
+                "Node (all organisations)"
+              ) : (
+                <ScopeName org={home} scope={fixed} />
+              )}
             </span>
           </p>
         </div>

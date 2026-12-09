@@ -1,7 +1,6 @@
 import type { IdPrefixes } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
-import { inRoleOrder } from "../org/grid.ts";
 import type { Option, Options } from "../ui/options.ts";
 
 type Kind = "node" | "org" | "project" | "unit";
@@ -26,30 +25,9 @@ export interface Place {
   readonly label: string;
 }
 
-/** A role on a place: what the token dialog drafts, row by row. */
-export interface Grant {
-  readonly scope: string;
-  readonly roleId: string;
-}
-
-export interface GrantDraft extends Grant {
-  /** Stable row key for React reconciliation when a row changes scope. */
-  readonly key: number;
-}
-
-let drafted = 0;
-
-export const draftOf = (grant: Grant = { scope: "", roleId: "" }): GrantDraft => {
-  drafted += 1;
-  return { key: drafted, scope: grant.scope, roleId: grant.roleId };
-};
-
-export const grantsOf = (rows: ReadonlyArray<Grant>): Array<Grant> =>
-  rows.map(({ scope, roleId }) => ({ scope, roleId }));
-
 const PATH = " › ";
 
-const NODE_LABEL = "The whole node";
+const NODE_LABEL = "Node (all orgs)";
 
 const NODE_PLACE: Place = { scope: NODE_SCOPE, org: "", kind: "node", label: NODE_LABEL };
 
@@ -94,44 +72,25 @@ export const placeLabel = (places: ReadonlyArray<Place>, scope: string) => {
   return isScopeKind(kind) ? `Unknown ${KINDS[kind]}` : scope;
 };
 
-export const takenBy = (rows: ReadonlyArray<Grant>, index: number): ReadonlySet<string> =>
-  new Set(rows.filter((row, at) => at !== index && row.scope !== "").map((row) => row.scope));
+const KIND_GROUPS: ReadonlyArray<readonly [Kind, string]> = [
+  ["node", "Node"],
+  ["org", "Organisations"],
+  ["project", "Projects"],
+  ["unit", "Servers"],
+];
 
-export const placeOptions = (
-  places: ReadonlyArray<Place>,
-  orgs: ReadonlyArray<Named>,
-  taken: ReadonlySet<string>,
-): Options =>
-  [{ id: "", name: "Node" }, ...orgs].flatMap((org) => {
+/** Every place, grouped by kind; `taken` ones are offered but cannot be picked twice. */
+export const scopeOptions = (places: ReadonlyArray<Place>, taken: ReadonlySet<string>): Options =>
+  KIND_GROUPS.flatMap(([kind, group]) => {
     const options = places
-      .filter((place) => place.org === org.id)
+      .filter((place) => place.kind === kind)
       .map((place): Option => ({
         value: place.scope,
         label: place.label,
         disabled: taken.has(place.scope),
       }));
-    return options.length === 0 ? [] : [{ group: org.name, options }];
+    return options.length === 0 ? [] : [{ group, options }];
   });
-
-export const roleOptions = (
-  roles: ReadonlyArray<Named>,
-  fits: (role: string) => boolean,
-): Options =>
-  inRoleOrder(roles).map((role) => ({
-    value: role.id,
-    label: role.name,
-    disabled: !fits(role.id),
-  }));
-
-export const moveTo = (
-  row: GrantDraft,
-  scope: string,
-  rolesThere: ReadonlyArray<Named>,
-): GrantDraft => ({
-  key: row.key,
-  scope,
-  roleId: rolesThere.some((role) => role.id === row.roleId) ? row.roleId : "",
-});
 
 export const sortGrants = <G extends { readonly scope: string }>(
   places: ReadonlyArray<Place>,
@@ -144,24 +103,12 @@ export const sortGrants = <G extends { readonly scope: string }>(
   return grants.toSorted((a, b) => at(a.scope) - at(b.scope));
 };
 
-export const grantsReady = (
-  rows: ReadonlyArray<Grant>,
-  fits: (row: Grant) => boolean,
-  { allowNone = false }: { readonly allowNone?: boolean } = {},
-) =>
-  (allowNone || rows.length > 0) &&
-  rows.every((row) => row.scope !== "" && row.roleId !== "" && fits(row)) &&
-  new Set(rows.map((row) => row.scope)).size === rows.length;
-
-const grantKey = (grant: Grant | TokenGrant) =>
+const grantKey = (grant: TokenGrant) =>
   "roleId" in grant
     ? `${grant.scope}=${grant.roleId}`
     : `${grant.scope}:${grant.category}=${grant.level}`;
 
-const keyOf = (grants: ReadonlyArray<Grant | TokenGrant>) =>
-  grants.map(grantKey).toSorted().join(",");
+const keyOf = (grants: ReadonlyArray<TokenGrant>) => grants.map(grantKey).toSorted().join(",");
 
-export const sameGrants = (
-  a: ReadonlyArray<Grant | TokenGrant>,
-  b: ReadonlyArray<Grant | TokenGrant>,
-) => keyOf(a) === keyOf(b);
+export const sameGrants = (a: ReadonlyArray<TokenGrant>, b: ReadonlyArray<TokenGrant>) =>
+  keyOf(a) === keyOf(b);

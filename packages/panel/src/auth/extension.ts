@@ -51,15 +51,3 @@ export const planExtension = (
     adds: taken.length > 0,
   };
 };
-
-/** Changes grouped by the place they are asked on, in the order the link names them. */
-export const byPlace = (
-  changes: ReadonlyArray<Change>,
-): ReadonlyMap<string, ReadonlyArray<Change>> => {
-  const places = new Map<string, Array<Change>>();
-  for (const change of changes) {
-    const scope = change.addition.scope;
-    places.set(scope, [...(places.get(scope) ?? []), change]);
-  }
-  return places;
-};

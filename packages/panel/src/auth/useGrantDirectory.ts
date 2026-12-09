@@ -15,16 +15,17 @@ import {
 import { useMe } from "../navigation/me.ts";
 import { BUILT_IN_ROLES, NODE_BUILT_IN_ROLES, roleNameOf } from "../org/grid.ts";
 import { useUnitReads } from "../projects/orgUnits.ts";
-import { type Grant, NODE_SCOPE, type Place, placesOf } from "./grants.ts";
-
-type Role = Pick<Schemas["Role"], "id" | "name">;
+import { NODE_SCOPE, type Place, placesOf } from "./grants.ts";
 
 export interface GrantDirectory {
   readonly orgs: ReadonlyArray<Schemas["Organisation"]>;
   readonly failure: Failure | null;
   readonly places: ReadonlyArray<Place>;
-  readonly rolesOf: (scope: string) => ReadonlyArray<Role>;
+  /** True while scopes or readable role lists needed to expand custom roles are still loading. */
+  readonly rolesLoading: boolean;
   readonly roleName: (scope: string, role: string) => string;
+  /** What a role held on `scope` gives; `undefined` for a custom role this person cannot list. */
+  readonly levelsOfRole: (scope: string, role: string) => Schemas["Levels"] | undefined;
 }
 
 const LOADING: RemoteData<never> = { state: "loading" };
@@ -44,16 +45,26 @@ export const useGrantDirectory = (): GrantDirectory => {
     { action: "role.list", targets: { scope: NODE_SCOPE } },
     ...orgs.map((org) => ({ action: "role.list", targets: { org: org.id } }) as const),
   ]);
-  const nodeRoles = useQuery({
+  const nodeRolesQuery = useQuery({
     ...rolesQuery(NODE_SCOPE),
     enabled: onNode && nodeGate?.allowed === true,
-  }).data?.roles;
+  });
+  const nodeRoles = nodeRolesQuery.data?.roles;
   const roleLists = useQueries({
     queries: orgs.map((org, index) => ({
       ...rolesQuery(org.id),
       enabled: roleGates[index]?.allowed === true,
     })),
   });
+  const rolesLoading =
+    orgsRead.state === "loading" ||
+    projectReads.some((read) => read.state === "loading") ||
+    unitReads.some((read) => read.state === "loading") ||
+    (onNode &&
+      (nodeGate?.state === "checking" ||
+        (nodeGate?.allowed === true && nodeRolesQuery.isPending))) ||
+    roleGates.some((gate) => gate.state === "checking") ||
+    orgs.some((_, index) => roleGates[index]?.allowed === true && roleLists[index]?.isPending);
   const places = placesOf(
     orgs,
     (org) => dataOf(projectReads[orgs.findIndex((each) => each.id === org)] ?? LOADING) ?? [],
@@ -70,29 +81,11 @@ export const useGrantDirectory = (): GrantDirectory => {
     orgs,
     failure: failureOf([orgsRead, ...projectReads, ...unitReads]),
     places,
-    rolesOf: (scope) =>
-      orgRoles(scope) ?? (scope === NODE_SCOPE ? NODE_BUILT_IN_ROLES : BUILT_IN_ROLES),
+    rolesLoading,
     roleName: (scope, role) => roleNameOf(orgRoles(scope), role),
+    levelsOfRole: (scope, role) =>
+      [...(orgRoles(scope) ?? []), ...BUILT_IN_ROLES, ...NODE_BUILT_IN_ROLES].find(
+        (each) => each.id === role,
+      )?.levels,
   };
-};
-
-const checkOf = (token: string | null, grant: Grant): Schemas["Check"] =>
-  token === null
-    ? { action: "token.mint", targets: { grants: [grant] } }
-    : { action: "token.update", targets: { resource: token, grants: [grant] } };
-
-export const useGrantFits = (
-  directory: GrantDirectory,
-  rows: ReadonlyArray<Grant>,
-  token: string | null,
-) => {
-  const pairs = rows
-    .filter((row) => row.scope !== "")
-    .flatMap((row) =>
-      directory.rolesOf(row.scope).map((role) => ({ scope: row.scope, roleId: role.id })),
-    );
-  const decisions = useCapabilities(pairs.map((pair) => checkOf(token, pair)));
-  return (grant: Grant) =>
-    decisions[pairs.findIndex((pair) => pair.scope === grant.scope && pair.roleId === grant.roleId)]
-      ?.allowed === true;
 };
