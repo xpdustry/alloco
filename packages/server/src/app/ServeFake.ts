@@ -4,6 +4,7 @@ import * as Arr from "effect/Array";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Str from "effect/String";
 
@@ -28,11 +29,17 @@ const Main = Layer.unwrap(
     const port = yield* Config.Port("ALLOCO_PORT").pipe(Config.withDefault(4180));
     const panelDir = yield* Config.String("ALLOCO_PANEL_DIR").pipe(Config.withDefault(PANEL_DIR));
     const origins = yield* Origins;
+    // The smoke suite shortens the waits a person watching the fake node should see.
+    const slow = yield* Config.Duration("ALLOCO_FAKE_SLOW").pipe(Config.option);
     const dataDir = yield* FakeNode.tempDataDir;
     const minimumLevel = yield* Logger.minimumLevelConfig("ALLOCO_LOG_LEVEL");
-    return FakeNode.layer({ port, dataDir, panelDir, origins }).pipe(
-      Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, minimumLevel)),
-    );
+    return FakeNode.layer({
+      port,
+      dataDir,
+      panelDir,
+      origins,
+      slow: Option.getOrUndefined(slow),
+    }).pipe(Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, minimumLevel)));
   }),
 ).pipe(Layer.provide(NodeFileSystem.layer));
 

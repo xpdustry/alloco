@@ -1,20 +1,17 @@
 import { defineConfig, devices } from "@playwright/test";
 
-/**
- * The built panel served by the node over fakes (`pnpm serve:fake`), on loopback only;
- * `ALLOCO_E2E_PORT` moves it off 4180 where another node already listens there.
- */
-const PORT = Number(process.env["ALLOCO_E2E_PORT"] ?? 4180);
+import { nodeOf, WORKERS } from "./e2e/nodes.ts";
+
+/** Only what the fake node does slowly so the panel shows it: long enough for a flow to see. */
+const SLOW = "2 seconds";
 
 export default defineConfig({
   testDir: "e2e",
-  // One seeded node: flows change its servers and files, so they run one after another.
-  workers: 1,
-  fullyParallel: false,
+  workers: WORKERS,
+  fullyParallel: true,
   forbidOnly: process.env["CI"] !== undefined,
   reporter: process.env["CI"] === undefined ? "list" : [["list"], ["github"]],
   use: {
-    baseURL: `http://127.0.0.1:${PORT}`,
     trace: "retain-on-failure",
   },
   projects: [
@@ -22,13 +19,16 @@ export default defineConfig({
       name: "desktop",
       use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
     },
-    { name: "phone", use: { ...devices["Pixel 7"] } },
+    // Flows whose screens change with the width; the rest are the same requests on a phone.
+    { name: "phone", use: { ...devices["Pixel 7"] }, grep: /@mobile/u },
   ],
-  webServer: {
-    command: "pnpm --dir ../.. serve:fake",
-    url: `http://127.0.0.1:${PORT}/v1/healthz`,
+  // The built panel served by the node over fakes (`pnpm serve:fake`), on loopback only. Started
+  // one after another: the first builds the panel the others serve.
+  webServer: Array.from({ length: WORKERS }, (_, index) => ({
+    command: index === 0 ? "pnpm --dir ../.. serve:fake" : "node ../server/src/app/ServeFake.ts",
+    url: `${nodeOf(index).url}/v1/healthz`,
     timeout: 180_000,
     reuseExistingServer: process.env["CI"] === undefined,
-    env: { ALLOCO_PORT: String(PORT) },
-  },
+    env: { ALLOCO_PORT: String(nodeOf(index).port), ALLOCO_FAKE_SLOW: SLOW },
+  })),
 });
