@@ -52,6 +52,16 @@ const detailLine = (detail: Detail) => {
   return parts.length === 0 ? null : parts.join(", ");
 };
 
+/** `dependencies` counts who was late; lines written before it say how long the wait was instead. */
+const waitedOut = (detail: Detail) => {
+  const late = detail["dependencies"];
+  if (typeof late !== "number")
+    return `after dependency wait timed out${minutes(detail["waitedMs"])}`;
+  return late === 1
+    ? "without a dependency that was not ready in time"
+    : `without ${late} dependencies that were not ready in time`;
+};
+
 const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>> = {
   "unit.created": () => ({
     before: "Created",
@@ -70,7 +80,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   }),
   "unit.start.waitTimedOut": (detail) => ({
     before: "Started",
-    after: `after dependency wait timed out${minutes(detail["waitedMs"])}`,
+    after: waitedOut(detail),
     glyph: "warn",
     tone: "self",
     note: null,

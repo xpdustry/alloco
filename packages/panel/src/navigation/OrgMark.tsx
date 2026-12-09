@@ -3,10 +3,10 @@ import { cn } from "../ui/cn.ts";
 const MARKS = [
   "bg-tone-game",
   "bg-chart-3",
-  "bg-chart-1",
+  "bg-tone-database",
   "bg-chart-2",
   "bg-chart-4",
-  "bg-addr-domain",
+  "bg-tone-service",
 ] as const;
 
 const markOf = (id: string) => {

@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { AlertsBell } from "../alerts/AlertsBell.tsx";
 import { orgQuery, orgsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { useAwaitedStream, useLiveness } from "../api/events.ts";
@@ -348,6 +349,7 @@ function TopBar({
       >
         <Search />
       </Button>
+      {org === null ? null : <AlertsBell org={org} />}
       {pending ? PENDING_LINE : null}
     </header>
   );
