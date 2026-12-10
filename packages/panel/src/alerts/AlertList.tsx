@@ -1,4 +1,4 @@
-import { Bytes } from "@alloco/contract/pure";
+import { Bytes, Retention } from "@alloco/contract/pure";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   Archive,
@@ -235,7 +235,12 @@ function BackupText({ fault }: { readonly fault: Fault }) {
   }).data?.backups;
   const now = useNow();
   const good = backups
-    ?.filter((backup) => backup.volume.id === volume && backup.state === "done")
+    ?.filter(
+      (backup) =>
+        backup.volume.id === volume &&
+        backup.state === "done" &&
+        !Retention.isTransfer(backup.kind),
+    )
     .map((backup) => backup.finishedAt ?? backup.createdAt)
     .toSorted()
     .at(-1);

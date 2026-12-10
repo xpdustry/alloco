@@ -21,7 +21,7 @@ export const CURSOR = "boot1:7";
 export interface Sent {
   readonly method: string;
   readonly path: string;
-  /** A JSON body as parsed, raw bytes otherwise, `undefined` without one. */
+  /** A JSON body as parsed, raw bytes otherwise (a stream's gathered), `undefined` without one. */
   readonly body: unknown;
 }
 
@@ -103,6 +103,9 @@ const encodeJson = Schema.encodeEffect(Json);
 export const parsed = (text: string | undefined) => Effect.orDie(decodeJson(text ?? "null"));
 
 const bodyOf = (request: Parameters<Parameters<typeof HttpClient.make>[0]>[0]) => {
+  if (request.body._tag === "Stream") {
+    return Stream.mkUint8Array(Stream.orDie(request.body.stream));
+  }
   if (request.body._tag !== "Uint8Array") return Effect.undefined;
   return request.body.contentType.startsWith("application/json")
     ? Effect.orDie(decodeJson(decoder.decode(request.body.body)))
@@ -120,6 +123,8 @@ const streamed = (chunks: ReadonlyArray<Uint8Array>) =>
 /** A node answering each request from `script`, 404 for anything it leaves out; what was sent. */
 export const node = (script: (sent: Sent) => Answer | undefined) => {
   const sent: Array<Sent> = [];
+  /** Each request's headers, in the order of `sent`. */
+  const headers: Array<Readonly<Record<string, string>>> = [];
   const client = HttpClient.make(
     Effect.fnUntraced(function* (request, url) {
       const one: Sent = {
@@ -128,6 +133,7 @@ export const node = (script: (sent: Sent) => Answer | undefined) => {
         body: yield* bodyOf(request),
       };
       sent.push(one);
+      headers.push(request.headers);
       const answer = script(one) ?? NOT_FOUND;
       if (answer.delay !== undefined) yield* Effect.sleep(answer.delay);
       if (answer.status === 0) {
@@ -154,7 +160,7 @@ export const node = (script: (sent: Sent) => Answer | undefined) => {
       );
     }),
   );
-  return { sent, layer: Layer.succeed(HttpClient.HttpClient, client) };
+  return { sent, headers, layer: Layer.succeed(HttpClient.HttpClient, client) };
 };
 
 export type Node = ReturnType<typeof node>;

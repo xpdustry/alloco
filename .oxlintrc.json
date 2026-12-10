@@ -227,6 +227,7 @@
       "files": ["packages/server/src/**/*.ts"],
       "excludeFiles": [
         "packages/server/src/**/*.test.ts",
+        "packages/server/src/app/docker-labs/VolumeTrees.ts",
         "packages/server/src/host/Native.ts",
         "packages/server/src/worker/contained/Modes.ts",
         "packages/server/src/worker/contained/TestFuzz.ts",

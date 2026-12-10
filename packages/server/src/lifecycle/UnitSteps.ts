@@ -9,7 +9,7 @@
  * Each step is idempotent and checks the current state when it runs, not what the request saw.
  */
 import { Access, Catalog, Errors, type Events, Ids } from "@alloco/contract";
-import { OperationSteps } from "@alloco/contract/pure";
+import { OperationSteps, Retention } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -29,7 +29,7 @@ import { RouteSignal } from "#gateway/RouteSignal.ts";
 import { StepFailed, StepRefused } from "#ops/Errors.ts";
 import * as Journal from "#ops/Journal.ts";
 import * as Steps from "#ops/Steps.ts";
-import { backupsHolding } from "#storage/BackupRecords.ts";
+import { backupsHolding, claimDeletion } from "#storage/BackupRecords.ts";
 import { ManagedFiles, placesOf, recordRedactions } from "#storage/ManagedFiles.ts";
 import { claimVolume, settleOwnership } from "#storage/VolumeMounts.ts";
 import { fetchVolume } from "#storage/VolumeRows.ts";
@@ -523,7 +523,16 @@ const make = Effect.gen(function* () {
       );
       if (Option.isNone(volume) || volume.value.mounters.length > 0) continue;
       const backups = yield* backupsHolding(id);
-      if (Arr.some(backups, (backup) => backup.state !== "failed")) continue;
+      const held = (backup: (typeof backups)[number]) =>
+        Retention.isTransfer(backup.kind)
+          ? backup.state === "running" || backup.pinned > 0
+          : backup.state !== "failed";
+      if (Arr.some(backups, held)) continue;
+      // Its exports and uploads go with it; the next backup sweep finishes their deletion.
+      for (const backup of Arr.filter(backups, (each) => Retention.isTransfer(each.kind))) {
+        const claimed = yield* claimDeletion(backup, now);
+        events.push(...claimed.events);
+      }
       const [, alerts] = yield* EndedAlerts.during(sql`
         UPDATE volume SET deleted_at = ${now}, updated_at = ${now}
         WHERE id = ${id} AND deleted_at IS NULL

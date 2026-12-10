@@ -57,6 +57,7 @@ export type Known =
   | LifecycleErrors.EngineConflict
   | LifecycleErrors.BackupStoreError
   | LifecycleErrors.BackupDestinationInvalid
+  | LifecycleErrors.UploadTooLarge
   | SystemErrors.LoginThrottled
   | SystemErrors.SystemBackupFailed
   | SystemErrors.UpdaterUnavailable
@@ -101,13 +102,18 @@ const unauthenticated = () => Errors.Unauthenticated.make({});
 const engineOffline = () => Errors.EngineOffline.make({});
 const notFound = (id: string) => Errors.NotFound.make({ id });
 
-/** Outage problems declared only on specific endpoints; anywhere else they become defects. */
-type Outage = Errors.EngineOffline | Errors.Unavailable | Errors.TooManyRequests;
+/** Problems declared only on specific endpoints; anywhere else they become defects. */
+type Outage =
+  | Errors.EngineOffline
+  | Errors.Unavailable
+  | Errors.TooManyRequests
+  | Errors.PayloadTooLarge;
 
 const OUTAGES: ReadonlySet<string> = new Set<Outage["_tag"]>([
   "EngineOffline",
   "Unavailable",
   "TooManyRequests",
+  "PayloadTooLarge",
 ]);
 const isOutage = (problem: Problem | Outage): problem is Outage => OUTAGES.has(problem._tag);
 
@@ -205,6 +211,8 @@ const problemOf = (error: Known): Problem | Outage | undefined =>
     RootlessEngine: engineOffline,
     BackupStoreError: () => Errors.Unavailable.make({ service: "backup_store" }),
     BackupDestinationInvalid: (bad) => conflict("backup_destination_invalid", bad.detail),
+    UploadTooLarge: (big) =>
+      Errors.PayloadTooLarge.make({ detail: big.detail, limitBytes: big.limitBytes }),
     ConsoleRingError: defect,
     HostFsError: defect,
     SymlinkRefused: defect,
@@ -262,6 +270,14 @@ export const problemsThrottled = <A, E extends Known, R>(
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, Problem | Errors.TooManyRequests, R> =>
   Effect.catch(effect, (error: Known) => failWithThrottle(error));
+
+const failWithUpload = failAllowing("PayloadTooLarge");
+
+/** For a streamed upload: the usual problems, plus 413 for a body too large. */
+export const problemsOnUpload = <A, E extends Known, R>(
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, Problem | Errors.PayloadTooLarge, R> =>
+  Effect.catch(effect, (error: Known) => failWithUpload(error));
 
 export const problemsOnEngine = <A, E extends Known, R>(
   effect: Effect.Effect<A, E, R>,

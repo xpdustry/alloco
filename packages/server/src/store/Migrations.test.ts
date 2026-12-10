@@ -518,6 +518,119 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
       }),
   );
 
+  it.effect("rebuilds backups for transfers, keeping every row, its order, format and pin", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 5);
+      const project = "prj_00000000000000000000000001";
+      const volume = "vol_00000000000000000000000001";
+      const backup = (id: number, kind: string, destination: string, key: string) =>
+        `INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
+           object_key, state, size_bytes, sha256, created_at, finished_at)
+         VALUES ('bak_0000000000000000000000000${id}', '${project}', '${volume}', 'world',
+           '${destination}', '${kind}', '${key}', 'done', 10, 'aa', ${id}, ${id})`;
+      withFile(file, (db) => {
+        for (const statement of [...SEED, ...DOMAINS]) db.exec(statement);
+        db.exec(`INSERT INTO integration (id, organisation_id, name, kind, address, access_key_id,
+            created_at, updated_at)
+          VALUES ('int_00000000000000000000000001', 'org_00000000000000000000000001', 'bucket',
+            's3', 'https://s3.example.com/b', 'key', 1, 1)`);
+        db.exec(`INSERT INTO volume (id, project_id, name, cap_bytes, created_at, updated_at)
+          VALUES ('${volume}', '${project}', 'world', 1024, 1, 1)`);
+        db.exec(backup(1, "manual", '{"kind":"local"}', `${volume}/old.tar`));
+        db.exec(backup(2, "safety", '{"kind":"local"}', `${volume}/b2.tar.zst`));
+        db.exec(
+          backup(
+            3,
+            "scheduled",
+            '{"kind":"s3","integrationId":"int_00000000000000000000000001"}',
+            `${volume}/b3.tar.zst`,
+          ),
+        );
+        db.exec(
+          `UPDATE volume SET restore_safety_id = 'bak_00000000000000000000000002' WHERE id = '${volume}'`,
+        );
+      });
+      const before = rowsOf(file, "SELECT id, seq FROM backup ORDER BY id");
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+      assert.deepStrictEqual(rowsOf(file, "SELECT id, seq FROM backup ORDER BY id"), before);
+      assert.deepStrictEqual(
+        rowsOf(
+          file,
+          "SELECT id, kind, format, destination_integration_id AS integration FROM backup ORDER BY id",
+        ),
+        [
+          {
+            id: "bak_00000000000000000000000001",
+            kind: "manual",
+            format: "tar",
+            integration: null,
+          },
+          {
+            id: "bak_00000000000000000000000002",
+            kind: "safety",
+            format: "tar.zst",
+            integration: null,
+          },
+          {
+            id: "bak_00000000000000000000000003",
+            kind: "scheduled",
+            format: "tar.zst",
+            integration: "int_00000000000000000000000001",
+          },
+        ],
+      );
+      assert.deepStrictEqual(rowsOf(file, "SELECT restore_safety_id AS pin FROM volume"), [
+        { pin: "bak_00000000000000000000000002" },
+      ]);
+      withFile(file, (db) => {
+        assert.deepStrictEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+        const upload = (id: number) =>
+          db.exec(`INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json,
+              kind, object_key, state, size_bytes, uploaded_by, created_at, expires_at)
+            VALUES ('bak_0000000000000000000000000${id}', '${project}', '${volume}', 'world',
+              '{"kind":"local"}', 'uploaded', '${volume}/bak_${id}.upload', 'running', 9,
+              'person:per_00000000000000000000000001', 9, 99)`);
+        upload(4);
+        assert.throws(() => upload(5), /UNIQUE/u, "one upload arrives into a volume at a time");
+        assert.throws(
+          () =>
+            db.exec(`INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json,
+                kind, object_key, state, created_at, expires_at)
+              VALUES ('bak_00000000000000000000000006', '${project}', '${volume}', 'world',
+                '{"kind":"s3","integrationId":"int_00000000000000000000000001"}', 'export', 'k',
+                'running', 9, 99)`),
+          /CHECK/u,
+          "an export stays on the node",
+        );
+        assert.throws(
+          () =>
+            db.exec(`INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json,
+                kind, object_key, state, created_at, expires_at)
+              VALUES ('bak_00000000000000000000000007', '${project}', '${volume}', 'world',
+                '{"kind":"local"}', 'manual', 'k', 'running', 9, 99)`),
+          /CHECK/u,
+          "a manual backup never expires",
+        );
+        assert.throws(
+          () =>
+            db.exec(
+              `UPDATE volume SET restore_safety_id = 'bak_00000000000000000000000004' WHERE id = '${volume}'`,
+            ),
+          /only a safety backup is pinned/u,
+        );
+        assert.throws(
+          () => db.exec(`UPDATE volume SET deleted_at = 9 WHERE id = '${volume}'`),
+          /the volume still has backups/u,
+          "0001's triggers came back",
+        );
+      });
+    }),
+  );
+
   it.effect(
     "makes every node admin a Node Admin on the node, keeps every other right, and drops approvals",
     () =>

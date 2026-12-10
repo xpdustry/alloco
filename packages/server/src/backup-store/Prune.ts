@@ -18,7 +18,7 @@ export const Tiers = Schema.Struct({
 });
 export type Tiers = typeof Tiers.Type;
 
-export type BackupKind = "scheduled" | "manual" | "safety";
+export type BackupKind = "scheduled" | "manual" | "safety" | "export" | "uploaded";
 
 export interface Candidate {
   readonly id: string;

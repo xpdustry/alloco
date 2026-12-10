@@ -177,6 +177,67 @@ describe("Check", () => {
     assert.deepInclude(check(reserved, entry("alloco-notes")), { entries: 1 });
   });
 
+  const managed: Policy = { ...base, managed: ["config/motd.txt", "secret"] };
+  const THERE = "alloco manages a file there";
+  const INSIDE = "alloco manages a file inside it";
+  const BELOW = "a file alloco manages";
+
+  it.each([
+    ["a directory at a managed file", [entry("config/motd.txt", "directory")], THERE],
+    ["a directory at a top-level managed file", [entry("secret", "directory")], THERE],
+    ["a file where its folder goes", [entry("config")], INSIDE],
+    ["a symlink where its folder goes", [entry("config", "symlink", { link: "/etc" })], INSIDE],
+    ["an entry below it, its folder implied", [entry("config/motd.txt/inner")], BELOW],
+    ["an entry deep below it", [entry("secret/a/b", "directory")], BELOW],
+    [
+      "an entry below it after the file itself",
+      [entry("config/motd.txt"), entry("config/motd.txt/inner")],
+      BELOW,
+    ],
+    [
+      "an entry below it before the file itself",
+      [entry("config/motd.txt/inner"), entry("config/motd.txt")],
+      BELOW,
+    ],
+    ["a file at its folder after an entry in it", [entry("config/other"), entry("config")], INSIDE],
+    [
+      "a file at its folder before an entry in it",
+      [entry("config"), entry("config/other")],
+      INSIDE,
+    ],
+  ] as const)("refuses %s, from the archive alone", (_name, entries, reason) => {
+    assert.include(refusalOf(managed, ...entries), reason);
+  });
+
+  it("takes anything but a directory at a managed path, and folders leading to one", () => {
+    for (const kind of ["regular file", "symlink", "FIFO"] as const) {
+      const at = kind === "symlink" ? { link: "x" } : {};
+      assert.deepInclude(check(managed, entry("config/motd.txt", kind, at)), { entries: 1 });
+    }
+    assert.deepInclude(
+      check(
+        managed,
+        entry("config", "directory"),
+        entry("config/motd.txt"),
+        entry("config/motd.txt.bak"),
+        entry("secrets/x"),
+      ),
+      { entries: 4 },
+    );
+  });
+
+  it("lands no managed entry nor any hard link to its data, and relinks to data that lands", () => {
+    const checker = new Checker(managed);
+    const landing = (name: string, kind: Entry["kind"] = "hard link", link = "") =>
+      checker.add(entry(name, kind, { link }));
+    assert.isUndefined(landing("config/motd.txt", "regular file"));
+    assert.isUndefined(landing("one", "hard link", "config/motd.txt"));
+    assert.isUndefined(landing("two", "hard link", "one"));
+    assert.deepInclude(landing("data", "regular file"), { name: "data" });
+    assert.isUndefined(landing("secret", "hard link", "data"));
+    assert.deepInclude(landing("alias", "hard link", "secret"), { name: "alias", link: "data" });
+  });
+
   const header = (extra: Partial<TarStream.Header>): TarStream.Header => ({
     name: "x",
     size: 0,

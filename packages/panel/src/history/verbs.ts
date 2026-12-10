@@ -346,6 +346,20 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     tone: "plain",
     note: null,
   }),
+  "volume.export": (detail) => ({
+    before: `Exported volume ${text(detail["volume"]) ?? ""}`.trim(),
+    after: "",
+    glyph: "backup",
+    tone: "plain",
+    note: null,
+  }),
+  "volume.import": (detail) => ({
+    before: `Imported an archive into volume ${text(detail["volume"]) ?? ""}`.trim(),
+    after: "",
+    glyph: "backup",
+    tone: "plain",
+    note: null,
+  }),
   "operation.recovered": (detail) => ({
     before: "Resolved a stuck operation",
     after: "",

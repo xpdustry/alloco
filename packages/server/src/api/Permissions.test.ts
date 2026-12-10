@@ -496,6 +496,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "backups.deleteBackup": ADMINISTERS,
   "backups.backUpVolume": WRITER,
   "backups.restoreBackup": { ...ADMINISTERS, request: body({}) },
+  "backups.uploadVolumeArchive": { ...ADMINISTERS, request: () => bytes },
   "builds.listBuilds": {},
   "builds.createBuild": {
     ...ADMINISTERS,

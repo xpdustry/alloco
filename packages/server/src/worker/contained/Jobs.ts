@@ -22,14 +22,30 @@ const BackupJob = Schema.Struct({
 });
 export type BackupJob = typeof BackupJob.Type;
 
-const RestoreJob = Schema.Struct({
+/** What a restore checks before it changes anything. */
+const ArchiveCheck = {
+  /** The volume's path, which the path-length rules measure against. */
   volume: Schema.String,
   archive: Schema.String,
+  /**
+   * `backup`: an archive alloco wrote, a zstd or plain tar whose owners and modes it keeps.
+   * `upload`: an archive someone sent, any format Files extracts, landed owned by the volume's
+   * owner without special bits.
+   */
+  source: Schema.Literals(["backup", "upload"]),
   /** Expected archive SHA-256 hex digest; `""` skips verification. */
   sha256: Schema.String,
   room: Room,
-  shared: Schema.NullOr(Schema.Struct({ ownerUid: Schema.Int, shareGid: Schema.Int })),
   exclude: Exclude,
+};
+
+/** A restore's first pass on its own, reading the archive alone, the volume never mounted. */
+const CheckJob = Schema.Struct(ArchiveCheck);
+export type CheckJob = typeof CheckJob.Type;
+
+const RestoreJob = Schema.Struct({
+  ...ArchiveCheck,
+  shared: Schema.NullOr(Schema.Struct({ ownerUid: Schema.Int, shareGid: Schema.Int })),
 });
 export type RestoreJob = typeof RestoreJob.Type;
 
@@ -90,6 +106,7 @@ export type ResolveUserJob = typeof ResolveUserJob.Type;
 
 export const JOBS = {
   backup: BackupJob,
+  check: CheckJob,
   restore: RestoreJob,
   seed: SeedJob,
   extract: ExtractJob,

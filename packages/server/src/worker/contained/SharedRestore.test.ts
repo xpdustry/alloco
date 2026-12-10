@@ -44,6 +44,7 @@ const archiveOf = async (...members: ReadonlyArray<Member>) => {
 const sharedJob = (volume: string, archive: string, owner: number, group: number): RestoreJob => ({
   volume,
   archive,
+  source: "backup",
   sha256: "",
   room: ROOM,
   shared: { ownerUid: owner, shareGid: group },
@@ -114,7 +115,7 @@ describe("Volume's shared restore", () => {
       }),
     );
     assert.instanceOf(error, Stopped);
-    assert.isTrue(error instanceof Stopped && error.deleted);
+    assert.isTrue(error instanceof Stopped && error.mutated === true);
     assert.include(String(error instanceof Stopped ? error.reason : ""), "Operation not supported");
   });
 
@@ -143,7 +144,7 @@ describe("Volume's shared restore", () => {
         }),
       );
       assert.instanceOf(error, Stopped);
-      assert.isTrue(error instanceof Stopped && error.deleted);
+      assert.isTrue(error instanceof Stopped && error.mutated === true);
       assert.instanceOf(error instanceof Stopped ? error.reason : undefined, DiskFull);
       assert.deepStrictEqual(ownedBy(volume, 0), []);
     } finally {
@@ -173,7 +174,7 @@ describe("Volume's shared restore", () => {
           setfacl: fakeSetfacl(false).script,
         }),
       );
-      assert.isTrue(error instanceof Stopped && !error.deleted);
+      assert.isTrue(error instanceof Stopped && error.mutated === false);
     } finally {
       NodeChildProcess.execFileSync("chattr", ["-i", immutable]);
     }

@@ -157,6 +157,7 @@ const WEIGHTS: Readonly<Record<string, number>> = {
   StorageFailures: 28,
   ManagedFiles: 26,
   Quota: 22,
+  VolumeTransfer: 20,
   Conformance: 18,
   QuietVolumes: 16,
   WorkerRecovery: 14,
@@ -221,6 +222,7 @@ const SHARED = new Set([
   "StorageFailures",
   "Updater",
   "Volumes",
+  "VolumeTransfer",
   "WorkerRecovery",
 ]);
 

@@ -13,6 +13,9 @@ import * as Rows from "#store/Rows.ts";
 
 export const BackupState = Schema.Literals(["running", "done", "failed", "deleting", "missing"]);
 
+export const BackupKind = Schema.Literals(["scheduled", "manual", "safety", "export", "uploaded"]);
+export type BackupKind = typeof BackupKind.Type;
+
 /** Checks whether an unfinished restore reads `backup` (mirrors `backups_pinned` for clear errors). */
 export const restoringFrom = (sql: SqlClient.SqlClient, backup: Statement.Fragment) => sql`
   EXISTS (
@@ -136,6 +139,7 @@ export const claimDeletion = (backup: Named, now: number) =>
 const VolumeBackupRow = Schema.Struct({
   id: Ids.BackupId,
   project_id: Ids.ProjectId,
+  kind: BackupKind,
   state: BackupState,
   pinned: Schema.Int,
 });
@@ -143,7 +147,7 @@ const VolumeBackupRow = Schema.Struct({
 export const backupsHolding = (volume: Ids.VolumeId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT b.id, b.project_id, b.state, ${restoringFrom(sql, sql`b.id`)} AS pinned
+      SELECT b.id, b.project_id, b.kind, b.state, ${restoringFrom(sql, sql`b.id`)} AS pinned
       FROM backup b
       WHERE b.volume_id = ${volume}
       ORDER BY b.seq

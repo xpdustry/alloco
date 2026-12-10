@@ -9,7 +9,6 @@
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Str from "effect/String";
 
 import { Backups } from "#lifecycle/Backups.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
@@ -19,16 +18,10 @@ import * as TestStore from "#store/TestStore.ts";
 
 import { signedIn, volumeIn } from "../TestNode.ts";
 import * as Lab from "./Lab.ts";
+import { LISTING, parse, promised, sharingAcl, shellIn } from "./VolumeTrees.ts";
 
 const SHARE_GID = 2000;
-
-/** Mode, owner and ACL of `/v/world/region`, in a stable order. */
-const SHARING_ACL = [
-  "find /v/world/region -maxdepth 0 | while IFS= read -r path; do",
-  '  stat -c "%n %a %u:%g" "$path"',
-  '  getfacl -cp "$path" 2>/dev/null | grep -v "^$"',
-  "done",
-].join("\n");
+const SHARING_ACL = sharingAcl("world/region");
 
 /** What the two servers leave in the volume, each as its own uid with the share group added. */
 const OWNER_WRITES = [
@@ -56,65 +49,6 @@ const OTHER_WRITES = [
   "ln -s other.yml plugins/current.yml",
 ].join("\n");
 
-/** One line per entry below `/v`: name, type, mode, uid, size, inode, link target, contents. */
-const LISTING = [
-  "cd /v",
-  "find . -mindepth 1 | LC_ALL=C sort | while IFS= read -r path; do",
-  '  line=$(stat -c "%F|%a|%u|%s|%i" "$path")',
-  '  link=""; sum=""',
-  '  if [ -L "$path" ]; then link=$(readlink "$path"); fi',
-  '  if [ -f "$path" ] && [ ! -L "$path" ]; then sum=$(sha256sum "$path" | cut -d" " -f1); fi',
-  '  printf "%s|%s|%s|%s\\n" "$path" "$line" "$link" "$sum"',
-  "done",
-].join("\n");
-
-interface Entry {
-  readonly type: string;
-  readonly mode: number;
-  readonly uid: string;
-  readonly size: number;
-  readonly link: string;
-  readonly sha256: string;
-  /** The first name, in listing order, of the inode this entry is a name of. */
-  readonly inode: string;
-}
-
-const parse = (listing: string): Record<string, Entry> => {
-  const entries: Record<string, Entry> = {};
-  const firstNames = new Map<string, string>();
-  for (const line of Arr.filter(Str.split(listing, "\n"), Str.isNonEmpty)) {
-    const fields = Str.split(line, "|");
-    const field = (index: number) => fields[index] ?? "";
-    const path = field(0);
-    const type = field(1);
-    const inode = field(5);
-    if (!firstNames.has(inode)) firstNames.set(inode, path);
-    entries[path] = {
-      type,
-      mode: Number.parseInt(field(2), 8),
-      uid: field(3),
-      size: type === "directory" ? 0 : Number(field(4)),
-      link: field(6),
-      sha256: field(7),
-      inode: firstNames.get(inode) ?? path,
-    };
-  }
-  return entries;
-};
-
-/**
- * What a shared restore promises of an entry: everything but its group, its set-id bits on a
- * file, and group permissions that are the share group's to read and write (a symlink's mode is
- * no permission at all).
- */
-const promised = (entry: Entry) => ({
-  ...entry,
-  mode:
-    entry.type === "symbolic link"
-      ? 0
-      : entry.mode & 0o707 & ~(entry.type === "directory" ? 0 : 0o6000),
-});
-
 layer(TestStore.platform, { excludeTestServices: true })(
   "Lab: a whole shared tree restored",
   (it) => {
@@ -130,23 +64,7 @@ layer(TestStore.platform, { excludeTestServices: true })(
           const readDb = yield* ReadDb;
           const record = yield* readDb.read(VolumeRows.fetchVolume(volume.id));
           const engineVolume = record.allocation?.preparation.engineVolume ?? "";
-          const as = (user: string, script: string) =>
-            Lab.docker([
-              "run",
-              "--rm",
-              "--network",
-              "none",
-              "--user",
-              user,
-              "--group-add",
-              String(SHARE_GID),
-              "-v",
-              `${engineVolume}:/v`,
-              tools,
-              "sh",
-              "-euc",
-              script,
-            ]);
+          const as = shellIn(engineVolume, tools, SHARE_GID);
           yield* as("1000:1000", OWNER_WRITES);
           yield* as("2001:2001", OTHER_WRITES);
           const aclBefore = yield* as("1000:1000", SHARING_ACL);
@@ -157,7 +75,7 @@ layer(TestStore.platform, { excludeTestServices: true })(
           const backups = yield* Backups;
           const operationRunner = yield* OperationRunner;
           const backingUp = yield* backups.backup(signed.admin, volume.id);
-          const taken = yield* operationRunner.awaitOperation(backingUp);
+          const taken = yield* operationRunner.awaitOperation(backingUp.operationId);
           assert.strictEqual(taken.state, "done", taken.error ?? "");
           const listed = yield* backups.list(signed.admin, signed.project.id);
           const backup = yield* Effect.fromOption(

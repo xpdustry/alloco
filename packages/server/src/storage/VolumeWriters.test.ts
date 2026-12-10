@@ -174,7 +174,7 @@ const HOST_WRITERS: ReadonlyArray<{
   readonly path: string;
   readonly write: (
     scene: Scene,
-  ) => Effect.Effect<void, never, Files.Files | ManagedFiles | KeyPatches>;
+  ) => Effect.Effect<void, never, Files.Files | ManagedFiles | KeyPatches | OperationRunner>;
 }> = [
   {
     writer: "a Files save",
@@ -201,7 +201,8 @@ const HOST_WRITERS: ReadonlyArray<{
           const files = yield* Files.Files;
           const upload = yield* files.createUpload(admin, paper, "/data/uploaded.bin", 4);
           yield* files.appendChunk(admin, upload.id, 0, encoder.encode("abcd"));
-          yield* files.completeUpload(admin, upload.id);
+          const landing = yield* files.completeUpload(admin, upload.id);
+          yield* Effect.flatMap(OperationRunner, (runner) => runner.awaitOperation(landing));
         }),
       );
     }),
@@ -312,7 +313,14 @@ layer(TestStore.platform, { buildPerTest: true })("shared volume writers", (it) 
       Effect.gen(function* () {
         const files = yield* Files.Files;
         yield* files.writeFile(admin, paper, "/data/world.zip", encoder.encode("zip"));
-        yield* files.extractArchive(admin, paper, "/data/world.zip", "/data", true);
+        const extracting = yield* files.extractArchive(
+          admin,
+          paper,
+          "/data/world.zip",
+          "/data",
+          true,
+        );
+        yield* Effect.flatMap(OperationRunner, (runner) => runner.awaitOperation(extracting));
         const control = yield* FakeEngineControl;
         const created = yield* control.created;
         const extract = Arr.findLast(created, ({ body }) => body.Cmd?.[0] === "extract");

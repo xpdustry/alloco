@@ -38,4 +38,6 @@ export type Verb =
   | "system.update.started"
   | "system.restore.credentialsRevoked"
   | "secret.revealed"
+  | "volume.export"
+  | "volume.import"
   | "operation.recovered";

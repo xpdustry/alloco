@@ -163,6 +163,18 @@ export const RULES: ReadonlyArray<Rule> = [
     by: "the backup scheduler's settle pass, every minute",
   },
   {
+    what: "Volume exports",
+    keep: `${Kept.EXPORT_KEPT_HOURS} hours after they finish; a volume keeps only its latest`,
+    why: "An export is a copy to download, not a backup to restore from.",
+    by: "the backup scheduler's settle pass, every minute",
+  },
+  {
+    what: "Uploaded archives",
+    keep: `${Kept.UPLOAD_KEPT_HOURS} hours after they arrive, or until restored; a volume keeps only its latest, and one that never finished arriving goes at boot`,
+    why: "An upload is what someone sent to restore, not a backup alloco took.",
+    by: "the backup scheduler's settle pass, every minute",
+  },
+  {
     what: "Backup staging",
     keep: "local temporary files and S3 multipart uploads while this process writes them; this node's other S3 multipart uploads for 2 days",
     why: "Removes abandoned uploads to reclaim disk space and avoid S3 storage charges. Uploads from other nodes or prefixes are unchanged.",

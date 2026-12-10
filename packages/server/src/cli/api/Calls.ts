@@ -295,22 +295,33 @@ export const operationEnd = (api: Client.V1, operationId: Ids.OperationId, handl
     },
   );
 
-/** Exits as an operation that ended outside `accepted` says; returns one inside it. */
+/**
+ * Exits as an operation that ended outside `accepted` says, with `hint` as a line of advice;
+ * returns one inside it.
+ */
 export const ended = Effect.fn("Calls.ended")(function* (
   operation: Runtime.Operation,
   handles: Handles = {},
   accepted: ReadonlySet<string> = DONE,
+  hint?: string,
 ) {
   const operationId = operation.id;
   if (accepted.has(operation.state)) return operation;
+  const advice = hint === undefined ? {} : { hint };
+  const hintLines = hint === undefined ? [] : [`  hint: ${hint}`];
   const problem = operation.problem;
   if (problem !== null) {
     const wire = yield* Effect.orDie(encodeProblem(problem));
     const refusal = fromProblem({ ...wire, status: problem.status, title: problem.title });
     return yield* refuseWith({
       ...refusal,
-      wire: { ...refusal.wire, operationId, ...handles },
-      lines: [...refusal.lines, `  operation: ${operationId}`, ...handleLines(handles)],
+      wire: { ...refusal.wire, operationId, ...handles, ...advice },
+      lines: [
+        ...refusal.lines,
+        `  operation: ${operationId}`,
+        ...handleLines(handles),
+        ...hintLines,
+      ],
     });
   }
   const how =
@@ -324,21 +335,23 @@ export const ended = Effect.fn("Calls.ended")(function* (
       detail: operation.error,
       operationId,
       ...handles,
+      ...advice,
     },
     lines: [
       `error: operation ${operationId} ${how}`,
       ...(operation.error === null ? [] : [`  detail: ${operation.error}`]),
       ...handleLines(handles),
+      ...hintLines,
     ],
   });
 });
 
 /**
  * Follows an operation the node accepted until it ends: done returns, a refusal exits as the same
- * request refused at once would have, any other end exits 7 saying how it ended.
+ * request refused at once would have, any other end exits 7 saying how it ended, then `hint`.
  */
-export const awaitOperation = (api: Client.V1, operationId: Ids.OperationId) =>
-  Effect.flatMap(operationEnd(api, operationId), (operation) => ended(operation));
+export const awaitOperation = (api: Client.V1, operationId: Ids.OperationId, hint?: string) =>
+  Effect.flatMap(operationEnd(api, operationId), (operation) => ended(operation, {}, DONE, hint));
 
 /** Whether `--wait` or `--timeout` asks to follow the operation a command starts. */
 export const waiting = Effect.gen(function* () {

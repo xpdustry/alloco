@@ -76,6 +76,8 @@
   --tone-web: #4ade80;
   --tone-database: #818cf8;
   --tone-service: #94a3b8;
+  /* Archives moved in or out of a volume (uploads), apart from the backups alloco takes itself. */
+  --tone-transfer: #2dd4bf;
 
   /* Orange is for what needs attention: active fault counts, and public domain addresses. */
   --attention: #fb923c;
@@ -168,6 +170,7 @@
   --color-tone-web: var(--tone-web);
   --color-tone-database: var(--tone-database);
   --color-tone-service: var(--tone-service);
+  --color-tone-transfer: var(--tone-transfer);
   --color-attention: var(--attention);
   --color-attention-foreground: var(--attention-foreground);
   --color-brand: var(--brand);

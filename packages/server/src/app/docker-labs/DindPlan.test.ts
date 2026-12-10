@@ -26,6 +26,7 @@ const LABS = Arr.map(
     "StorageFailures",
     "Updater",
     "Volumes",
+    "VolumeTransfer",
     "Wake",
     "WorkerRecovery",
   ],
@@ -154,7 +155,7 @@ describe("app/DindPlan", () => {
     );
     const pool = jobs[0]?.filters ?? [];
     assert.deepStrictEqual(pool.slice(0, 2), ["--fileParallelism", "--maxWorkers=4"]);
-    assert.strictEqual(jobs[0]?.files, 16);
+    assert.strictEqual(jobs[0]?.files, 17);
     const exclusive = Arr.flatMap(jobs.slice(1), (job: DindPlan.Job) => job.filters);
     assert.sameMembers(
       exclusive,

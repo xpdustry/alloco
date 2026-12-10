@@ -18408,6 +18408,19 @@
               "$ref": "#/components/schemas/VolumeId"
             },
             "required": true
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "manual",
+                "export"
+              ],
+              "description": "`manual` (the default) is kept until deleted. `export` is a copy to download, managed files left out, stored on this node and deleted 24 hours after it finishes; a volume keeps only its latest."
+            },
+            "required": false
           }
         ],
         "security": [
@@ -18420,11 +18433,11 @@
         ],
         "responses": {
           "202": {
-            "description": "The work runs in the background: follow it at `/v1/operations/:operationId`.",
+            "description": "The copy runs in the background: follow it at `/v1/operations/:operationId`; the backup is listed once it is stored.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OperationAccepted"
+                  "$ref": "#/components/schemas/BackupAccepted"
                 }
               }
             }
@@ -18642,6 +18655,142 @@
               }
             }
           }
+        }
+      }
+    },
+    "/v1/volumes/{volumeId}/uploads": {
+      "post": {
+        "tags": [
+          "backups"
+        ],
+        "operationId": "backups.uploadVolumeArchive",
+        "parameters": [
+          {
+            "name": "volumeId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/VolumeId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Belongs to its project, and outlives the servers and volumes it came from.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Backup"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body too large",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PayloadTooLargeEncoded"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          },
+          "required": true
         }
       }
     },
@@ -23183,6 +23332,7 @@
           "invalid_variable_edit",
           "invalid_volume",
           "key_patch_error",
+          "length_required",
           "managed_file_too_large",
           "path_refused",
           "template_error",
@@ -23389,8 +23539,10 @@
           "update_in_progress",
           "update_unavailable",
           "update_unsupported",
+          "upload_in_progress",
           "upload_rejected",
           "volume_has_backups",
+          "volume_changed",
           "volume_in_use",
           "volume_unmeasurable"
         ],
@@ -25057,19 +25209,44 @@
         "pattern": "^vol_[0-7][0-9a-hjkmnp-tv-z]{25}$",
         "description": "The volume to restore into, of the backup's project: the backed-up volume when left out, which may be gone since. A volume no server mounted yet is prepared first."
       },
-      "BackupSnapshot": {
+      "PayloadTooLargeEncoded": {
         "type": "object",
         "properties": {
-          "cursor": {
-            "$ref": "#/components/schemas/Cursor"
+          "detail": {
+            "type": "string"
           },
-          "backup": {
-            "$ref": "#/components/schemas/Backup"
+          "instance": {
+            "type": "string"
+          },
+          "limitBytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The most this request may carry, in bytes."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "https://alloco.dev/problems/payload-too-large"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              413
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "Request body too large"
+            ]
           }
         },
         "required": [
-          "cursor",
-          "backup"
+          "detail",
+          "limitBytes",
+          "type"
         ],
         "additionalProperties": false
       },
@@ -25130,10 +25307,30 @@
             "type": "boolean",
             "description": "Includes managed files, which may contain secret values. Restoring requires Config write permission on the project. Downloading requires permission to reveal project secrets."
           },
+          "format": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArchiveFormat"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "createdAt": {
             "type": "string"
           },
           "finishedAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expiresAt": {
             "anyOf": [
               {
                 "type": "string"
@@ -25155,11 +25352,25 @@
           "sizeBytes",
           "sha256",
           "includesManagedFiles",
+          "format",
           "createdAt",
-          "finishedAt"
+          "finishedAt",
+          "expiresAt"
         ],
         "additionalProperties": false,
         "description": "Belongs to its project, and outlives the servers and volumes it came from."
+      },
+      "ArchiveFormat": {
+        "type": "string",
+        "enum": [
+          "tar",
+          "tar.gz",
+          "tar.bz2",
+          "tar.xz",
+          "tar.zst",
+          "zip"
+        ],
+        "description": "What the stored archive is. alloco's own backups and exports are `tar.zst` (older backups `tar`); an upload is whatever was sent, read from its first bytes. `null` while an upload arrives."
       },
       "BackupState": {
         "type": "string",
@@ -25258,13 +25469,48 @@
         "enum": [
           "scheduled",
           "manual",
-          "safety"
+          "safety",
+          "export",
+          "uploaded"
         ],
-        "description": "`scheduled` backups are kept as their policy's tiers say. `safety` is the backup a restore takes first: the newest 3 of each volume are kept. `manual` ones stay until someone deletes them; a volume holds at most 50. A failed backup is kept 30 days after it fails."
+        "description": "`scheduled` backups are kept as their policy's tiers say. `safety` is the backup a restore takes first: the newest 3 of each volume are kept. `manual` ones stay until someone deletes them; a volume holds at most 50. A failed backup is kept 30 days after it fails. `export` and `uploaded` are transfers, not restore points: an export is a copy of a volume for download, managed files left out, kept 24 hours on the node (a volume keeps its latest); an upload is an archive someone sent to restore, kept 24 hours or until it is restored. Both expire at `expiresAt`."
       },
       "BackupPolicyId": {
         "type": "string",
         "pattern": "^bpl_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "BackupAccepted": {
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "$ref": "#/components/schemas/OperationId"
+          },
+          "backupId": {
+            "$ref": "#/components/schemas/BackupId"
+          }
+        },
+        "required": [
+          "operationId",
+          "backupId"
+        ],
+        "additionalProperties": false,
+        "description": "The copy runs in the background: follow it at `/v1/operations/:operationId`; the backup is listed once it is stored."
+      },
+      "BackupSnapshot": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "$ref": "#/components/schemas/Cursor"
+          },
+          "backup": {
+            "$ref": "#/components/schemas/Backup"
+          }
+        },
+        "required": [
+          "cursor",
+          "backup"
+        ],
+        "additionalProperties": false
       },
       "BackupList": {
         "type": "object",

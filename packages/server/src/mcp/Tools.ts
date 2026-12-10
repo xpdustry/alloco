@@ -658,14 +658,15 @@ const operationRecover = Tool.make("alloco_operation_recover", {
 }).annotateMerge(CHANGES);
 
 const backupsList = Tool.make("alloco_backups_list", {
-  description: "List backups of a project's volumes, newest first.",
+  description:
+    "List backups of a project's volumes, newest first. Entries of kind `export` and `uploaded` are temporary transfers that expire on their own, not restore points.",
   parameters: Schema.Struct({ projectId: ProjectId }),
   success: Backups.BackupList,
   failure: Refused,
 }).annotateMerge(READS);
 
 const backupRestore = Tool.make("alloco_backup_restore", {
-  description: `Restore a volume from a completed backup. Servers using it stop, a safety backup is created, and the contents are replaced. Servers restart unless \`keepStopped\` is true. Backups with \`includesManagedFiles\` may restore secret values and require Config write permission on the project. Returns \`operationId\`. ${WAITS}`,
+  description: `Restore a volume from a completed backup. Servers using it stop, a safety backup is created, and the contents are replaced. Servers restart unless \`keepStopped\` is true. Backups with \`includesManagedFiles\` may restore secret values and require Config write permission on the project. An \`uploaded\` backup is an archive a person supplied, not a copy alloco took. Returns \`operationId\`. ${WAITS}`,
   parameters: awaitable({ backupId: BackupId, ...Backups.RestoreRequest.fields }),
   success: started(Backups.OperationAccepted),
   failure: Refused,

@@ -1,4 +1,4 @@
-import { Bytes } from "@alloco/contract/pure";
+import { Bytes, Retention } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
@@ -498,8 +498,12 @@ const useHeldBackups = (volume: Volume) =>
     remoteOf(
       useQuery(backupsQuery(volume.projectId)),
       (body) =>
-        body.backups.filter((backup) => backup.state !== "failed" && backup.volume.id === volume.id)
-          .length,
+        body.backups.filter(
+          (backup) =>
+            backup.state !== "failed" &&
+            backup.volume.id === volume.id &&
+            !Retention.isTransfer(backup.kind),
+        ).length,
       () => false,
     ),
   );

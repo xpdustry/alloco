@@ -22,6 +22,7 @@ export const RECIPE = {
 export const BACKUP = {
   copy: "lifecycle.backup.copy",
   store: "lifecycle.backup.store",
+  check: "lifecycle.restore.check",
   stop: "lifecycle.restore.stop",
   replace: "lifecycle.restore.replace",
   start: "lifecycle.restore.start",

@@ -161,6 +161,9 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "backups.deleteBackupPolicy": REMOVES,
   "backups.deleteBackup": REMOVES,
   "backups.backUpVolume": ACTS,
+  "backups.uploadVolumeArchive": {
+    none: "stores an archive beside the volume; nothing changes until it is restored",
+  },
   "backups.restoreBackup": {
     none: "replaces a volume's data with the backup's by design, after the person confirmed it",
   },

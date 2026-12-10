@@ -31,6 +31,7 @@ const failpoints = Layer.succeed(
     hit: stopAt,
     arm: () => Effect.void,
     armHere: () => Effect.void,
+    holdOn: () => Effect.void,
     disarm: () => Effect.void,
   }),
 );

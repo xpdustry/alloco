@@ -1,9 +1,11 @@
 /**
- * Backs up a volume to a zstd-compressed USTAR/PAX tar and restores from one, or from a plain tar
- * as backups before compression were. Preserves contents, modes,
- * numeric owners, symlinks, hard links, and FIFOs (recorded as headers only, never opened); skips
- * sockets, devices, ACLs, and xattrs, and the root entries a backup job leaves out. Validates
- * every backup entry against the restore policy.
+ * Backs up a volume to a zstd-compressed USTAR/PAX tar and restores from one (plain tars are
+ * backups from before compression), or from an uploaded archive of any format Files extracts
+ * (plain, gzip, bzip2, xz or zstd tar, or zip). Preserves contents, modes, numeric owners,
+ * symlinks, hard links, and FIFOs (recorded as headers only, never opened); skips sockets,
+ * devices, ACLs, and xattrs, and the root entries a backup job leaves out. Validates every entry
+ * against the restore policy. An upload lands owned by the volume's owner, special bits stripped,
+ * every directory open to its owner.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -14,7 +16,8 @@ import * as TarStream from "tar-stream";
 
 import { Checker, type Entry, type Policy } from "./Check.ts";
 import { bytesOf, compressed, decompressed, readDigesting, sniff } from "./Codecs.ts";
-import type { BackupJob, RestoreJob } from "./Jobs.ts";
+import { MAX_TRAILING_BYTES, readZip } from "./Extract.ts";
+import type { BackupJob, CheckJob, RestoreJob } from "./Jobs.ts";
 import { libc } from "./Libc.ts";
 import { EXECUTE_ANY, O_PATH, OWNER_ALL, STAGED_FILE, STICKY } from "./Modes.ts";
 import {
@@ -22,12 +25,23 @@ import {
   diskFullOf,
   type Footprint,
   isNoSpace,
+  type Progress,
   reasonOf,
   Refused,
   Stopped,
 } from "./Refusals.ts";
-import { headerOf, readTar, writeEntry } from "./Tar.ts";
-import { at, errnoError, fdPath, join, type Owner, Root, walk, Writer } from "./Tree.ts";
+import { headerOf, readTar, unreadable, writeEntry } from "./Tar.ts";
+import {
+  at,
+  type Contents,
+  errnoError,
+  fdPath,
+  join,
+  type Owner,
+  Root,
+  walk,
+  Writer,
+} from "./Tree.ts";
 
 const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK, S_IFMT, S_IFREG, S_IFDIR, S_IFLNK } = NodeFS.constants;
 
@@ -55,10 +69,6 @@ const writeAll = async (
   }
   NodeFS.fsyncSync(fd);
 };
-
-const excluded = (exclude: ReadonlySet<string>, entry: Entry) =>
-  entry.kind !== "directory" &&
-  (exclude.has(entry.name) || (entry.kind === "hard link" && exclude.has(entry.link)));
 
 export const backup = async (job: BackupJob) => {
   const root = Root.open(job.volume);
@@ -101,27 +111,47 @@ export const backup = async (job: BackupJob) => {
   }
 };
 
-type Land = (entry: Entry, contents: AsyncIterable<Uint8Array>) => Promise<void>;
+type Land = (entry: Entry, contents: Contents) => Promise<void>;
 
-/** A backup is a zstd-compressed tar, or a plain one from before backups were compressed. */
 const formatOf = (fd: number) => {
   const head = Buffer.alloc(8);
-  const format = sniff(head.subarray(0, NodeFS.readSync(fd, head, 0, head.length, 0)));
-  if (format !== "zstd" && format !== "tar") {
-    throw new Refused(`the archive is ${format}, not a backup's tar or zstd-compressed tar`);
-  }
-  return format;
+  return sniff(head.subarray(0, NodeFS.readSync(fd, head, 0, head.length, 0)));
 };
 
-const pass = async (fd: number, policy: Policy, land?: Land) => {
+const drain = async (source: AsyncIterable<unknown>) => {
+  for await (const _ of source) {
+    // Read through for the digest only.
+  }
+};
+
+/**
+ * One read of the archive: checks every entry, hands `land` each as the checker says it lands
+ * (managed ones and hard links to their data never do), and digests the file.
+ */
+const pass = async (fd: number, policy: Policy, source: CheckJob["source"], land?: Land) => {
   const digest = NodeCrypto.createHash("sha256");
   const checker = new Checker(policy);
+  let entries = 0;
+  const take: Land = async (entry, contents) => {
+    entries += 1;
+    const landing = checker.add(entry);
+    if (land !== undefined && landing !== undefined) await land(landing, contents);
+  };
   try {
-    const tar = decompressed(readDigesting(fd, digest), formatOf(fd));
-    const entries = await readTar(tar, async (entry, contents) => {
-      checker.add(entry);
-      if (land !== undefined) await land(entry, contents);
-    });
+    const format = formatOf(fd);
+    if (source === "backup" && format !== "zstd" && format !== "tar") {
+      throw new Refused(`a backup is a zstd-compressed or plain tar, not ${format}`);
+    }
+    if (format === "zip") {
+      // A zip is read out of order, so it is digested in a read of its own.
+      await drain(readDigesting(fd, digest));
+      await readZip(fd, take).catch((error: unknown) => {
+        throw unreadable(error);
+      });
+    } else {
+      const tar = decompressed(readDigesting(fd, digest), format);
+      await readTar(tar, take, { maxTrailingBytes: MAX_TRAILING_BYTES });
+    }
     const footprint = checker.finish();
     if (entries === 0) throw new Refused("the archive is empty");
     return { footprint, sha256: digest.digest("hex") };
@@ -142,6 +172,48 @@ export const RESTORE_TOOLS: RestoreTools = {
   syncfs: (fd) => libc().syncfs(fd),
 };
 
+const openArchive = (path: string) => {
+  let fd: number;
+  try {
+    fd = NodeFS.openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  } catch (error) {
+    throw new Stopped(new Refused(`the archive cannot be opened: ${reasonOf(error)}`), false);
+  }
+  if ((NodeFS.fstatSync(fd).mode & S_IFMT) !== S_IFREG) {
+    NodeFS.closeSync(fd);
+    throw new Stopped(new Refused("the archive is not a regular file"), false);
+  }
+  return fd;
+};
+
+const policyOf = (job: CheckJob): Policy => ({
+  ...landingPolicy(job.volume),
+  room: job.room,
+  managed: job.exclude,
+});
+
+/** A restore's first pass: the whole archive checked against the volume, and its digest. */
+const checked = async (fd: number, job: CheckJob) => {
+  const read = await pass(fd, policyOf(job), job.source).catch((error: unknown) => {
+    throw new Stopped(error, false);
+  });
+  if (job.sha256 !== "" && read.sha256 !== job.sha256) {
+    throw new Stopped(new Refused("the archive is not the backup that was recorded"), false);
+  }
+  return read;
+};
+
+/** Checks an archive as its restore would, before anything stops for it; reads nothing else. */
+export const check = async (job: CheckJob) => {
+  const fd = openArchive(job.archive);
+  try {
+    const { footprint } = await checked(fd, job);
+    return { footprint };
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+};
+
 /**
  * Two-pass volume restore: validates the entire archive and its SHA-256 before emptying the
  * volume, then extracts via pinned directories and verifies the second pass read the same digest.
@@ -149,32 +221,20 @@ export const RESTORE_TOOLS: RestoreTools = {
  * restore whose data a crash could still lose.
  */
 export const restore = async (job: RestoreJob, tools: RestoreTools = RESTORE_TOOLS) => {
-  let fd: number;
+  const fd = openArchive(job.archive);
   try {
-    fd = NodeFS.openSync(job.archive, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-  } catch (error) {
-    throw new Refused(`the archive cannot be opened: ${reasonOf(error)}`);
-  }
-  try {
-    if ((NodeFS.fstatSync(fd).mode & S_IFMT) !== S_IFREG) {
-      throw new Refused("the archive is not a regular file");
-    }
-    const policy: Policy = { ...landingPolicy(job.volume), room: job.room };
-    const checked = await pass(fd, policy).catch((error: unknown) => {
-      throw new Stopped(error, false);
-    });
-    if (job.sha256 !== "" && checked.sha256 !== job.sha256) {
-      throw new Stopped(new Refused("the archive is not the backup that was recorded"), false);
-    }
+    const policy = policyOf(job);
+    const read = await checked(fd, job);
     const root = Root.open(job.volume);
     try {
+      const preflight: Progress = { mutated: false };
       try {
-        if (job.shared === null) ownEverything(root);
-        else rootTakesOver(root);
+        if (job.shared === null) ownEverything(root, preflight);
+        else rootTakesOver(root, preflight);
       } catch (error) {
-        throw new Stopped(error, false);
+        throw new Stopped(error, preflight.mutated);
       }
-      return await replace(root, fd, job, policy, checked, tools);
+      return await replace(root, fd, job, policy, read, tools);
     } finally {
       root.close();
     }
@@ -191,7 +251,7 @@ const replace = async (
   checked: { readonly footprint: Footprint; readonly sha256: string },
   tools: RestoreTools,
 ) => {
-  const writer = writerFor(root, job.shared);
+  const writer = writerFor(root, job.shared, job.source);
   let flushing: number | undefined;
   try {
     try {
@@ -201,9 +261,8 @@ const replace = async (
     }
     // `syncfs` refuses `O_PATH` descriptors; emptying the root just read it, so this open works.
     flushing = NodeFS.openSync(fdPath(root.fd), O_RDONLY | NodeFS.constants.O_DIRECTORY);
-    const exclude = new Set(job.exclude);
-    const landed = await pass(fd, policy, (entry, contents) =>
-      excluded(exclude, entry) ? Promise.resolve() : writer.write(entry, contents),
+    const landed = await pass(fd, policy, job.source, (entry, contents) =>
+      writer.write(entry, contents),
     );
     if (landed.sha256 !== checked.sha256) {
       throw new Refused("the archive changed between its check and its extraction");
@@ -234,15 +293,22 @@ const flushFailure = (errno: number) => {
   return isNoSpace(failed) ? new DiskFull(detail) : new Error(detail);
 };
 
-const writerFor = (root: Root, shared: RestoreJob["shared"]) => {
-  if (shared === null) return new Writer(root, { applyRoot: true });
+const writerFor = (root: Root, shared: RestoreJob["shared"], source: RestoreJob["source"]) => {
+  const uploaded = source === "upload";
+  // An upload's modes come from another host: its owner can always enter what lands, as Files do.
+  if (shared === null) {
+    return new Writer(root, { applyRoot: true, stripAll: uploaded, ownerAccess: uploaded });
+  }
   const owner = { uid: shared.ownerUid, gid: shared.shareGid };
   return new Writer(root, {
     applyRoot: true,
     shared: true,
+    stripAll: uploaded,
+    ownerAccess: uploaded,
     deferredOwner: owner,
+    // An upload's owners mean nothing on this host: root never chowns to them.
     chown: (entry) =>
-      entry.name === "" || entry.uid === 0 || entry.uid === shared.ownerUid
+      uploaded || entry.name === "" || entry.uid === 0 || entry.uid === shared.ownerUid
         ? owner
         : { uid: entry.uid, gid: shared.shareGid },
   });
@@ -270,16 +336,19 @@ const eachEntry = (
 };
 
 // Verify the non-root volume owner owns every entry before emptying, and ensure owner dirs are rwx.
-const ownEverything = (root: Root) => {
+/** Gives the owner every right on each directory; each `chmod` marks `progress` mutated. */
+const ownEverything = (root: Root, progress: Progress) => {
   const uid = NodeProcess.getuid?.() ?? 0;
   const top = NodeFS.fstatSync(root.fd);
   const check = (rel: string, stat: NodeFS.Stats) => {
     if (stat.uid !== uid) throw new Refused(`${rel === "" ? "." : rel} is not owned by uid ${uid}`);
   };
+  const chmod = (fd: number, mode: number) => {
+    NodeFS.chmodSync(fdPath(fd), (mode | OWNER_ALL) & ~S_IFMT);
+    progress.mutated = true;
+  };
   check("", top);
-  if ((top.mode & OWNER_ALL) !== OWNER_ALL) {
-    NodeFS.chmodSync(fdPath(root.fd), (top.mode | OWNER_ALL) & ~S_IFMT);
-  }
+  if ((top.mode & OWNER_ALL) !== OWNER_ALL) chmod(root.fd, top.mode);
   const fixDirs = (fd: number, rel: string) => {
     for (const base of NodeFS.readdirSync(fdPath(fd), { encoding: "buffer" })) {
       const name = join(rel, base.toString("utf8"));
@@ -288,9 +357,7 @@ const ownEverything = (root: Root) => {
       if ((stat.mode & S_IFMT) !== S_IFDIR) continue;
       const pinned = NodeFS.openSync(at(fd, base), O_PATH_DIR);
       try {
-        if ((stat.mode & OWNER_ALL) !== OWNER_ALL) {
-          NodeFS.chmodSync(fdPath(pinned), (stat.mode | OWNER_ALL) & ~S_IFMT);
-        }
+        if ((stat.mode & OWNER_ALL) !== OWNER_ALL) chmod(pinned, stat.mode);
         fixDirs(pinned, name);
       } finally {
         NodeFS.closeSync(pinned);
@@ -307,7 +374,7 @@ interface Taken {
 
 // Temporarily chown the volume root and non-root sticky dirs to root (without CAP_FOWNER, only the
 // owner can set dir times or unlink others' files in sticky dirs); restored by `chownAll`/`handBack`.
-const rootTakesOver = (root: Root) => {
+const rootTakesOver = (root: Root, progress: Progress) => {
   const taken: Array<Taken> = [];
   const take = (fd: number, uid: number, gid: number) => {
     const stat = NodeFS.fstatSync(fd);
@@ -328,7 +395,8 @@ const rootTakesOver = (root: Root) => {
       try {
         NodeFS.chownSync(fdPath(fd), owner.uid, owner.gid);
       } catch {
-        // Best effort: the failure being reported is the one that stopped the take-over.
+        // The failure reported is the one that stopped the take-over; this one left it changed.
+        progress.mutated = true;
       }
     }
     throw error;

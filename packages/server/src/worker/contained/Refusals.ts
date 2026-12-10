@@ -54,13 +54,18 @@ export const withFootprint = (error: unknown, footprint: Footprint): unknown => 
 
 export const hasFootprint = (error: DiskFull) => !isEmpty(error.footprint);
 
+/** Whether a job has changed the volume yet, for its failure to report. */
+export interface Progress {
+  mutated: boolean;
+}
+
 export class Stopped extends Error {
   readonly reason: unknown;
-  readonly deleted: boolean;
-  constructor(reason: unknown, deleted: boolean) {
+  readonly mutated: boolean;
+  constructor(reason: unknown, mutated: boolean) {
     super(messageOf(reason));
     this.reason = reason;
-    this.deleted = deleted;
+    this.mutated = mutated;
   }
 }
 

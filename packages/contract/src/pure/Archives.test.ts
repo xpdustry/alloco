@@ -21,4 +21,11 @@ describe("Archives", () => {
     expect(Archives.isArchive("world.bz2")).toBe(false);
     expect(Archives.isArchive("notes.txt")).toBe(false);
   });
+
+  it("bounds an archive generously above what fits, refusing only what never can", () => {
+    const MiB = 1024 * 1024;
+    // 8,160 files of 16 KiB fill a 128 MiB volume; their plain tar is 137,872,384 bytes.
+    expect(Archives.archiveRoomOf(128 * MiB)).toBeGreaterThanOrEqual(137_872_384);
+    expect(Archives.archiveRoomOf(4 * MiB)).toBe(5 * MiB);
+  });
 });

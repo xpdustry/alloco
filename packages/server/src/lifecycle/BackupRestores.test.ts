@@ -309,7 +309,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         );
         const backups = yield* Backups;
         const operationRunner = yield* OperationRunner;
-        const id = yield* backups.backup(scene.admin, scene.volume.id);
+        const { operationId: id } = yield* backups.backup(scene.admin, scene.volume.id);
         yield* Deferred.await(uploading);
         const held = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
         assert.deepStrictEqual(held, [], "the upload holds no lock");
@@ -342,7 +342,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         );
         const backups = yield* Backups;
         const operationRunner = yield* OperationRunner;
-        const id = yield* backups.backup(scene.admin, scene.volume.id);
+        const { operationId: id } = yield* backups.backup(scene.admin, scene.volume.id);
         yield* Deferred.await(uploading);
         const volumes = yield* Volumes.Volumes;
         yield* volumes.delete(scene.admin, scene.volume.id, { deleteBackups: false });
@@ -657,6 +657,28 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           restore.error ?? "",
           `charged to project 0 without inheritance, not its quota project ${String(allocation.quotaProjectId)}`,
         );
+      }),
+    ),
+  );
+
+  it.effect("refuses a backup larger than the volume could ever hold, stopping nothing", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const backups = yield* Backups;
+        yield* ran(backups.backup(scene.admin, scene.volume.id));
+        const record = yield* firstRecord(scene.admin, scene.project.id);
+        yield* write(
+          SqlClient.SqlClient.use(
+            (sql) => sql`UPDATE backup SET size_bytes = ${80 * MiB} WHERE id = ${record.id}`,
+          ),
+        );
+        const before = (yield* workerJobs).length;
+        const refused = yield* Effect.flip(
+          backups.restore(scene.admin, record.id, { keepStopped: false }),
+        );
+        assert.strictEqual(refused._tag, "Conflict");
+        assert.include(refused.message, "Raise its cap first.");
+        assert.strictEqual((yield* workerJobs).length, before, "no worker ran");
       }),
     ),
   );
@@ -983,7 +1005,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           yield* Ref.set(scene.script.restoreResult, {
             status: "refused",
             detail: "dev: character devices are refused",
-            deleted: false,
+            mutated: false,
           });
           const restore = yield* ran(
             backups.restore(scene.admin, record.id, { keepStopped: false }),
@@ -1034,19 +1056,19 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
                 }),
               ),
               error: "the volume's backup was refused",
-              steps: ["done", "failed", "cancelled", "cancelled", "cancelled"],
+              steps: ["done", "done", "failed", "cancelled", "cancelled", "cancelled"],
             },
             {
               // The safety backup cannot be stored.
               arrange: failing(BackupSteps.STEPS.store, false),
               error: "store failed",
-              steps: ["done", "done", "failed", "cancelled", "cancelled"],
+              steps: ["done", "done", "done", "failed", "cancelled", "cancelled"],
             },
             {
               // `stop` stopped every mounter, then failed.
               arrange: failing(BackupSteps.STEPS.stop, true),
               error: "stop failed",
-              steps: ["failed", "cancelled", "cancelled", "cancelled", "cancelled"],
+              steps: ["done", "failed", "cancelled", "cancelled", "cancelled", "cancelled"],
             },
           ];
           for (const { arrange, error, steps } of cases) {
@@ -1119,6 +1141,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           assert.deepStrictEqual(jobs, [
             {
               archive: "/in/restore.archive",
+              source: "backup",
               exclude: [],
               room: {
                 blockBytes: 4096,
@@ -1135,7 +1158,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
             status: "disk_full",
             detail:
               "the entries take at least 2867200 bytes in 4096-byte blocks, more than the 2093056 bytes there is room for",
-            deleted: false,
+            mutated: false,
           });
           const over = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: true }));
           assert.strictEqual(over.state, "failed");
@@ -1148,7 +1171,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           yield* Ref.set(scene.script.restoreResult, {
             status: "disk_full",
             detail: "large: write /v/large: no space left on device",
-            deleted: true,
+            mutated: true,
           });
           const partial = yield* ran(
             backups.restore(scene.admin, record.id, { keepStopped: true }),
@@ -1380,7 +1403,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
             Ref.set(scene.script.restoreResult, {
               status: "disk_full",
               detail: "large: write /v/large: no space left on device",
-              deleted: true,
+              mutated: true,
             }),
           );
           // Episode one: a restore overwrites part of the volume and fails. A person gives up on
@@ -1426,6 +1449,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
     { exit: "refused room to stage its archive" },
     { exit: "finds its archive gone" },
     { exit: "fetches an archive that is not what was recorded" },
+    { exit: "has its check refuse the archive" },
     { exit: "has its worker refuse the archive" },
   ] as const)("puts a restore's servers back when it $exit, having changed nothing", ({ exit }) =>
     onNode((scene) =>
@@ -1445,7 +1469,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
             availableFiles: 10_000,
             totalFiles: 13_000_000,
           });
-        // Whatever goes wrong goes wrong once the safety backup is taken, as `replace` begins.
+        // The check fetches and reads the archive before anything stops; the restore worker runs
+        // once the safety backup is taken, as `replace` begins.
         const arrange = {
           "refused room to stage its archive": host.setStorage(scene.volumesDir, free(0)),
           "finds its archive gone": Effect.promise(() => NodeFSP.unlink(archive)),
@@ -1457,19 +1482,32 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
               ),
             ),
           ),
+          "has its check refuse the archive": Effect.andThen(
+            Ref.set(scene.script.checkExit, AllocoWorker.EXIT_REFUSED),
+            Ref.set(scene.script.checkResult, {
+              status: "refused",
+              detail: "config/motd.txt/sub: it lies below config/motd.txt, a file alloco manages",
+              mutated: false,
+            }),
+          ),
           "has its worker refuse the archive": Effect.andThen(
             Ref.set(scene.script.restoreExit, AllocoWorker.EXIT_REFUSED),
             Ref.set(scene.script.restoreResult, {
               status: "refused",
               detail: "dev: character devices are refused",
-              deleted: false,
+              mutated: false,
             }),
           ),
         }[exit];
+        const at =
+          exit === "has its worker refuse the archive"
+            ? BackupSteps.STEPS.replace
+            : BackupSteps.STEPS.check;
         yield* host.setStorage(scene.volumesDir, free(100 * MiB));
         yield* Ref.set(scene.script.aroundRun, (tag, run) =>
-          tag === BackupSteps.STEPS.replace ? Effect.andThen(arrange, run) : run,
+          tag === at ? Effect.andThen(arrange, run) : run,
         );
+        const before = yield* backupRows;
         const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
         assert.strictEqual(restore.state, "failed", restore.error ?? "");
         assert.match(restore.error ?? "", /(; nothing was changed| Nothing was changed\.)$/u);
@@ -1485,6 +1523,12 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         assert.deepStrictEqual(pinned, [[null]], "nothing changed, so nothing is pinned");
         const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
         assert.deepStrictEqual(locks, []);
+        if (at === BackupSteps.STEPS.check) {
+          const after = yield* backupRows;
+          assert.deepStrictEqual(after, before, "a refused archive takes no safety backup");
+          const stops = Arr.map(restore.steps, (step) => step.state);
+          assert.deepStrictEqual(stops.slice(0, 2), ["failed", "cancelled"]);
+        }
       }),
     ),
   );
@@ -1558,7 +1602,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
             });
           yield* host.setStorage(scene.volumesDir, free(100 * MiB));
           yield* Ref.set(scene.script.aroundRun, (tag, run) =>
-            tag === BackupSteps.STEPS.replace
+            tag === BackupSteps.STEPS.check
               ? Effect.andThen(host.setStorage(scene.volumesDir, free(0)), run)
               : run,
           );

@@ -705,9 +705,9 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
                     Effect.as(
                       sql`
                       INSERT INTO backup (id, project_id, volume_id, volume_name,
-                        destination_json, kind, object_key, state, size_bytes, sha256, created_at,
-                        finished_at)
-                      VALUES (${id}, ${project}, ${volume}, 'gone', '{"kind":"local"}', ${kind},
+                        destination_json, kind, format, object_key, state, size_bytes, sha256,
+                        created_at, finished_at)
+                      VALUES (${id}, ${project}, ${volume}, 'gone', '{"kind":"local"}', ${kind}, 'tar',
                         ${`gone/${id}.tar`}, ${state}, ${state === "done" ? 1 : null},
                         ${state === "done" ? "0" : null}, ${at}, ${at})
                     `,

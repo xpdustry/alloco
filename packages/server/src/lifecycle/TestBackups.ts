@@ -77,9 +77,14 @@ interface Script {
   readonly seen: Ref.Ref<ReadonlyArray<string>>;
   /** Runs while the copy runs, with its job as its command carried it. */
   readonly duringCopy: Ref.Ref<(job: unknown) => Effect.Effect<void>>;
+  /** Each check worker's job, as its command carried it. */
+  readonly checkJobs: Ref.Ref<ReadonlyArray<unknown>>;
+  readonly checkExit: Ref.Ref<number>;
+  readonly checkResult: Ref.Ref<AllocoWorker.Result | undefined>;
   readonly restores: Ref.Ref<number>;
   readonly restoreExit: Ref.Ref<number>;
-  readonly restoreResult: Ref.Ref<AllocoWorker.Result | undefined>;
+  /** What the restore worker ends with; `null` ends it with no result line, as if killed. */
+  readonly restoreResult: Ref.Ref<AllocoWorker.Result | undefined | null>;
   /** Each restore worker's job, as its command carried it. */
   readonly restoreJobs: Ref.Ref<ReadonlyArray<unknown>>;
   /** How the archive a restore reads was staged, as the worker found it. */
@@ -168,6 +173,12 @@ const helperOf = (script: Script) => (body: CreateBody) =>
       const result = yield* Ref.get(script.copyResult);
       return { exitCode, logs: yield* resultLine(result, exitCode) };
     }
+    if (job === "check") {
+      yield* Ref.update(script.checkJobs, (jobs) => [...jobs, input]);
+      const exitCode = yield* Ref.get(script.checkExit);
+      const result = yield* Ref.get(script.checkResult);
+      return { exitCode, logs: yield* resultLine(result, exitCode) };
+    }
     if (job === "restore") {
       yield* Ref.update(script.restores, (n) => n + 1);
       yield* Ref.update(script.restoreJobs, (jobs) => [...jobs, input]);
@@ -183,7 +194,7 @@ const helperOf = (script: Script) => (body: CreateBody) =>
       yield* Ref.set(script.staged, [ownership(directory), ownership(file)]);
       const exitCode = yield* Ref.get(script.restoreExit);
       const result = yield* Ref.get(script.restoreResult);
-      return { exitCode, logs: yield* resultLine(result, exitCode) };
+      return { exitCode, logs: result === null ? "" : yield* resultLine(result, exitCode) };
     }
     return { exitCode: 0, logs: "" };
   });
@@ -290,9 +301,12 @@ export const onNode = Effect.fn("onNode")(function* <A, E, R>(
     copyResult: yield* Ref.make<AllocoWorker.Result | undefined>(undefined),
     seen: yield* Ref.make<ReadonlyArray<string>>([]),
     duringCopy: yield* Ref.make<(job: unknown) => Effect.Effect<void>>(() => Effect.void),
+    checkJobs: yield* Ref.make<ReadonlyArray<unknown>>([]),
+    checkExit: yield* Ref.make(0),
+    checkResult: yield* Ref.make<AllocoWorker.Result | undefined>(undefined),
     restores: yield* Ref.make(0),
     restoreExit: yield* Ref.make(0),
-    restoreResult: yield* Ref.make<AllocoWorker.Result | undefined>(undefined),
+    restoreResult: yield* Ref.make<AllocoWorker.Result | undefined | null>(undefined),
     restoreJobs: yield* Ref.make<ReadonlyArray<unknown>>([]),
     staged: yield* Ref.make<ReadonlyArray<unknown>>([]),
     watched: yield* Ref.make<ReadonlyArray<Ids.UnitId>>([]),
@@ -378,9 +392,15 @@ export const present = <A>(value: A | undefined) =>
   value === undefined ? Effect.die("expected a value") : Effect.succeed(value);
 
 /** Submits with `submit`, and waits for the operation to stop where it stops. */
-export const ran = <E, R>(submit: Effect.Effect<Ids.OperationId, E, R>) =>
-  Effect.flatMap(submit, (id) =>
-    Effect.flatMap(OperationRunner, (operationRunner) => operationRunner.awaitOperation(id)),
+export const ran = <E, R>(
+  submit: Effect.Effect<Ids.OperationId | { readonly operationId: Ids.OperationId }, E, R>,
+) =>
+  Effect.flatMap(submit, (submitted) =>
+    Effect.flatMap(OperationRunner, (operationRunner) =>
+      operationRunner.awaitOperation(
+        typeof submitted === "string" ? submitted : submitted.operationId,
+      ),
+    ),
   );
 
 export const firstRecord = (principal: Principal, project: Ids.ProjectId) =>

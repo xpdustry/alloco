@@ -582,9 +582,9 @@ export const backedUp = Effect.fn("TestLifecycle.backedUp")(function* (volumeId:
         sql`
         INSERT INTO backup
           (id, project_id, backup_policy_id, volume_id, volume_name, destination_json, kind,
-            object_key, state, size_bytes, sha256, created_at, finished_at)
+            format, object_key, state, size_bytes, sha256, created_at, finished_at)
         VALUES (${id}, ${volume.projectId}, NULL, ${volume.id}, ${volume.name}, '{"kind":"local"}',
-          'manual',
+          'manual', 'tar',
           ${`${volume.id}/${id}.tar`}, 'done', 10, ${"0".repeat(64)}, 0, 0)
       `,
         { result: undefined },

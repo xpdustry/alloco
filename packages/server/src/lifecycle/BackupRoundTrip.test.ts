@@ -211,6 +211,7 @@ const roundTrip = Effect.fn("roundTrip")(function* (
       {
         volume: target,
         archive: landing,
+        source: "backup",
         sha256: written.sha256,
         room: ROOM,
         shared: null,
@@ -243,6 +244,7 @@ const sharedRoundTrip = Effect.fn("sharedRoundTrip")(function* (destination: Des
       {
         volume: shared,
         archive: landing,
+        source: "backup",
         sha256: written.sha256,
         room: ROOM,
         shared: { ownerUid: 1000, shareGid: 3000 },

@@ -100,8 +100,9 @@ layer(TestStore.platform, { buildPerTest: true })("Volume rules", (it) => {
       SqlClient.SqlClient.use(
         (sql) => sql`
             INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
-              object_key, state, size_bytes, sha256, created_at)
-            VALUES (${id}, ${project}, ${spare.id}, 'spare', '{"kind":"local"}', 'manual', 'one.tar',
+              format, object_key, state, size_bytes, sha256, created_at)
+            VALUES (${id}, ${project}, ${spare.id}, 'spare', '{"kind":"local"}', 'manual', 'tar',
+              'one.tar',
               ${state}, ${sized ? 1 : null}, ${sized ? "aa" : null}, 0)
           `,
       ),

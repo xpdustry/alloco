@@ -50,7 +50,7 @@ export function ConfirmDialog({
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription render={<div />} className="flex flex-col gap-3">
+          <AlertDialogDescription render={<div />} className="flex flex-col gap-3 wrap-anywhere">
             {children}
           </AlertDialogDescription>
         </AlertDialogHeader>

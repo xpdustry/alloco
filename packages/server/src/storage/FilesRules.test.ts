@@ -13,6 +13,7 @@ import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
 import * as ProjectQuota from "#host/ProjectQuota.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as Files from "./Files.ts";
@@ -76,7 +77,8 @@ layer(TestStore.platform, { buildPerTest: true })("Files rules", (it) => {
           yield* files.mkdir(admin, unit, "/data/world/region");
           const upload = yield* files.createUpload(admin, unit, "/data/up.bin", 1);
           yield* files.appendChunk(admin, upload.id, 0, encoder.encode("u"));
-          yield* files.completeUpload(admin, upload.id);
+          const landing = yield* files.completeUpload(admin, upload.id);
+          yield* Effect.flatMap(OperationRunner, (runner) => runner.awaitOperation(landing));
           const owned = { uid: hostUid(row.uid), gid: hostGid(row.gid) };
           for (const path of ["a.txt", "up.bin"]) {
             const written = yield* host.entry(`${directory}/${path}`);

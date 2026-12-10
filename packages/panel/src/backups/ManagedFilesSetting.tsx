@@ -37,6 +37,11 @@ function IncludeDialog({
     >
       <p>Backups of {volume.name} will include managed files, which can contain secret values.</p>
       <p>Anyone who can download a backup can read those values.</p>
+      {volume.shareGroupGid === null ? null : (
+        <p>
+          Servers sharing this volume can read the managed files stored in it, secrets included.
+        </p>
+      )}
       <p>Turning this off later does not change existing backups.</p>
     </ConfirmDialog>
   );

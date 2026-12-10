@@ -81,8 +81,10 @@ export const ConflictCode = Schema.Literals([
   "update_in_progress",
   "update_unavailable",
   "update_unsupported",
+  "upload_in_progress",
   "upload_rejected",
   "volume_has_backups",
+  "volume_changed",
   "volume_in_use",
   "volume_unmeasurable",
 ]).annotate({
@@ -109,6 +111,7 @@ export const ValidationCode = Schema.Literals([
   "invalid_variable_edit",
   "invalid_volume",
   "key_patch_error",
+  "length_required",
   "managed_file_too_large",
   "path_refused",
   "template_error",
@@ -180,6 +183,21 @@ export class ValidationProblem extends HttpApiError.Problem<ValidationProblem>()
     pointer: Schema.String.pipe(Schema.optionalKey).annotate({
       description:
         "JSON Pointer (RFC 6901) to the refused field of the request body, such as `/routes/2/path`, when one field is at fault.",
+    }),
+  },
+) {}
+
+export class PayloadTooLarge extends HttpApiError.Problem<PayloadTooLarge>()(
+  "PayloadTooLarge",
+  {
+    type: `${TYPE_BASE}/payload-too-large`,
+    status: 413,
+    title: "Request body too large",
+  },
+  {
+    detail: Schema.String,
+    limitBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+      description: "The most this request may carry, in bytes.",
     }),
   },
 ) {}

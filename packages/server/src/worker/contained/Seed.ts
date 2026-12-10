@@ -81,15 +81,17 @@ export const seed = async (job: SeedJob) => {
 const copy = async (image: Root, dir: string, volume: Root, job: SeedJob) => {
   const policy: Policy = { base: job.volume, room: job.room };
   const checker = new Checker(policy);
-  await walk(image, { dir }, ({ entry }) => checker.add(entry));
+  await walk(image, { dir }, ({ entry }) => {
+    checker.add(entry);
+  });
   checker.finish();
   volume.empty("");
   const writer = new Writer(volume, { chown: () => job.owner, stripAll: true });
   const landing = new Checker(policy);
   try {
     const skipped = await walk(image, { dir }, async ({ entry, contents }) => {
-      landing.add(entry);
-      await writer.write(entry, contents?.());
+      const landed = landing.add(entry);
+      if (landed !== undefined) await writer.write(landed, contents?.());
     });
     const footprint = landing.finish();
     writer.finish();
