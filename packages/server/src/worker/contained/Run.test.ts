@@ -85,7 +85,7 @@ describe("Run", () => {
     assert.strictEqual(boundedDetail("short"), "short");
   });
 
-  it("says each verdict with its exit code, and a stopped restore whether it deleted", () => {
+  it("says each verdict with its exit code, and a stopped job whether it changed the volume", () => {
     assert.deepStrictEqual(verdictOf(new Refused("no")), [
       { status: "refused", detail: "no" },
       EXIT_REFUSED,
@@ -96,11 +96,11 @@ describe("Run", () => {
     ]);
     const quota = Object.assign(new Error("EDQUOT: write"), { code: "EDQUOT" });
     assert.deepStrictEqual(verdictOf(new Stopped(quota, true)), [
-      { deleted: true, status: "disk_full", detail: "EDQUOT: write" },
+      { mutated: true, status: "disk_full", detail: "EDQUOT: write" },
       EXIT_DISK_FULL,
     ]);
     assert.deepStrictEqual(verdictOf(new Stopped(new Error("boom"), false)), [
-      { deleted: false, status: "failed", detail: "boom" },
+      { mutated: false, status: "failed", detail: "boom" },
       EXIT_FAILED,
     ]);
   });
@@ -119,11 +119,25 @@ describe("Run", () => {
     expectRan(backup, 0, "ok");
     assert.deepStrictEqual(backup.result["skipped"], { sockets: 0, devices: 0 });
     const restore = (room: typeof ROOM) =>
-      runJob("restore", { volume, archive, sha256: "", room, shared: null, exclude: [] });
+      runJob("restore", {
+        volume,
+        archive,
+        source: "backup",
+        sha256: "",
+        room,
+        shared: null,
+        exclude: [],
+      });
+    const check = (room: typeof ROOM) =>
+      runJob("check", { volume, archive, source: "backup", sha256: "", room, exclude: [] });
+    expectRan(await check(ROOM), 0, "ok");
+    const tight = await check({ ...ROOM, bytes: 4096 });
+    expectRan(tight, EXIT_DISK_FULL, "disk_full", "more than the 4096 bytes");
+    assert.strictEqual(tight.result["mutated"], false);
     expectRan(await restore(ROOM), 0, "ok");
     const full = await restore({ ...ROOM, bytes: 4096 });
     expectRan(full, EXIT_DISK_FULL, "disk_full", "more than the 4096 bytes");
-    assert.strictEqual(full.result["deleted"], false);
+    assert.strictEqual(full.result["mutated"], false);
     assert.isDefined(full.result["footprint"]);
     expectRan(
       await runJob("extract", {

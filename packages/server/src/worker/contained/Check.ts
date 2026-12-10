@@ -1,8 +1,8 @@
 /**
  * Validates archive/seed tree entries before landing: enforces relative paths without `..`,
  * Linux `NAME_MAX`/`PATH_MAX`, `MAX_DEPTH`, uniqueness, no children under non-directories,
- * hard links only to earlier regular files, and space/inode room budgets. Symlink targets are
- * stored as opaque data and never followed when landing.
+ * hard links only to earlier regular files, space/inode room budgets, and the shape alloco's
+ * managed files need. Symlink targets are stored as opaque data and never followed when landing.
  */
 import type * as TarStream from "tar-stream";
 
@@ -72,6 +72,12 @@ export interface Policy {
   readonly room?: Room | null | undefined;
   readonly reserved?: (name: string) => boolean;
   readonly maxNodes?: number;
+  /**
+   * Paths of files alloco manages, written again before every start. An entry there may be
+   * anything but a directory, and does not land; nothing may lie below one, and each directory
+   * leading to one must stay a directory.
+   */
+  readonly managed?: ReadonlyArray<string>;
 }
 
 interface Node {
@@ -80,6 +86,8 @@ interface Node {
   readonly name: string;
   readonly kind: Kind;
   explicit: boolean;
+  /** For a regular file or hard link: the landed node holding its data, `undefined` if none lands. */
+  data?: Node | undefined;
 }
 
 const linkProblem = (target: string): string | undefined => {
@@ -104,6 +112,9 @@ export class Checker {
     explicit: true,
   };
   readonly #children = new Map<string, Node>();
+  readonly #managed: ReadonlySet<string>;
+  /** Every proper directory prefix of a managed path. */
+  readonly #leading: ReadonlySet<string>;
   #rootSeen = false;
   #footprint: Footprint = NO_FOOTPRINT;
 
@@ -112,6 +123,9 @@ export class Checker {
     const roomBlock = policy.room?.blockBytes ?? 0;
     this.#block = roomBlock > 0 ? roomBlock : DEFAULT_BLOCK_BYTES;
     this.#maxNodes = policy.maxNodes ?? DEFAULT_MAX_NODES;
+    const managed = policy.managed ?? [];
+    this.#managed = new Set(managed);
+    this.#leading = new Set(managed.flatMap(prefixesOf));
   }
 
   get footprint(): Footprint {
@@ -194,13 +208,22 @@ export class Checker {
         return [bytesOf(entry.link) > FAST_SYMLINK_BYTES ? this.#block : 0, 1];
       }
       case "hard link":
-        if (!this.#isFile(entry.link)) {
-          throw refused(entry.name, "hard link to no earlier regular file");
-        }
         return [0, 0];
       case "FIFO":
         return [0, 1];
     }
+  }
+
+  #managedProblem(entry: Entry): string | undefined {
+    if (this.#managed.has(entry.name) && entry.kind === "directory") {
+      return "alloco manages a file there, so the archive cannot make it a directory";
+    }
+    if (this.#leading.has(entry.name) && entry.kind !== "directory") {
+      return "alloco manages a file inside it, so it must be a directory";
+    }
+    const above = prefixesOf(entry.name).find((prefix) => this.#managed.has(prefix));
+    if (above !== undefined) return `it lies below ${above}, a file alloco manages`;
+    return undefined;
   }
 
   #pathProblem(name: string): string | undefined {
@@ -213,14 +236,20 @@ export class Checker {
     return undefined;
   }
 
-  add(entry: Entry): void {
+  /**
+   * Checks `entry` after every earlier one, and says how it lands: as it is, as a hard link to
+   * where its data landed under another name, or not at all (`undefined`) when it is managed or
+   * links data that never lands. Every pass over an archive lands what this returns, so a check
+   * and its extraction cannot disagree.
+   */
+  add(entry: Entry): Entry | undefined {
     if (entry.name === "") {
       if (entry.kind !== "directory") throw refused(".", "only a directory may name the root");
       if (this.#rootSeen) throw refused(".", "the path appears twice");
       this.#rootSeen = true;
-      return;
+      return entry;
     }
-    const problem = this.#pathProblem(entry.name);
+    const problem = this.#pathProblem(entry.name) ?? this.#managedProblem(entry);
     if (problem !== undefined) throw refused(entry.name, problem);
     const parts = entry.name.split("/");
     if (this.#policy.reserved?.(parts[0] ?? "") === true) {
@@ -234,12 +263,30 @@ export class Checker {
       if (entry.kind !== "directory") throw refused(entry.name, "an earlier entry lies below it");
       existing.explicit = true;
       this.#counted(1, 0);
-      return;
+      return entry;
     }
+    const target = entry.kind === "hard link" ? this.#linked(entry) : undefined;
     const [bytes, inodes] = this.#cost(entry);
-    this.#add(parent, last, entry.kind, true);
+    const node = this.#add(parent, last, entry.kind, true);
     this.#counted(1, entry.kind === "regular file" ? entry.size : 0);
     this.#charge(bytes, inodes);
+    return this.#landing(entry, node, target);
+  }
+
+  /** The file a hard link names, which must come earlier. */
+  #linked(entry: Entry): Node {
+    const target = this.#fileAt(entry.link);
+    if (target === undefined) throw refused(entry.name, "hard link to no earlier regular file");
+    return target;
+  }
+
+  /** How `entry`, just added as `node`, lands; notes where its data lands for later links. */
+  #landing(entry: Entry, node: Node, target: Node | undefined): Entry | undefined {
+    const lands = !this.#managed.has(entry.name);
+    if (entry.kind === "regular file") node.data = lands ? node : undefined;
+    if (target === undefined) return lands ? entry : undefined;
+    node.data = target.data;
+    return lands && node.data !== undefined ? { ...entry, link: pathOf(node.data) } : undefined;
   }
 
   #lookup(parts: ReadonlyArray<string>): Node | undefined {
@@ -250,19 +297,36 @@ export class Checker {
     return current;
   }
 
-  #isFile(name: string) {
+  #fileAt(name: string): Node | undefined {
     const found = this.#lookup(name.split("/"));
-    return (
-      found !== undefined &&
+    return found !== undefined &&
       found.explicit &&
       (found.kind === "regular file" || found.kind === "hard link")
-    );
+      ? found
+      : undefined;
   }
 
   finish(): Footprint {
     return this.#footprint;
   }
 }
+
+const pathOf = (node: Node): string => {
+  const parts: Array<string> = [];
+  for (let at: Node | undefined = node; at?.parent !== undefined; at = at.parent) {
+    parts.push(at.name);
+  }
+  return parts.toReversed().join("/");
+};
+
+/** The proper directory prefixes of `name`: `a`, `a/b` for `a/b/c`. */
+const prefixesOf = (name: string): Array<string> => {
+  const prefixes: Array<string> = [];
+  for (let slash = name.indexOf("/"); slash !== -1; slash = name.indexOf("/", slash + 1)) {
+    prefixes.push(name.slice(0, slash));
+  }
+  return prefixes;
+};
 
 const paxNumber = (header: TarStream.Header, key: string): number | undefined => {
   const pax = header.pax;

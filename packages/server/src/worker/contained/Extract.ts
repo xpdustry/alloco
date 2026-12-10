@@ -25,6 +25,7 @@ import {
 import {
   diskFullOf,
   Exists,
+  type Footprint,
   isNoSpace,
   reasonOf,
   Refused,
@@ -53,8 +54,8 @@ const passTar = async (
   await readTar(
     decompressed(readFrom(fd), format),
     async (entry, contents) => {
-      checker.add(entry);
-      await land(entry, contents);
+      const landing = checker.add(entry);
+      if (landing !== undefined) await land(landing, contents);
     },
     { maxTrailingBytes: MAX_TRAILING_BYTES },
   );
@@ -123,7 +124,8 @@ const readAll = async (stream: AsyncIterable<Uint8Array>, limit: number) => {
   return Buffer.concat(chunks).toString("utf8");
 };
 
-const passZip = async (fd: number, checker: Checker, land: Land) => {
+/** Reads a zip's members in order, handing each to `take` with its contents. */
+export const readZip = async (fd: number, take: Land) => {
   const zip = await Yauzl.fromFdPromise(fd, {
     autoClose: false,
     lazyEntries: true,
@@ -143,8 +145,7 @@ const passZip = async (fd: number, checker: Checker, land: Land) => {
     try {
       const entry =
         found.kind === "symlink" ? { ...found, link: await readAll(contents, PATH_MAX) } : found;
-      checker.add(entry);
-      await land(entry, entry.kind === "symlink" ? [] : contents);
+      await take(entry, entry.kind === "symlink" ? [] : contents);
       for await (const _ of contents) {
         // Read to its end: yauzl checks the member's size only there.
       }
@@ -207,15 +208,20 @@ const unpack = async (root: Root, fd: number, into: string, job: ExtractJob, key
   const writer = new Writer(root, { prefix: job.staging, shared: job.shared, ownerAccess: true });
   const checker = new Checker(policy);
   let keepStaging = false;
+  let footprint: Footprint;
   try {
     const land: Land = (entry, contents) => writer.write(entry, contents);
     try {
-      if (format === "zip") await passZip(fd, checker, land);
-      else await passTar(fd, format, checker, land);
+      if (format === "zip") {
+        await readZip(fd, async (entry, contents) => {
+          const landing = checker.add(entry);
+          if (landing !== undefined) await land(landing, contents);
+        });
+      } else await passTar(fd, format, checker, land);
     } catch (error) {
       throw unreadable(error);
     }
-    const footprint = checker.finish();
+    footprint = checker.finish();
     if (footprint.entries === 0) throw new Refused("the archive is empty");
     writer.finish();
     leaveAlone(root, job.staging, into, job.exclude);
@@ -224,12 +230,16 @@ const unpack = async (root: Root, fd: number, into: string, job: ExtractJob, key
       keepStaging = merged.kept;
       throw merged.error;
     }
-    return { footprint };
   } catch (error) {
+    try {
+      if (!keepStaging) root.removeAll(job.staging);
+    } catch {
+      // The next job's sweep removes the staging; the first failure is what the job reports.
+    }
     throw withFootprint(error, checker.footprint);
-  } finally {
-    if (!keepStaging) root.removeAll(job.staging);
   }
+  root.removeAll(job.staging);
+  return { footprint };
 };
 
 const leaveAlone = (root: Root, staging: string, into: string, exclude: ReadonlyArray<string>) => {

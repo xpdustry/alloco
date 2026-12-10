@@ -126,6 +126,7 @@ describe("worker/Specs", () => {
       "permissions",
       "install-step",
       "file-helper",
+      "restore-check",
       "restore",
       "resolve-user",
       "git-fetch",
@@ -139,7 +140,7 @@ describe("worker/Specs", () => {
     assert.deepStrictEqual(online, ["install-step", "git-fetch", "buildkit"]);
     assert.deepStrictEqual(
       Arr.map(Specs.WORKER_KINDS, (kind) => Specs.KIND_DEFAULTS[kind].deadlineMs / 60_000),
-      [10, 30, 30, 30, 10, 360, 360, 1, 360, 10, 30],
+      [10, 30, 30, 30, 10, 360, 360, 360, 1, 360, 10, 30],
     );
     assert.deepStrictEqual(Specs.SMALL_LIMITS, {
       cpuMillis: 500,

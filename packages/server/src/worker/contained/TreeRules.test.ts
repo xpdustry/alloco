@@ -144,6 +144,7 @@ describe("Tree rules", () => {
           {
             volume,
             archive,
+            source: "backup",
             sha256: "",
             room: { bytes: 1 << 30, inodes: null, blockBytes: 4096 },
             shared: null,
@@ -152,7 +153,7 @@ describe("Tree rules", () => {
           { ...RESTORE_TOOLS, setfacl: "" },
         ),
       );
-      assert.isTrue(failed instanceof Stopped && !failed.deleted);
+      assert.isTrue(failed instanceof Stopped && failed.mutated === false);
       assert.deepStrictEqual(tree(volume), before);
     },
   );

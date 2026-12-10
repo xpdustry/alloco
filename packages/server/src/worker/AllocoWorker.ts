@@ -53,8 +53,8 @@ export const Result = Schema.Struct({
   detail: Schema.optional(Schema.String),
   footprint: Schema.optional(Footprint),
   skipped: Schema.optional(Skipped),
-  /** For failed restores: whether the volume was already emptied. */
-  deleted: Schema.optional(Schema.Boolean),
+  /** For failed restores: whether the volume was changed. Absent means it may have been. */
+  mutated: Schema.optional(Schema.Boolean),
   /** For seeds: false when an optional seed path was absent from the image. */
   seeded: Schema.optional(Schema.Boolean),
   bytes: Schema.optional(Schema.Int),

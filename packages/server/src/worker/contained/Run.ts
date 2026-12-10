@@ -25,7 +25,7 @@ import {
 } from "./Refusals.ts";
 import { seed } from "./Seed.ts";
 import { resolveUser } from "./Users.ts";
-import { backup, restore } from "./Volume.ts";
+import { backup, check, restore } from "./Volume.ts";
 
 // Bound detail length so the final result line always fits inside the host's 64 KiB stderr tail.
 export const MAX_DETAIL = 2048;
@@ -54,7 +54,7 @@ const result = (output: Output, fields: Fields) => {
 };
 
 export const verdictOf = (error: unknown): readonly [Fields, number] => {
-  const extra = error instanceof Stopped ? { deleted: error.deleted } : {};
+  const extra = error instanceof Stopped ? { mutated: error.mutated } : {};
   const cause = error instanceof Stopped ? error.reason : error;
   if (cause instanceof DiskFull) {
     return [
@@ -85,6 +85,7 @@ export const verdictOf = (error: unknown): readonly [Fields, number] => {
 const strict = { onExcessProperty: "error" } as const;
 const decoders = {
   backup: Schema.decodeUnknownResult(Schema.fromJsonString(JOBS.backup), strict),
+  check: Schema.decodeUnknownResult(Schema.fromJsonString(JOBS.check), strict),
   restore: Schema.decodeUnknownResult(Schema.fromJsonString(JOBS.restore), strict),
   seed: Schema.decodeUnknownResult(Schema.fromJsonString(JOBS.seed), strict),
   extract: Schema.decodeUnknownResult(Schema.fromJsonString(JOBS.extract), strict),
@@ -112,6 +113,8 @@ const runJob = (job: JobName, json: string, env: Env): Promise<Fields> => {
   switch (job) {
     case "backup":
       return decoders.backup(json).pipe(unreadable, backup);
+    case "check":
+      return decoders.check(json).pipe(unreadable, check);
     case "restore":
       return decoders.restore(json).pipe(unreadable, (input) => restore(input));
     case "seed":
@@ -138,7 +141,7 @@ const runJob = (job: JobName, json: string, env: Env): Promise<Fields> => {
 const isJob = (name: string): name is JobName => Object.hasOwn(JOBS, name);
 
 const USAGE =
-  "usage: alloco-worker <backup|restore|seed|extract|compress|rename|remove|resolve-user|probe> …";
+  "usage: alloco-worker <backup|check|restore|seed|extract|compress|rename|remove|resolve-user|probe> …";
 
 export const run = async (
   args: ReadonlyArray<string>,
