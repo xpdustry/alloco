@@ -313,7 +313,7 @@ function VariableDialog({
         </Field>
         {forced === false ? null : (
           <Checkbox
-            label="Secret (encrypted, reveals logged in history)"
+            label="Secret (encrypted, reveals logged in Activity)"
             checked={checked.kind === "secret"}
             disabled={replacing || forced === true}
             onCheckedChange={(checked) => setDraft({ ...draft, secret: checked })}

@@ -113,7 +113,7 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
       success: Variables,
       error: Refusals,
     }),
-    // Explicit secret reveal recorded in History; list endpoints never return secret values.
+    // Explicit secret reveal recorded in Activity; list endpoints never return secret values.
     HttpApiEndpoint.post("revealProjectSecret", "/projects/:projectId/variables/:key/reveal", {
       params: { ...ProjectParams, ...KeyParams },
       success: Catalog.RevealedSecret,

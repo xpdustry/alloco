@@ -52,7 +52,7 @@ export const NODE_TAB_LABELS: Readonly<Record<NodeTab, string>> = {
   roles: "Roles",
   system: "System",
   logs: "Logs",
-  history: "History",
+  history: "Activity",
 };
 
 export const ORG_TABS = ["members", "roles", "budget", "integrations", "settings"] as const;

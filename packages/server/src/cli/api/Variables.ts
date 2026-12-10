@@ -189,7 +189,7 @@ const variableReveal = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Print a secret's value; recorded in History (Config write where it is set)",
+    "Print a secret's value; recorded in Activity (Config write where it is set)",
   ),
 );
 

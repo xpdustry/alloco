@@ -740,7 +740,7 @@ const buildCancel = Tool.make("alloco_build_cancel", {
 
 const historyList = Tool.make("alloco_history_list", {
   description:
-    "List audit history for a scope (`org:<id>`, `project:<id>`, `unit:<id>`, or `node`), newest first. Pass `nextBefore` as `before` to paginate. The `node` scope lists only for a caller holding Node read on the node: for any other it is empty, not refused.",
+    "List activity (the audit log) for a scope (`org:<id>`, `project:<id>`, `unit:<id>`, or `node`), newest first. Pass `nextBefore` as `before` to paginate. The `node` scope lists only for a caller holding Node read on the node: for any other it is empty, not refused.",
   parameters: Schema.Struct({
     scope: Runtime.Place.annotate({
       description: "Scope: org:<id>, project:<id>, unit:<id>, or node.",
@@ -756,7 +756,7 @@ const historyList = Tool.make("alloco_history_list", {
 
 const capabilitiesCheck = Tool.make("alloco_capabilities_check", {
   description:
-    "Check whether the caller may perform actions, without running them. Each decision is `allow` or `deny`; a `deny` names its `reason` and the `missing` rights (a level of a category on a scope, a membership, or being a person), and `extendUrl` when the token's owner holds them: hand that link to the owner. A token may do only what both it and its owner hold. Node-wide actions take the Node category on `node`: read for `node.health.read`, `node.operations.read` (node-scoped operations, history and alerts), `system.read`, `system.builds.read`; write for `node.alerts.update`, `recipe.write`, `org.create`, `org.setBudget`, `org.addPortRange`, `org.releasePortRange`, `org.setPortRanges`, `org.setRecipePolicy`, `gateway.reconcile`, `system.builds.update`; full for `node.settings.update`, `org.setDomainVerification`, `org.delete`, `system.update`. `person.*` takes Access on `node`. Only a person signed in may manage tokens or sessions: always `deny` for a token. Before a task needing more than the token holds, build the link with alloco_token_extend_url.",
+    "Check whether the caller may perform actions, without running them. Each decision is `allow` or `deny`; a `deny` names its `reason` and the `missing` rights (a level of a category on a scope, a membership, or being a person), and `extendUrl` when the token's owner holds them: hand that link to the owner. A token may do only what both it and its owner hold. Node-wide actions take the Node category on `node`: read for `node.health.read`, `node.operations.read` (node-scoped operations, activity and alerts), `system.read`, `system.builds.read`; write for `node.alerts.update`, `recipe.write`, `org.create`, `org.setBudget`, `org.addPortRange`, `org.releasePortRange`, `org.setPortRanges`, `org.setRecipePolicy`, `gateway.reconcile`, `system.builds.update`; full for `node.settings.update`, `org.setDomainVerification`, `org.delete`, `system.update`. `person.*` takes Access on `node`. Only a person signed in may manage tokens or sessions: always `deny` for a token. Before a task needing more than the token holds, build the link with alloco_token_extend_url.",
   parameters: Schema.Struct({ checks: Access.CheckRequest.fields.checks }),
   success: Access.CheckResult,
   failure: Refused,

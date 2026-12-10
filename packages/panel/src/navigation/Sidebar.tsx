@@ -522,7 +522,7 @@ export function Sidebar({
                 <NavItem
                   to={paths.history(org)}
                   icon={History}
-                  label="History"
+                  label="Activity"
                   active={route.page === "history"}
                 />
               )}

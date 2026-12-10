@@ -139,7 +139,7 @@ const LABELS: Readonly<Record<ProjectTab, string>> = {
   variables: "Variables",
   network: "Network",
   access: "Access",
-  history: "History",
+  history: "Activity",
 };
 
 function Count({ children }: { readonly children: ReactNode }) {

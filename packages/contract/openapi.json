@@ -7340,7 +7340,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A secret's plaintext, shown to a person at their request and recorded in History.",
+            "description": "A secret's plaintext, shown to a person at their request and recorded in Activity.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7704,7 +7704,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A secret's plaintext, shown to a person at their request and recorded in History.",
+            "description": "A secret's plaintext, shown to a person at their request and recorded in Activity.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19300,7 +19300,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Belongs to its project; kept for History after its image is pruned.",
+            "description": "Belongs to its project; kept for Activity after its image is pruned.",
             "content": {
               "application/json": {
                 "schema": {
@@ -24716,7 +24716,7 @@
           "finishedAt"
         ],
         "additionalProperties": false,
-        "description": "Belongs to its project; kept for History after its image is pruned."
+        "description": "Belongs to its project; kept for Activity after its image is pruned."
       },
       "Actor": {
         "anyOf": [
@@ -29505,7 +29505,7 @@
           "value"
         ],
         "additionalProperties": false,
-        "description": "A secret's plaintext, shown to a person at their request and recorded in History."
+        "description": "A secret's plaintext, shown to a person at their request and recorded in Activity."
       },
       "Variable": {
         "type": "object",

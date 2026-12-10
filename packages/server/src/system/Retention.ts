@@ -61,7 +61,7 @@ export const RULES: ReadonlyArray<Rule> = [
     by: "retention",
   },
   {
-    what: "History entries",
+    what: "Activity entries",
     keep: `${HISTORY_DAYS} days`,
     why: "The audit trail: a year of who did what, past the operations it names.",
     by: "retention",
@@ -93,7 +93,7 @@ export const RULES: ReadonlyArray<Rule> = [
   {
     what: "Invites",
     keep: `${LAPSED_DAYS} days after they expire`,
-    why: "An expired invite admits nobody; History keeps who used one.",
+    why: "An expired invite admits nobody; Activity keeps who used one.",
     by: "retention",
   },
   {

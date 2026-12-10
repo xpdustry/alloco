@@ -181,7 +181,7 @@ export const Build = Schema.Struct({
   finishedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 }).annotate({
   identifier: "Build",
-  description: "Belongs to its project; kept for History after its image is pruned.",
+  description: "Belongs to its project; kept for Activity after its image is pruned.",
 });
 export type Build = typeof Build.Type;
 

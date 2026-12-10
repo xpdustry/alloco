@@ -273,9 +273,12 @@ export function Palette({ org }: { readonly org: string | null }) {
                   <Logs />
                   Node logs
                 </CommandItem>
-                <CommandItem value="page node history audit" onSelect={go(paths.node("history"))}>
+                <CommandItem
+                  value="page node activity history audit"
+                  onSelect={go(paths.node("history"))}
+                >
                   <History />
-                  Node history
+                  Node activity
                 </CommandItem>
               </>
             ) : null}
