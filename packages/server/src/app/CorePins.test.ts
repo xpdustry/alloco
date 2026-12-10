@@ -328,8 +328,21 @@ layer(TestStore.platform, { buildPerTest: true })("core pinning", (it) => {
               pinner.kind === "unit" ? pinner.name : "hidden",
             );
           assert.deepStrictEqual(named(0), ["first", "second"]);
-          assert.deepStrictEqual(named(1), ["hidden", "second"]);
+          assert.deepStrictEqual(named(1), ["second", "hidden"]);
           assert.isFalse(seen.cores[0]?.oversubscribed, "neither runs");
+
+          const rename = (unitId: string, name: string) => pin(send, admin, unitId, { name });
+          for (const name of ["aaa", "zzz", "mmm"]) {
+            yield* answers(rename(second.id, name), 200);
+            const map = yield* send("/v1/node/cores", { cookie: viewer }).pipe(
+              Effect.flatMap((sent) => decodeCores(sent.json)),
+            );
+            assert.deepStrictEqual(
+              Arr.map(map.cores[1]?.pinned ?? [], (pinner) => pinner.kind),
+              ["unit", "hidden"],
+              `a server named ${name} never moves the hidden one`,
+            );
+          }
 
           const all = yield* send("/v1/node/cores", { cookie: admin }).pipe(
             Effect.flatMap((sent) => decodeCores(sent.json)),

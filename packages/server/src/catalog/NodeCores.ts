@@ -231,7 +231,7 @@ const make = Effect.gen(function* () {
             { concurrency: 1 },
           );
           const cores = yield* host.read;
-          return coreMap(cores, pinners);
+          return coreMap(cores, listed(pinners));
         }),
       ),
       (seen) => seen.value,
@@ -239,6 +239,23 @@ const make = Effect.gen(function* () {
 
   return NodeCores.of({ read });
 });
+
+/**
+ * Visible servers first, by name; then hidden ones, running first and otherwise in no order a
+ * caller could steer: sorted among the visible, a hidden server's place would tell its name apart
+ * from a name the caller picks.
+ */
+const listed = <P extends { readonly pinner: Catalog.CorePinner }>(
+  pinners: ReadonlyArray<P>,
+): ReadonlyArray<P> => {
+  const hidden = (running: boolean) =>
+    Arr.filter(pinners, ({ pinner }) => pinner.kind === "hidden" && pinner.running === running);
+  return [
+    ...Arr.filter(pinners, ({ pinner }) => pinner.kind === "unit"),
+    ...hidden(true),
+    ...hidden(false),
+  ];
+};
 
 /** Every usable core in order, with the servers pinned to it; more than one running there oversubscribes it. */
 const coreMap = (
