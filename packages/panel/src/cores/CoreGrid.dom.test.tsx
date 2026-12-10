@@ -145,6 +145,17 @@ describe("CoreMap", () => {
     expect(host.querySelector('[aria-live="polite"]')?.textContent).toContain("map");
   });
 
+  it("outlines the selected core, which a reset outline style would hide", async () => {
+    const host = await mount(<CoreMap map={node({ 0: [PAPER] })} />);
+    await press(cell(host, 0));
+    const chosen = cell(host, 0);
+    expect(chosen?.getAttribute("aria-pressed")).toBe("true");
+    expect(chosen?.classList.contains("outline-solid")).toBe(true);
+    expect(chosen?.classList.contains("outline-none")).toBe(false);
+    await press(chosen);
+    expect(cell(host, 0)?.classList.contains("outline-solid")).toBe(false);
+  });
+
   it("stays quiet without oversubscription", async () => {
     const host = await mount(<CoreMap map={node({ 0: [PAPER], 2: [MAP] })} />);
     expect(host.querySelector('[role="alert"]')).toBeNull();

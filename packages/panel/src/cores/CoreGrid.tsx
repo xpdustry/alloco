@@ -150,7 +150,7 @@ export function MapCell({
           pinned ? "border-transparent" : "border-border bg-background/60 text-muted-foreground",
           solid ? "text-background" : pinned && "text-foreground",
           use.oversubscribed && "ring-2 ring-destructive ring-offset-1 ring-offset-card",
-          selected && "outline-2 outline-offset-2 outline-foreground",
+          selected && "outline-solid outline-2 outline-offset-2 outline-foreground",
         )}
       >
         {pinned ? (
