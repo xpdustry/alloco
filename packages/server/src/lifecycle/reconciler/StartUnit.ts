@@ -154,10 +154,10 @@ export const make = Effect.fn("StartUnit.make")(function* (options: Options = {}
     const unit = yield* readDb.read(ReconcileRows.readUnit(unitId));
     const pins = Option.getOrNull(Option.map(unit, (row) => row.cpuPins));
     if (pins === null) return;
-    const cores = yield* hostCores.read;
-    const missing = missingPins(pins, cores);
+    const usable = yield* hostCores.usable;
+    const missing = missingPins(pins, { usable });
     if (missing.length === 0) return;
-    return yield* PinsUnavailable.make({ unitId, missing, usable: cores.usable });
+    return yield* PinsUnavailable.make({ unitId, missing, usable });
   });
 
   const preflight = Effect.fn("StartUnit.preflight")(function* (unitId: Ids.UnitId) {

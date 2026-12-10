@@ -135,7 +135,7 @@ const pinSeeded = Effect.fn("FakeNode.pinSeeded")(function* (
   admin: PrincipalLoader.Principal,
   project: Ids.ProjectId,
 ) {
-  const { usable } = yield* (yield* HostCores).read;
+  const usable = yield* (yield* HostCores).usable;
   const half = Math.floor(usable.length / 2);
   const on = (at: ReadonlyArray<number>) =>
     CpuSet.normalize(Arr.map(at, (index) => usable[index % usable.length] ?? 0));

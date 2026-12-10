@@ -43,8 +43,30 @@ describe("the node's usable cores", () => {
       },
       (root) =>
         Effect.gen(function* () {
-          const { usable } = yield* sysfsCores(root).read;
+          const usable = yield* sysfsCores(root).usable;
           assert.deepStrictEqual(usable, [0, 1, 2, 3, 4, 5]);
+        }),
+    ),
+  );
+
+  it.effect("reads SMT siblings for the core map only", () =>
+    withTree(
+      {
+        "sys/devices/system/cpu/online": "0-3\n",
+        "sys/devices/system/cpu/cpu0/topology/thread_siblings_list": "0,2\n",
+        "sys/devices/system/cpu/cpu1/topology/thread_siblings_list": "1,3\n",
+      },
+      (root) =>
+        Effect.gen(function* () {
+          const cores = sysfsCores(root);
+          const usable = yield* cores.usable;
+          assert.deepStrictEqual(usable, [0, 1, 2, 3]);
+          NodeFS.rmSync(NodePath.join(root, "sys/devices/system/cpu/cpu0"), { recursive: true });
+          const topology = yield* cores.topology;
+          assert.deepStrictEqual(topology, {
+            usable: [0, 1, 2, 3],
+            siblings: [[0], [1, 3], [2]],
+          });
         }),
     ),
   );

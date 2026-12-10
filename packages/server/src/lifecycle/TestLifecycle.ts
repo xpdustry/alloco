@@ -18,7 +18,7 @@ import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
 import * as BuildSteps from "#builds/BuildSteps.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
-import { type CoreSet, fixedCores, HostCores } from "#catalog/NodeCores.ts";
+import { type CoreSet, declaredCores, fixedCores, HostCores } from "#catalog/NodeCores.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import * as ConsoleBrokerLayer from "#console/ConsoleBroker.ts";
@@ -97,7 +97,7 @@ export interface Options {
 /** Cores a test changes while the node runs, as a VM that loses some. */
 export const settableCores = (initial: CoreSet) => {
   const now = { cores: initial };
-  const cores: HostCores = { read: Effect.sync(() => now.cores) };
+  const cores = declaredCores(() => now.cores);
   return {
     cores,
     set: (next: CoreSet) =>

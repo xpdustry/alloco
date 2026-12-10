@@ -28,9 +28,12 @@ export interface CoreSet {
   readonly siblings?: ReadonlyArray<ReadonlyArray<number>> | undefined;
 }
 
+/** Read now each time: a VM or a cgroup may take cores away while alloco runs. */
 export interface HostCores {
-  /** Reads the cores now: a VM or a cgroup may take some away while alloco runs. */
-  readonly read: Effect.Effect<CoreSet>;
+  /** `CoreSet["usable"]`, from two small files: what a start or an edit checks pins against. */
+  readonly usable: Effect.Effect<CoreSet["usable"]>;
+  /** The usable cores with their SMT siblings, one more file per core: for the core map. */
+  readonly topology: Effect.Effect<CoreSet>;
 }
 
 const readText = (path: string) => {
@@ -89,22 +92,30 @@ export const siblingsOf = (
  */
 export const sysfsCores = (root: string): HostCores => {
   const sysCpu = `${root}/sys/devices/system/cpu`;
-  const read = (): CoreSet => {
+  const usable = Effect.sync(() => {
     const online =
       readList(`${sysCpu}/online`) ?? Arr.range(0, Math.max(NodeOS.cpus().length, 1) - 1);
-    const usable = usableOf(online, readList(`${root}/sys/fs/cgroup/cpuset.cpus.effective`));
-    return {
-      usable,
-      siblings: siblingsOf(usable, (core) =>
+    return usableOf(online, readList(`${root}/sys/fs/cgroup/cpuset.cpus.effective`));
+  });
+  return {
+    usable,
+    topology: Effect.map(usable, (cores) => ({
+      usable: cores,
+      siblings: siblingsOf(cores, (core) =>
         readList(`${sysCpu}/cpu${core}/topology/thread_siblings_list`),
       ),
-    };
+    })),
   };
-  return { read: Effect.sync(read) };
 };
 
-/** Cores that never change, as tests and the fake node declare them. */
-export const fixedCores = (cores: CoreSet): HostCores => ({ read: Effect.succeed(cores) });
+/** Cores read from `now()`, as tests and the fake node declare them. */
+export const declaredCores = (now: () => CoreSet): HostCores => ({
+  usable: Effect.sync(() => now().usable),
+  topology: Effect.sync(now),
+});
+
+/** Cores that never change. */
+export const fixedCores = (cores: CoreSet): HostCores => declaredCores(() => cores);
 
 export const HostCores = Context.Reference<HostCores>("alloco/catalog/HostCores", {
   defaultValue: () => sysfsCores(""),
@@ -223,7 +234,7 @@ const make = Effect.gen(function* () {
               })),
             { concurrency: 1 },
           );
-          const cores = yield* host.read;
+          const cores = yield* host.topology;
           return coreMap(cores, listed(pinners));
         }),
       ),
