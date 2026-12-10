@@ -3,7 +3,7 @@
  * a server, a custom app given back the capabilities a stock image's entrypoint drops privileges
  * with, two contained workers (one as uid 1000, one as root with no capability) and the gateway, each read from `docker inspect` and then tried from inside: writing `/`, mounting,
  * nesting a user namespace, opening a raw socket, forking past the pids limit, finding the Docker
- * socket.
+ * socket. A pinned server runs only on its cores.
  */
 import { Ids, Ownership } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
@@ -402,4 +402,50 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: container hardeni
       }),
     ),
   );
+
+  it.effect("runs a pinned server only on its cores, recreated on its next restart", () =>
+    Lab.live(() =>
+      Effect.gen(function* () {
+        const scene = yield* Lab.setUp("/etc/eula.txt");
+        const server = yield* Lab.probeServer(scene, { name: "pinned", limits: LIMITS });
+        yield* TestNode.edited(scene, server.unitId, { cpuPins: [0] });
+        yield* TestNode.powered(scene, server.unitId, "restart");
+        const container = yield* Lab.serverOf(server.unitId);
+        assert.notStrictEqual(container, server.container, "a new cpuset needs a new container");
+
+        const [found] = yield* Effect.flatMap(Lab.docker(["inspect", container]), decodePinned);
+        assert.strictEqual(found?.HostConfig.CpusetCpus, "0");
+        assert.strictEqual(found?.HostConfig.CpuQuota, LIMITS.cpuMillis * 100);
+        const seen = yield* Effect.flatMap(
+          Lab.docker(["exec", container, "python3", "-c", PINNED_PROBE]),
+          decodePinnedProbe,
+        );
+        assert.deepStrictEqual(seen, { affinity: [0], effective: "0" });
+        yield* Lab.ask(server.unitId, "ping", "pong pinned");
+      }),
+    ),
+  );
 });
+
+const decodePinned = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Array(
+      Schema.Struct({
+        HostConfig: Schema.Struct({ CpusetCpus: Schema.String, CpuQuota: Schema.Int }),
+      }),
+    ),
+  ),
+);
+
+const PINNED_PROBE = `
+import json, os
+with open("/sys/fs/cgroup/cpuset.cpus.effective") as f:
+    effective = f.read().strip()
+print(json.dumps({"affinity": sorted(os.sched_getaffinity(0)), "effective": effective}))
+`;
+
+const decodePinnedProbe = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ affinity: Schema.Array(Schema.Int), effective: Schema.String }),
+  ),
+);
