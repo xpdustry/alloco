@@ -54,7 +54,7 @@ function EditDialog({
       onClose={onClose}
       title={title}
       description={description}
-      side={side}
+      {...(side === undefined ? {} : { side })}
       dismissible={save.pending === null}
       footer={<SaveFooter save={save} valid={valid} edit={edit} onClose={onClose} />}
     >
