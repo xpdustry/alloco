@@ -878,6 +878,8 @@ export const layer = (api: V1, origin: string) =>
       awaited(api, waitMs, api.catalog.deleteUnit({ params: { unitId } })),
     alloco_unit_recipe: ({ unitId, phase, waitMs }) =>
       awaited(api, waitMs, recipeOf(api, phase)({ params: { unitId } })),
+    alloco_unit_redeploy: ({ unitId, waitMs, ...payload }) =>
+      awaited(api, waitMs, api.runtime.redeployUnit({ params: { unitId }, payload })),
     alloco_variables_list: (scope) =>
       Effect.flatMap(scopeOf(scope), (resolved) =>
         call(

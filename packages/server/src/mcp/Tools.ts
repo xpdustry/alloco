@@ -452,6 +452,13 @@ const unitRecipe = Tool.make("alloco_unit_recipe", {
   failure: Refused,
 }).annotateMerge(CHANGES);
 
+const unitRedeploy = Tool.make("alloco_unit_redeploy", {
+  description: `Ask the registry for a unit's image tag again, with its organisation's registry credentials, and restart a running unit on the digest it names now. Nothing restarts when the digest is the one the unit runs, unless \`force\`; then \`operationId\` is null. A stopped unit gets the new digest at its next start. ${WAITS}`,
+  parameters: awaitable({ ...UnitParams, ...Runtime.RedeployRequest.fields }),
+  success: started(Runtime.RedeployResult),
+  failure: Refused,
+}).annotateMerge(CHANGES);
+
 const VariableScope = {
   projectId: Schema.optionalKey(
     ProjectId.annotate({ description: "Project ID (prj_...): its shared variables." }),
@@ -888,6 +895,7 @@ export const tools = Toolkit.make(
   unitEdit,
   unitDelete,
   unitRecipe,
+  unitRedeploy,
   variablesList,
   variablesEdit,
   portsEdit,

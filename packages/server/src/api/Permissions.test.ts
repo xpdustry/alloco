@@ -400,6 +400,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "runtime.startUnit": WRITER,
   "runtime.stopUnit": WRITER,
   "runtime.restartUnit": WRITER,
+  "runtime.redeployUnit": { ...WRITER, request: body({}) },
   "runtime.cancelUnitWait": WRITER,
   "runtime.runInstall": WRITER,
   "runtime.runUpdate": WRITER,
@@ -517,6 +518,11 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "system.updateStartSettings": {
     ...NODE,
     request: body({ maxConcurrentStarts: 2, readyTimeoutSeconds: 60, revision: 1 }),
+  },
+  "system.getDockerHubCredential": NODE,
+  "system.updateDockerHubCredential": {
+    ...NODE,
+    request: body({ revision: 1, username: null }),
   },
   "system.getBuildSettings": NODE,
   "system.updateBuildSettings": {

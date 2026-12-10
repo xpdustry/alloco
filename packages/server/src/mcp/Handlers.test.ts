@@ -419,9 +419,10 @@ describe("mcp/Handlers", () => {
           "alloco_unit_create",
           "alloco_unit_edit",
         ]);
+        // A redeploy re-resolves a registry tag and refuses a unit running a build.
         assert.deepStrictEqual(
           Arr.filter(names, (name) => name.includes("deploy") || name.includes("plan")),
-          [],
+          ["alloco_unit_redeploy"],
         );
         const node = over({});
         const process = { buildId: BUILD, user: { uid: 1000, gid: 1000 } };
@@ -872,6 +873,7 @@ describe("mcp/Handlers", () => {
           kind,
           address,
           accessKeyId: null,
+          username: null,
           hasCredential: true,
           revision: 1,
           createdAt: AT,

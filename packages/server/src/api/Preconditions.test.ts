@@ -116,6 +116,7 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "runtime.startUnit": ACTS,
   "runtime.stopUnit": ACTS,
   "runtime.restartUnit": ACTS,
+  "runtime.redeployUnit": ACTS,
   "runtime.runInstall": ACTS,
   "runtime.runUpdate": ACTS,
   "runtime.runReinstall": ACTS,
@@ -171,6 +172,7 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "system.revokePersonSessions": ACTS,
   "system.updateBuildSettings": REVISION,
   "system.updateStartSettings": REVISION,
+  "system.updateDockerHubCredential": REVISION,
   "system.createSystemBackup": ACTS,
   "system.checkSystemUpdate": READS,
   "system.startSystemUpdate": {
@@ -836,6 +838,19 @@ const STALE: Readonly<
     });
     yield* theirs(stage, url, save(10), System.RevisedBuildSettings);
     return { read, url, request: save(20), code: "stale_revision" } satisfies Stale;
+  }),
+  "system.updateDockerHubCredential": Effect.fn("Preconditions.staleUpdateDockerHub")(function* (
+    stage: Stage,
+  ) {
+    const url = "/v1/system/registry/docker-hub";
+    const read = reading(stage, url, System.DockerHubCredential, (account) => account);
+    const before = yield* read;
+    const save = (username: string): Request => ({
+      method: "PUT",
+      json: { revision: before.revision, username, credential: "token" },
+    });
+    yield* theirs(stage, url, save("theirs"), System.DockerHubCredential);
+    return { read, url, request: save("mine"), code: "stale_revision" } satisfies Stale;
   }),
   "system.updateStartSettings": Effect.fn("Preconditions.staleUpdateStartSettings")(function* (
     stage: Stage,

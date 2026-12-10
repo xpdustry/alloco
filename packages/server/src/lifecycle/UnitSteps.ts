@@ -8,7 +8,7 @@
  * - delete.
  * Each step is idempotent and checks the current state when it runs, not what the request saw.
  */
-import { Access, Catalog, type Events, Ids } from "@alloco/contract";
+import { Access, Catalog, Errors, type Events, Ids } from "@alloco/contract";
 import { OperationSteps } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -63,6 +63,15 @@ const ProcessInput = Schema.Struct({
 });
 
 const UnitInput = Schema.Struct({ unitId: Ids.UnitId });
+
+const RepinInput = Schema.Struct({
+  unitId: Ids.UnitId,
+  /**
+   * What a redeploy resolved when it was asked: the step saves that digest, already pulled, and asks
+   * no registry again. Without it, the step resolves the recorded image afresh.
+   */
+  resolved: Schema.optionalKey(Schema.Struct({ image: Schema.String, imageDigest: Schema.String })),
+});
 
 const ResolveInput = Schema.Struct({
   unitId: Ids.UnitId,
@@ -225,7 +234,13 @@ const make = Effect.gen(function* () {
       located.unit.projectId,
       input.spec.image,
     );
-    const spec = yield* concrete(context, input.spec, imageDigest, input.workerImage);
+    const spec = yield* concrete(
+      context,
+      located.unit.projectId,
+      input.spec,
+      imageDigest,
+      input.workerImage,
+    );
     const now = yield* Clock.currentTimeMillis;
     yield* context
       .commitStepData(recordBody(input, spec, imageDigest, now))
@@ -262,7 +277,13 @@ const make = Effect.gen(function* () {
       spec.image,
       held,
     );
-    const resolved = yield* concrete(context, spec, imageDigest, workerImage);
+    const resolved = yield* concrete(
+      context,
+      located.unit.projectId,
+      spec,
+      imageDigest,
+      workerImage,
+    );
     yield* checkpoint.write({ imageDigest, spec: resolved });
     return resolved;
   });
@@ -384,17 +405,32 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Resolves the image the unit's process names afresh, before a recipe run changes anything. Its
-   * checkpoint holds the digest for `repinned`.
+   * Resolves the image the unit's process names afresh (before a recipe run changes anything), or
+   * takes the digest a redeploy resolved for that same image. Its checkpoint holds the digest for
+   * `repinned`.
    */
-  const repin = Steps.define(UnitInput, {
+  const repin = Steps.define(RepinInput, {
     state: ImagePins.PinnedImage,
     run: Effect.fn("UnitSteps.repin")(function* (_context, input, checkpoint) {
       const located = yield* readDb.read(fetchUnit(input.unitId));
       const { before } = yield* readDb.read(recordedProcess(input.unitId));
       if (before === null) return;
       const saved = yield* checkpoint.read;
-      yield* pinOnce(saved, checkpoint.write, located.unit.projectId, before.image);
+      const resolved = input.resolved;
+      if (resolved !== undefined && resolved.image !== before.image) {
+        const detail = `${input.unitId}'s image changed since the redeploy was asked.`;
+        return yield* StepRefused.make({
+          reason: detail,
+          problem: Errors.Conflict.make({ code: "stale_revision", detail }),
+        });
+      }
+      yield* pinOnce(
+        saved,
+        checkpoint.write,
+        located.unit.projectId,
+        before.image,
+        Option.fromNullishOr(resolved?.imageDigest),
+      );
     }),
   });
 
