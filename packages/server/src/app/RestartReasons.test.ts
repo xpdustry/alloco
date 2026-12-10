@@ -35,6 +35,12 @@ import {
 
 const MiB = 1024 * 1024;
 
+/** Another digest of the image, one its registry holds. */
+const NEXT = "registry.example/paper@sha256:def";
+
+const published = (image: string) =>
+  Effect.flatMap(FakeEngine.FakeEngineControl, (control) => control.addImage(image));
+
 const limits = (memoryMiB: number) => ({ cpuMillis: 500, memoryMiB, pidsLimit: 256 });
 
 const running = (node: Node, extra: Readonly<Record<string, unknown>> = {}) =>
@@ -252,13 +258,14 @@ layer(TestStore.platform, { buildPerTest: true })("app/Restart reasons", (it) =>
     booted(
       Effect.gen(function* () {
         const node = yield* setUp();
+        yield* published(NEXT);
         const unit = yield* running(node);
         yield* asLegacy(unit.id);
         const process = { image: IMAGE, user: { uid: 1000, gid: 1000 }, cmd: ["serve", "--next"] };
         const changed = yield* edited(node, unit.id, { process });
         assert.deepStrictEqual(claims(changed), pending("process"));
         const moved = yield* edited(node, unit.id, {
-          process: { ...process, image: "registry.example/paper@sha256:def", cmd: ["serve"] },
+          process: { ...process, image: NEXT, cmd: ["serve"] },
         });
         assert.deepStrictEqual(claims(moved), pending("image"));
       }),
@@ -269,6 +276,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Restart reasons", (it) =>
     booted(
       Effect.gen(function* () {
         const node = yield* setUp();
+        yield* published(NEXT);
         // Console and the tmpfs mode are left to their defaults: the merged edit must not spell them.
         const unit = yield* running(node, {
           process: {
@@ -279,7 +287,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Restart reasons", (it) =>
           },
         });
         const moved = yield* edited(node, unit.id, {
-          process: { image: "registry.example/paper@sha256:def" },
+          process: { image: NEXT },
         });
         assert.deepStrictEqual(claims(moved), pending("image"));
         assert.deepStrictEqual(moved.config?.process?.cmd, ["serve"]);

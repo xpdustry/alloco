@@ -17,6 +17,7 @@ const integration = (id: string, address: string): Schemas["Integration"] => ({
   kind: "cloudflare",
   address,
   accessKeyId: null,
+  username: null,
   hasCredential: true,
   revision: 1,
   createdAt: "2026-11-23T00:00:00Z",
@@ -81,12 +82,13 @@ describe("IntegrationsTab", () => {
     expect(tab.card("Git")?.textContent).toContain("Not connected");
     expect(tab.card("Git")?.textContent).toContain("Connect");
     expect(tab.card("S3 storage")?.textContent).toContain("Off-node volume backups.");
+    expect(tab.card("Image registry")?.textContent).toContain("Not connected");
     await tab.unmount();
   });
 
   it("keeps planned providers inert", async () => {
     const tab = await mount();
-    for (const name of ["OCI registry, planned", "OIDC sign-in, planned"]) {
+    for (const name of ["OIDC sign-in, planned"]) {
       expect(tab.card(name)?.textContent).toContain("Not available yet");
       expect(tab.card(name)?.querySelector("button")).toBeNull();
     }

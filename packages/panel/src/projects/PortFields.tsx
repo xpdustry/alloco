@@ -173,7 +173,7 @@ export function PortFields({
         <Labeled label="Container port" htmlFor={id}>
           <Input
             id={id}
-            autoFocus={onRemove === undefined}
+            data-autofocus={onRemove === undefined || undefined}
             type="number"
             inputMode="numeric"
             min="1"

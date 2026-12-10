@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 
 import { ALLOWED, type Capability } from "../api/capabilities.ts";
 import { Button } from "../ui/Button.tsx";
@@ -37,6 +37,13 @@ export function FormDialog({
   readonly children: ReactNode;
 }) {
   const formId = useId();
+  const problem = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- scrolls the banner's DOM node into view: on a phone the fields push a new refusal below the fold
+  useEffect(() => {
+    if (error !== null && error !== undefined) {
+      problem.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [error]);
   const submit = gate.allowed && blocked !== null ? { allowed: false, reason: blocked } : gate;
   const close = () => {
     if (!pending) onClose();
@@ -76,7 +83,9 @@ export function FormDialog({
         }}
       >
         {children}
-        <ProblemBanner error={error} />
+        <div ref={problem} className="empty:hidden">
+          <ProblemBanner error={error} />
+        </div>
       </form>
     </Dialog>
   );

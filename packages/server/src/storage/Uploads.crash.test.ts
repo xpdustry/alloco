@@ -18,6 +18,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
+import * as Registries from "#catalog/Registries.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import * as EventBus from "#events/EventBus.ts";
 import * as FakeHost from "#host/FakeHost.ts";
@@ -78,6 +79,7 @@ const boot = (directory: string, outside: Context.Context<Machine>, crash: TestC
     // No NodeProbe here: the seccomp guard probe passed.
     Layer.provideMerge(QuotaGuard.settled(true)),
     Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES })),
+    Layer.provideMerge(Registries.layer),
     Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
     Layer.provideMerge(Secrets.layer),

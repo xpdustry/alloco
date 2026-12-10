@@ -84,7 +84,7 @@ function RecipeFields({
           {(id, hint) => (
             <Input
               id={id}
-              autoFocus
+              data-autofocus
               aria-describedby={hint}
               placeholder="minecraft-paper"
               className="font-mono"

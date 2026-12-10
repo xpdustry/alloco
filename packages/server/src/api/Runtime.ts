@@ -113,6 +113,17 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("restartUnit", powered("restart", reconciler.restart))
+      .handle("redeployUnit", ({ params, payload }) =>
+        asCaller((principal) =>
+          engine
+            .gated(
+              principal,
+              [{ action: "power.redeploy", targets: { unit: params.unitId } }],
+              changes.redeploy(principal, params.unitId, payload),
+            )
+            .pipe(concealed(params.unitId)),
+        ),
+      )
       .handle("runInstall", recipeRun("install"))
       .handle("runUpdate", recipeRun("update"))
       .handle("runReinstall", recipeRun("reinstall"))

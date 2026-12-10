@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 
 import { ScrollArea } from "./ScrollArea.tsx";
 import {
@@ -20,6 +20,16 @@ import {
 
 const WIDTHS = { center: "sm:max-w-lg", wide: "sm:max-w-3xl" } as const;
 
+/**
+ * Focuses the popup's `data-autofocus` field once open, else Base UI's default. React's `autoFocus`
+ * focuses during commit, before Base UI records the opener, so closing would drop focus to the body.
+ */
+const useInitialFocus = () => {
+  const popup = useRef<HTMLDivElement>(null);
+  const initialFocus = () => popup.current?.querySelector<HTMLElement>("[data-autofocus]") ?? null;
+  return { ref: popup, initialFocus };
+};
+
 interface DialogProps {
   readonly open: boolean;
   readonly onClose: () => void;
@@ -34,6 +44,7 @@ interface DialogProps {
 function Drawer({ title, description, children, footer, dismissible }: DialogProps) {
   return (
     <SheetContent
+      {...useInitialFocus()}
       showCloseButton={dismissible !== false}
       className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
     >
@@ -54,6 +65,7 @@ function Drawer({ title, description, children, footer, dismissible }: DialogPro
 function Modal({ title, description, children, footer, dismissible, side }: DialogProps) {
   return (
     <DialogContent
+      {...useInitialFocus()}
       showCloseButton={dismissible !== false}
       className={`flex max-h-11/12 flex-col ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
     >

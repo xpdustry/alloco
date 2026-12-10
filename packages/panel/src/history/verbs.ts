@@ -31,6 +31,13 @@ type Detail = Readonly<Record<string, string | number | boolean | null>>;
 const minutes = (ms: unknown) =>
   typeof ms === "number" ? ` (${Math.round(ms / 60_000)} min)` : "";
 
+/** `host:port/name@sha256:abc…` as the first 12 hex digits of its hash. */
+const digestOf = (digest: string) => {
+  const bare = digest.slice(digest.lastIndexOf("@") + 1);
+  const hash = bare.slice(bare.indexOf(":") + 1);
+  return hash.slice(0, 12);
+};
+
 const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : null);
 
 /** History keeps a command's program and how many arguments it took, never the arguments. */
@@ -179,6 +186,22 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     tone: "plain",
     note: commandNote(detail),
   }),
+  "unit.redeploy": (detail) => {
+    const from = text(detail["from"]);
+    const to = text(detail["to"]);
+    return {
+      before: "Redeployed",
+      after: detail["changed"] === true ? "on a new image digest" : "on the same image digest",
+      glyph: "start",
+      tone: "cycle",
+      note:
+        to === null
+          ? null
+          : from === null || from === to
+            ? digestOf(to)
+            : `${digestOf(from)} → ${digestOf(to)}`,
+    };
+  },
   "project.created": (detail) => ({
     before: `Created project ${text(detail["name"]) ?? ""}`.trim(),
     after: "",

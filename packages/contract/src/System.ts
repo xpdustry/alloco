@@ -200,6 +200,32 @@ export const DEFAULT_START_SETTINGS: StartSettings = {
   readyTimeoutSeconds: 300,
 };
 
+export const DockerHubCredential = Schema.Struct({
+  username: Schema.NullOr(Schema.String),
+  hasCredential: Schema.Boolean,
+  revision: Revision,
+}).annotate({
+  identifier: "DockerHubCredential",
+  description:
+    "The node's own Docker Hub account, used for every pull from `docker.io` that no organisation's `registry` integration covers, so anonymous pull limits do not stall the node. The token is write-only and never returned; `username` is `null` while none is set.",
+});
+export type DockerHubCredential = typeof DockerHubCredential.Type;
+
+export const DockerHubCredentialUpdate = Schema.Struct({
+  revision: Revision,
+  username: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))),
+  credential: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)).annotate({
+      description: "A Docker Hub password or access token: sealed when stored, never returned.",
+    }),
+  ),
+}).annotate({
+  identifier: "DockerHubCredentialUpdate",
+  description:
+    "Send the revision you read. `username: null` removes the account; otherwise a `credential` is required when none is set yet, and leaving it out keeps the stored one.",
+});
+export type DockerHubCredentialUpdate = typeof DockerHubCredentialUpdate.Type;
+
 export const DEFAULT_SYSTEM_LOG_LIMIT = 100;
 export const MAX_SYSTEM_LOG_LIMIT = 500;
 

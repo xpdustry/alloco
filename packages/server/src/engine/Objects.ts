@@ -314,6 +314,13 @@ export type ContainerCreateSpec = ContainerCreateBase &
 
 type Call<A> = Effect.Effect<A, EngineFailure>;
 
+/** Credentials for one registry, sent to the daemon with a single request and never stored there. */
+export interface RegistryAuth {
+  readonly username: string;
+  readonly password: Redacted.Redacted<string>;
+  readonly serveraddress: string;
+}
+
 /** Installation-scoped Docker engine client: tags created objects with `alloco.installation` and treats unowned objects as `EngineNotFound`. */
 export interface EngineShape {
   readonly installation: string;
@@ -338,9 +345,9 @@ export interface EngineShape {
   readonly listVolumes: (labels?: Labels) => Call<ReadonlyArray<VolumeInspect>>;
   readonly removeVolume: (name: string) => Call<void>;
 
-  readonly pullImage: (ref: string) => Call<ImageInspect>;
+  readonly pullImage: (ref: string, auth?: RegistryAuth) => Call<ImageInspect>;
   /** The manifest digest `ref`'s registry holds for it now, asking the registry and pulling nothing. */
-  readonly resolveImage: (ref: string) => Call<string>;
+  readonly resolveImage: (ref: string, auth?: RegistryAuth) => Call<string>;
   readonly inspectImage: (ref: string) => Call<ImageInspect>;
   readonly loadImage: <E>(
     tar: Stream.Stream<Uint8Array, E>,

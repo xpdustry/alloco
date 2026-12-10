@@ -35,6 +35,7 @@ import {
 import * as Hardening from "./Hardening.ts";
 import { repositoryOf } from "./ImageRef.ts";
 import { Label, type Labels, type ResourceType, carries, isOwned, isOwnedEvent } from "./Labels.ts";
+import { registryAuthHeader } from "./Live.ts";
 import {
   ContainerId,
   type ContainerInspect,
@@ -50,6 +51,7 @@ import {
   type NetworkInspect,
   type OutputChunk,
   type PathStat,
+  type RegistryAuth,
   type VolumeInspect,
 } from "./Objects.ts";
 
@@ -120,8 +122,27 @@ interface Shape {
   readonly addImage: (ref: string, image?: Partial<ImageInspect>) => Effect.Effect<void>;
   /** Declares `VOLUME` paths on an image already added, found by ref, ID or digest. */
   readonly declareVolumes: (ref: string, volumes: ReadonlyArray<string>) => Effect.Effect<void>;
+  /**
+   * Makes every repository under `prefix` private: resolving or pulling there is refused (HTTP 401)
+   * unless the call carries `username`'s credentials.
+   */
+  readonly requireAuth: (prefix: string, username: string) => Effect.Effect<void>;
+  /**
+   * Every resolve and pull so far, with the username it carried and the `X-Registry-Auth` header
+   * the live engine would send for it (`null` when anonymous).
+   */
+  readonly registryAuths: Effect.Effect<
+    ReadonlyArray<{
+      readonly operation: string;
+      readonly ref: string;
+      readonly username: string | null;
+      readonly header: string | null;
+    }>
+  >;
   /** Moves the registry's `ref` to a new image, leaving what the engine holds; answers its digest. */
   readonly publish: (ref: string, image?: Partial<ImageInspect>) => Effect.Effect<string>;
+  /** Publishes `ref` anew right after the registry next answers for it, as a push racing a lookup. */
+  readonly publishAfterNextResolve: (ref: string) => Effect.Effect<void>;
   /** Marks `ref` absent until pulled (as `image` says), causing `createContainer` to fail with `EngineNotFound`. */
   readonly missingImage: (ref: string, image?: Partial<ImageInspect>) => Effect.Effect<void>;
   readonly setImageSize: (ref: string, bytes: number) => Effect.Effect<void>;
@@ -131,6 +152,11 @@ interface Shape {
     times?: number,
     as?: "offline" | "server" | "registry-timeout",
   ) => Effect.Effect<void>;
+  /** Holds the next call to `operation` once it reaches the engine, until `release` completes. */
+  readonly pauseNext: (operation: string) => Effect.Effect<{
+    readonly reached: Deferred.Deferred<void>;
+    readonly release: Deferred.Deferred<void>;
+  }>;
   /** Creates the container on the next `times` calls, then fails with `EngineOffline` to simulate a lost response. */
   readonly loseCreateAnswers: (times?: number) => Effect.Effect<void>;
   readonly setArchive: (image: string, path: string, archive: Archive) => Effect.Effect<void>;
@@ -324,9 +350,21 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
   const images = new Map<string, ImageInspect>();
   /** What the registry holds: each tag's digest, and what pulling `repository@digest` gives. */
   const published = new Map<string, string>();
+  const publishAfterResolve = new Set<string>();
+  const paused = new Map<
+    string,
+    { readonly reached: Deferred.Deferred<void>; readonly release: Deferred.Deferred<void> }
+  >();
   const manifests = new Map<string, Partial<ImageInspect>>();
   const missingImages = new Map<string, Partial<ImageInspect>>();
   const imageSizes = new Map<string, number>();
+  const privateRepositories = new Map<string, string>();
+  const registryAuths: Array<{
+    operation: string;
+    ref: string;
+    username: string | null;
+    header: string | null;
+  }> = [];
   const archives = new Map<string, Archive>();
   const imageFiles = new Map<string, string>();
   const created: Array<CreatedBody> = [];
@@ -383,6 +421,16 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     Effect.flatMap(
       TxScope.assertOutsideWriteTx(`Engine.${operation}`).pipe(
         Effect.andThen(Effect.sync(() => calls.push(operation))),
+        Effect.andThen(
+          Effect.suspend(() => {
+            const pause = paused.get(operation);
+            if (pause === undefined) return Effect.void;
+            paused.delete(operation);
+            return Deferred.succeed(pause.reached, undefined).pipe(
+              Effect.andThen(Deferred.await(pause.release)),
+            );
+          }),
+        ),
       ),
       () =>
         Effect.flatMap(Ref.get(online), (up): Effect.Effect<void, EngineOffline | EngineError> => {
@@ -595,8 +643,28 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     return digest;
   };
 
-  /** A tag never published resolves to what the engine already holds under it. */
+  /** Records the call's credentials, refusing it when its repository is private to someone else. */
+  const signIn = (operation: string, ref: string, auth: RegistryAuth | undefined) =>
+    Effect.suspend(() => {
+      const username = auth?.username ?? null;
+      const header = auth === undefined ? null : registryAuthHeader(auth);
+      registryAuths.push({ operation, ref, username, header });
+      const owner = Array.from(privateRepositories).find(([prefix]) => ref.startsWith(prefix));
+      return owner === undefined || owner[1] === username
+        ? Effect.void
+        : Effect.fail(EngineError.make({ operation, detail: "unauthorized", status: 401 }));
+    });
+
+  /**
+   * A tag never published resolves to what the engine already holds under it; a digest resolves to
+   * itself while the registry or the engine knows it.
+   */
   const resolved = (ref: string) => {
+    const at = ref.indexOf("@");
+    if (at !== -1) {
+      const known = manifests.has(ref) || missingImages.has(ref) || lookupImage(ref) !== undefined;
+      return known ? ref.slice(at + 1) : undefined;
+    }
     const known = published.get(ref);
     if (known !== undefined) return known;
     const prefix = `${repositoryOf(ref)}@`;
@@ -726,17 +794,20 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       volumes.delete(name);
     }),
 
-    resolveImage: Effect.fn("FakeEngine.resolveImage")(function* (ref) {
+    resolveImage: Effect.fn("FakeEngine.resolveImage")(function* (ref, auth) {
       yield* gate("resolve image");
+      yield* signIn("resolve image", ref, auth);
       const digest = resolved(ref);
-      return digest === undefined ? yield* notFound("resolve image", "image", ref) : digest;
+      if (digest === undefined) return yield* notFound("resolve image", "image", ref);
+      if (publishAfterResolve.delete(ref)) publishAs(ref, {});
+      return digest;
     }),
-    pullImage: (ref) =>
+    pullImage: (ref, auth) =>
       Effect.suspend(() =>
         missingImages.has(ref) || (manifests.has(ref) && lookupImage(ref) === undefined)
-          ? Effect.andThen(
-              gate("pull image"),
-              Effect.sync(() => pulledImage(ref)),
+          ? gate("pull image").pipe(
+              Effect.andThen(signIn("pull image", ref, auth)),
+              Effect.andThen(Effect.sync(() => pulledImage(ref))),
             )
           : image("pull image", ref),
       ),
@@ -1096,6 +1167,23 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
         });
       }),
     publish: (ref, image = {}) => Effect.sync(() => publishAs(ref, image)),
+    pauseNext: Effect.fn("FakeEngine.pauseNext")(function* (operation) {
+      const pause = {
+        reached: yield* Deferred.make<void>(),
+        release: yield* Deferred.make<void>(),
+      };
+      paused.set(operation, pause);
+      return pause;
+    }),
+    publishAfterNextResolve: (ref) =>
+      Effect.sync(() => {
+        publishAfterResolve.add(ref);
+      }),
+    requireAuth: (prefix, username) =>
+      Effect.sync(() => {
+        privateRepositories.set(prefix, username);
+      }),
+    registryAuths: Effect.sync(() => [...registryAuths]),
     declareVolumes: (ref, volumes) =>
       Effect.sync(() => {
         const found = lookupImage(ref);

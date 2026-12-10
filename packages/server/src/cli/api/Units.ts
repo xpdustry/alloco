@@ -1,4 +1,4 @@
-import { Catalog, Console, Exec, type Ids } from "@alloco/contract";
+import { Catalog, Console, Exec, type Ids, Runtime } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Command, Flag } from "effect/cli";
@@ -304,6 +304,34 @@ const recipeRun = (phase: "install" | "update" | "reinstall", description: strin
     ),
   ).pipe(Command.withDescription(description));
 
+const showRedeploy = Render.answer(Runtime.RedeployResult, (result) => [
+  result.operationId === null
+    ? `${result.unitId} already runs ${result.imageDigest}; nothing restarted (pass --force to restart anyway)`
+    : `${result.unitId}: redeploying ${result.image} as ${result.imageDigest} (${result.operationId})`,
+]);
+
+const unitRedeploy = Command.make(
+  "redeploy",
+  {
+    unit: Args.unit,
+    force: Flag.Boolean("force").pipe(
+      Flag.withDescription("Restart even when the registry still names the digest the unit runs"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ unit, force }) =>
+    Calls.send((api) =>
+      api.runtime.redeployUnit({
+        params: { unitId: unit },
+        payload: force ? { force: true } : {},
+      }),
+    ).pipe(Effect.flatMap(showRedeploy)),
+).pipe(
+  Command.withDescription(
+    "Ask the registry for a unit's image tag again and restart it on the new digest, if it moved",
+  ),
+);
+
 const unitList = Command.make("list", { project: Args.projectFlag }, ({ project }) =>
   Calls.read((api) => api.catalog.listUnits({ params: { projectId: project } }), showUnits),
 ).pipe(Command.withDescription("List units in a project"));
@@ -497,6 +525,7 @@ export const unit = Command.make("unit").pipe(
     recipeRun("install", "Run a game's recipe install onto its volumes"),
     recipeRun("update", "Back up a game's volumes, then run its recipe update"),
     recipeRun("reinstall", "Back up a game's volumes, wipe its recipe's wipe set, then reinstall"),
+    unitRedeploy,
     Power.command(
       "start",
       "Start a unit; it goes on in the background, and --wait follows it until its run is ready",

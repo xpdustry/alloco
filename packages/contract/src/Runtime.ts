@@ -262,6 +262,33 @@ export const PowerActionResult = Schema.Struct({
 });
 export type PowerActionResult = typeof PowerActionResult.Type;
 
+export const RedeployRequest = Schema.Struct({
+  force: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description: "Restart on the image even when its registry still names the digest it runs.",
+    }),
+  ),
+}).annotate({ identifier: "RedeployRequest" });
+export type RedeployRequest = typeof RedeployRequest.Type;
+
+export const RedeployResult = Schema.Struct({
+  unitId: Ids.UnitId,
+  image: Schema.String,
+  imageDigest: Schema.String.annotate({
+    description: "The digest the registry names for `image` now.",
+  }),
+  changed: Schema.Boolean,
+  operationId: Schema.NullOr(Ids.OperationId).annotate({
+    description:
+      "The operation that saves the new digest and restarts the server on it; `null` when nothing changed and `force` was not asked.",
+  }),
+}).annotate({
+  identifier: "RedeployResult",
+  description:
+    "The server's image tag was asked at its registry with the organisation's credentials. When the digest moved (or with `force`), an operation saves it and restarts a running server on it; a stopped server runs it at its next start.",
+});
+export type RedeployResult = typeof RedeployResult.Type;
+
 export const OperationStep = Schema.Struct({
   index: Count,
   tag: Schema.String,

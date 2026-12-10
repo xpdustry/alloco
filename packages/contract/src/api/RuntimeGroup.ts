@@ -25,6 +25,14 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime")
       success: Runtime.PowerActionResult,
       error: EngineRefusals,
     }),
+    // Asks the registry for the unit's image tag again with the organisation's credentials, and
+    // restarts the unit on the digest it names now when that moved (or with `force`).
+    HttpApiEndpoint.post("redeployUnit", "/units/:unitId/actions/redeploy", {
+      params: UnitParams,
+      payload: Runtime.RedeployRequest,
+      success: Runtime.RedeployResult,
+      error: EngineRefusals,
+    }),
     // Runs the unit's recipe install steps onto prepared volumes while stopping other writers.
     // The server's image tag is asked at its registry again, and the server restarts on what it
     // names; the same holds for update and reinstall.

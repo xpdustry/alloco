@@ -75,10 +75,11 @@ const probing = Effect.gen(function* () {
   const worker = yield* Lab.workerImage;
   const signed = yield* signedIn("managed");
   const volume = yield* volumeIn(signed, signed.project.id, "world", worker);
+  const runtime = yield* Lab.served(tools, "alloco-lab/tools");
   const revision = yield* recipeOf(signed, {
     slug: "probe",
     name: "Probe",
-    yaml: probeRecipe(tools),
+    yaml: probeRecipe(runtime),
   });
   const scene: Lab.Scene = { ...signed, volume, revision, tools, worker };
   const unit = yield* Lab.created(scene, {

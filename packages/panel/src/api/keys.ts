@@ -86,6 +86,7 @@ export const keys = {
   systemUpdate: [...roots.system, "update"],
   buildSettings: [...roots.system, "builds"],
   startSettings: [...roots.system, "starts"],
+  dockerHub: [...roots.system, "registry", "docker-hub"],
   /** Outside `roots.system`, which it invalidates once the update settles. */
   updateProgress: (update: string) => [...roots.updateProgress, update],
   systemLogs: (levels: string, search: string) => [...roots.system, "logs", levels, search],

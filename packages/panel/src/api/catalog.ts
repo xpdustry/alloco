@@ -1,6 +1,7 @@
 import { infiniteQueryOptions, queryOptions, useQuery } from "@tanstack/react-query";
 
 import { showing } from "../navigation/router.ts";
+import { toast } from "../ui/Toaster.tsx";
 import { useCapability } from "./capabilities.ts";
 import { api, dropListed, read, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
@@ -182,6 +183,29 @@ export const useRecipeRun = (unit: string, verb: RecipeVerb) =>
     inline: true,
     invalidates: () => [keys.unit(unit), roots.unitLists, roots.operations],
   });
+
+/**
+ * Asks the registry for the server's image tag again; the answer says whether the digest moved.
+ * The caller shows a refusal inline, such as a private image no registry integration can pull.
+ */
+export const useRedeploy = (unit: string) =>
+  useAction(
+    (force: boolean) =>
+      send(
+        api.POST("/v1/units/{unitId}/actions/redeploy", {
+          params: { path: { unitId: unit } },
+          body: force ? { force } : {},
+        }),
+      ),
+    {
+      inline: true,
+      invalidates: () => [keys.unit(unit), roots.unitLists, roots.operations],
+      after: (result) => {
+        if (result !== undefined && result.operationId !== null)
+          toast("success", "Redeploy started");
+      },
+    },
+  );
 
 export const useRenameUnit = () =>
   useAction(

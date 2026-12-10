@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import type { Engine } from "#engine/Engine.ts";
+import type { RegistryAuth } from "#engine/Objects.ts";
 import { StepFailed, StepRefused } from "#ops/Errors.ts";
 import type * as Steps from "#ops/Steps.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
@@ -49,10 +50,11 @@ export const resolveImageUser = Effect.fn("ImageUser.resolveImageUser")(function
   engine: Engine["Service"],
   image: string,
   workerImage: string,
+  auth: RegistryAuth | undefined,
 ) {
   const found = yield* engine
     .inspectImage(image)
-    .pipe(Effect.catchTags({ EngineNotFound: () => engine.pullImage(image) }));
+    .pipe(Effect.catchTags({ EngineNotFound: () => engine.pullImage(image, auth) }));
   const spec = parseUserSpec(found.user);
   if (spec.kind === "root") return Ownership.DEFAULT_APP_USER;
   if (spec.kind === "ids") return yield* ownUser(found.user, spec);

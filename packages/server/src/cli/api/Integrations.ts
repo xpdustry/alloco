@@ -18,11 +18,11 @@ const integrationRow = (integration: Gateway.Integration) => [
   integration.name,
   integration.kind,
   integration.address,
-  Render.orDash(integration.accessKeyId),
+  Render.orDash(integration.accessKeyId ?? integration.username),
   integration.hasCredential ? "set" : "-",
 ];
 
-const HEADERS = ["INTEGRATION", "NAME", "KIND", "ADDRESS", "ACCESS KEY", "CREDENTIAL"];
+const HEADERS = ["INTEGRATION", "NAME", "KIND", "ADDRESS", "ACCESS KEY/USER", "CREDENTIAL"];
 
 const showIntegrations = Render.answer(Gateway.IntegrationList, (list) =>
   Render.table(HEADERS, Arr.map(list.integrations, integrationRow)),
@@ -35,13 +35,14 @@ const integrationId = Args.argument("integration", Ids.IntegrationId, "Integrati
 
 const Address = Gateway.IntegrationCreate.fields.address;
 const AccessKeyId = Gateway.IntegrationCreate.fields.accessKeyId.schema;
+const Username = Gateway.IntegrationCreate.fields.username.schema;
 
 const ADDRESS =
-  "cloudflare: the zone its token edits; git: https://host[/path] its repositories lie under; s3: the endpoint origin";
+  "cloudflare: the zone its token edits; git: https://host[/path] its repositories lie under; s3: the endpoint origin; registry: its host[:port], docker.io for Docker Hub";
 
 const credential = Input.secretFlags(
   "credential",
-  "the credential (API token, Git token, or S3 secret access key)",
+  "the credential (API token, Git token, S3 secret access key, or registry password or token)",
 );
 
 const integrationList = Command.make("list", { org: Args.orgFlag }, ({ org }) =>
@@ -54,15 +55,20 @@ const integrationCreate = Command.make(
     org: Args.orgFlag,
     name: Args.name("Integration name"),
     kind: Flag.Literals("kind", Gateway.IntegrationKind.literals).pipe(
-      Flag.withDescription("cloudflare (DNS certificates), git (private builds), or s3 (backups)"),
+      Flag.withDescription(
+        "cloudflare (DNS certificates), git (private builds), s3 (backups), or registry (private images)",
+      ),
     ),
     address: Args.flag("address", Address, ADDRESS),
     accessKeyId: Args.flag("access-key-id", AccessKeyId, "S3 access key ID (s3 only)").pipe(
       Flag.optional,
     ),
+    username: Args.flag("username", Username, "Registry username (registry only)").pipe(
+      Flag.optional,
+    ),
     ...credential,
   },
-  ({ org, name, kind, address, accessKeyId, file, env }) =>
+  ({ org, name, kind, address, accessKeyId, username, file, env }) =>
     Effect.gen(function* () {
       const secret = yield* Input.requiredSecret("credential", { file, env });
       const created = yield* Calls.send((api) =>
@@ -73,13 +79,18 @@ const integrationCreate = Command.make(
             kind,
             address,
             ...Args.some("accessKeyId", accessKeyId),
+            ...Args.some("username", username),
             credential: Redacted.value(secret),
           },
         }),
       );
       yield* showIntegration(created);
     }),
-).pipe(Command.withDescription("Connect an organisation to Cloudflare, a Git host, or S3"));
+).pipe(
+  Command.withDescription(
+    "Connect an organisation to Cloudflare, a Git host, S3, or an image registry",
+  ),
+);
 
 const listedRevision = (api: Client.V1, org: Ids.OrgId, integration: Ids.IntegrationId) =>
   api.gateway.listIntegrations({ params: { orgId: org } }).pipe(
@@ -116,20 +127,24 @@ const integrationUpdate = Command.make(
     accessKeyId: Args.flag("access-key-id", AccessKeyId, "New S3 access key ID (s3 only)").pipe(
       Flag.optional,
     ),
+    username: Args.flag("username", Username, "New registry username (registry only)").pipe(
+      Flag.optional,
+    ),
     ...credential,
     revision: Args.revision,
   },
-  ({ integration, name, address, accessKeyId, file, env, revision }) =>
+  ({ integration, name, address, accessKeyId, username, file, env, revision }) =>
     Effect.gen(function* () {
       const secret = yield* Input.secret("credential", { file, env });
       if (
         Option.isNone(name) &&
         Option.isNone(address) &&
         Option.isNone(accessKeyId) &&
+        Option.isNone(username) &&
         Option.isNone(secret)
       ) {
         return yield* usage(
-          "pass --name, --address, --access-key-id, --credential-file, or --credential-env",
+          "pass --name, --address, --access-key-id, --username, --credential-file, or --credential-env",
         );
       }
       const updated = yield* Calls.send((api) =>
@@ -141,6 +156,7 @@ const integrationUpdate = Command.make(
               ...Args.some("name", name),
               ...Args.some("address", address),
               ...Args.some("accessKeyId", accessKeyId),
+              ...Args.some("username", username),
               ...Args.some("credential", Option.map(secret, Redacted.value)),
             },
           }),
@@ -150,7 +166,7 @@ const integrationUpdate = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Rename an integration, or replace its address, access key, or credential",
+    "Rename an integration, or replace its address, access key, username, or credential",
   ),
 );
 
@@ -169,7 +185,7 @@ const integrationDelete = Command.make(
 
 export const integration = Command.make("integration").pipe(
   Command.withDescription(
-    "Manage an organisation's Cloudflare, Git, and S3 integrations; credentials come from a file, stdin, or the environment",
+    "Manage an organisation's Cloudflare, Git, S3, and registry integrations; credentials come from a file, stdin, or the environment",
   ),
   Command.withSubcommands([
     integrationList,

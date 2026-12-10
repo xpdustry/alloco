@@ -229,3 +229,15 @@ export const useUpdateStartSettings = () =>
     (body: Based<Schemas["RevisedStartSettings"]>) => send(api.PUT("/v1/system/starts", { body })),
     { inline: true, success: "Start settings saved", invalidates: () => [keys.startSettings] },
   );
+
+export const dockerHubQuery = queryOptions({
+  queryKey: keys.dockerHub,
+  queryFn: ({ signal }) => read(api.GET("/v1/system/registry/docker-hub", { signal })),
+});
+
+export const useUpdateDockerHub = (success: string) =>
+  useAction(
+    (body: Based<Schemas["DockerHubCredentialUpdate"]>) =>
+      send(api.PUT("/v1/system/registry/docker-hub", { body })),
+    { inline: true, success, invalidates: () => [keys.dockerHub] },
+  );

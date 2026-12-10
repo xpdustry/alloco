@@ -63,7 +63,7 @@ export function NameDialog({
           {(id) => (
             <Input
               id={id}
-              autoFocus
+              data-autofocus
               value={name}
               onChange={(event) => setName(event.target.value)}
             />

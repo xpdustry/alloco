@@ -43,7 +43,7 @@ export const make = Effect.gen(function* () {
     Option.match(BuildRows.builtFrom(image), {
       onNone: () =>
         containers
-          .pin(image)
+          .pin(project, image)
           .pipe(Effect.catchTags({ ImageUnresolved: (error) => Effect.fail(asRefusal(error)) })),
       onSome: (build) =>
         readDb.read(deployableBuild(project, build)).pipe(Effect.map((row) => row.image_id)),
@@ -80,6 +80,7 @@ export const make = Effect.gen(function* () {
   /** Resolves the image's user when the spec omits one, marking `userFromImage` for future edits. */
   const concrete = Effect.fn("ImagePins.concrete")(function* (
     context: Steps.StepContext,
+    project: Ids.ProjectId,
     spec: AskedSpec,
     imageDigest: string,
     workerImage: string,
@@ -89,7 +90,7 @@ export const make = Effect.gen(function* () {
       const named: ContainerSpec.UnitSpec = { ...spec, user };
       return named;
     }
-    const resolved = yield* containers.userOf(context, imageDigest, workerImage);
+    const resolved = yield* containers.userOf(context, project, imageDigest, workerImage);
     const fromImage: ContainerSpec.UnitSpec = { ...spec, user: resolved, userFromImage: true };
     return fromImage;
   });

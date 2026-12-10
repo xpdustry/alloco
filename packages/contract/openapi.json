@@ -11027,6 +11027,141 @@
         }
       }
     },
+    "/v1/units/{unitId}/actions/redeploy": {
+      "post": {
+        "tags": [
+          "runtime"
+        ],
+        "operationId": "runtime.redeployUnit",
+        "parameters": [
+          {
+            "name": "unitId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/UnitId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The server's image tag was asked at its registry with the organisation's credentials. When the digest moved (or with `force`), an operation saves it and restarts a running server on it; a stopped server runs it at its next start.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedeployResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Docker is unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EngineOfflineEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedeployRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/v1/units/{unitId}/actions/install": {
       "post": {
         "tags": [
@@ -13665,7 +13800,7 @@
         ],
         "responses": {
           "201": {
-            "description": "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. `accessKeyId` applies only to `s3`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
+            "description": "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. `accessKeyId` applies only to `s3`, `username` only to `registry`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
             "content": {
               "application/json": {
                 "schema": {
@@ -13798,7 +13933,7 @@
         ],
         "responses": {
           "200": {
-            "description": "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. `accessKeyId` applies only to `s3`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
+            "description": "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. `accessKeyId` applies only to `s3`, `username` only to `registry`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
             "content": {
               "application/json": {
                 "schema": {
@@ -20868,6 +21003,226 @@
         }
       }
     },
+    "/v1/system/registry/docker-hub": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "system.getDockerHubCredential",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The node's own Docker Hub account, used for every pull from `docker.io` that no organisation's `registry` integration covers, so anonymous pull limits do not stall the node. The token is write-only and never returned; `username` is `null` while none is set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DockerHubCredential"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "system.updateDockerHubCredential",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The node's own Docker Hub account, used for every pull from `docker.io` that no organisation's `registry` integration covers, so anonymous pull limits do not stall the node. The token is write-only and never returned; `username` is `null` while none is set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DockerHubCredential"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DockerHubCredentialUpdate"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/v1/system/backups": {
       "get": {
         "tags": [
@@ -23016,6 +23371,7 @@
           "project_not_empty",
           "recipe_in_use",
           "recipe_not_allowed",
+          "registry_taken",
           "restore_refused",
           "role_in_use",
           "slug_taken",
@@ -23329,6 +23685,72 @@
         "additionalProperties": false,
         "description": "Newest first."
       },
+      "DockerHubCredential": {
+        "type": "object",
+        "properties": {
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hasCredential": {
+            "type": "boolean"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          }
+        },
+        "required": [
+          "username",
+          "hasCredential",
+          "revision"
+        ],
+        "additionalProperties": false,
+        "description": "The node's own Docker Hub account, used for every pull from `docker.io` that no organisation's `registry` integration covers, so anonymous pull limits do not stall the node. The token is write-only and never returned; `username` is `null` while none is set."
+      },
+      "Revision": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9007199254740991,
+        "description": "Bumped by every change; send it back to refuse a change to a stale copy."
+      },
+      "DockerHubCredentialUpdate": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credential": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "A Docker Hub password or access token: sealed when stored, never returned."
+          }
+        },
+        "required": [
+          "revision",
+          "username"
+        ],
+        "additionalProperties": false,
+        "description": "Send the revision you read. `username: null` removes the account; otherwise a `credential` is required when none is set yet, and leaving it out keeps the stored one."
+      },
       "RevisedStartSettings": {
         "type": "object",
         "properties": {
@@ -23355,12 +23777,6 @@
         ],
         "additionalProperties": false,
         "description": "How alloco paces the starts it makes on its own. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read."
-      },
-      "Revision": {
-        "type": "integer",
-        "minimum": 1,
-        "maximum": 9007199254740991,
-        "description": "Bumped by every change; send it back to refuse a change to a stale copy."
       },
       "RevisedBuildSettings": {
         "type": "object",
@@ -26148,6 +26564,16 @@
               }
             ]
           },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "hasCredential": {
             "type": "boolean"
           },
@@ -26168,22 +26594,24 @@
           "kind",
           "address",
           "accessKeyId",
+          "username",
           "hasCredential",
           "revision",
           "createdAt",
           "updatedAt"
         ],
         "additionalProperties": false,
-        "description": "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. `accessKeyId` applies only to `s3`. Credentials are write-only and never returned (`hasCredential` reports whether one is set)."
+        "description": "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. `accessKeyId` applies only to `s3`, `username` only to `registry`. Credentials are write-only and never returned (`hasCredential` reports whether one is set)."
       },
       "IntegrationKind": {
         "type": "string",
         "enum": [
           "cloudflare",
           "git",
-          "s3"
+          "s3",
+          "registry"
         ],
-        "description": "`cloudflare` issues DNS-01 certificates and manages DNS records; `git` lets builds fetch private repositories; `s3` connects to an S3-compatible object store for backups."
+        "description": "`cloudflare` issues DNS-01 certificates and manages DNS records; `git` lets builds fetch private repositories; `s3` connects to an S3-compatible object store for backups; `registry` lets the organisation's servers pull private images from an OCI registry."
       },
       "IntegrationUpdate": {
         "type": "object",
@@ -26205,18 +26633,24 @@
             "maxLength": 128,
             "description": "The S3 access key id: required for `s3`, refused for other kinds."
           },
+          "username": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "The registry username: required for `registry`, refused for other kinds."
+          },
           "credential": {
             "type": "string",
             "minLength": 1,
             "maxLength": 1024,
-            "description": "Write-only: sealed when stored, never returned. For `s3`, the secret access key."
+            "description": "Write-only: sealed when stored, never returned. For `s3`, the secret access key; for `registry`, the password or access token."
           }
         },
         "required": [
           "revision"
         ],
         "additionalProperties": false,
-        "description": "A new `credential` or `accessKeyId` replaces the old one; leaving either out keeps it."
+        "description": "A new `credential`, `accessKeyId` or `username` replaces the old one; leaving it out keeps it."
       },
       "IntegrationCreate": {
         "type": "object",
@@ -26238,11 +26672,17 @@
             "maxLength": 128,
             "description": "The S3 access key id: required for `s3`, refused for other kinds."
           },
+          "username": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "The registry username: required for `registry`, refused for other kinds."
+          },
           "credential": {
             "type": "string",
             "minLength": 1,
             "maxLength": 1024,
-            "description": "Write-only: sealed when stored, never returned. For `s3`, the secret access key."
+            "description": "Write-only: sealed when stored, never returned. For `s3`, the secret access key; for `registry`, the password or access token."
           }
         },
         "required": [
@@ -27773,6 +28213,54 @@
           "restart",
           "cancel_wait"
         ]
+      },
+      "RedeployResult": {
+        "type": "object",
+        "properties": {
+          "unitId": {
+            "$ref": "#/components/schemas/UnitId"
+          },
+          "image": {
+            "type": "string"
+          },
+          "imageDigest": {
+            "type": "string",
+            "description": "The digest the registry names for `image` now."
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "operationId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The operation that saves the new digest and restarts the server on it; `null` when nothing changed and `force` was not asked."
+          }
+        },
+        "required": [
+          "unitId",
+          "image",
+          "imageDigest",
+          "changed",
+          "operationId"
+        ],
+        "additionalProperties": false,
+        "description": "The server's image tag was asked at its registry with the organisation's credentials. When the digest moved (or with `force`), an operation saves it and restarts a running server on it; a stopped server runs it at its next start."
+      },
+      "RedeployRequest": {
+        "type": "object",
+        "properties": {
+          "force": {
+            "type": "boolean",
+            "description": "Restart on the image even when its registry still names the digest it runs."
+          }
+        },
+        "additionalProperties": false
       },
       "KeyPatch": {
         "type": "object",

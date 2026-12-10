@@ -13,6 +13,7 @@ import * as Str from "effect/String";
 import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
+import * as Registries from "#catalog/Registries.ts";
 import { Variables } from "#catalog/Variables.ts";
 import * as CatalogVariables from "#catalog/Variables.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
@@ -77,6 +78,7 @@ const zone = (
     Layer.provideMerge(
       StorageLayer.layer({ volumesDir: VOLUMES, managedDir: MANAGED, ...storage }),
     ),
+    Layer.provideMerge(Registries.layer),
     Layer.provideMerge(QuotaGuard.layer),
     Layer.provideMerge(CatalogVariables.layer),
     Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),

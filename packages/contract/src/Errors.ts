@@ -68,6 +68,7 @@ export const ConflictCode = Schema.Literals([
   "project_not_empty",
   "recipe_in_use",
   "recipe_not_allowed",
+  "registry_taken",
   "restore_refused",
   "role_in_use",
   "slug_taken",

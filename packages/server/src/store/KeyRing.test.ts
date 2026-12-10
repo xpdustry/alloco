@@ -566,8 +566,10 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
             `;
               yield* sql`
               INSERT INTO integration
-                (id, organisation_id, name, kind, address, credential_secret_version_id, created_at, updated_at)
-              VALUES ('int_1', ${org}, 'registry', 'registry', 'ghcr.io', ${kept.integration}, 0, 0)
+                (id, organisation_id, name, kind, address, username, credential_secret_version_id,
+                  created_at, updated_at)
+              VALUES ('int_1', ${org}, 'registry', 'registry', 'ghcr.io', 'bot', ${kept.integration},
+                0, 0)
             `;
               yield* sql`
               INSERT INTO operation

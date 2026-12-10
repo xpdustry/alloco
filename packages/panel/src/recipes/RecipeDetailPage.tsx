@@ -683,7 +683,7 @@ function DetailsDialog({
         {(id) => (
           <Input
             id={id}
-            autoFocus
+            data-autofocus
             maxLength={MAX_NAME}
             value={name}
             onChange={(event) => setName(event.target.value)}

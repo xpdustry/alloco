@@ -30,6 +30,7 @@ import {
   createOf,
   type Draft,
   draftOf,
+  draftProblems,
   isReady,
   isUnencrypted,
   type Kind,
@@ -37,6 +38,7 @@ import {
   MAX_ADDRESS,
   MAX_NAME,
   MAX_SECRET,
+  MAX_USERNAME,
   updateOf,
 } from "./integrationDraft.ts";
 import { PLANNED, type Provider, PROVIDERS, providerState } from "./providers.ts";
@@ -47,14 +49,15 @@ const KIND_LABELS: Readonly<Record<Kind, string>> = {
   cloudflare: "Cloudflare DNS",
   git: "Git",
   s3: "S3 storage",
+  registry: "Image registry",
 };
 
-const CREATABLE: ReadonlyArray<Kind> = ["cloudflare", "git", "s3"];
+const CREATABLE: ReadonlyArray<Kind> = ["cloudflare", "git", "s3", "registry"];
 
 interface KindCopy {
   readonly description: string;
   readonly address: { readonly label: string; readonly hint: string; readonly placeholder: string };
-  readonly secret: { readonly label: string; readonly create: string };
+  readonly secret: { readonly label: string; readonly create: string; readonly keep: string };
   readonly sealed: string;
   readonly missing: string;
   readonly addSecret: string;
@@ -74,6 +77,7 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
     },
     secret: {
       label: "API token",
+      keep: "Leave blank to keep the current token.",
       create:
         "A Cloudflare API token with two permissions on this zone only: Zone:Read and DNS:Edit. alloco checks it with Cloudflare when you save, then stores it encrypted and never shows it again.",
     },
@@ -94,6 +98,7 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
     },
     secret: {
       label: "Access token",
+      keep: "Leave blank to keep the current token.",
       create:
         "A read-only access token for these repositories, or username:token where the host needs a username (GitLab: oauth2:token). Stored encrypted on the node and never shown again.",
     },
@@ -114,6 +119,7 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
     },
     secret: {
       label: "Secret access key",
+      keep: "Leave blank to keep the current secret key.",
       create: "Stored encrypted on the node and never shown again. Used to sign S3 requests.",
     },
     sealed: "Secret key stored",
@@ -123,15 +129,43 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
       "The stored secret key will be permanently deleted. Removal is blocked while any backup policy or stored backup references it.",
     inUse: "Point its backup policies at another store and delete the backups kept in it first.",
   },
+  registry: {
+    description:
+      "Pull private images from this registry for this organisation's servers. Credentials are scoped to this organisation and verified against the registry on every pull.",
+    address: {
+      label: "Registry",
+      hint: "Registry host as used in image names, e.g. ghcr.io, registry.example.com:5000, or docker.io for Docker Hub.",
+      placeholder: "ghcr.io",
+    },
+    secret: {
+      label: "Access token",
+      keep: "Leave blank to keep the current token.",
+      create:
+        "A read-only access token where the registry offers one. Stored encrypted on the node, sent to Docker only with each pull, and never shown again.",
+    },
+    sealed: "Token stored",
+    missing: "Missing token. Private images from this registry cannot be pulled.",
+    addSecret: "Add token",
+    removed:
+      "The stored token will be permanently deleted. Servers keep running what they pulled, but new deploys and redeploys of private images from this registry will be refused.",
+    inUse: "Remove what uses it first.",
+  },
+};
+
+const problemsOf = (draft: Draft) => draftProblems(draft, COPY[draft.kind].secret.label);
+
+/** The first field problem, shown on the disabled submit button. */
+const blockedOf = (draft: Draft) => {
+  const problems = problemsOf(draft);
+  return problems.username ?? problems.secret;
 };
 
 const PLACEHOLDERS: Readonly<Record<Kind, string>> = {
   cloudflare: "Main zone",
   git: "Company repositories",
   s3: "Backups",
+  registry: "GitHub Packages",
 };
-
-const KEEP_SECRET = "Leave blank to keep the current stored secret.";
 
 function IntegrationFields({
   draft,
@@ -143,13 +177,14 @@ function IntegrationFields({
   readonly onChange: (draft: Draft) => void;
 }) {
   const copy = COPY[draft.kind];
+  const problems = problemsOf(draft);
   return (
     <>
       <Field label="Name">
         {(id) => (
           <Input
             id={id}
-            autoFocus
+            data-autofocus
             maxLength={MAX_NAME}
             placeholder={PLACEHOLDERS[draft.kind]}
             value={draft.name}
@@ -173,6 +208,7 @@ function IntegrationFields({
         {(id, hint) => (
           <Input
             id={id}
+            spellCheck={false}
             aria-describedby={hint}
             maxLength={MAX_ADDRESS}
             placeholder={copy.address.placeholder}
@@ -197,9 +233,27 @@ function IntegrationFields({
           )}
         </Field>
       ) : null}
+      {draft.kind === "registry" ? (
+        <Field label="Username" hint="The account this token belongs to." error={problems.username}>
+          {(id, hint) => (
+            <Input
+              id={id}
+              autoComplete="off"
+              spellCheck={false}
+              aria-describedby={hint}
+              maxLength={MAX_USERNAME}
+              aria-invalid={problems.username !== null}
+              className="font-mono"
+              value={draft.username}
+              onChange={(event) => onChange({ ...draft, username: event.target.value })}
+            />
+          )}
+        </Field>
+      ) : null}
       <Field
         label={mode === "create" ? copy.secret.label : `New ${copy.secret.label.toLowerCase()}`}
-        hint={mode === "create" ? copy.secret.create : KEEP_SECRET}
+        hint={mode === "create" ? copy.secret.create : copy.secret.keep}
+        error={problems.secret}
       >
         {(id, hint) => (
           <PasswordInput
@@ -208,6 +262,7 @@ function IntegrationFields({
             spellCheck={false}
             aria-describedby={hint}
             maxLength={MAX_SECRET}
+            aria-invalid={problems.secret !== null}
             className="font-mono"
             toggleSubject={copy.secret.label.toLowerCase()}
             value={draft.secret}
@@ -237,6 +292,7 @@ function CreateIntegrationDialog({
       submitLabel="Add integration"
       pending={create.isPending}
       ready={isReady(draft, "create")}
+      blocked={blockedOf(draft)}
       error={create.error}
       onSubmit={() => create.mutate(createOf(draft), { onSuccess: onClose })}
       onClose={onClose}
@@ -277,6 +333,7 @@ function EditIntegrationDialog({
       submitLabel="Save"
       pending={update.isPending}
       ready={isReady(edit.value, "edit") && !edit.moved}
+      blocked={blockedOf(edit.value)}
       error={update.error}
       onSubmit={() =>
         update.mutate(
@@ -322,6 +379,7 @@ const KIND_ICONS: Readonly<Record<Kind, IconName>> = {
   cloudflare: "globe",
   git: "link",
   s3: "archive",
+  registry: "package",
 };
 
 function IntegrationItem({
@@ -349,6 +407,11 @@ function IntegrationItem({
           {integration.accessKeyId === null ? null : (
             <span className="text-xs">
               Key <span className="font-mono break-all">{integration.accessKeyId}</span>
+            </span>
+          )}
+          {integration.username === null ? null : (
+            <span className="text-xs">
+              User <span className="font-mono break-all">{integration.username}</span>
             </span>
           )}
           {integration.hasCredential ? (
@@ -465,7 +528,7 @@ function PlannedCard({ name, purpose }: { readonly name: string; readonly purpos
     >
       <div className="flex items-start justify-between gap-2">
         <span className="flex size-8 items-center justify-center rounded-md bg-muted/50">
-          <Icon name={name.startsWith("OIDC") ? "key" : "archive"} />
+          <Icon name="key" />
         </span>
         <Badge tone="outline">Planned</Badge>
       </div>
@@ -504,7 +567,7 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
           title="Integrations"
           count={list?.length}
           stack
-          description="Connect external services for DNS, Git builds, and backups. Credentials are stored encrypted and never shown again."
+          description="Connect external services for DNS, Git builds, backups, and private images. Credentials are stored encrypted and never shown again."
           actions={
             <GatedButton
               gate={gate}
@@ -522,8 +585,9 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
             loaded.length === 0 ? (
               <EmptyState icon="globe" title="No integrations yet">
                 Standard domains can still use HTTP certificates, while wildcard domains require
-                Cloudflare DNS. Builds fetch only public repositories until you add Git, and backups
-                remain local until you add S3 storage.
+                Cloudflare DNS. Builds fetch only public repositories until you add Git, backups
+                remain local until you add S3 storage, and servers pull only public images until you
+                add an image registry.
               </EmptyState>
             ) : (
               <ul className="divide-y divide-border/60">

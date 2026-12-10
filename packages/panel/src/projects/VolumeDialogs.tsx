@@ -212,7 +212,7 @@ export function NewVolume({
           {(field) => (
             <Input
               id={field}
-              autoFocus
+              data-autofocus
               value={name}
               placeholder="world"
               onChange={(event) => setName(event.target.value)}
@@ -472,7 +472,7 @@ export function MountVolumeDialog({
             {(id, hint) => (
               <Input
                 id={id}
-                autoFocus
+                data-autofocus
                 className="font-mono"
                 placeholder="/data"
                 aria-describedby={hint}
@@ -624,7 +624,7 @@ export function MoveMountDialog({
           {(id, hint) => (
             <Input
               id={id}
-              autoFocus
+              data-autofocus
               className="font-mono"
               placeholder="/data"
               aria-describedby={hint}

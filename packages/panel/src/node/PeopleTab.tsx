@@ -139,7 +139,7 @@ function CreatePersonDialog({ onClose }: { readonly onClose: () => void }) {
           {(id, hint) => (
             <Input
               id={id}
-              autoFocus
+              data-autofocus
               autoComplete="off"
               aria-describedby={hint}
               aria-invalid={badName || undefined}

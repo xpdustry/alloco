@@ -17,6 +17,27 @@ describe("History lines about projects", () => {
   });
 });
 
+describe("History lines about redeploys", () => {
+  it("say whether the digest moved, by its short hash, even behind a registry port", () => {
+    const moved = readVerb("unit.redeploy", {
+      image: "registry.example:5000/web:1",
+      from: `registry.example:5000/web@sha256:${"a".repeat(64)}`,
+      to: `registry.example:5000/web@sha256:${"b".repeat(64)}`,
+      changed: true,
+    });
+    expect([moved.after, moved.note]).toEqual([
+      "on a new image digest",
+      `${"a".repeat(12)} → ${"b".repeat(12)}`,
+    ]);
+    const forced = readVerb("unit.redeploy", {
+      from: `ghcr.io/web@sha256:${"c".repeat(64)}`,
+      to: `ghcr.io/web@sha256:${"c".repeat(64)}`,
+      changed: false,
+    });
+    expect([forced.after, forced.note]).toEqual(["on the same image digest", "c".repeat(12)]);
+  });
+});
+
 describe("the Console link of a History line", () => {
   const at = "2026-12-01T10:05:00.000Z";
 

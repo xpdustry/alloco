@@ -6,6 +6,7 @@ import * as Integrations from "./Integrations.ts";
 import * as NodeHealth from "./NodeHealth.ts";
 import * as Projects from "./Projects.ts";
 import * as Recipes from "./Recipes.ts";
+import * as Registries from "./Registries.ts";
 import * as Units from "./Units.ts";
 import * as Variables from "./Variables.ts";
 
@@ -16,5 +17,6 @@ export const layer = Layer.mergeAll(
   Recipes.layer,
   Variables.layer,
   Integrations.layer,
+  Registries.layer,
   NodeHealth.layer,
 ).pipe(Layer.provideMerge(RouteSignal.layer));

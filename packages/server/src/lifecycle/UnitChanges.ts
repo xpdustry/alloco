@@ -5,13 +5,14 @@
  * nothing until its operation has done that (`UnitEdits`). Saving never restarts a server: the
  * container keeps its old config until the next restart, and `config.pendingRestart` says so.
  */
-import { Access, Catalog, type Events, Ids } from "@alloco/contract";
+import { Access, Catalog, type Events, Ids, type Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
@@ -21,6 +22,7 @@ import { type Check, Authorizer, type Refusal } from "#access/Authorizer.ts";
 import { NodePorts, refuseUnallowedRecipe } from "#access/Organisations.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { ActionTargets } from "#access/Targets.ts";
+import * as BuildRows from "#builds/BuildRows.ts";
 import * as HostPorts from "#catalog/HostPorts.ts";
 import { fetchProject } from "#catalog/Projects.ts";
 import { fetchUnit } from "#catalog/UnitRows.ts";
@@ -38,13 +40,14 @@ import type { Recipe, Volume as RecipeVolume } from "#recipe-format/Schema.ts";
 import { ManagedFiles, refuseSharedPlaces } from "#storage/ManagedFiles.ts";
 import { preparationSteps } from "#storage/VolumeProvisioner.ts";
 import { DEFAULT_VOLUMES_DIR, volumeChanged, writersOf } from "#storage/VolumeRows.ts";
-import type { Invalid, StoreFailure } from "#store/Errors.ts";
+import { Conflict, type Invalid, type StoreFailure } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { Secrets } from "#store/Secrets.ts";
 
 import { backupSteps, refuseIfDestinationGone } from "./Backups.ts";
 import { RECIPE_STEPS, type RecipePhase } from "./RecipeSteps.ts";
 import { appendHistory } from "./reconciler/ReconcileRows.ts";
+import { UnitContainers } from "./UnitContainers.ts";
 import * as UnitEdits from "./UnitEdits.ts";
 import { mountRefusal, projectVolume, requireRecipeMounts } from "./UnitEdits.ts";
 import {
@@ -62,6 +65,8 @@ import {
   specOfProcess,
   specOfRecipe,
   fitsMemory,
+  heldDigest,
+  recordedProcess,
   startable,
   unitVariables,
 } from "./UnitSpecs.ts";
@@ -226,6 +231,9 @@ const createChecks = (
 
 type Shape = Effect.Success<ReturnType<typeof make>>;
 
+/** A redeploy whose digest another one saved first: it rolls its operation back. */
+class RedeployUnchanged extends Schema.TaggedError<RedeployUnchanged>()("RedeployUnchanged", {}) {}
+
 /**
  * The pre-check for a change that starts an operation, given its extra checks: the API verifies
  * the caller's rights to all of them first, then engine readiness, so a refused caller never
@@ -249,6 +257,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
   const nodePorts = yield* NodePorts;
   const hostPorts = yield* HostPorts.HostPorts;
   const managedFiles = yield* ManagedFiles;
+  const containers = yield* UnitContainers;
 
   /**
    * Commits `change` as one authorized transaction, together with its follow-up operation (steps
@@ -837,7 +846,108 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     return operationId;
   });
 
-  return { create, update, remove, runRecipe };
+  /**
+   * Asks the registry for the server's image again with its organisation's credentials. When the
+   * digest moved (or with `force`), an operation saves it and restarts a running server on it; a
+   * stopped server keeps its state and runs the new digest at its next start.
+   */
+  const redeploy = Effect.fn("UnitChanges.redeploy")(function* (
+    principal: PrincipalLoader.Principal,
+    unitId: Ids.UnitId,
+    input: Runtime.RedeployRequest,
+  ) {
+    const located = yield* readDb.read(fetchUnit(unitId));
+    const { before } = yield* readDb.read(recordedProcess(unitId));
+    if (before === null) return yield* invalid(`${unitId} runs no image yet.`);
+    if (Option.isSome(BuildRows.builtFrom(before.image))) {
+      return yield* invalid(`${unitId} runs a build's image: deploy a new build instead.`);
+    }
+    const held = yield* readDb.read(heldDigest(unitId, before.image));
+    const imageDigest = yield* containers.pin(located.unit.projectId, before.image).pipe(
+      Effect.catchTags({
+        ImageUnresolved: (unresolved) =>
+          Conflict.make({ code: "image_unresolved", detail: unresolved.message }),
+      }),
+    );
+    const result = (
+      from: string | null,
+      operationId: Ids.OperationId | null,
+    ): Runtime.RedeployResult => ({
+      unitId,
+      image: before.image,
+      imageDigest,
+      changed: from !== imageDigest,
+      operationId,
+    });
+    // The digest answers the image read above; an edit since then asked about another.
+    const refuseIfImageMoved = Effect.fn("UnitChanges.refuseIfImageMoved")(function* () {
+      yield* fetchUnit(unitId);
+      const { before: now } = yield* recordedProcess(unitId);
+      if (now?.image !== before.image) {
+        return yield* Conflict.make({
+          code: "stale_revision",
+          detail: `${unitId}'s image changed while its redeploy was asked. Retry it.`,
+        });
+      }
+    });
+    const unforced = input.force !== true;
+    if (Option.getOrNull(held) === imageDigest && unforced) {
+      yield* readDb.read(refuseIfImageMoved());
+      return result(imageDigest, null);
+    }
+    // Another redeploy may have saved a digest while the registry was asked: the transition this
+    // one files starts from the digest held at commit.
+    const heldAtCommit = yield* Ref.make(Option.getOrNull(held));
+    const committed = yield* Effect.suspend(() =>
+      commit(
+        principal,
+        {
+          action: "power.redeploy",
+          targets: { unit: unitId },
+          request: { force: !unforced, imageDigest },
+          kind: "unit.redeploy",
+          unitId,
+          scope: Access.unitScope(unitId),
+          checks: [],
+          locks: [Locks.unitLock(unitId)],
+          steps: [
+            {
+              tag: UNIT_STEPS.repin,
+              input: { unitId, resolved: { image: before.image, imageDigest } },
+            },
+            { tag: UNIT_STEPS.repinned, input: { unitId } },
+            { tag: UNIT_STEPS.restart, input: { unitId, mode: "restart" } },
+          ],
+          write: Effect.fn("UnitChanges.redeployWrite")(function* (operation) {
+            yield* refuseIfImageMoved();
+            const from = yield* Effect.map(heldDigest(unitId, before.image), Option.getOrNull);
+            if (from === imageDigest && unforced) return yield* RedeployUnchanged.make({});
+            yield* Ref.set(heldAtCommit, from);
+            const now = yield* Clock.currentTimeMillis;
+            const { actor } = yield* PrincipalLoader.loadSubject(principal, now);
+            const filed = yield* appendHistory({
+              unitId,
+              actor: PrincipalLoader.actorKey(actor),
+              verb: "unit.redeploy",
+              detail: { image: before.image, from, to: imageDigest, changed: from !== imageDigest },
+              at: now,
+              operationId: operation,
+            });
+            return [filed];
+          }),
+        },
+        // The API already refuses this while the engine is down.
+        () => Effect.void,
+      ),
+    ).pipe(Effect.asSome, Effect.catchTags({ RedeployUnchanged: () => Effect.succeedNone }));
+    if (Option.isNone(committed)) return result(imageDigest, null);
+    const operationId = committed.value;
+    if (operationId === null) return yield* Effect.die("a redeploy always runs an operation");
+    const from = yield* Ref.get(heldAtCommit);
+    return result(from, operationId);
+  });
+
+  return { create, update, remove, runRecipe, redeploy };
 });
 
 export const layer = (options: Options) => Layer.effect(UnitChanges, make(options));
