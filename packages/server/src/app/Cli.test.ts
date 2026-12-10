@@ -254,6 +254,25 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
         }).pipe(Effect.scoped),
       );
 
+      it.effect("seeds pinned servers that run on their cores, no restart left to do", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const { project } = yield* signedIn(env);
+          const listed = yield* units(["unit", "list", "--project", project], env);
+          const pending = Arr.map(
+            Arr.filter(
+              listed.units,
+              (unit) => unit.cpuPins !== null && unit.wantedState === "running",
+            ),
+            (unit) => [unit.name, unit.config?.pendingRestartReasons ?? []] as const,
+          );
+          assert.deepStrictEqual(pending, [
+            ["map", []],
+            ["paper", []],
+          ]);
+        }).pipe(Effect.scoped),
+      );
+
       it.effect("powers a unit, types into its console and reads the echo back", () =>
         Effect.gen(function* () {
           const env = yield* environment();

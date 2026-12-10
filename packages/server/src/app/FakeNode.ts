@@ -151,8 +151,8 @@ const pinSeeded = Effect.fn("FakeNode.pinSeeded")(function* (
     const cpuPins = pins[unit.name];
     if (cpuPins === undefined) continue;
     yield* changes.update(admin, unit.id, { revision: unit.revision, cpuPins });
-    // Paper started before it was pinned: restart it onto its cores.
-    if (unit.name === "paper") yield* reconciler.restart(admin, unit.id);
+    // Paper and map started before they were pinned: restart them onto their cores.
+    if (unit.wantedState === "running") yield* reconciler.restart(admin, unit.id);
   }
 });
 
