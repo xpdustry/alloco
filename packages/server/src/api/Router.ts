@@ -3,11 +3,13 @@ import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
 import * as Layer from "effect/Layer";
 
 import * as RunHistory from "#lifecycle/RunHistory.ts";
+import * as AlertQueries from "#ops/AlertQueries.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import * as HistoryQueries from "#ops/HistoryQueries.ts";
 import * as OperationQueries from "#ops/OperationQueries.ts";
 
 import * as Access from "./Access.ts";
+import * as Alerts from "./Alerts.ts";
 import * as Auth from "./Auth.ts";
 import * as Authentication from "./Authentication.ts";
 import * as Backups from "./Backups.ts";
@@ -47,6 +49,7 @@ export const layer = (options: Security.Options, panel?: PanelAssets.Options) =>
       Runtime.layer,
       Operations.layer,
       History.layer,
+      Alerts.layer,
       Console.layer,
       Gateway.layer,
       Files.layer,
@@ -57,6 +60,7 @@ export const layer = (options: Security.Options, panel?: PanelAssets.Options) =>
     Layer.provide([
       OperationQueries.layer,
       HistoryQueries.layer,
+      AlertQueries.layer,
       RunHistory.layer,
       BudgetUsage.layer,
     ]),

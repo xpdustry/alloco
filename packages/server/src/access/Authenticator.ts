@@ -19,8 +19,8 @@ import {
   Authorizer,
   type ReadFailure,
   type RunFailure,
-  type RunOptions,
   type Seen,
+  rightsChanged,
 } from "./Authorizer.ts";
 import * as Credentials from "./Credentials.ts";
 import {
@@ -75,14 +75,16 @@ interface Shape {
   readonly revokeSession: (
     principal: PrincipalLoader.Principal,
     session: Ids.SessionId,
-    options?: RunOptions,
   ) => Effect.Effect<void, RunFailure<NotFound>>;
   /** Issues a single-use bootstrap token for creating the first account; fails once any person exists. */
   readonly createBootstrapToken: Effect.Effect<
     Redacted.Redacted<string>,
     BootstrapAlreadyCompleted | CommitFailure
   >;
-  /** Consumes the bootstrap token to create the initial node admin, organisation, and Owner membership. */
+  /**
+   * Consumes the bootstrap token to create the first person, a Node Admin on the node, and their
+   * organisation with its Owner membership.
+   */
   readonly bootstrap: (input: {
     readonly token: Redacted.Redacted<string>;
     readonly username: string;
@@ -94,8 +96,8 @@ interface Shape {
     BootstrapAlreadyCompleted | InvalidBootstrapToken | Conflict | CommitFailure
   >;
   /**
-   * Node-local recovery: sets a new password for a node admin, re-enables the account if disabled,
-   * and revokes all active sessions.
+   * Node-local recovery: sets a new password for a person, re-enables the account if disabled,
+   * makes them a Node Admin on the node, and revokes all active sessions.
    */
   readonly resetAdminPassword: (input: {
     readonly username: string;
@@ -221,7 +223,7 @@ const make = Effect.gen(function* () {
     const account = yield* readDb.read(
       SqlClient.SqlClient.use(
         (sql) => sql`
-          SELECT id AS person_id, username, node_admin, password_hash FROM person
+          SELECT id AS person_id, username, password_hash FROM person
           WHERE username = ${username} AND deactivated_at IS NULL AND disabled_at IS NULL
             AND password_hash IS NOT NULL
         `,
@@ -286,18 +288,19 @@ const make = Effect.gen(function* () {
       return undefined;
     }
     const revoked = found.value;
-    return yield* authorizer.invalidateAllowances({
-      scope: `person:${revoked.person_id}`,
-      resourceId: session,
-      personId: revoked.person_id,
-    });
+    return [
+      yield* rightsChanged({
+        scope: `person:${revoked.person_id}`,
+        resourceId: session,
+      }),
+    ];
   });
 
   const logout: Shape["logout"] = (session) =>
     authorizer.runSystem("logout", "session.revoke", { resource: session }, (proof) =>
       Effect.map(endSession(proof), (rights) => ({
         result: undefined,
-        events: rights === undefined ? [] : [rights],
+        events: rights ?? [],
       })),
     );
 
@@ -331,20 +334,18 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const revokeSession: Shape["revokeSession"] = (principal, session, options) =>
+  const revokeSession: Shape["revokeSession"] = (principal, session) =>
     authorizer.run(
       principal,
       "session.revoke",
       { resource: session },
-      {},
       Effect.fn("Authenticator.revokeSession")(function* (proof) {
         const rights = yield* endSession(proof);
         if (rights === undefined) {
           return yield* NotFound.make({ resource: session });
         }
-        return { result: undefined, events: [rights] };
+        return { result: undefined, events: rights };
       }),
-      options,
     );
 
   const createBootstrapToken: Shape["createBootstrapToken"] = Effect.gen(function* () {
@@ -414,7 +415,12 @@ const make = Effect.gen(function* () {
           id: resource,
           username: input.username,
           passwordHash,
-          nodeAdmin: true,
+          now,
+        });
+        yield* Memberships.put({
+          person: resource,
+          role: Access.NODE_ADMIN_ROLE_ID,
+          scope: Access.NODE_SCOPE,
           now,
         });
         yield* Organisations.insert({
@@ -449,23 +455,30 @@ const make = Effect.gen(function* () {
           UPDATE person
           SET password_hash = ${passwordHash}, disabled_at = NULL, revision = revision + 1,
             updated_at = ${now}
-          WHERE username = ${input.username} AND node_admin = 1 AND deactivated_at IS NULL
+          WHERE username = ${input.username} AND deactivated_at IS NULL
           RETURNING id
         `.pipe(
           Rows.oneOr(Schema.Struct({ id: Ids.PersonId }), () =>
             NotFound.make({ resource: input.username }),
           ),
         );
+        yield* Memberships.put({
+          person: admin.id,
+          role: Access.NODE_ADMIN_ROLE_ID,
+          scope: Access.NODE_SCOPE,
+          now,
+        });
         yield* sql`
           UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
           WHERE person_id = ${admin.id} AND revoked_at IS NULL
         `;
-        const rights = yield* authorizer.invalidateAllowances({
-          scope: `person:${admin.id}`,
-          resourceId: admin.id,
-          personId: admin.id,
-        });
-        return { result: undefined, events: [rights] };
+        const rights = [
+          yield* rightsChanged({
+            scope: `person:${admin.id}`,
+            resourceId: admin.id,
+          }),
+        ];
+        return { result: undefined, events: rights };
       }),
     );
   });

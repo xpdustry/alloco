@@ -2,6 +2,7 @@ import { Bytes } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import {
   systemBackupsQuery,
@@ -10,17 +11,18 @@ import {
   useDeleteSystemBackup,
 } from "../api/system.ts";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
-import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableId } from "../ui/CopyButton.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { RunSettings } from "./RunSettings.tsx";
 import { UpdatesCard } from "./UpdatesCard.tsx";
 
 type Backup = Schemas["SystemBackup"];
@@ -125,6 +127,7 @@ function BackupRow({
   readonly onDelete: () => void;
 }) {
   const kind = KINDS[backup.kind];
+  const gate = useCapability({ action: "systemBackup.delete", targets: {} });
   return (
     <Tr>
       <Td className="whitespace-nowrap">
@@ -145,9 +148,15 @@ function BackupRow({
         <CopyableId id={backup.id} what="Backup ID" />
       </Td>
       <Td className="text-right">
-        <Button variant="ghost" size="icon-sm" aria-label="Delete backup" onClick={onDelete}>
+        <GatedButton
+          gate={gate}
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Delete backup"
+          onClick={onDelete}
+        >
           <Icon name="trash" />
-        </Button>
+        </GatedButton>
       </Td>
     </Tr>
   );
@@ -157,6 +166,7 @@ function Backups() {
   const backups = useQuery(systemBackupsQuery);
   const create = useCreateSystemBackup();
   const remove = useDeleteSystemBackup();
+  const gate = useCapability({ action: "systemBackup.create", targets: {} });
   const [deleting, setDeleting] = useState<Backup | null>(null);
   return (
     <Card>
@@ -164,10 +174,15 @@ function Backups() {
         title="Database backups"
         description="Consistent snapshots of alloco.db. Backups exclude master.key, so keep it stored separately to decrypt secrets during a restore."
         actions={
-          <Button size="sm" loading={create.isPending} onClick={() => create.mutate()}>
+          <GatedButton
+            gate={gate}
+            size="sm"
+            loading={create.isPending}
+            onClick={() => create.mutate()}
+          >
             <Icon name="archive" />
             Create backup
-          </Button>
+          </GatedButton>
         }
       />
       <Loaded query={backups} className="m-4">
@@ -222,6 +237,7 @@ export function SystemTab() {
     <>
       <Loaded query={status}>{(loaded) => <Status status={loaded} />}</Loaded>
       <UpdatesCard />
+      <RunSettings />
       <Backups />
     </>
   );

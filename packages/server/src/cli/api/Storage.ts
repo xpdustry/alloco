@@ -91,9 +91,8 @@ const volumeCreate = Command.make(
     capMiB,
     ownerUid: owner("owner-uid"),
     ownerGid: owner("owner-gid"),
-    approval: Calls.approval,
   },
-  ({ project, name, capMiB: cap, ownerUid, ownerGid, approval }) =>
+  ({ project, name, capMiB: cap, ownerUid, ownerGid }) =>
     Effect.gen(function* () {
       if (Option.isSome(ownerUid) !== Option.isSome(ownerGid)) {
         return yield* usage("pass both --owner-uid and --owner-gid, or neither");
@@ -102,10 +101,9 @@ const volumeCreate = Command.make(
         Option.isSome(ownerUid) && Option.isSome(ownerGid)
           ? { ownerUid: ownerUid.value, ownerGid: ownerGid.value }
           : {};
-      return yield* Calls.send(approval, (api, headers) =>
+      return yield* Calls.send((api) =>
         api.storage.createVolume({
           params: { projectId: project },
-          headers,
           payload: { name, capBytes: cap * Bytes.MiB, ...owned },
         }),
       ).pipe(Effect.flatMap(showVolumeChanged));
@@ -120,16 +118,14 @@ const volumeRevision = (api: Client.V1, volume: Ids.VolumeId) =>
 
 const volumeCap = Command.make(
   "cap",
-  { volume: Args.volume, capMiB, revision: Args.revision, approval: Calls.approval },
-  ({ volume, capMiB: cap, revision, approval }) =>
+  { volume: Args.volume, capMiB, revision: Args.revision },
+  ({ volume, capMiB: cap, revision }) =>
     Calls.revise(
-      approval,
       revision,
       (api) => volumeRevision(api, volume),
-      (api, headers, based) =>
+      (api, based) =>
         api.storage.updateVolumeCap({
           params: { volumeId: volume },
-          headers,
           payload: { capBytes: cap * Bytes.MiB, revision: based },
         }),
     ).pipe(Effect.flatMap(showVolumeChanged)),
@@ -143,14 +139,12 @@ const volumeDelete = Command.make(
       Flag.withDescription("Delete every backup of the volume with it, archives included"),
       Flag.withDefault(false),
     ),
-    approval: Calls.approval,
   },
-  ({ volume, deleteBackups, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ volume, deleteBackups }) =>
+    Calls.send((api) =>
       api.storage.deleteVolume({
         params: { volumeId: volume },
         query: deleteBackups ? { deleteBackups } : {},
-        headers,
       }),
     ).pipe(Effect.andThen(Render.done(`deleted ${volume}`, { volumeId: volume }))),
 ).pipe(Command.withDescription("Delete an unmounted volume, and its backups if asked to"));
@@ -177,17 +171,14 @@ const volumeBackupPolicy = Command.make(
     policy: policyOrNone,
     managedFiles,
     revision: Args.revision,
-    approval: Calls.approval,
   },
-  ({ volume, policy, managedFiles, revision, approval }) =>
+  ({ volume, policy, managedFiles, revision }) =>
     Calls.revise(
-      approval,
       revision,
       (api) => volumeRevision(api, volume),
-      (api, headers, based) =>
+      (api, based) =>
         api.storage.setVolumeBackupPolicy({
           params: { volumeId: volume },
-          headers,
           payload: {
             backupPolicyId: policy,
             ...Option.match(managedFiles, {

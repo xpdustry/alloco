@@ -1,35 +1,81 @@
-import { Catalog, Console, Runtime } from "@alloco/contract";
+import { Catalog, Console, type Ids } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, Command, Flag } from "effect/cli";
+import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
+import { usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
 import { showAccepted } from "./Operations.ts";
+import * as Power from "./Power.ts";
+import * as Readiness from "./Readiness.ts";
 import * as Render from "./Render.ts";
 import { logsCommand, metricsCommand, runCommand } from "./Runs.ts";
 
 const stateOf = (unit: Catalog.Unit) =>
   `${Render.orDash(unit.observedState)} (wants ${unit.wantedState})`;
 
+/** Only a run that is starting or running has a readiness to speak of. */
+const hasRun = (unit: Catalog.Unit) =>
+  unit.observedState === "running" || unit.observedState === "starting";
+
+const listedState = (unit: Catalog.Unit) =>
+  unit.observedState === "waiting" && unit.runtime.cause !== null
+    ? `${stateOf(unit)}: ${unit.runtime.cause}`
+    : stateOf(unit);
+
+const readyCell = (unit: Catalog.Unit) => {
+  if (!hasRun(unit)) return "-";
+  return unit.runtime.ready ? "yes" : "no";
+};
+
 const showUnits = Render.answer(Catalog.UnitList, (list) =>
   Render.table(
-    ["UNIT", "NAME", "KIND", "STATE", "LIMITS"],
+    ["UNIT", "NAME", "KIND", "STATE", "READY", "LIMITS"],
     Arr.map(list.units, (unit) => [
       unit.id,
       unit.name,
       unit.kind,
-      stateOf(unit),
+      listedState(unit),
+      readyCell(unit),
       `${unit.limits.cpuMillis} mCPU, ${Bytes.format(unit.limits.memoryMiB * Bytes.MiB)}`,
     ]),
   ),
 );
 
-const unitLines = (unit: Catalog.Unit) =>
+/** The check as `--ready` spells it; `undefined` for the default, which needs none said. */
+const checkOf = (unit: Catalog.Unit) => {
+  const readiness = unit.config?.process?.readiness;
+  return readiness === undefined || readiness.type === "running"
+    ? undefined
+    : Readiness.describe(readiness);
+};
+
+const parenthesised = (notes: ReadonlyArray<string | undefined>) => {
+  const present = Arr.filter(notes, (note): note is string => note !== undefined);
+  return present.length === 0 ? "" : ` (${Arr.join(present, "; ")})`;
+};
+
+const readyLine = (unit: Catalog.Unit, now: DateTime.DateTime) => {
+  const { ready, readyAt, readinessProbe: probe } = unit.runtime;
+  const check = checkOf(unit);
+  if (!hasRun(unit)) return `-${parenthesised([check])}`;
+  if (ready) return `yes, since ${Render.when(readyAt)}${parenthesised([check])}`;
+  const answer =
+    probe === null
+      ? undefined
+      : `last probe ${probe.ok ? "ok" : "failed"} ${Render.age(probe.at, now)} ago: ${Render.orDash(probe.detail)}`;
+  return `no${parenthesised([check, answer])}`;
+};
+
+const unitLines = (unit: Catalog.Unit, now: DateTime.DateTime) =>
   Render.fields([
     ["id", unit.id],
     ["name", unit.name],
@@ -37,6 +83,7 @@ const unitLines = (unit: Catalog.Unit) =>
     ["project", unit.projectId],
     ["state", stateOf(unit)],
     ["cause", Render.orDash(unit.runtime.cause)],
+    ["ready", readyLine(unit, now)],
     ["address", unit.bridgeIp],
     [
       "limits",
@@ -56,11 +103,38 @@ const unitLines = (unit: Catalog.Unit) =>
     ["revision", String(unit.revision)],
   ]);
 
-const showUnit = Render.answer(Catalog.UnitSnapshot, (snapshot) => unitLines(snapshot.unit));
-const showUnitChanged = Render.answer(Catalog.UnitChange, (change) => [
-  ...unitLines(change.unit),
-  ...(change.operationId === null ? [] : [`operation: ${change.operationId}`]),
-]);
+const showUnit = Render.answer(Catalog.UnitSnapshot, (snapshot, now) =>
+  unitLines(snapshot.unit, now),
+);
+const changeAnswer = (suffix: string) =>
+  Render.answer(Catalog.UnitChange, (change, now) => [
+    ...unitLines(change.unit, now),
+    ...(change.operationId === null ? [] : [`operation: ${change.operationId}${suffix}`]),
+  ]);
+const showStaged = changeAnswer("");
+const showLanded = changeAnswer(" (done)");
+const showUnitChanged = (change: Catalog.UnitChange) =>
+  Effect.flatMap(Calls.waiting, (waited) => (waited ? showLanded : showStaged)(change));
+
+/** A change answers with the server as it was; once its operation ended, as it is. */
+const landed = {
+  reread: (api: Client.V1, change: Catalog.UnitChange) =>
+    Effect.map(api.catalog.getUnit({ params: { unitId: change.unit.id } }), ({ unit }) => ({
+      ...change,
+      unit,
+    })),
+};
+
+const withReadiness = Effect.fn("Units.withReadiness")(function* (
+  payload: Catalog.UnitCreate,
+  ready: Readiness.Given,
+) {
+  const readiness = yield* Readiness.overlay(ready, payload.process?.readiness);
+  return Option.match(readiness, {
+    onNone: () => payload,
+    onSome: (check) => ({ ...payload, process: { ...payload.process, readiness: check } }),
+  });
+});
 
 const unitCreate = Command.make(
   "create",
@@ -68,21 +142,97 @@ const unitCreate = Command.make(
     project: Args.projectFlag,
     file: Input.fileArgument(
       "unit.json",
-      "Path to the server as JSON: name, kind, process or recipeRevisionId, mounts, ports, variables, start",
+      "Path to the server as JSON: name, kind, process (with its readiness) or recipeRevisionId, mounts, ports, variables, startsAfter, start",
     ),
-    approval: Calls.approval,
+    ...Readiness.flags,
   },
-  ({ project, file, approval }) =>
-    Effect.flatMap(Input.json(Catalog.UnitCreate, file), (payload) =>
-      Calls.send(approval, (api, headers) =>
-        api.catalog.createUnit({ params: { projectId: project }, headers, payload }),
-      ),
-    ).pipe(Effect.flatMap(showUnitChanged)),
+  ({ project, file, ...ready }) =>
+    Effect.gen(function* () {
+      const given = yield* Input.json(Catalog.UnitCreate, file);
+      const payload = yield* withReadiness(given, ready);
+      const change = yield* Calls.send(
+        (api) => api.catalog.createUnit({ params: { projectId: project }, payload }),
+        landed,
+      );
+      return yield* showUnitChanged(change);
+    }),
 ).pipe(
   Command.withDescription(
-    "Create a server, all of it at once; its operation pins, prepares, installs and starts",
+    "Create a server, all of it at once; its operation pins, prepares, installs and starts. --ready says when it counts as ready, which the servers listing it in startsAfter wait for",
   ),
 );
+
+const EditFile = Schema.Struct({
+  ...Catalog.UnitUpdate.fields,
+  revision: Schema.optionalKey(Catalog.UnitUpdate.fields.revision),
+});
+
+interface Shorthand extends Readiness.Given {
+  readonly image: Option.Option<string>;
+  readonly cpu: Option.Option<number>;
+  readonly memory: Option.Option<number>;
+}
+
+const withImage = (edit: typeof EditFile.Type, image: Option.Option<string>) =>
+  Option.match(image, {
+    onNone: () => edit,
+    onSome: (given) => ({
+      ...edit,
+      process: { ...Struct.omit(edit.process ?? {}, ["buildId"]), image: given },
+    }),
+  });
+
+const resizes = (flags: Shorthand) => Option.isSome(flags.cpu) || Option.isSome(flags.memory);
+
+const withLimits = (edit: typeof EditFile.Type, flags: Shorthand, current: Catalog.UnitLimits) =>
+  resizes(flags)
+    ? {
+        ...edit,
+        limits: {
+          ...(edit.limits ?? current),
+          ...Args.some("cpuMillis", flags.cpu),
+          ...Args.some("memoryMiB", flags.memory),
+        },
+      }
+    : edit;
+
+const decodeEdit = Schema.decodeUnknownEffect(Catalog.UnitUpdate);
+
+const withCheck = Effect.fn("Units.withCheck")(function* (
+  edit: typeof EditFile.Type,
+  flags: Shorthand,
+  current: Catalog.Unit | undefined,
+) {
+  const base =
+    edit.process?.readiness === undefined
+      ? current?.config?.process?.readiness
+      : edit.process.readiness;
+  const readiness = yield* Readiness.overlay(flags, base);
+  return Option.match(readiness, {
+    onNone: () => edit,
+    onSome: (check) => ({ ...edit, process: { ...edit.process, readiness: check } }),
+  });
+});
+
+/** The request for `edit` and `flags`, reading the server only for what neither of them says. */
+const editRequest = Effect.fn("Units.editRequest")(function* (
+  api: Client.V1,
+  unitId: Ids.UnitId,
+  edit: typeof EditFile.Type,
+  flags: Shorthand,
+) {
+  const imaged = withImage(edit, flags.image);
+  const readsCheck = Readiness.needsBase(flags) && imaged.process?.readiness === undefined;
+  const current =
+    imaged.revision === undefined || resizes(flags) || readsCheck
+      ? (yield* api.catalog.getUnit({ params: { unitId } })).unit
+      : undefined;
+  const sized = current === undefined ? imaged : withLimits(imaged, flags, current.limits);
+  const checked = yield* withCheck(sized, flags, current);
+  return yield* decodeEdit({ revision: current?.revision, ...checked }).pipe(
+    Effect.catchTags({ SchemaError: (error) => usage(error.message) }),
+  );
+});
 
 const unitEdit = Command.make(
   "edit",
@@ -90,29 +240,50 @@ const unitEdit = Command.make(
     unit: Args.unit,
     file: Input.fileArgument(
       "edit.json",
-      "Path to the fields to change as JSON, with the revision you edited",
+      "Path to the fields to change as JSON; `process` fields left out are kept, null resets one (`process.readiness: null` resets it to running)",
+    ).pipe(Argument.optional),
+    image: Flag.String("image").pipe(
+      Flag.withDescription("Run this registry image; the rest of the process is kept"),
+      Flag.optional,
     ),
-    approval: Calls.approval,
+    cpu: Args.cpu.pipe(Flag.optional),
+    memory: Args.memory.pipe(Flag.optional),
+    ...Readiness.flags,
+    revision: Args.revision,
   },
-  ({ unit, file, approval }) =>
-    Effect.flatMap(Input.json(Catalog.UnitUpdate, file), (payload) =>
-      Calls.send(approval, (api, headers) =>
-        api.catalog.updateUnit({ params: { unitId: unit }, headers, payload }),
-      ),
-    ).pipe(Effect.flatMap(showUnitChanged)),
+  ({ unit, file, revision, ...flags }) =>
+    Effect.gen(function* () {
+      if (
+        Option.isNone(file) &&
+        Option.isNone(flags.image) &&
+        !resizes(flags) &&
+        !Readiness.given(flags)
+      ) {
+        return yield* usage(
+          "name what to change: an edit.json, --image, --cpu, --memory, --ready or --ready-timeout",
+        );
+      }
+      const given = Option.isNone(file) ? {} : yield* Input.json(EditFile, file.value, "strict");
+      const edit = { ...given, ...Args.some("revision", revision) };
+      const change = yield* Calls.send(
+        (api) =>
+          Effect.flatMap(editRequest(api, unit, edit, flags), (payload) =>
+            api.catalog.updateUnit({ params: { unitId: unit }, payload }),
+          ),
+        landed,
+      );
+      return yield* showUnitChanged(change);
+    }),
 ).pipe(
   Command.withDescription(
-    "Change a server's name, limits, process, recipe revision, start order or mounts; restart to apply what needs a new container",
+    "Change a server's name, limits, process, recipe revision, start order or mounts, from a file, flags or both (flags win); restart to apply what needs a new container (a new --ready applies from the next start). Without --revision or one in the file, the current one is read first. --ready replaces the check; --ready-timeout alone changes only the timeout of the check it has",
   ),
 );
 
-const unitDelete = Command.make(
-  "delete",
-  { unit: Args.unit, approval: Calls.approval },
-  ({ unit, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.catalog.deleteUnit({ params: { unitId: unit }, headers }),
-    ).pipe(Effect.flatMap(showAccepted)),
+const unitDelete = Command.make("delete", { unit: Args.unit }, ({ unit }) =>
+  Calls.send((api) => api.catalog.deleteUnit({ params: { unitId: unit } })).pipe(
+    Effect.flatMap(showAccepted),
+  ),
 ).pipe(Command.withDescription("Stop and delete a server; its volumes stay"));
 
 const recipeEndpointOf = (api: Client.V1, phase: "install" | "update" | "reinstall") =>
@@ -123,10 +294,10 @@ const recipeEndpointOf = (api: Client.V1, phase: "install" | "update" | "reinsta
   })[phase];
 
 const recipeRun = (phase: "install" | "update" | "reinstall", description: string) =>
-  Command.make(phase, { unit: Args.unit, approval: Calls.approval }, ({ unit, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      recipeEndpointOf(api, phase)({ params: { unitId: unit }, headers }),
-    ).pipe(Effect.flatMap(showAccepted)),
+  Command.make(phase, { unit: Args.unit }, ({ unit }) =>
+    Calls.send((api) => recipeEndpointOf(api, phase)({ params: { unitId: unit } })).pipe(
+      Effect.flatMap(showAccepted),
+    ),
   ).pipe(Command.withDescription(description));
 
 const unitList = Command.make("list", { project: Args.projectFlag }, ({ project }) =>
@@ -139,40 +310,19 @@ const unitGet = Command.make("get", { unit: Args.unit }, ({ unit }) =>
 
 const unitRename = Command.make(
   "rename",
-  { unit: Args.unit, name: Args.newName, revision: Args.revision, approval: Calls.approval },
-  ({ unit, name, revision, approval }) =>
+  { unit: Args.unit, name: Args.newName, revision: Args.revision },
+  ({ unit, name, revision }) =>
     Calls.revise(
-      approval,
       revision,
       (api) =>
         Effect.map(api.catalog.getUnit({ params: { unitId: unit } }), (read) => read.unit.revision),
-      (api, headers, based) =>
+      (api, based) =>
         api.catalog.updateUnit({
           params: { unitId: unit },
-          headers,
           payload: { name, revision: based },
         }),
     ).pipe(Effect.flatMap(showUnitChanged)),
 ).pipe(Command.withDescription("Rename a unit"));
-
-const showPower = Render.answer(Runtime.PowerActionResult, (result) => [
-  `${result.action}: ${result.unitId} is ${Render.orDash(result.state)}`,
-]);
-
-const endpointOf = (api: Client.V1, action: Runtime.PowerAction) =>
-  ({
-    start: api.runtime.startUnit,
-    stop: api.runtime.stopUnit,
-    restart: api.runtime.restartUnit,
-    cancel_wait: api.runtime.cancelUnitWait,
-  })[action];
-
-const power = (name: string, description: string, action: Runtime.PowerAction) =>
-  Command.make(name, { unit: Args.unit, approval: Calls.approval }, ({ unit, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      endpointOf(api, action)({ params: { unitId: unit }, headers }),
-    ).pipe(Effect.flatMap(showPower)),
-  ).pipe(Command.withDescription(description));
 
 const showSent = Render.answer(Console.ConsoleCommandSent, (sent) => [
   `sent (seq ${sent.seq}); pass --after ${sent.seq} to console output to read replies`,
@@ -186,13 +336,11 @@ const consoleSend = Command.make(
       Argument.withDescription("Command line to send to stdin"),
       Argument.atLeast(1),
     ),
-    approval: Calls.approval,
   },
-  ({ unit, command, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ unit, command }) =>
+    Calls.send((api) =>
       api.console.sendConsoleCommand({
         params: { unitId: unit },
-        headers,
         payload: { command: Arr.join(command, " ") },
       }),
     ).pipe(Effect.flatMap(showSent)),
@@ -200,9 +348,8 @@ const consoleSend = Command.make(
 
 const showOutput = Render.answer(Console.ConsoleOutput, (output) => [
   ...(output.truncated ? ["(older lines after cursor were pruned)"] : []),
-  ...Arr.map(
-    output.lines,
-    (line) => `${line.seq} ${line.stream === "stdin" ? "> " : ""}${line.text}`,
+  ...Arr.map(output.lines, (line) =>
+    Render.program(`${line.seq} ${line.stream === "stdin" ? "> " : ""}${line.text}`),
   ),
   `(latest line ${output.latestSeq})`,
 ]);
@@ -251,10 +398,18 @@ export const unit = Command.make("unit").pipe(
     recipeRun("install", "Run a game's recipe install onto its volumes"),
     recipeRun("update", "Back up a game's volumes, then run its recipe update"),
     recipeRun("reinstall", "Back up a game's volumes, wipe its recipe's wipe set, then reinstall"),
-    power("start", "Start a unit asynchronously", "start"),
-    power("stop", "Stop a unit", "stop"),
-    power("restart", "Restart a unit", "restart"),
-    power("cancel-wait", "Cancel a unit's wait on startup dependencies", "cancel_wait"),
+    Power.command(
+      "start",
+      "Start a unit; it goes on in the background, and --wait follows it until its run is ready",
+      "start",
+    ),
+    Power.command("stop", "Stop a unit; --wait follows it until nothing of it runs", "stop"),
+    Power.command(
+      "restart",
+      "Restart a unit; --wait follows it until its new run is ready",
+      "restart",
+    ),
+    Power.command("cancel-wait", "Cancel a unit's wait on startup dependencies", "cancel_wait"),
     consoleCommand,
     logsCommand,
     runCommand,

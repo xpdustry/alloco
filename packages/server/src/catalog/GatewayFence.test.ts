@@ -458,7 +458,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
                 Effect.as(
                   sql`
                     INSERT INTO gateway_fence (kind, value, revision)
-                    SELECT 'hostname', ${value}, gateway_revision + 1 FROM installation
+                    SELECT 'hostname', ${value}, gateway_revision + 100 FROM installation
                   `,
                   { result: undefined },
                 ),

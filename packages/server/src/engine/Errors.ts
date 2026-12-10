@@ -9,6 +9,10 @@ export class EngineOffline extends Schema.TaggedError<EngineOffline>()("EngineOf
   }
 }
 
+/** The daemon answers but the registry behind a lookup did not within `within`: the registry's fault, not the engine's. */
+export const registryTimeout = (operation: string, within: string) =>
+  EngineError.make({ operation, detail: `the registry did not answer within ${within}` });
+
 /** Object does not exist or lacks this installation's `alloco.installation` label. */
 export class EngineNotFound extends Schema.TaggedError<EngineNotFound>()("EngineNotFound", {
   operation: Schema.String,

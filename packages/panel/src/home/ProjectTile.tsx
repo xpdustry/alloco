@@ -1,21 +1,23 @@
 import { Bytes } from "@alloco/contract/pure";
-import { Folder, Star } from "lucide-react";
-import type { ReactNode } from "react";
+import { Pin } from "lucide-react";
+import { useState } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { answered, type Failure, type RemoteData } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
-import { paths } from "../navigation/router.ts";
+import { navigate, paths } from "../navigation/router.ts";
+import { IconPicker } from "../projects/IconPicker.tsx";
+import type { Look } from "../projects/look.ts";
+import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
+import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { Button } from "../ui/shadcn/button.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
-import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
+import type { DotTone } from "../ui/StatusDot.tsx";
 import { cpuFigure, Total } from "../ui/Usage.tsx";
-import { AddressLine, useAddresses } from "../units/Addresses.tsx";
 import { isActive, stateView } from "../units/UnitState.tsx";
 
 type Unit = Schemas["Unit"];
@@ -130,101 +132,81 @@ function HealthBar({
   );
 }
 
-function PinButton({
-  name,
-  pinned,
-  onToggle,
-}: {
-  readonly name: string;
-  readonly pinned: boolean;
-  readonly onToggle: () => void;
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={pinned ? `Unpin ${name}` : `Pin ${name}`}
-            aria-pressed={pinned}
-            className={cn(
-              "relative z-10",
-              pinned ? "text-warning hover:text-warning" : "text-muted-foreground",
-            )}
-            onClick={onToggle}
-          />
-        }
-      >
-        <Star className={cn(pinned && "fill-current")} />
-      </TooltipTrigger>
-      <TooltipContent>{pinned ? "Unpin" : "Pin"}</TooltipContent>
-    </Tooltip>
-  );
-}
-
-const SHOWN = 4;
-
-function ServerRow({
-  org,
-  unit,
-  needle,
-}: {
-  readonly org: string;
-  readonly unit: Unit;
-  readonly needle: string;
-}) {
-  const network = useCapability({ action: "network.read", targets: { scope: `unit:${unit.id}` } });
-  const address = useAddresses(unit, network.allowed).find((each) => each.kind !== "inside");
-  const view = stateView(unit.observedState);
-  return (
-    <li className="flex min-w-0 items-center gap-x-2 text-xs">
-      <StatusDot tone={view.tone} label={view.label} />
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Link
-              to={paths.server(org, unit.id)}
-              className="min-w-0 flex-1 truncate font-medium hover:underline"
-            />
-          }
-        >
-          <Highlight text={unit.name} needle={needle} />
-        </TooltipTrigger>
-        <TooltipContent>{unit.name}</TooltipContent>
-      </Tooltip>
-      {address === undefined ? null : (
-        <AddressLine address={address} className="max-w-3/5 shrink-0" />
-      )}
-    </li>
-  );
-}
-
-function ServerRows({
+function TileMenu({
   org,
   project,
-  units,
-  needle,
+  pinned,
+  onTogglePin,
+  onPickIcon,
 }: {
   readonly org: string;
-  readonly project: string;
-  readonly units: ReadonlyArray<Unit>;
-  readonly needle: string;
+  readonly project: Schemas["Project"];
+  readonly pinned: boolean;
+  readonly onTogglePin: () => void;
+  readonly onPickIcon: () => void;
 }) {
-  const more = units.length - SHOWN;
+  const create = useCapability({ action: "unit.create", targets: { project: project.id } });
+  const pin: MenuEntry = pinned
+    ? { key: "pin", label: "Unpin from sidebar", icon: "pinOff", onSelect: onTogglePin }
+    : { key: "pin", label: "Pin to sidebar", icon: "pin", onSelect: onTogglePin };
+  const servers: MenuEntry = {
+    key: "servers",
+    label: "Servers",
+    icon: "server",
+    onSelect: () => navigate(paths.project(org, project.id)),
+  };
+  const add: MenuEntry = {
+    key: "new",
+    label: "New server",
+    icon: "plus",
+    onSelect: () => navigate(paths.newServer(org, project.id)),
+  };
+  const icon: MenuEntry = {
+    key: "icon",
+    label: "Change icon…",
+    icon: "edit",
+    onSelect: onPickIcon,
+  };
   return (
-    <ul aria-label="Servers in this project" className="flex flex-col gap-1.5">
-      {units.slice(0, SHOWN).map((unit) => (
-        <ServerRow key={unit.id} org={org} unit={unit} needle={needle} />
-      ))}
-      {more > 0 ? (
-        <li className="text-xs">
-          <Link to={paths.project(org, project)} className="text-muted-foreground hover:underline">
-            {more} more
-          </Link>
-        </li>
-      ) : null}
-    </ul>
+    <Menu
+      label={`Actions for ${project.name}`}
+      align="end"
+      className="relative z-10 text-muted-foreground"
+      entries={create.allowed ? [pin, servers, add, icon] : [pin, servers, icon]}
+    />
+  );
+}
+
+function TileBody({
+  org,
+  summary,
+  only,
+}: {
+  readonly org: string;
+  readonly summary: Summary;
+  readonly only: ReadonlySet<string> | undefined;
+}) {
+  if (summary.failure !== null) {
+    return (
+      <ProblemBanner
+        title="Could not load servers"
+        error={summary.failure.error}
+        onRetry={summary.failure.retry}
+      />
+    );
+  }
+  if (summary.read === "loading") return <Spinner className="m-auto" />;
+  if (summary.units.length === 0) {
+    return <p className="text-xs text-muted-foreground">No servers</p>;
+  }
+  return (
+    <>
+      <HealthBar org={org} units={summary.units} only={only} />
+      <div className="mt-auto grid gap-x-3 gap-y-2 pt-2 @[19rem]/tile:grid-cols-2">
+        <Total label="CPU" used={summary.cpu.used} held={summary.cpu.held} format={cpuFigure} />
+        <Total label="MEM" used={summary.mem.used} held={summary.mem.held} format={Bytes.format} />
+      </div>
+    </>
   );
 }
 
@@ -233,6 +215,7 @@ export function ProjectTile({
   summary,
   needle,
   only,
+  look,
   pinned,
   onTogglePin,
 }: {
@@ -240,66 +223,56 @@ export function ProjectTile({
   readonly summary: Summary;
   readonly needle: string;
   readonly only: ReadonlySet<string> | undefined;
+  readonly look: Look;
   readonly pinned: boolean;
   readonly onTogglePin: () => void;
 }) {
   const { project, units } = summary;
-  let body: ReactNode = <p className="text-xs text-muted-foreground">No servers</p>;
-  if (summary.failure !== null) {
-    body = (
-      <ProblemBanner
-        title="Could not load servers"
-        error={summary.failure.error}
-        onRetry={summary.failure.retry}
-      />
-    );
-  } else if (summary.read === "loading") {
-    body = <Spinner className="m-auto" />;
-  } else if (units.length > 0) {
-    body = (
-      <>
-        <HealthBar org={org} units={units} only={only} />
-        <ServerRows
-          org={org}
-          project={project.id}
-          units={only === undefined ? units : units.filter((unit) => only.has(unit.id))}
-          needle={needle}
-        />
-        <div className="mt-auto grid gap-x-3 gap-y-2 pt-2 @[19rem]/tile:grid-cols-2">
-          <Total label="CPU" used={summary.cpu.used} held={summary.cpu.held} format={cpuFigure} />
-          <Total
-            label="MEM"
-            used={summary.mem.used}
-            held={summary.mem.held}
-            format={Bytes.format}
-          />
-        </div>
-      </>
-    );
-  }
+  const [picking, setPicking] = useState(false);
   return (
     <Card>
       <div className="relative flex min-h-14 items-center gap-2.5 border-b py-2 pr-1.5 pl-3 transition-colors hover:bg-muted/50 has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-ring has-[a:focus-visible]:ring-inset">
-        <span
-          aria-hidden
-          className="flex size-7 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground [&_svg]:size-4"
-        >
-          <Folder />
-        </span>
-        <Link
-          to={paths.project(org, project.id)}
-          className="min-w-0 flex-1 text-sm font-medium break-words outline-none after:absolute after:inset-0 md:truncate"
-        >
-          <Highlight text={project.name} needle={needle} />
-        </Link>
+        <ProjectIcon look={look} />
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Link
+                to={paths.project(org, project.id)}
+                className="min-w-0 flex-1 truncate text-sm font-medium outline-none after:absolute after:inset-0"
+              />
+            }
+          >
+            <Highlight text={project.name} needle={needle} />
+          </TooltipTrigger>
+          <TooltipContent>{project.name}</TooltipContent>
+        </Tooltip>
+        {pinned ? (
+          <Pin aria-label="Pinned" role="img" className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : null}
         {units.length > 0 ? (
           <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
             {summary.running}/{units.length}
           </span>
         ) : null}
-        <PinButton name={project.name} pinned={pinned} onToggle={onTogglePin} />
+        <TileMenu
+          org={org}
+          project={project}
+          pinned={pinned}
+          onTogglePin={onTogglePin}
+          onPickIcon={() => setPicking(true)}
+        />
       </div>
-      <div className="@container/tile flex flex-1 flex-col gap-2 p-3">{body}</div>
+      <div className="@container/tile flex flex-1 flex-col gap-2 p-3">
+        <TileBody org={org} summary={summary} only={only} />
+      </div>
+      {picking ? (
+        <IconPicker
+          project={project.id}
+          name={project.name}
+          look={look}
+          onClose={() => setPicking(false)}
+        />
+      ) : null}
     </Card>
   );
 }

@@ -1,4 +1,4 @@
-import { FileMode } from "@alloco/contract";
+import { Access, FileMode } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
 import * as Credentials from "#access/Credentials.ts";
+import { CHEAP_PASSWORD_HASH } from "#access/TestAccess.ts";
 import { ContainerId } from "#engine/Objects.ts";
 import { ImageId } from "#engine/SelfContainers.ts";
 import { HostFsError, QuotaUnavailable } from "#host/Errors.ts";
@@ -68,45 +69,73 @@ const record = (stage: UpdateRecord.Stage): UpdateRecord.UpdateRecord => ({
 });
 
 describe("recover reset-password", () => {
-  it.effect("sets the hash, signs the account out everywhere and enables it again", () =>
-    Effect.gen(function* () {
-      const { dataDir } = yield* seeded;
-      yield* yields(sessionsOpen(dataDir), 2);
-      const reset = yield* Recovery.resetPassword({
-        dataDir,
-        username: USERNAME,
-        password: Redacted.make("correct horse battery staple"),
-      });
-      assert.deepStrictEqual(reset, { personId: PERSON_ID, reenabled: true, sessionsRevoked: 2 });
-      yield* yields(sessionsOpen(dataDir), 0);
-      const verified = yield* withDatabase(
-        dataDir,
-        SqlClient.SqlClient.use((sql) =>
-          Effect.gen(function* () {
-            const [person] = yield* sql`
+  it.effect(
+    "sets the hash, signs the account out everywhere, enables it and makes it Node Admin",
+    () =>
+      Effect.gen(function* () {
+        const { dataDir } = yield* seeded;
+        yield* yields(sessionsOpen(dataDir), 2);
+        const reset = yield* Recovery.resetPassword({
+          dataDir,
+          username: USERNAME,
+          password: Redacted.make("correct horse battery staple"),
+          passwordHash: CHEAP_PASSWORD_HASH,
+        });
+        assert.deepStrictEqual(reset, {
+          personId: PERSON_ID,
+          reenabled: true,
+          madeNodeAdmin: true,
+          sessionsRevoked: 2,
+        });
+        yield* yields(sessionsOpen(dataDir), 0);
+        const verified = yield* withDatabase(
+          dataDir,
+          SqlClient.SqlClient.use((sql) =>
+            Effect.gen(function* () {
+              const [person] = yield* sql`
             SELECT password_hash, disabled_at FROM person WHERE id = ${PERSON_ID}
           `.pipe(Effect.flatMap(decodePerson));
-            const history = yield* sql<{ readonly verb: string; readonly actor: string }>`
+              const history = yield* sql<{ readonly verb: string; readonly actor: string }>`
             SELECT verb, actor FROM history_entry
           `;
-            return { person, history };
-          }),
-        ),
-      );
-      assert.isNull(verified.person?.disabled_at);
-      assert.deepStrictEqual(verified.history, [{ verb: "person.passwordReset", actor: "system" }]);
-      const matches = yield* TestStore.boot(
-        Credentials.layer().pipe(Layer.provideMerge(TestStore.layer(dataDir))),
-      )(
-        Effect.flatMap(Credentials.Credentials, (credentials) =>
-          credentials.verifyPassword(
-            Redacted.make("correct horse battery staple"),
-            verified.person?.password_hash ?? "",
+              const memberships = yield* sql<{ readonly scope: string; readonly role_id: string }>`
+            SELECT scope, role_id FROM membership WHERE person_id = ${PERSON_ID}
+          `;
+              return { person, history, memberships };
+            }),
           ),
-        ),
-      );
-      assert.isTrue(matches);
-    }).pipe(Effect.scoped, Effect.provide(platform)),
+        );
+        assert.isNull(verified.person?.disabled_at);
+        assert.deepStrictEqual(verified.history, [
+          { verb: "person.passwordReset", actor: "system" },
+        ]);
+        assert.deepStrictEqual(verified.memberships, [
+          { scope: Access.NODE_SCOPE, role_id: Access.NODE_ADMIN_ROLE_ID },
+        ]);
+        const again = yield* Recovery.resetPassword({
+          dataDir,
+          username: USERNAME,
+          password: Redacted.make("correct horse battery staple"),
+          passwordHash: CHEAP_PASSWORD_HASH,
+        });
+        assert.deepStrictEqual(again, {
+          personId: PERSON_ID,
+          reenabled: false,
+          madeNodeAdmin: false,
+          sessionsRevoked: 0,
+        });
+        const matches = yield* TestStore.boot(
+          Credentials.layer().pipe(Layer.provideMerge(TestStore.layer(dataDir))),
+        )(
+          Effect.flatMap(Credentials.Credentials, (credentials) =>
+            credentials.verifyPassword(
+              Redacted.make("correct horse battery staple"),
+              verified.person?.password_hash ?? "",
+            ),
+          ),
+        );
+        assert.isTrue(matches);
+      }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 
   it.effect("refuses while an alloco holds the store lock, and for an unknown account", () =>

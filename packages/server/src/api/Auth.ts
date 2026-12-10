@@ -19,8 +19,7 @@ import { NotFound } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 import { LoginThrottle } from "#system/LoginThrottle.ts";
 
-import { approved } from "./Callers.ts";
-import { problems, problemsThrottled, settled } from "./ProblemMap.ts";
+import { problems, problemsThrottled } from "./ProblemMap.ts";
 
 const LOOPBACK_PEERS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const PROXY_TOKEN = Str.toLowerCase(GatewayConfig.PROXY_TOKEN_HEADER);
@@ -156,22 +155,24 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
               authorizer.read(principal, (viewer) =>
                 SqlClient.SqlClient.use((sql) =>
                   sql`
-                  SELECT id AS person_id, username, node_admin FROM person
+                  SELECT id AS person_id, username FROM person
                   WHERE id = ${viewer.actor.personId}
                 `.pipe(
                     Rows.all(Users.PersonRow),
                     Effect.flatMap(
                       Rows.firstOr(() => NotFound.make({ resource: viewer.actor.personId })),
                     ),
+                    Effect.map((row) => ({ person: Users.summaryOf(row), node: viewer.node })),
                   ),
                 ),
               ),
             );
             const me: typeof Access.Me.Type = {
               cursor: seen.cursor,
-              person: Users.summaryOf(seen.value),
+              person: seen.value.person,
               sessionId: principal.kind === "session" ? principal.id : null,
               tokenId: principal.kind === "token" ? principal.id : null,
+              node: seen.value.node,
             };
             return me;
           }),
@@ -183,19 +184,18 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
             ),
           ),
         )
-        .handle("revokeSession", ({ headers, params }) =>
+        .handle("revokeSession", ({ params }) =>
           Effect.flatMap(CurrentPrincipal, (principal) =>
-            settled(authenticator.revokeSession(principal, params.sessionId, approved(headers))),
+            problems(authenticator.revokeSession(principal, params.sessionId)),
           ),
         )
-        .handle("acceptInvite", ({ headers, payload }) =>
+        .handle("acceptInvite", ({ payload }) =>
           Effect.flatMap(CurrentPrincipal, (principal) =>
-            settled(
-              memberships.acceptInvite(
-                Redacted.make(payload.code),
-                { kind: "existing", principal },
-                approved(headers),
-              ),
+            problems(
+              memberships.acceptInvite(Redacted.make(payload.code), {
+                kind: "existing",
+                principal,
+              }),
             ),
           ),
         )
@@ -204,13 +204,11 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
         )
         .handle("signUp", ({ payload }) =>
           problems(
-            memberships
-              .acceptInvite(Redacted.make(payload.code), {
-                kind: "new",
-                username: payload.username,
-                password: Redacted.make(payload.password),
-              })
-              .pipe(Effect.catchTags({ ApprovalRequired: Effect.die })),
+            memberships.acceptInvite(Redacted.make(payload.code), {
+              kind: "new",
+              username: payload.username,
+              password: Redacted.make(payload.password),
+            }),
           ),
         );
     }),

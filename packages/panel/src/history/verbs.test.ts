@@ -36,3 +36,20 @@ describe("the Console link of a History line", () => {
     expect(runSearchOf({ verb: "unit.started", detail: {}, at })).toBe("");
   });
 });
+
+describe("a start that stopped waiting for its dependencies", () => {
+  it("counts the dependencies that were late", () => {
+    expect(readVerb("unit.start.waitTimedOut", { dependencies: 1 }).after).toBe(
+      "without a dependency that was not ready in time",
+    );
+    expect(readVerb("unit.start.waitTimedOut", { dependencies: 3 }).after).toBe(
+      "without 3 dependencies that were not ready in time",
+    );
+  });
+
+  it("reads older lines by how long they waited", () => {
+    expect(readVerb("unit.start.waitTimedOut", { waitedMs: 300_000 }).after).toBe(
+      "after dependency wait timed out (5 min)",
+    );
+  });
+});

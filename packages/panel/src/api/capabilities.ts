@@ -101,7 +101,6 @@ const denied = (decision: Decision): Capability =>
 
 const DECISIONS: Readonly<Record<Decision["status"], (decision: Decision) => Capability>> = {
   allow: () => ALLOWED,
-  ask: () => ALLOWED,
   deny: denied,
 };
 

@@ -14,6 +14,7 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
+import { DomainVerificationCard } from "./DomainVerificationCard.tsx";
 import { RecipePolicyCard } from "./RecipePolicy.tsx";
 
 type Organisation = Schemas["Organisation"];
@@ -105,14 +106,15 @@ function DeleteCard({ organisation }: { readonly organisation: Organisation }) {
       {asking ? (
         <ConfirmDialog
           title={`Delete ${organisation.name}?`}
-          confirmLabel="Delete organisation"
+          confirmLabel={`Delete ${organisation.name}`}
+          typeToConfirm={organisation.name}
           pending={remove.isPending}
           error={remove.error}
           onClose={() => setAsking(false)}
           onConfirm={() => remove.mutate(undefined, { onSuccess: () => setAsking(false) })}
         >
-          All members will immediately lose access, and all organisation settings will be
-          permanently deleted. This action cannot be undone.
+          <p>Every member loses access, and its settings are deleted.</p>
+          <p className="font-medium text-foreground">This cannot be undone.</p>
         </ConfirmDialog>
       ) : null}
     </Card>
@@ -124,6 +126,7 @@ export function SettingsTab({ organisation }: { readonly organisation: Organisat
     <div className="flex flex-col gap-5">
       <NameCard organisation={organisation} />
       <RecipePolicyCard organisation={organisation} />
+      <DomainVerificationCard org={organisation.id} />
       <BackupPolicies org={organisation.id} />
       <DeleteCard organisation={organisation} />
     </div>

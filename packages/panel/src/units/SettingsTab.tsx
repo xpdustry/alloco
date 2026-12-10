@@ -13,7 +13,7 @@ import { Time } from "../ui/Time.tsx";
 import { cores } from "../ui/Usage.tsx";
 import { LimitsDialog, ProcessDialog } from "./ChangeDialogs.tsx";
 import { Maintenance } from "./Maintenance.tsx";
-import { RestartAlert } from "./RestartNeeded.tsx";
+import { RestartAlert, RestartNotes } from "./RestartNeeded.tsx";
 import { StartOrderCard } from "./StartOrderCard.tsx";
 
 type Unit = Schemas["Unit"];
@@ -222,6 +222,7 @@ export function SettingsTab({ org, unit }: { readonly org: string; readonly unit
   return (
     <div className="flex flex-col gap-4">
       <RestartAlert unit={unit} />
+      <RestartNotes unit={unit} />
       <div className="grid gap-4 lg:grid-cols-2">
         <Runtime unit={unit} />
         <Resources unit={unit} onEdit={() => setEditing("limits")} />

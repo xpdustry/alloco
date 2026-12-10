@@ -632,10 +632,11 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
           assert.strictEqual(after, before, `${row.label}: same container`);
         }
 
-        // Changes it is made of need a restart, except limits Docker took live.
+        // Changes it is made of need a restart that names them, except limits Docker took live.
+        const named = (...reasons: ReadonlyArray<Catalog.PendingRestartReason>) => reasons;
         const rows = [
-          { label: "memory (sizes /tmp)", change: editing(limits(1000)), restart: true },
-          { label: "limits Docker took", change: editing(limits(800)), restart: false },
+          { label: "memory Docker took", change: editing(limits(1000)), reasons: [] },
+          { label: "limits Docker took", change: editing(limits(800)), reasons: [] },
           {
             label: "process & mounts",
             change: editing({
@@ -643,7 +644,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
               process: { image: IMAGE, user: { uid: 1000, gid: 1000 }, cmd: ["serve", "--x"] },
               mounts: [{ volumeId: extra.id, target: "/data" }],
             }),
-            restart: true,
+            reasons: named("process", "mounts"),
           },
           {
             label: "a file whose template fills in the project's name",
@@ -652,12 +653,12 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
               content: "project={{ALLOCO_PROJECT}}",
               templated: true,
             }).pipe(Effect.flatMap((sent) => status(sent, 201))),
-            restart: true,
+            reasons: named("files"),
           },
           {
             label: "its project renamed, which that template fills in",
             change: renamed(node, "renamed-again"),
-            restart: true,
+            reasons: named("files"),
           },
           {
             label: "a secret-holding file a start writes into its volume",
@@ -670,7 +671,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
               Effect.andThen(saveInVolume),
               Effect.map((file) => (inVolume = file)),
             ),
-            restart: true,
+            reasons: named("variables", "files"),
           },
           {
             label: "that file dropped, which redacts it",
@@ -682,17 +683,17 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
               );
               yield* status(sent, 204);
             }),
-            restart: false,
+            reasons: named(),
           },
           {
             label: "the same file saved again, which only a start writes back",
             change: Effect.asVoid(saveInVolume),
-            restart: true,
+            reasons: named("files"),
           },
           {
             label: "a project variable it reads",
             change: variables(`projects/${node.project.id}`, "REGION", "eu"),
-            restart: true,
+            reasons: named("variables"),
           },
           {
             label: "limits Docker refused",
@@ -711,7 +712,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
               assert.strictEqual(saved.limits.cpuMillis, 500);
               yield* TestLifecycle.engineUp(false);
             }),
-            restart: true,
+            reasons: named("limits_live_failed"),
             keep: true,
           },
           {
@@ -721,14 +722,16 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
               const cpu = yield* liveCpu(unit.id);
               assert.strictEqual(cpu, 500);
             }),
-            restart: false,
+            reasons: named(),
           },
         ];
         for (const row of rows) {
           yield* row.change;
           const after = yield* unitOf(node, unit.id);
-          assert.strictEqual(after.config?.pendingRestart, row.restart, row.label);
-          if (!row.restart || ("keep" in row && row.keep)) continue;
+          assert.deepStrictEqual(after.config?.pendingRestartReasons, row.reasons, row.label);
+          const restart = row.reasons.length > 0;
+          assert.strictEqual(after.config?.pendingRestart, restart, row.label);
+          if (!restart || ("keep" in row && row.keep)) continue;
           yield* powered(node, unit.id, "restart");
           assert.isFalse(
             (yield* unitOf(node, unit.id)).config?.pendingRestart,
@@ -825,7 +828,11 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
           const node = yield* setUp();
           yield* withNamedImage;
           const unit = yield* created(node, app("web"));
-          const first = { revision: unit.revision, name: "first", process: { image: NAMED } };
+          const first = {
+            revision: unit.revision,
+            name: "first",
+            process: { image: NAMED, user: null },
+          };
           const sent = yield* patch(node, unit.id, first);
           yield* status(sent, 200);
           const change = yield* changeOf(sent);

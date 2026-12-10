@@ -43,7 +43,6 @@ const EntryRow = Schema.Struct({
   verb: Schema.String,
   detail_json: Schema.fromJsonString(History.HistoryEntry.fields.detail),
   operation_id: Schema.NullOr(Ids.OperationId),
-  request_id: Schema.NullOr(Ids.RequestId),
 });
 type EntryRow = typeof EntryRow.Type;
 
@@ -61,7 +60,6 @@ const entryOf = (row: EntryRow): History.HistoryEntry => ({
   verb: row.verb,
   detail: row.detail_json,
   operationId: row.operation_id,
-  requestId: row.request_id,
 });
 
 const make = Effect.gen(function* () {
@@ -76,7 +74,7 @@ const make = Effect.gen(function* () {
           SELECT h.id, h.at, h.organisation_id, h.project_id, h.unit_id, h.actor,
             coalesce(p.username, CASE WHEN o.id IS NOT NULL THEN t.name END) AS actor_name,
             o.username AS actor_owner_name,
-            h.verb, h.detail_json, h.operation_id, h.request_id
+            h.verb, h.detail_json, h.operation_id
           FROM json_each(${allowedJson}) AS s
           JOIN history_entry h ON h.id IN (${ids.value})
           LEFT JOIN person p ON h.actor GLOB 'person:*' AND p.id = substr(h.actor, 8)

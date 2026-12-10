@@ -130,6 +130,11 @@ export interface CaddySyncOptions {
   /** Cloudflare refresh interval; `null` disables background refresh. */
   readonly cloudflareEvery?: Duration.Duration | null;
   /**
+   * How long a healthy gateway goes between passes nothing woke; `null` waits for a wake alone.
+   * Backoff retries after a failed pass run either way.
+   */
+  readonly checkEvery?: Duration.Duration | null;
+  /**
    * Reads `gateway-overlay.json` afresh on every pass: none when it is missing. Without it, no
    * overlay is ever read.
    */
@@ -220,7 +225,6 @@ const countOf = (fences: ReadonlyArray<FenceRow>) => ({
 const REDACTED = "‹redacted›";
 const RETRY_BASE = Duration.millis(200);
 const RETRY_MAX = Duration.seconds(30);
-const CHECK_EVERY = Duration.seconds(30);
 
 /** `lastError.tag` when the responding gateway belongs to a different installation. */
 export const NOT_OURS = "GatewayNotOurs";
@@ -307,6 +311,17 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const forced = yield* Ref.make(false);
   const served = yield* Ref.make<ReadonlyArray<string>>([]);
   const lastRead = yield* Ref.make<Option.Option<string | null>>(Option.none());
+  /**
+   * The config Caddy ran before a release took its log files, kept from before the release's `step`
+   * is sent for as long as Caddy may run that step: a lost reply leaves it unknown whether it does.
+   */
+  const released = yield* Ref.make<
+    Option.Option<{
+      readonly hash: string;
+      readonly config: Redacted.Redacted<string>;
+      readonly step: string;
+    }>
+  >(Option.none());
 
   const readSnapshot = readDb
     .snapshotRead(
@@ -421,6 +436,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       Ref.update(state, (current) => ({
         ...current,
         lastError: { tag: "CaddyRejected", detail, at },
+        failures: 0,
         ...answered(current, now),
       })),
     );
@@ -487,6 +503,96 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     message: error._tag === "CaddyOffline" ? error.message : error.detail,
   });
 
+  /** Loads `config`. Unless Caddy refuses it, what Caddy runs is unknown until it is read again. */
+  const send = (config: Redacted.Redacted<string>) =>
+    Effect.result(caddy.load(config)).pipe(
+      Effect.tap((result) =>
+        Result.isFailure(result) && result.failure._tag === "CaddyRejected"
+          ? Effect.void
+          : Ref.set(lastRead, Option.none()),
+      ),
+    );
+
+  /**
+   * Caddy reuses a log file's open writer across a config reload, with the rotation it was opened
+   * with, so a changed rotation takes effect only once a load has left the file out. When the config
+   * about to be pushed asks another rotation of a file the running one holds, that load is made
+   * first, unlogging for as long as the second takes. That load is not saved for a restart to resume,
+   * and a refusal of it is not the push's to stop: the config still goes, and the files keep their
+   * rotation. If Caddy then refuses the config, the config it ran before is loaded again, even when
+   * the reply to the first load was lost.
+   */
+  const releaseStaleLogs = Effect.fn("CaddySync.releaseStaleLogs")(function* (
+    config: GatewayConfig.Rendered,
+    secretValues: ReadonlyArray<string>,
+  ) {
+    const read = yield* Ref.get(lastRead);
+    const held = Option.getOrNull(Option.flatMap(read, Option.fromNullishOr));
+    if (held === null) return;
+    const desired = Redacted.value(config.json);
+    const files = GatewayConfig.staleLogFiles(held, desired);
+    if (files.length === 0) return;
+    const step = GatewayConfig.withoutLogFiles(desired, files);
+    // Caddy running an earlier step still has the config from before that one to go back to.
+    const prior = yield* Ref.get(released);
+    const hash = Option.isSome(prior) ? prior.value.hash : GatewayConfig.hashOf(held);
+    const stepHash = GatewayConfig.hashOf(step);
+    yield* Ref.set(
+      released,
+      hash === undefined || stepHash === undefined
+        ? Option.none()
+        : Option.some({
+            hash,
+            config: Option.isSome(prior) ? prior.value.config : Redacted.make(held),
+            step: stepHash,
+          }),
+    );
+    const result = yield* send(Redacted.make(step));
+    if (Result.isSuccess(result)) {
+      yield* Effect.logInfo("gateway log files released to take a new rotation", { files });
+      return;
+    }
+    if (result.failure._tag === "CaddyRejected") yield* Ref.set(released, prior);
+    yield* Effect.logWarning("gateway log files not released", {
+      files,
+      detail: scrub(describe(result.failure).message, secretValues),
+    });
+  });
+
+  /**
+   * After Caddy refused the config that followed a release, loads the one it ran before, so the
+   * gateway is not left without logs. The error is a failure of the pass, not a refusal of the
+   * config: the config is tried again, with the files still released, until Caddy takes it.
+   */
+  const restoreReleased = Effect.fn("CaddySync.restoreReleased")(function* (
+    refusal: string,
+    secretValues: ReadonlyArray<string>,
+  ) {
+    const held = yield* Ref.get(released);
+    if (Option.isNone(held)) return Result.succeed(undefined);
+    const result = yield* send(held.value.config);
+    // Caddy may have run the load whose reply was lost: what it runs says whether the logs are back.
+    const back =
+      Result.isSuccess(result) ||
+      (yield* Effect.result(observe).pipe(Effect.map(Result.getOrUndefined))) === held.value.hash;
+    if (back) {
+      yield* Ref.set(released, Option.none());
+      yield* Effect.logWarning("gateway log files put back: Caddy refused the new config", {
+        detail: refusal,
+      });
+      return Result.succeed(undefined);
+    }
+    const detail = scrub(describe(result.failure).message, secretValues);
+    return Result.fail(
+      result.failure._tag === "CaddyOffline"
+        ? result.failure
+        : CaddyError.make({
+            operation: "load",
+            detail: `Caddy refused the config (${refusal}), and the log files it let go could not be put back: ${detail}`,
+          }),
+    );
+  });
+
   /** Brings Caddy to `config`, unless it already runs it or refused it before, `retry` ago at most. */
   const tryLoad = Effect.fn("CaddySync.tryLoad")(function* (
     config: GatewayConfig.Rendered,
@@ -494,6 +600,10 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     secretValues: ReadonlyArray<string>,
     retry?: Duration.Duration,
   ) {
+    yield* Ref.update(
+      released,
+      Option.filter((was) => was.step === running),
+    );
     if (running === config.hash) return { _tag: "synced", pushed: false } satisfies Tried;
     const now = yield* Clock.currentTimeMillis;
     const before = (yield* Ref.get(refused)).get(config.hash);
@@ -503,9 +613,13 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     ) {
       return { _tag: "skipped", detail: before.detail, at: before.at } satisfies Tried;
     }
-    const loaded = yield* Effect.result(caddy.load(config.json));
+    yield* releaseStaleLogs(config, secretValues);
+    const loaded = yield* send(config.json);
     if (Result.isFailure(loaded) && loaded.failure._tag === "CaddyRejected") {
       const detail = scrub(describe(loaded.failure).message, secretValues);
+      const restored = yield* restoreReleased(detail, secretValues);
+      if (Result.isFailure(restored))
+        return { _tag: "failed", error: restored.failure } satisfies Tried;
       yield* Ref.update(
         refused,
         (known) =>
@@ -521,6 +635,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     // Verify by reading back Caddy's active config even if `/load` failed mid-reply.
     const after = yield* Effect.result(observe);
     if (Result.isSuccess(after) && after.success === config.hash) {
+      yield* Ref.set(released, Option.none());
       return { _tag: "synced", pushed: true } satisfies Tried;
     }
     const error = Result.isFailure(loaded)
@@ -689,14 +804,15 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const backoff = (failures: number) =>
     Duration.min(Duration.times(RETRY_BASE, 2 ** Math.min(failures - 1, 30)), RETRY_MAX);
 
+  const checkEvery = options.checkEvery === undefined ? Duration.seconds(30) : options.checkEvery;
   const loopOnce = Effect.gen(function* () {
     const { failures } = yield* Ref.get(state);
-    yield* routeSignal.next.pipe(
-      Effect.timeoutOrElse({
-        duration: failures === 0 ? CHECK_EVERY : backoff(failures),
-        orElse: () => Ref.set(pending, true),
-      }),
-    );
+    const wait = failures === 0 ? checkEvery : backoff(failures);
+    yield* wait === null
+      ? routeSignal.next
+      : routeSignal.next.pipe(
+          Effect.timeoutOrElse({ duration: wait, orElse: () => Ref.set(pending, true) }),
+        );
     yield* reconcile;
   });
 

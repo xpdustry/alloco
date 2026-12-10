@@ -1350,7 +1350,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
   );
 
   it.effect(
-    "waits for its dependencies, then starts; after 120 s it starts anyway with a warning",
+    "waits for its dependencies, then starts; after five minutes it starts anyway with a warning",
     () =>
       onNode((scene) =>
         Effect.gen(function* () {
@@ -1358,10 +1358,14 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           const db = yield* server(scene, "db");
           const web = yield* server(scene, "web", { startsAfter: [db.id] });
 
-          yield* reconciler.start(scene.admin, web.id);
+          const admitted = yield* reconciler.start(scene.admin, web.id);
+          assert.isNotNull(admitted);
           yield* unitIs(web.id, (unit) => unit.state === "waiting");
+          // A repeated start while still waiting reuses the same admitted run reservation.
+          const repeated = yield* reconciler.start(scene.admin, web.id);
+          assert.strictEqual(repeated, admitted);
           yield* startNow(db.id);
-          yield* unitIs(web.id, (unit) => unit.run !== null);
+          yield* unitIs(web.id, (unit) => unit.run !== null && unit.run.runId === admitted);
           yield* check(historyOf(web.id), (actual) =>
             assert.notInclude(actual, "unit.start.waitTimedOut"),
           );

@@ -1,12 +1,12 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { useCapability, type Capability } from "../api/capabilities.ts";
+import { useCapabilities, useCapability, type Capability } from "../api/capabilities.ts";
 import { orgsQuery, portsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { useSetPortRanges } from "../api/network.ts";
 import { useAddPortRange, useReleasePortRange } from "../api/orgAdmin.ts";
-import { answered, type Failure, remoteOf } from "../api/remote.ts";
+import { answered, type Failure, type RemoteData, remoteOf } from "../api/remote.ts";
 import { usePinned } from "../api/seen.ts";
 import { useOrgUnits } from "../projects/orgUnits.ts";
 import { Button } from "../ui/Button.tsx";
@@ -169,12 +169,31 @@ interface Published {
   readonly failure: Failure | null;
 }
 
+const DENIED_PORTS: RemoteData<ReadonlyArray<Schemas["UnitPort"]>> = { state: "empty", data: [] };
+const CHECKING_PORTS: RemoteData<ReadonlyArray<Schemas["UnitPort"]>> = { state: "loading" };
+
 export const usePublished = (org: string): Published => {
   const { projectsRead, rows } = useOrgUnits(org);
   const units = rows.flatMap((row) => row.units ?? []);
+  const gates = useCapabilities(
+    units.map((unit) => ({ action: "network.read", targets: { scope: `unit:${unit.id}` } })),
+  );
   const reads = useQueries({
-    queries: units.map((unit) => ({ ...portsQuery(unit.id), retry: false })),
-    combine: (results) => results.map((result) => remoteOf(result, (data) => data.ports)),
+    queries: units.map((unit, index) => ({
+      ...portsQuery(unit.id),
+      enabled: gates[index]?.allowed === true,
+      retry: false,
+    })),
+    combine: (results) =>
+      results.map((result, index): RemoteData<ReadonlyArray<Schemas["UnitPort"]>> => {
+        const gate = gates[index];
+        if (gate?.state === "denied") return DENIED_PORTS;
+        if (gate?.state === "checking") return CHECKING_PORTS;
+        if (gate?.state === "failed") {
+          return { state: "failed", error: gate.error, retry: gate.retry };
+        }
+        return remoteOf(result, (data) => data.ports);
+      }),
   });
   const claims = reads.flatMap((read) =>
     (answered(read) ? read.data : []).flatMap(({ hostPort, protocol }) =>

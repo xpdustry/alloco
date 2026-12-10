@@ -1,7 +1,16 @@
 import { Bytes } from "@alloco/contract/pure";
-import { useQueries, useQuery } from "@tanstack/react-query";
-import { ChevronRight, CircleAlert, FilePen, KeyRound, Lock, Pin, RotateCw } from "lucide-react";
-import { createContext, useContext, useRef, useState, type KeyboardEvent } from "react";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ChevronRight,
+  CircleAlert,
+  FilePen,
+  KeyRound,
+  Loader2,
+  Lock,
+  Pin,
+  RotateCw,
+} from "lucide-react";
+import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { filesQuery } from "../api/files.ts";
@@ -9,7 +18,6 @@ import { problemText } from "../api/problem.ts";
 import { volumeUsageQuery } from "../api/storage.ts";
 import { cn } from "../ui/cn.ts";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
-import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { EntryGlyph } from "./Glyph.tsx";
 import type { Shape } from "./glyphs.ts";
@@ -67,9 +75,7 @@ function VolumeLabel({ mount }: { readonly mount: Mount }) {
   return (
     <Tooltip>
       <TooltipTrigger
-        render={
-          <span className="ml-auto flex min-w-0 shrink items-center gap-1.5 pl-2 text-muted-foreground" />
-        }
+        render={<span className="flex min-w-0 shrink items-center gap-1.5 text-muted-foreground" />}
       >
         {mount.readOnly ? <Lock aria-hidden className="size-3 shrink-0" /> : null}
         <span className="min-w-0 truncate font-mono text-2xs max-sm:hidden">
@@ -102,10 +108,12 @@ const shapeOf = (row: Row): Shape => {
 function Chevron({
   folder,
   open,
+  busy,
   onToggle,
 }: {
   readonly folder: boolean;
   readonly open: boolean;
+  readonly busy: boolean;
   readonly onToggle: () => void;
 }) {
   if (!folder) return <span aria-hidden className="size-4 shrink-0" />;
@@ -118,9 +126,21 @@ function Chevron({
         event.stopPropagation();
         onToggle();
       }}
-      className="flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground"
+      className="relative flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground"
     >
-      <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} />
+      <ChevronRight
+        className={cn(
+          "size-3.5 transition-transform",
+          open && "rotate-90",
+          busy && "animate-grace-out",
+        )}
+      />
+      {busy ? (
+        <Loader2
+          data-slot="busy"
+          className="absolute size-3.5 animate-grace-spin opacity-0 motion-reduce:animate-grace-in"
+        />
+      ) : null}
     </button>
   );
 }
@@ -141,16 +161,18 @@ const marksOf = (notable: Notable | undefined) =>
 const nameOf = (row: Row, mount: Mount | undefined) =>
   mount === undefined ? row.name : `${row.name}, volume ${mount.volumeName}`;
 
+const emptyOf = (row: Row) => {
+  if (row.empty === null) return [];
+  return [row.empty === 0 ? "empty" : `${row.empty} hidden`];
+};
+
 const labelOf = (row: Row, mount: Mount | undefined, notable: Notable | undefined) =>
-  [nameOf(row, mount), ...marksOf(notable)].join(", ");
+  [nameOf(row, mount), ...emptyOf(row), ...marksOf(notable)].join(", ");
 
 function Marks({ notable }: { readonly notable: Notable | undefined }) {
   if (notable === undefined) return null;
   return (
-    <span
-      aria-hidden
-      className="ml-auto flex shrink-0 items-center gap-1.5 pl-2 text-muted-foreground"
-    >
+    <span aria-hidden className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
       {notable.pinned ? <Pin className="size-3.5" /> : null}
       {notable.managed === null ? null : <FilePen className="size-3.5" />}
       {notable.patch === null ? null : <KeyRound className="size-3.5" />}
@@ -167,36 +189,104 @@ function RowName({ row, open }: { readonly row: Row; readonly open: boolean }) {
   );
 }
 
+function EmptyCue({
+  empty,
+  onShowDotted,
+}: {
+  readonly empty: number;
+  readonly onShowDotted: () => void;
+}) {
+  if (empty === 0) {
+    return (
+      <span aria-hidden className="shrink-0 text-2xs text-muted-foreground/70">
+        empty
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      aria-hidden
+      onClick={(event) => {
+        event.stopPropagation();
+        onShowDotted();
+      }}
+      className="shrink-0 cursor-pointer text-2xs text-muted-foreground/70 underline decoration-dotted underline-offset-2 hover:text-foreground"
+    >
+      {`${empty} hidden`}
+    </button>
+  );
+}
+
 function RowEnd({
+  row,
   mount,
   notable,
+  onShowDotted,
 }: {
+  readonly row: Row;
   readonly mount: Mount | undefined;
   readonly notable: Notable | undefined;
+  readonly onShowDotted: () => void;
 }) {
-  if (mount !== undefined) return <VolumeLabel mount={mount} />;
-  return <Marks notable={notable} />;
+  return (
+    <span className="ml-auto flex min-w-0 shrink items-center gap-2 pl-2">
+      {row.empty === null ? null : <EmptyCue empty={row.empty} onShowDotted={onShowDotted} />}
+      {mount === undefined ? <Marks notable={notable} /> : <VolumeLabel mount={mount} />}
+    </span>
+  );
 }
+
+const INTENT_MS = 80;
+
+const savesData = () => {
+  const connection: unknown = Reflect.get(navigator, "connection");
+  return (
+    typeof connection === "object" &&
+    connection !== null &&
+    Reflect.get(connection, "saveData") === true
+  );
+};
+
+const useIntent = (fire: (() => void) | null) => {
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const cancel = () => clearTimeout(timer.current);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- clears a pending prefetch timer when the row unmounts
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const start = () => {
+    cancel();
+    if (fire !== null && !savesData()) timer.current = setTimeout(fire, INTENT_MS);
+  };
+  return { start, cancel };
+};
 
 function TreeRow({
   row,
   mount,
   notable,
   open,
+  busy,
   selected,
   focusable,
   onToggle,
   onActivate,
+  onPrefetch,
+  onShowDotted,
 }: {
   readonly row: Row;
   readonly mount: Mount | undefined;
   readonly notable: Notable | undefined;
   readonly open: boolean;
+  readonly busy: boolean;
   readonly selected: boolean;
   readonly focusable: boolean;
   readonly onToggle: () => void;
   readonly onActivate: () => void;
+  readonly onPrefetch: (() => void) | null;
+  readonly onShowDotted: () => void;
 }) {
+  const intent = useIntent(onPrefetch);
   return (
     <div
       role="treeitem"
@@ -205,10 +295,17 @@ function TreeRow({
       aria-setsize={row.size}
       aria-posinset={row.position}
       aria-expanded={expandedOf(row, open)}
+      aria-busy={busy || undefined}
       aria-selected={selected}
       aria-label={labelOf(row, mount, notable)}
       tabIndex={focusable ? 0 : -1}
       onClick={onActivate}
+      onPointerEnter={(event) => {
+        if (event.pointerType === "mouse") intent.start();
+      }}
+      onPointerLeave={intent.cancel}
+      onFocus={intent.start}
+      onBlur={intent.cancel}
       style={{ paddingLeft: `${(row.level - 1) * 0.875 + 0.5}rem` }}
       className={cn(
         "group/row relative flex h-8 cursor-pointer items-center gap-1.5 pr-3 text-sm outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
@@ -216,44 +313,25 @@ function TreeRow({
           "bg-muted font-medium before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-foreground",
       )}
     >
-      <Chevron folder={row.folder} open={open} onToggle={onToggle} />
+      <Chevron folder={row.folder} open={open} busy={busy} onToggle={onToggle} />
       <RowName row={row} open={open} />
-      <RowEnd mount={mount} notable={notable} />
+      <RowEnd row={row} mount={mount} notable={notable} onShowDotted={onShowDotted} />
     </div>
   );
 }
 
 function StatusRow({
   row,
+  retrying,
   focusable,
   onActivate,
 }: {
   readonly row: Row;
+  readonly retrying: boolean;
   readonly focusable: boolean;
   readonly onActivate: () => void;
 }) {
   const indent = { paddingLeft: `${(row.level - 1) * 0.875 + 1.75}rem` };
-  if (row.status !== "failed") {
-    return (
-      <div
-        role="treeitem"
-        data-path={row.path}
-        data-status={row.status}
-        aria-level={row.level}
-        aria-setsize={1}
-        aria-posinset={1}
-        aria-selected={false}
-        aria-busy
-        aria-label="Loading"
-        tabIndex={focusable ? 0 : -1}
-        style={indent}
-        className="flex min-h-8 items-center gap-2 py-1 pr-3 text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-      >
-        <Spinner className="size-3.5" />
-        <span className="min-w-0 truncate">{row.name}</span>
-      </div>
-    );
-  }
   return (
     <div
       role="treeitem"
@@ -264,6 +342,7 @@ function StatusRow({
       aria-posinset={1}
       aria-selected={false}
       aria-label={`Could not load folder: ${row.name}. Retry`}
+      aria-busy={retrying || undefined}
       tabIndex={focusable ? 0 : -1}
       onClick={onActivate}
       style={indent}
@@ -276,7 +355,10 @@ function StatusRow({
             Could not load folder
           </span>
           <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-muted-foreground group-hover/retry:text-foreground">
-            <RotateCw aria-hidden className="size-3" />
+            <RotateCw
+              aria-hidden
+              className={cn("size-3", retrying && "animate-spin motion-reduce:animate-none")}
+            />
             Retry
           </span>
         </div>
@@ -307,17 +389,35 @@ const listingOf = (result: {
 
 const LOADING: Listing = { state: "loading" };
 
+const without = (reasons: ReadonlyMap<string, string>, path: string) =>
+  new Map([...reasons].filter(([each]) => each !== path));
+
+/** A refetch from an error clears it, so a retrying folder keeps its reason until the retry settles. */
 const useListings = (unit: string, paths: ReadonlyArray<string>) => {
+  const [retrying, setRetrying] = useState<ReadonlyMap<string, string>>(new Map());
   const results = useQueries({
     queries: paths.map((path) => filesQuery(unit, path)),
-    combine: (all) => all.map((result) => ({ listing: listingOf(result), retry: result.refetch })),
+    combine: (all) =>
+      all.map((result) => ({ listing: listingOf(result), refetch: result.refetch })),
   });
-  return {
-    listings: new Map(
-      paths.map((path, index) => [path, results[index]?.listing ?? LOADING] as const),
-    ),
-    retry: (path: string) => void results[paths.indexOf(path)]?.retry(),
+  const listings = new Map(
+    paths.map((path, index): readonly [string, Listing] => {
+      const listing = results[index]?.listing ?? LOADING;
+      const reason = retrying.get(path);
+      return [
+        path,
+        listing.state === "loading" && reason !== undefined ? { state: "failed", reason } : listing,
+      ];
+    }),
+  );
+  const retry = (path: string) => {
+    const listing = listings.get(path);
+    const result = results[paths.indexOf(path)];
+    if (listing?.state !== "failed" || result === undefined || retrying.has(path)) return;
+    setRetrying((reasons) => new Map(reasons).set(path, listing.reason));
+    void result.refetch().then(() => setRetrying((reasons) => without(reasons, path)));
   };
+  return { listings, retrying, retry };
 };
 
 const filtered = (rows: ReadonlyArray<Row>, needle: string) => {
@@ -345,6 +445,7 @@ export function Tree({
   needle,
   onToggle,
   onSelect,
+  onShowDotted,
 }: {
   readonly unit: string;
   readonly mounts: ReadonlyArray<Mount>;
@@ -356,16 +457,29 @@ export function Tree({
   readonly needle: string;
   readonly onToggle: (path: string, open: boolean) => void;
   readonly onSelect: (row: Row, unfold: boolean) => void;
+  readonly onShowDotted: () => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
+  const client = useQueryClient();
   const [focused, setFocused] = useState<string | null>(null);
   const roots = mounts.map((mount) => mount.target);
   const open = view.keep === null ? folded : new Set([...folded, ...foldersIn(view.keep)]);
-  const { listings, retry } = useListings(
+  const { listings, retrying, retry } = useListings(
     unit,
     [...open].filter((path) => isInside(roots, path)),
   );
   const rows = filtered(rowsOf(roots, open, listings, view), needle);
+  const prefetch = (path: string) => {
+    const query = filesQuery(unit, path);
+    const state = client.getQueryState(query.queryKey);
+    if (state !== undefined && (state.status !== "pending" || state.fetchStatus !== "idle")) return;
+    // Hover and focus only guess, so a failing folder stays quiet until it is actually opened.
+    void client.prefetchQuery({ ...query, retry: false });
+  };
+  const prefetchOf = (row: Row) =>
+    row.folder && !open.has(row.path) && isInside(roots, row.path)
+      ? () => prefetch(row.path)
+      : null;
   const stop = rows.find((row) => row.path === (focused ?? selected))?.path ?? rows[0]?.path;
   const focusRow = (path: string) => {
     setFocused(path);
@@ -410,6 +524,7 @@ export function Tree({
               <StatusRow
                 key={row.path}
                 row={row}
+                retrying={row.parent !== null && retrying.has(row.parent)}
                 focusable={stop === row.path}
                 onActivate={() => activate(row)}
               />
@@ -420,10 +535,13 @@ export function Tree({
                 mount={row.root === null ? undefined : mounts[row.root]}
                 notable={notables.get(row.path)}
                 open={open.has(row.path)}
+                busy={open.has(row.path) && listings.get(row.path)?.state === "loading"}
                 selected={selected === row.path}
                 focusable={stop === row.path}
                 onToggle={() => onToggle(row.path, !open.has(row.path))}
                 onActivate={() => activate(row)}
+                onPrefetch={prefetchOf(row)}
+                onShowDotted={onShowDotted}
               />
             ),
           )}

@@ -31,7 +31,7 @@ import { NodeBuild } from "#system/NodeBuild.ts";
 import { problems } from "./ProblemMap.ts";
 import { EVENTS_PATH } from "./RouteNames.ts";
 import { problemResponse } from "./Security.ts";
-import { authenticate, expiryOf, queryOf, untilExpiry } from "./StreamAdmission.ts";
+import { authenticate, queryOf, untilExpiry } from "./StreamAdmission.ts";
 import { strayKeys } from "./Undeclared.ts";
 
 const HEARTBEAT = Duration.seconds(15);
@@ -46,26 +46,40 @@ interface StreamTarget {
 
 interface Standing {
   readonly scopes: ReadonlySet<string>;
-  /**
-   * Scopes whose deletion events this stream may still emit: current scopes plus those held before
-   * the last recheck, because a deletion's `rights.changed` precedes its commit.
-   */
-  readonly deletable: ReadonlySet<string>;
   /** Parent scopes whose full descendant tree the caller can see, including deleted children. */
   readonly covered: ReadonlySet<string>;
   readonly target: StreamTarget;
+  /** When the stream's credential ends by the clock; `null` for never. */
   readonly expiresAt: number | null;
   readonly personId: Ids.PersonId;
-  /** `"all"` for node admins, or the set of organisations where the caller holds any access. */
+  /** `"all"` for a caller holding something on the node, or the organisations where it holds any access. */
   readonly organisations: "all" | ReadonlySet<Ids.OrgId>;
   readonly streamOrg: Ids.OrgId | null;
   /** `<family>@<scope>` keys for guarded event families the caller may read. */
   readonly reads: ReadonlySet<string>;
 }
 
+/** A project or unit a batch deletes, which the recheck its `rights.changed` sets off finds gone. */
+interface Deletion {
+  readonly commit: number;
+  /** The scope its `resource.deleted` is filed under. */
+  readonly parent: string;
+  /**
+   * Whether the caller held it until then. The standing a batch starts from is the one held just
+   * before its first commit to change rights, and no later one: that may follow a revocation.
+   */
+  readonly held: boolean;
+}
+
+interface Ended {
+  readonly deletions: ReadonlyMap<string, Deletion>;
+  /** `reads` from the standing the batch starts from. */
+  readonly reads: ReadonlySet<string>;
+}
+
 type Family = "backups" | "network" | "operations";
 
-const checkOf = (family: Family, scope: Access.Scope): Check => {
+const checkOf = (family: Family, scope: Access.TenantScope): Check => {
   switch (family) {
     case "backups":
       return { action: "backup.list", targets: { scope } };
@@ -76,8 +90,10 @@ const checkOf = (family: Family, scope: Access.Scope): Check => {
   }
 };
 
-const familiesOn = (scope: Access.Scope): ReadonlyArray<Family> => {
+const familiesOn = (scope: Access.TenantScope): ReadonlyArray<Family> => {
   switch (Access.parseScope(scope).kind) {
+    case "node":
+      return [];
     case "project":
       return ["backups", "operations"];
     case "unit":
@@ -98,7 +114,10 @@ const prefixOf = (id: string) => id.slice(0, id.indexOf("_"));
 const deletedFamilyOf = (id: string | null) =>
   id === null ? undefined : DELETED_FAMILIES.get(prefixOf(id));
 
-/** Unit operations are visible to anyone who sees the unit; project and org operations require `config.read`. */
+/**
+ * Unit operations and alerts are visible to anyone who sees the unit; project and org ones
+ * require `config.read`.
+ */
 const operationsOn = (scope: string): Family | undefined =>
   isScope(scope) && Access.parseScope(scope).kind !== "unit" ? "operations" : undefined;
 
@@ -108,7 +127,9 @@ const FIXED_FAMILIES: Partial<Record<Events.CommittedEvent["type"], Family>> = {
 };
 
 const familyOf = (event: Events.CommittedEvent): Family | undefined => {
-  if (event.type === "operation.changed") return operationsOn(event.scope);
+  if (event.type === "operation.changed" || event.type === "alert.changed") {
+    return operationsOn(event.scope);
+  }
   if (event.type === "resource.changed") {
     return event.data.kind === "integration" ? "network" : undefined;
   }
@@ -116,15 +137,15 @@ const familyOf = (event: Events.CommittedEvent): Family | undefined => {
   return FIXED_FAMILIES[event.type];
 };
 
-const reads = (standing: Standing, event: Events.CommittedEvent) => {
+const reads = (granted: ReadonlySet<string>, event: Events.CommittedEvent) => {
   const family = familyOf(event);
-  return family === undefined || standing.reads.has(`${family}@${event.scope}`);
+  return family === undefined || granted.has(`${family}@${event.scope}`);
 };
 
 const readsOf = (viewer: Viewer, scopes: ReadonlyArray<string>) =>
   Effect.map(
     Effect.forEach(
-      Arr.flatMap(scopes, (scope): ReadonlyArray<readonly [Family, Access.Scope]> =>
+      Arr.flatMap(scopes, (scope): ReadonlyArray<readonly [Family, Access.TenantScope]> =>
         isScope(scope) ? Arr.map(familiesOn(scope), (family) => [family, scope] as const) : [],
       ),
       ([family, scope]) =>
@@ -136,7 +157,7 @@ const readsOf = (viewer: Viewer, scopes: ReadonlyArray<string>) =>
     (granted) => new Set(Arr.flatten(granted)),
   );
 
-const isScope = Schema.is(Access.Scope);
+const isScope = Schema.is(Access.TenantScope);
 const IdRow = Schema.Struct({ id: Schema.String });
 const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
 const encodeEvent = Schema.encodeEffect(Schema.fromJsonString(Events.Event));
@@ -152,6 +173,8 @@ const orgOfScope = (scope: string) =>
     if (!isScope(scope)) return Effect.succeed(null);
     const ref = Access.parseScope(scope);
     switch (ref.kind) {
+      case "node":
+        return Effect.succeed(null);
       case "org":
         return Effect.succeed(ref.id);
       case "project":
@@ -194,17 +217,57 @@ const CHILD_KINDS = new Map([
   ["unt", "unit"],
 ]);
 
-/** Hides child deletion events under a parent stream unless the caller could see that child or covers its parent. */
-const hiddenDeletion = (event: Events.CommittedEvent, standing: Standing) => {
-  if (event.type !== "resource.deleted" || event.resourceId === null) return false;
-  const kind = CHILD_KINDS.get(prefixOf(event.resourceId));
-  if (kind === undefined) return false;
+const childOf = (id: string | null) => {
+  const kind = id === null ? undefined : CHILD_KINDS.get(prefixOf(id));
+  return kind === undefined ? undefined : `${kind}:${id}`;
+};
+
+/** Hides child deletion events under a parent stream unless the caller held that child until then or covers its parent. */
+const hiddenDeletion = (event: Events.CommittedEvent, standing: Standing, ended: Ended) => {
+  if (event.type !== "resource.deleted") return false;
+  const child = childOf(event.resourceId);
+  if (child === undefined) return false;
+  return ended.deletions.get(child)?.held !== true && !standing.covered.has(event.scope);
+};
+
+/**
+ * An alert ends with what it is filed on, in the commit that deletes it: whoever read it there
+ * until then, or still covers its parent, is told, though the scope is theirs no longer.
+ */
+const endedWith = (
+  event: Events.CommittedEvent,
+  commit: number,
+  standing: Standing,
+  ended: Ended,
+) => {
+  if (event.type !== "alert.changed" || event.data.state !== "resolved") return false;
+  const deletion = ended.deletions.get(event.scope);
+  if (deletion?.commit !== commit) return false;
+  const family = familyOf(event);
   return (
-    !standing.deletable.has(`${kind}:${event.resourceId}`) && !standing.covered.has(event.scope)
+    (deletion.held && reads(ended.reads, event)) ||
+    (standing.covered.has(deletion.parent) &&
+      (family === undefined || standing.reads.has(`${family}@${deletion.parent}`)))
   );
 };
 
-const readsChild = (viewer: Viewer, child: Access.Scope) => {
+const rightsCommitOf = (signal: Signal): ReadonlyArray<number> =>
+  signal._tag === "event" && signal.event.type === "rights.changed" ? [signal.commit] : [];
+
+const endedIn = (pending: ReadonlyArray<Signal>, before: Standing): Ended => {
+  const first = Arr.flatMap(pending, rightsCommitOf)[0];
+  const deletions = Arr.flatMap(pending, (signal): ReadonlyArray<readonly [string, Deletion]> => {
+    if (signal._tag !== "event" || signal.event.type !== "resource.deleted") return [];
+    const child = childOf(signal.event.resourceId);
+    if (child === undefined) return [];
+    const { commit } = signal;
+    const held = commit === first && before.scopes.has(child);
+    return [[child, { commit, parent: signal.event.scope, held }]];
+  });
+  return { deletions: new Map(deletions), reads: before.reads };
+};
+
+const readsChild = (viewer: Viewer, child: Access.TenantScope) => {
   const ref = Access.parseScope(child);
   const decision =
     ref.kind === "unit"
@@ -239,7 +302,7 @@ const childScopes = (scope: Extract<StreamScope, { readonly kind: "org" | "proje
 const withChildren = Effect.fn("EventsStream.withChildren")(function* (
   viewer: Viewer,
   scope: Extract<StreamScope, { readonly kind: "org" | "project" }>,
-  own: Access.Scope,
+  own: Access.TenantScope,
 ) {
   const candidates = yield* childScopes(scope);
   const children = yield* Effect.filter(candidates, (child) => readsChild(viewer, child));
@@ -359,13 +422,12 @@ export const layer = HttpRouter.use(
       eventScopes: ReadonlyArray<string> = [],
     ) =>
       Effect.map(
-        authorizer.read(principal, (viewer) =>
+        authorizer.watch(principal, (viewer) =>
           Effect.all(
             {
               view: Effect.flatMap(visible(viewer, scope), (seen) =>
                 Effect.map(readsOf(viewer, seen.scopes), (granted) => ({ ...seen, granted })),
               ),
-              expiresAt: expiryOf(principal),
               streamOrg:
                 scope.kind === "node" || scope.kind === "me"
                   ? Effect.succeed(null)
@@ -381,14 +443,12 @@ export const layer = HttpRouter.use(
             { concurrency: 1 },
           ),
         ),
-        ({ value }) => {
-          const scopes = new Set(value.view.scopes);
+        ({ expiresAt, value }) => {
           const standing: Standing = {
-            scopes,
-            deletable: scopes,
+            scopes: new Set(value.view.scopes),
             covered: new Set(value.view.covered),
             target: value.view.target,
-            expiresAt: value.expiresAt,
+            expiresAt,
             personId: value.viewer.actor.personId,
             organisations: value.viewer.organisations,
             streamOrg: value.streamOrg,
@@ -413,22 +473,15 @@ export const layer = HttpRouter.use(
     ) => {
       let standing = first;
 
-      /**
-       * Rechecks standing once per batch before emitting frames. Preserves prior scopes in
-       * `deletable` because a deletion's `rights.changed` precedes its commit.
-       */
+      /** Rechecks standing once per batch before emitting frames. */
       const settle = Effect.fn("EventsStream.settle")(function* (pending: ReadonlyArray<Signal>) {
         const before = standing;
         const fresh = yield* Effect.option(
           standWith(principal, scope, Arr.flatMap(pending, rightsScopeOf)),
         );
         if (Option.isNone(fresh)) return Option.none<Settled>();
-        const after: Standing = {
-          ...fresh.value.standing,
-          deletable: new Set([...before.scopes, ...fresh.value.standing.scopes]),
-        };
-        standing = after;
-        return Option.some<Settled>({ before, after, eventOrgs: fresh.value.eventOrgs });
+        standing = fresh.value.standing;
+        return Option.some<Settled>({ before, after: standing, eventOrgs: fresh.value.eventOrgs });
       });
 
       /** Emits `capabilities.invalidated` under the subscriber's own target so cross-tenant IDs never leak. */
@@ -453,17 +506,18 @@ export const layer = HttpRouter.use(
       const adoptChild = (event: Events.CommittedEvent, child: string) =>
         stand(principal, scope).pipe(
           Effect.flatMap((fresh) => {
-            standing = { ...fresh, deletable: new Set([...standing.deletable, ...fresh.scopes]) };
+            standing = fresh;
             return fresh.scopes.has(child) ? send(event) : Effect.succeed(SILENT);
           }),
           Effect.orElseSucceed(() => CLOSED),
         );
 
-      const committed = (event: Events.CommittedEvent) => {
-        if (!standing.scopes.has(event.scope) || hiddenDeletion(event, standing)) {
+      const committed = (event: Events.CommittedEvent, commit: number, ended: Ended) => {
+        if (endedWith(event, commit, standing, ended)) return send(event);
+        if (!standing.scopes.has(event.scope) || hiddenDeletion(event, standing, ended)) {
           return Effect.succeed(SILENT);
         }
-        if (!reads(standing, event)) return Effect.succeed(SILENT);
+        if (!reads(standing.reads, event)) return Effect.succeed(SILENT);
         const child = childScopeOf(event);
         return child !== undefined && !standing.scopes.has(child)
           ? adoptChild(event, child)
@@ -471,7 +525,7 @@ export const layer = HttpRouter.use(
       };
 
       const stepOf =
-        (settled: Settled | undefined) =>
+        (settled: Settled | undefined, ended: Ended) =>
         (signal: Signal): Effect.Effect<Step> => {
           switch (signal._tag) {
             case "overflow":
@@ -483,7 +537,9 @@ export const layer = HttpRouter.use(
                 ? send(signal.event)
                 : Effect.succeed(SILENT);
             case "event":
-              if (signal.event.type !== "rights.changed") return committed(signal.event);
+              if (signal.event.type !== "rights.changed") {
+                return committed(signal.event, signal.commit, ended);
+              }
               return settled === undefined
                 ? Effect.succeed(CLOSED)
                 : announce(settled, signal.event);
@@ -491,9 +547,10 @@ export const layer = HttpRouter.use(
         };
 
       const batch = Effect.fn("EventsStream.batch")(function* (pending: ReadonlyArray<Signal>) {
+        const ended = endedIn(pending, standing);
         const settled = pending.some(unsettles) ? yield* settle(pending) : Option.some(undefined);
         if (Option.isNone(settled)) return [CLOSED];
-        const step = stepOf(settled.value);
+        const step = stepOf(settled.value, ended);
         // Evaluate lazily so each step sees the standing updated by preceding steps.
         return yield* Effect.forEach(pending, (signal) => Effect.suspend(() => step(signal)), {
           concurrency: 1,
@@ -518,7 +575,6 @@ export const layer = HttpRouter.use(
         return Option.none();
       });
 
-      const expiresAt = first.expiresAt;
       return Stream.fromPull(
         Effect.map(Clock.currentTimeMillis, (opened) => {
           let carried: ReadonlyArray<Signal> = [];
@@ -526,7 +582,7 @@ export const layer = HttpRouter.use(
           let beatAt = opened + Duration.toMillis(HEARTBEAT);
           const expired = Effect.map(
             Clock.currentTimeMillis,
-            (now) => expiresAt !== null && now >= expiresAt,
+            (now) => standing.expiresAt !== null && now >= standing.expiresAt,
           );
           const wake = Effect.flatMap(Clock.currentTimeMillis, (now) =>
             carried.length > 0
@@ -568,7 +624,9 @@ export const layer = HttpRouter.use(
             }
             return yield* Cause.done();
           });
-          return Effect.raceFirst(pull, Effect.andThen(untilExpiry(expiresAt), Cause.done()));
+          return Effect.suspend(() =>
+            Effect.raceFirst(pull, Effect.andThen(untilExpiry(standing.expiresAt), Cause.done())),
+          );
         }),
       );
     };

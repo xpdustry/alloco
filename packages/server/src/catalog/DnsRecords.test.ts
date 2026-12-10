@@ -786,7 +786,11 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
           yield* Effect.repeat(records.wake, { times: 3 });
           yield* settle;
           const burst = yield* fake.calls;
-          assert.strictEqual(burst - before, 2, "one pass tried each record once");
+          assert.strictEqual(
+            burst - before,
+            3,
+            "one pass tried each record once, and the claim's check asked for its zone",
+          );
           yield* expectDns("failed");
 
           yield* fake.down(false);
@@ -1040,10 +1044,13 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
           const web = yield* webUnit(scene);
           const game = yield* gameUnit(scene);
           const name = (hostname: string) => direct(scene, game, hostname, integration.id);
-          yield* domains.claim(scene.admin, web.unit.id, {
+          const { domain: www } = yield* domains.claim(scene.admin, web.unit.id, {
             portId: web.port.id,
             hostname: "www.example.com",
           });
+          TestCatalog.pointHere(scene, www);
+          const served = yield* domains.checkDns(www.id);
+          assert.strictEqual(served, "active");
           yield* name("play.example.com");
           yield* domains.setPanelHostname(scene.admin, { hostname: "panel.example.com" });
           const refused = yield* Effect.all(
@@ -1073,6 +1080,33 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
       ),
     );
 
+    it.effect("takes a name another project only claimed, whose claim then goes", () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const domains = yield* Domains;
+          const integration = yield* cloudflare(scene);
+          const web = yield* webUnit(scene);
+          const game = yield* gameUnit(scene);
+          // Anyone may claim any name: a claim that proved nothing keeps nobody off it.
+          yield* domains.claim(scene.admin, web.unit.id, {
+            portId: web.port.id,
+            hostname: "play.example.com",
+          });
+          const name = yield* direct(scene, game, "play.example.com", integration.id);
+          assert.deepStrictEqual(name.dns, { state: "pending", detail: null });
+          const dropped = yield* listOf(scene, web.unit.id);
+          assert.deepStrictEqual(dropped, []);
+          const late = yield* refusal(
+            domains.claim(scene.admin, web.unit.id, {
+              portId: web.port.id,
+              hostname: "play.example.com",
+            }),
+          );
+          assert.strictEqual(late, "Conflict");
+        }),
+      ),
+    );
+
     it.effect("keeps another project's direct domain and verified wildcard out of each other", () =>
       onNode((scene) =>
         Effect.gen(function* () {
@@ -1096,18 +1130,24 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
               dnsIntegrationId: integration.id,
             });
 
-          const { domain: zone } = yield* wildcard("*.example.com");
+          yield* wildcard("*.example.com");
           const early = yield* direct(scene, game, "early.example.com", integration.id);
-          TestCatalog.pointHere(scene, zone);
-          const waiting = yield* domains.checkDns(zone.id);
-          assert.strictEqual(waiting, "waiting_for_dns", "the direct domain holds its name");
+          const waited = yield* listOf(scene, web.unit.id);
+          assert.deepStrictEqual(waited, [], "the direct domain holds its name: the wildcard goes");
           const kept = yield* listOf(scene, game.unit.id);
           assert.deepStrictEqual(
             Arr.map(kept, (domain) => domain.id),
             [early.id],
           );
+          const overEarly = yield* conflict(wildcard("*.example.com"));
+          assert.strictEqual(
+            overEarly,
+            "hostname_taken: *.example.com overlaps early.example.com in another project. Choose a different domain.",
+          );
 
           yield* domains.release(scene.admin, game.unit.id, early.id);
+          const { domain: zone } = yield* wildcard("*.example.com");
+          TestCatalog.pointHere(scene, zone);
           const active = yield* domains.checkDns(zone.id);
           assert.strictEqual(active, "active");
           const underWildcard = yield* conflict(
@@ -1155,50 +1195,60 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
       ),
     );
 
-    it.effect("refuses, in the database itself, a direct domain sharing a hostname or kind", () =>
-      onNode((scene) =>
-        Effect.gen(function* () {
-          const domains = yield* Domains;
-          const commits = yield* CommitCoordinator;
-          const integration = yield* cloudflare(scene);
-          const web = yield* webUnit(scene);
-          const game = yield* gameUnit(scene);
-          yield* domains.claim(scene.admin, web.unit.id, {
-            portId: web.port.id,
-            hostname: "www.example.com",
-          });
-          const insert = (port: Ids.PortId, hostname: string) =>
-            Ids.make("dom").pipe(
-              Effect.flatMap((id) =>
-                commits.commit(
-                  SqlClient.SqlClient.use((sql) =>
-                    Effect.as(
-                      sql`
+    it.effect(
+      "refuses, in the database itself, a second holder of a hostname or a wrong kind",
+      () =>
+        onNode((scene) =>
+          Effect.gen(function* () {
+            const domains = yield* Domains;
+            const commits = yield* CommitCoordinator;
+            const integration = yield* cloudflare(scene);
+            const web = yield* webUnit(scene);
+            const game = yield* gameUnit(scene);
+            const { domain: www } = yield* domains.claim(scene.admin, web.unit.id, {
+              portId: web.port.id,
+              hostname: "www.example.com",
+            });
+            TestCatalog.pointHere(scene, www);
+            const served = yield* domains.checkDns(www.id);
+            assert.strictEqual(served, "active");
+            const insert = (port: Ids.PortId, hostname: string, heldAt: number | null) =>
+              Ids.make("dom").pipe(
+                Effect.flatMap((id) =>
+                  commits.commit(
+                    SqlClient.SqlClient.use((sql) =>
+                      Effect.as(
+                        sql`
                         INSERT INTO domain_claim
                           (id, port_id, kind, hostname, dns_integration_id, dns_provision,
-                            dns_state, created_at, updated_at)
+                            dns_state, held_at, created_at, updated_at)
                         VALUES (${id}, ${port}, 'direct', ${hostname}, ${integration.id}, 1,
-                          'pending', 0, 0)
+                          'pending', ${heldAt}, 0, 0)
                       `,
-                      { result: undefined },
+                        { result: undefined },
+                      ),
                     ),
                   ),
                 ),
-              ),
-              Effect.as("inserted"),
-              Effect.catchCause(() => Effect.succeed("refused")),
+                Effect.as("inserted"),
+                Effect.catchCause(() => Effect.succeed("refused")),
+              );
+            const inserts = yield* Effect.all(
+              [
+                insert(game.port.id, "www.example.com", 1),
+                insert(web.port.id, "web.example.com", null),
+                insert(game.port.id, "www.example.com", null),
+                insert(game.port.id, "game.example.com", 1),
+              ],
+              { concurrency: 1 },
             );
-          const inserts = yield* Effect.all(
-            [
-              insert(game.port.id, "www.example.com"),
-              insert(web.port.id, "web.example.com"),
-              insert(game.port.id, "game.example.com"),
-            ],
-            { concurrency: 1 },
-          );
-          assert.deepStrictEqual(inserts, ["refused", "refused", "inserted"]);
-        }),
-      ),
+            assert.deepStrictEqual(
+              inserts,
+              ["refused", "refused", "inserted", "inserted"],
+              "a claim that only waits shares its hostname",
+            );
+          }),
+        ),
     );
 
     it.effect("keeps, in the database itself, the http flag of a port with domains", () =>

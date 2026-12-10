@@ -13,6 +13,7 @@ import * as Client from "./Client.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
 import { showAccepted } from "./Operations.ts";
+import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
 import * as Transfers from "./Transfers.ts";
 
@@ -65,22 +66,16 @@ const backupGet = Command.make("get", { backup: backupId }, ({ backup }) =>
   Calls.read((api) => api.backups.getBackup({ params: { backupId: backup } }), showBackup),
 ).pipe(Command.withDescription("Show a backup's state, size, checksum, and destination"));
 
-const backupCreate = Command.make(
-  "create",
-  { volume: Args.volume, approval: Calls.approval },
-  ({ volume, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.backups.backUpVolume({ params: { volumeId: volume }, headers }),
-    ).pipe(Effect.flatMap(showAccepted)),
+const backupCreate = Command.make("create", { volume: Args.volume }, ({ volume }) =>
+  Calls.send((api) => api.backups.backUpVolume({ params: { volumeId: volume } })).pipe(
+    Effect.flatMap(showAccepted),
+  ),
 ).pipe(Command.withDescription("Start an immediate volume backup"));
 
-const backupDelete = Command.make(
-  "delete",
-  { backup: backupId, approval: Calls.approval },
-  ({ backup, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.backups.deleteBackup({ params: { backupId: backup }, headers }),
-    ).pipe(Effect.andThen(Render.done(`deleted ${backup}`, { backupId: backup }))),
+const backupDelete = Command.make("delete", { backup: backupId }, ({ backup }) =>
+  Calls.send((api) => api.backups.deleteBackup({ params: { backupId: backup } })).pipe(
+    Effect.andThen(Render.done(`deleted ${backup}`, { backupId: backup })),
+  ),
 ).pipe(Command.withDescription("Delete a volume backup"));
 
 const backupRestore = Command.make(
@@ -96,13 +91,11 @@ const backupRestore = Command.make(
       Flag.withDescription("Leave the servers mounting the volume stopped afterwards"),
       Flag.withDefault(false),
     ),
-    approval: Calls.approval,
   },
-  ({ backup, into, keepStopped, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ backup, into, keepStopped }) =>
+    Calls.send((api) =>
       api.backups.restoreBackup({
         params: { backupId: backup },
-        headers,
         payload: { ...Args.some("volumeId", into), ...(keepStopped ? { keepStopped } : {}) },
       }),
     ).pipe(Effect.flatMap(showAccepted)),
@@ -253,15 +246,13 @@ const policyCreate = Command.make(
     name: Args.name("Policy name"),
     tiers,
     ...destinationFlags,
-    approval: Calls.approval,
   },
-  ({ org, name, tiers: kept, approval, ...destination }) =>
+  ({ org, name, tiers: kept, ...destination }) =>
     Effect.gen(function* () {
       const where = yield* destinationOf(destination);
-      const created = yield* Calls.send(approval, (api, headers) =>
+      const created = yield* Calls.send((api) =>
         api.backups.createBackupPolicy({
           params: { orgId: org },
-          headers,
           payload: {
             name,
             tiers: Option.getOrElse(kept, () => ({})),
@@ -277,31 +268,24 @@ const policyUpdate = Command.make(
   "update",
   {
     policy: policyId,
-    org: Args.flag(
-      "org",
-      Ids.OrgId,
-      "The policy's organisation (org_...), to read its revision when --revision is not given",
-    ).pipe(Flag.optional),
     name: Args.name("New policy name").pipe(Flag.optional),
     tiers,
     ...destinationFlags,
     revision: Args.revision,
-    approval: Calls.approval,
   },
-  ({ policy, org, name, tiers: kept, revision, approval, ...destination }) =>
+  ({ policy, name, tiers: kept, revision, ...destination }) =>
     Effect.gen(function* () {
       const where = yield* destinationOf(destination);
       if (Option.isNone(name) && Option.isNone(kept) && Option.isNone(where)) {
         return yield* usage("pass --name, --keep, --local, or --s3 to change");
       }
       const updated = yield* Calls.revise(
-        approval,
         revision,
-        (api) => policyRevision(api, org, policy),
-        (api, headers, based) =>
+        (api) =>
+          Effect.flatMap(Parents.orgOf(api, policy), (org) => listedRevision(api, org, policy)),
+        (api, based) =>
           api.backups.updateBackupPolicy({
             params: { policyId: policy },
-            headers,
             payload: {
               ...Args.some("name", name),
               ...Args.some("tiers", kept),
@@ -313,16 +297,6 @@ const policyUpdate = Command.make(
       yield* showPolicy(updated);
     }),
 ).pipe(Command.withDescription("Rename a backup policy, or replace its tiers or destination"));
-
-const policyRevision = (
-  api: Client.V1,
-  org: Option.Option<Ids.OrgId>,
-  policy: Ids.BackupPolicyId,
-) =>
-  Option.match(org, {
-    onNone: () => usage("pass --revision, or --org to read the policy's revision"),
-    onSome: (orgId) => listedRevision(api, orgId, policy),
-  });
 
 const listedRevision = (api: Client.V1, org: Ids.OrgId, policy: Ids.BackupPolicyId) =>
   api.backups.listBackupPolicies({ params: { orgId: org } }).pipe(
@@ -346,14 +320,12 @@ const policyDelete = Command.make(
       Ids.BackupPolicyId,
       "Policy (bpl_...) the volumes using this one move to (default: none)",
     ).pipe(Flag.optional),
-    approval: Calls.approval,
   },
-  ({ policy, replacement, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ policy, replacement }) =>
+    Calls.send((api) =>
       api.backups.deleteBackupPolicy({
         params: { policyId: policy },
         query: Args.some("replacement", replacement),
-        headers,
       }),
     ).pipe(Effect.andThen(Render.done(`deleted ${policy}`, { policyId: policy }))),
 ).pipe(

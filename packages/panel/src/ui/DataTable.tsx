@@ -4,7 +4,7 @@
  * viewport becomes the scroll container).
  */
 import { ArrowDown, ArrowUp, ChevronsUpDown } from "lucide-react";
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, use, useState, type ComponentProps, type ReactNode } from "react";
 
 import { cn } from "./cn.ts";
 import { ScrollArea } from "./ScrollArea.tsx";
@@ -136,10 +136,14 @@ export function Table({
   readonly className?: string | undefined;
 }) {
   const [fits, setFits] = useState(true);
+  const [frameWidth, setFrameWidth] = useState(0);
   const measure = (node: HTMLTableElement | null) => {
     const frame = node?.closest<HTMLElement>("[data-table-frame]");
     if (node === null || frame === null || frame === undefined) return;
-    const observer = new ResizeObserver(() => setFits(node.offsetWidth <= frame.clientWidth + 1));
+    const observer = new ResizeObserver(() => {
+      setFits(node.offsetWidth <= frame.clientWidth + 1);
+      setFrameWidth(frame.clientWidth);
+    });
     observer.observe(frame);
     observer.observe(node);
     return () => observer.disconnect();
@@ -162,11 +166,47 @@ export function Table({
       {fits ? (
         <div className="overflow-x-clip">{table}</div>
       ) : (
-        <ScrollArea axis="x" className="w-full">
-          {table}
-        </ScrollArea>
+        <FrameWidth value={frameWidth}>
+          <ScrollArea axis="x" className="w-full">
+            {table}
+          </ScrollArea>
+        </FrameWidth>
       )}
     </div>
+  );
+}
+
+/** The visible width of a table that scrolls sideways, or null while it fits its frame. */
+const FrameWidth = createContext<number | null>(null);
+
+/** Matches `Td`'s `px-3` on each side. */
+const CELL_INSET = 24;
+
+/**
+ * A full-width row under another row (details, records, problems): its content stays as wide as
+ * the visible frame and in view while the table scrolls sideways, so prose wraps on a phone.
+ */
+export function TableDetail({
+  columns,
+  className,
+  children,
+}: {
+  readonly columns: number;
+  readonly className?: string | undefined;
+  readonly children: ReactNode;
+}) {
+  const width = use(FrameWidth);
+  return (
+    <Tr className="hover:bg-transparent">
+      <Td colSpan={columns} className={cn("h-auto whitespace-normal", className)}>
+        <div
+          className="sticky left-3 min-w-0"
+          style={width === null ? undefined : { width: Math.max(0, width - CELL_INSET) }}
+        >
+          {children}
+        </div>
+      </Td>
+    </Tr>
   );
 }
 

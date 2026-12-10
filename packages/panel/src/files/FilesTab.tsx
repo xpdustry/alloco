@@ -350,6 +350,7 @@ function Workspace({
           usage={readsUsage.allowed}
           onToggle={(path, unfold) => nav.setOpen(toggled(nav.open, path, unfold))}
           onSelect={nav.pick}
+          onShowDotted={() => setDotted(true)}
         />
       </div>
       <div className={cn("flex min-w-0 flex-col md:min-h-0", !nav.paned && "max-md:hidden")}>

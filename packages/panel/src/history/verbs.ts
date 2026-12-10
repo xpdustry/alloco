@@ -45,6 +45,23 @@ const standaloneEnding = (detail: Detail) => {
   return summary === null ? null : summary.charAt(0).toUpperCase() + summary.slice(1);
 };
 
+const detailLine = (detail: Detail) => {
+  const parts = Object.entries(detail)
+    .filter(([, value]) => value !== null && value !== "")
+    .map(([key, value]) => `${humanize(key).toLowerCase()} ${String(value)}`);
+  return parts.length === 0 ? null : parts.join(", ");
+};
+
+/** `dependencies` counts who was late; lines written before it say how long the wait was instead. */
+const waitedOut = (detail: Detail) => {
+  const late = detail["dependencies"];
+  if (typeof late !== "number")
+    return `after dependency wait timed out${minutes(detail["waitedMs"])}`;
+  return late === 1
+    ? "without a dependency that was not ready in time"
+    : `without ${late} dependencies that were not ready in time`;
+};
+
 const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>> = {
   "unit.created": () => ({
     before: "Created",
@@ -63,7 +80,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   }),
   "unit.start.waitTimedOut": (detail) => ({
     before: "Started",
-    after: `after dependency wait timed out${minutes(detail["waitedMs"])}`,
+    after: waitedOut(detail),
     glyph: "warn",
     tone: "self",
     note: null,
@@ -74,6 +91,13 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     glyph: "lost",
     tone: "down",
     note: text(detail["reason"]),
+  }),
+  "unit.ready.timedOut": (detail) => ({
+    before: "Stopped waiting for",
+    after: `to become ready${minutes(detail["waitedMs"])}`,
+    glyph: "warn",
+    tone: "self",
+    note: null,
   }),
   "unit.stop": (detail) => ({
     before: "Stopped",
@@ -165,6 +189,41 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     tone: "plain",
     note: null,
   }),
+  "domain.zone.proven": (detail) => ({
+    before: `Proved the zone ${text(detail["zone"]) ?? ""}`.trim(),
+    after: "",
+    glyph: "other",
+    tone: "plain",
+    note: text(detail["hostname"]),
+  }),
+  "domain.zone.revoked": (detail) => ({
+    before: `Revoked the zone ${text(detail["zone"]) ?? ""}`.trim(),
+    after: "",
+    glyph: "delete",
+    tone: "plain",
+    note: null,
+  }),
+  "domain.verified.manually": (detail) => ({
+    before: `Verified ${text(detail["hostname"]) ?? "a domain"} without proof`,
+    after: "",
+    glyph: "other",
+    tone: "plain",
+    note: text(detail["despite"]),
+  }),
+  "domain.exemption.changed": (detail) => ({
+    before: "Changed which domains skip verification",
+    after: "",
+    glyph: "other",
+    tone: "plain",
+    note: detailLine(detail),
+  }),
+  "domain.settings.changed": (detail) => ({
+    before: "Changed the node's domain verification",
+    after: "",
+    glyph: "other",
+    tone: "plain",
+    note: detailLine(detail),
+  }),
   "person.created": () => ({
     before: "Created an account",
     after: "",
@@ -235,13 +294,6 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     tone: "plain",
     note: text(detail["decision"]),
   }),
-};
-
-const detailLine = (detail: Detail) => {
-  const parts = Object.entries(detail)
-    .filter(([, value]) => value !== null && value !== "")
-    .map(([key, value]) => `${humanize(key).toLowerCase()} ${String(value)}`);
-  return parts.length === 0 ? null : parts.join(", ");
 };
 
 /** Rows filed by an older or newer node may hold verbs this panel has no reading for. */

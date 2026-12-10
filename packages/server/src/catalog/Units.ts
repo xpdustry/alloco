@@ -11,7 +11,6 @@ import {
   Authorizer,
   type ReadFailure,
   type RunFailure,
-  type RunOptions,
   type Seen,
   type Viewer,
 } from "#access/Authorizer.ts";
@@ -20,6 +19,7 @@ import { NodePorts } from "#access/Organisations.ts";
 import * as PermissionMatrix from "#access/PermissionMatrix.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
+import * as EndedAlerts from "#events/EndedAlerts.ts";
 import { RouteSignal } from "#gateway/RouteSignal.ts";
 import type { OperationBusy } from "#ops/Errors.ts";
 import * as Locks from "#ops/Locks.ts";
@@ -66,14 +66,12 @@ interface Shape {
     principal: PrincipalLoader.Principal,
     project: Ids.ProjectId,
     input: UnitRecord,
-    options?: RunOptions,
   ) => Effect.Effect<Catalog.Unit, RunFailure<UnitFailure | Conflict>>;
   /** Renames a unit; runtime/process/limit edits go through `UnitChanges`. */
   readonly update: (
     principal: PrincipalLoader.Principal,
     unit: Ids.UnitId,
     input: { readonly name?: string; readonly revision: number },
-    options?: RunOptions,
   ) => Effect.Effect<Catalog.Unit, RunFailure<Conflict | NotFound | Invalid | OperationBusy>>;
   readonly ports: (
     principal: PrincipalLoader.Principal,
@@ -84,7 +82,6 @@ interface Shape {
     principal: PrincipalLoader.Principal,
     unit: Ids.UnitId,
     input: Catalog.PortCreate,
-    options?: RunOptions,
   ) => Effect.Effect<Catalog.UnitPort, RunFailure<Conflict | NotFound | OperationBusy>>;
   /**
    * Publishes, moves, or unpublishes a port while preserving its ID (and attached domains).
@@ -95,14 +92,12 @@ interface Shape {
     unit: Ids.UnitId,
     port: Ids.PortId,
     input: Catalog.PortUpdate,
-    options?: RunOptions,
   ) => Effect.Effect<Catalog.UnitPort, RunFailure<Conflict | NotFound | OperationBusy>>;
   /** Removes a port; requires the unit to be stopped if the port is published on a host port. */
   readonly removePort: (
     principal: PrincipalLoader.Principal,
     unit: Ids.UnitId,
     port: Ids.PortId,
-    options?: RunOptions,
   ) => Effect.Effect<void, RunFailure<Conflict | NotFound | OperationBusy>>;
 }
 
@@ -416,27 +411,24 @@ export const refuseDependants = Effect.fn("Units.refuseDependants")(function* (l
 });
 
 /** Soft-deletes `located` (trigger `units_retire` cleans up config rows) and returns commit events and dropped route count. */
-export const retireUnit = Effect.fn("Units.retireUnit")(function* (
-  authorizer: Authorizer["Service"],
-  located: Located,
-  now: number,
-) {
+export const retireUnit = Effect.fn("Units.retireUnit")(function* (located: Located, now: number) {
   const sql = yield* SqlClient.SqlClient;
   const released = yield* sql`
     SELECT d.id, d.kind FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
     WHERE p.unit_id = ${located.unit.id}
   `.pipe(Rows.all(ReleasedRow));
   const routed = Arr.filter(released, (row) => row.kind === "http").length;
-  yield* sql`
-    UPDATE unit SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${located.unit.id}
-  `;
-  const rights = yield* endScope(
-    authorizer,
-    { scope: Access.unitScope(located.unit.id), id: located.unit.id },
-    now,
+  const [rights, alerts] = yield* EndedAlerts.during(
+    Effect.andThen(
+      sql`
+        UPDATE unit SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${located.unit.id}
+      `,
+      endScope({ scope: Access.unitScope(located.unit.id), id: located.unit.id }, now),
+    ),
   );
   const events = [
     ...rights,
+    ...alerts,
     ...domainsGone(located.unit.id, released, now),
     resourceDeleted({
       scope: Access.projectScope(located.unit.projectId),
@@ -645,12 +637,11 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const create: Shape["create"] = (principal, project, input, options) =>
+  const create: Shape["create"] = (principal, project, input) =>
     authorizer.run(
       principal,
       "unit.create",
       { project },
-      input,
       Effect.fn("Units.create")(function* (proof) {
         const owner = yield* fetchProject(proof.targets.project);
         const minted = yield* Ids.make("unt");
@@ -670,15 +661,13 @@ const make = Effect.gen(function* () {
           ],
         };
       }),
-      options,
     );
 
-  const update: Shape["update"] = (principal, unit, input, options) =>
+  const update: Shape["update"] = (principal, unit, input) =>
     authorizer.run(
       principal,
       "unit.update",
       { unit },
-      input,
       Effect.fn("Units.update")(function* (proof) {
         const current = yield* fetchUnit(proof.targets.unit);
         yield* Locks.assertUnlocked([Locks.unitLock(current.unit.id)]);
@@ -700,7 +689,6 @@ const make = Effect.gen(function* () {
             : [],
         };
       }),
-      options,
     );
 
   const ports: Shape["ports"] = (principal, unit) =>
@@ -711,13 +699,12 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const addPort: Shape["addPort"] = (principal, unit, input, options) =>
+  const addPort: Shape["addPort"] = (principal, unit, input) =>
     Effect.flatMap(hostPorts.inUse, (inUse) =>
       authorizer.run(
         principal,
         "network.write",
         { scope: Access.unitScope(unit) },
-        input,
         Effect.fn("Units.addPort")(function* (proof) {
           const target = yield* unitIn(proof.targets.scope);
           const located = yield* fetchUnit(target);
@@ -737,17 +724,15 @@ const make = Effect.gen(function* () {
             ],
           };
         }),
-        options,
       ),
     );
 
-  const updatePort: Shape["updatePort"] = (principal, unit, port, input, options) =>
+  const updatePort: Shape["updatePort"] = (principal, unit, port, input) =>
     Effect.flatMap(hostPorts.inUse, (inUse) =>
       authorizer.run(
         principal,
         "network.write",
         { scope: Access.unitScope(unit) },
-        { port, ...input },
         Effect.fn("Units.updatePort")(function* (proof) {
           const sql = yield* SqlClient.SqlClient;
           const target = yield* unitIn(proof.targets.scope);
@@ -792,16 +777,14 @@ const make = Effect.gen(function* () {
             ],
           };
         }),
-        options,
       ),
     );
 
-  const removePort: Shape["removePort"] = (principal, unit, port, options) =>
+  const removePort: Shape["removePort"] = (principal, unit, port) =>
     authorizer.run(
       principal,
       "network.write",
       { scope: Access.unitScope(unit) },
-      { port },
       Effect.fn("Units.removePort")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const target = yield* unitIn(proof.targets.scope);
@@ -824,7 +807,6 @@ const make = Effect.gen(function* () {
           hotUpdates: wakeGatewayIf(Arr.filter(released, (row) => row.kind === "http").length),
         };
       }),
-      options,
     );
 
   return Units.of({ list, get, create, update, ports, addPort, updatePort, removePort });

@@ -17,7 +17,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 import * as Struct from "effect/Struct";
 
-import { type Check, Authorizer, type Refusal, type RunOptions } from "#access/Authorizer.ts";
+import { type Check, Authorizer, type Refusal } from "#access/Authorizer.ts";
 import { NodePorts, refuseUnallowedRecipe } from "#access/Organisations.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { ActionTargets } from "#access/Targets.ts";
@@ -92,7 +92,7 @@ interface AskedMount {
 interface Change<A extends Access.Action, E> {
   readonly action: A;
   readonly targets: ActionTargets[A];
-  /** What an approval pins: the caller's request, never ids generated per attempt. */
+  /** What makes a repeat: the caller's request, never ids generated per attempt. */
   readonly request: unknown;
   readonly kind: string;
   readonly unitId: Ids.UnitId;
@@ -156,6 +156,7 @@ const recipeRun = (
   writable: ReadonlyArray<Ids.VolumeId>,
   workerImage: string,
   between: ReadonlyArray<Steps.StepDefinition>,
+  beforeRestart: ReadonlyArray<Steps.StepDefinition> = [],
 ): ReadonlyArray<Steps.StepDefinition> => [
   { tag: RECIPE_STEPS.stopWriters, input: { unitId, volumeIds: writable } },
   ...between,
@@ -166,6 +167,7 @@ const recipeRun = (
       input: { unitId, recipeRevisionId: revision, phase, index, workerImage },
     }),
   ),
+  ...beforeRestart,
   { tag: RECIPE_STEPS.restartWriters, input: { unitId } },
 ];
 
@@ -257,7 +259,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
   const commit = <A extends Access.Action, E>(
     principal: PrincipalLoader.Principal,
     change: Change<A, E>,
-    runOptions: RunOptions | undefined,
     ready: Ready,
   ) => {
     const key = Crypto.sha256Hex(canonicalJson([change.kind, change.unitId, change.request]));
@@ -267,7 +268,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
             principal,
             change.action,
             change.targets,
-            change.request,
             () =>
               Repeats.answerRepeat(key).pipe(
                 Effect.andThen(Locks.assertUnlocked(change.locks)),
@@ -277,7 +277,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
                   return { result, events };
                 }),
               ),
-            { ...runOptions, additionalChecks: change.checks },
+            { additionalChecks: change.checks },
           )
           .pipe(Repeats.orRunning)
       : ready(change.checks).pipe(
@@ -292,13 +292,11 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
                 steps: change.steps,
                 locks: change.locks,
                 requiredChecks: change.checks,
-                request: change.request,
                 refs: { requestKey: key },
                 input: change.input,
                 beforeInsert: () => Repeats.answerRepeat(key),
                 afterInsert: (operationId) => change.write(operationId),
               },
-              runOptions,
             ),
           ),
           Repeats.orRunning,
@@ -489,7 +487,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     principal: PrincipalLoader.Principal,
     projectId: Ids.ProjectId,
     input: Catalog.UnitCreate,
-    runOptions?: RunOptions,
     ready: Ready = () => Effect.void,
   ) {
     const process = yield* createdProcess(projectId, input);
@@ -566,10 +563,9 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
             },
           ),
       },
-      runOptions,
       ready,
     );
-    // No commit of our own (approved elsewhere, or a repeat of a running request): read it.
+    // No commit of our own (a repeat of a running request): read it.
     if (made === undefined) return yield* answer(unitId, operationId);
     const change: Catalog.UnitChange = { unit: made, operationId };
     return change;
@@ -602,7 +598,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
     input: Catalog.UnitUpdate,
-    runOptions?: RunOptions,
     ready: Ready = () => Effect.void,
   ) {
     const located = yield* readDb.read(fetchUnit(unitId));
@@ -676,7 +671,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
                 applyFresh(principal, unitId, input),
               ),
       },
-      runOptions,
       ready,
     );
     // Already saved: redact secret files it stopped managing now (or on the watcher's next pass).
@@ -694,7 +688,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
   const remove = Effect.fn("UnitChanges.remove")(function* (
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
-    runOptions?: RunOptions,
   ) {
     const located = yield* readDb.read(fetchUnit(unitId));
     const operationId = yield* commit(
@@ -716,7 +709,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
         steps: [{ tag: UNIT_STEPS.delete, input: { unitId } }],
         write: () => Effect.as(Effect.flatMap(fetchUnit(unitId), refuseDependants), []),
       },
-      runOptions,
       // The API already refuses this while the engine is down.
       () => Effect.void,
     );
@@ -742,15 +734,15 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
   };
 
   /**
-   * Install, update or reinstall: checks the values the run hands its workers, prepares the unit's
-   * volumes, stops their writers, takes a verified safety backup of each writable volume (except
-   * on install), and wipes the wipe set on a reinstall.
+   * Install, update or reinstall: checks the values the run hands its workers, asks the registry
+   * for the server's image again, prepares the unit's volumes, stops their writers, takes a
+   * verified safety backup of each writable volume (except on install), and wipes the wipe set on
+   * a reinstall. The server restarts on the image found.
    */
   const runRecipe = Effect.fn("UnitChanges.runRecipe")(function* (
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
     phase: RecipePhase,
-    runOptions?: RunOptions,
   ) {
     const plan = yield* readDb.read(
       Effect.gen(function* () {
@@ -801,18 +793,28 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
         ],
         steps: [
           { tag: RECIPE_STEPS.check, input: { unitId, recipeRevisionId: revision } },
+          { tag: UNIT_STEPS.repin, input: { unitId } },
           ...prepareAll(
             unitId,
             Arr.map(mounts, (mount) => ({ volumeId: mount.volume_id, target: mount.target })),
             true,
             workerImage,
           ),
-          ...recipeRun(unitId, revision, recipe, phase, writable, workerImage, [
-            ...Arr.flatMap(backups, (backup) => backup.steps),
-            ...(phase === "reinstall"
-              ? [{ tag: RECIPE_STEPS.wipe, input: { unitId, recipeRevisionId: revision } }]
-              : []),
-          ]),
+          ...recipeRun(
+            unitId,
+            revision,
+            recipe,
+            phase,
+            writable,
+            workerImage,
+            [
+              ...Arr.flatMap(backups, (backup) => backup.steps),
+              ...(phase === "reinstall"
+                ? [{ tag: RECIPE_STEPS.wipe, input: { unitId, recipeRevisionId: revision } }]
+                : []),
+            ],
+            [{ tag: UNIT_STEPS.repinned, input: { unitId } }],
+          ),
         ],
         // The steps stop only the locked writers, so refuse if a new writer appeared since.
         write: Effect.fn("UnitChanges.recheckWriters")(function* () {
@@ -828,7 +830,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
           return none;
         }),
       },
-      runOptions,
       // The API already refuses this while the engine is down.
       () => Effect.void,
     );

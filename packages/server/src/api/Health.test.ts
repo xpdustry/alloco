@@ -1,5 +1,6 @@
-import { Access, Catalog, ReadinessCheck } from "@alloco/contract";
+import { Access, Catalog, NodeStatusSnapshot, ReadinessCheck } from "@alloco/contract";
 import { assert, describe, it, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -9,11 +10,23 @@ import { gatewayVerdict, heldGatewayCheck } from "#lifecycle/Readiness.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { as, Created, harness, inviteBob, Pending, signIn } from "./TestHttp.ts";
+import {
+  answers,
+  answersProblem,
+  as,
+  Created,
+  forbidden,
+  harness,
+  inviteBob,
+  jsonText,
+  seed,
+  signIn,
+} from "./TestHttp.ts";
 
 const decodeChecks = Schema.decodeUnknownEffect(
   Schema.Struct({ checks: Schema.Array(ReadinessCheck) }),
 );
+const Loose = Schema.Record(Schema.String, Schema.Unknown);
 const decodeReport = Schema.decodeUnknownEffect(
   Schema.Struct({ report: Catalog.NodeHealthReport }),
 );
@@ -28,12 +41,13 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
         assert.deepInclude(ready.json, { status: "ready", version: "0.0.0", buildId: "0.0.0" });
         const readyChecks = yield* decodeChecks(ready.json);
         assert.deepStrictEqual(
-          readyChecks.checks.map((check) => [check.name, check.ready]),
+          readyChecks.checks.map((check) => [check.name, check.ready, check.detail]),
           [
-            ["store", true],
-            ["engine", true],
-            ["gateway", true],
+            ["store", true, "Database readable"],
+            ["engine", true, "Docker answers"],
+            ["gateway", true, "No managed gateway"],
           ],
+          "to anyone who asks: no Docker version, and nothing of what the gateway serves",
         );
 
         yield* TestLifecycle.engineDown;
@@ -123,45 +137,117 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
     );
   });
 
-  it.effect("reads Node Health through a node admin's token once its owner allows it", () =>
+  it.effect("reads Node Health with Node read, a token's within its owner's", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
         const { send } = yield* harness;
         const cookie = yield* signIn(send);
-        const tokenOf = (owner: string) =>
+        const tokenOf = (owner: string, grants: ReadonlyArray<Access.TokenGrant>) =>
           send("/v1/me/tokens", {
             method: "POST",
             cookie: owner,
-            json: { name: "agent", grants: [] },
+            json: { name: "agent", grants },
           }).pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
-        const agent = yield* tokenOf(cookie);
-        const asked = yield* send("/v1/node/health", { bearer: agent.secret });
-        assert.strictEqual(asked.status, 202);
-        const { requestId } = yield* as(Pending)(asked.json);
-        const decided = yield* send(`/v1/requests/${requestId}/decisions`, {
-          method: "POST",
-          cookie,
-          json: { decision: "allow_once" },
-        });
-        assert.strictEqual(decided.status, 200);
-        const read = (approval?: string) =>
-          send("/v1/node/health", {
-            bearer: agent.secret,
-            headers: approval === undefined ? {} : { "x-alloco-approval": approval },
-          });
-        const allowed = yield* read(requestId);
-        assert.strictEqual(allowed.status, 200);
-        yield* decodeReport(allowed.json);
-        const spent = yield* read(requestId);
-        assert.strictEqual(spent.status, 403, "an allow-once is spent once");
+        const bare = yield* tokenOf(cookie, []);
+        const refusal = yield* forbidden(send("/v1/node/health", { bearer: bare.secret }));
+        assert.deepStrictEqual(refusal.missing, [
+          { kind: "level", category: "node", level: "read", scope: Access.NODE_SCOPE },
+        ]);
+        assert.isString(refusal.extendUrl, "its owner holds Node read");
+        const reader = yield* tokenOf(cookie, [
+          { scope: Access.NODE_SCOPE, category: "node", level: "read" },
+        ]);
+        yield* answers(send("/v1/node/health", { bearer: reader.secret }), 200);
 
         yield* inviteBob(send, cookie, Access.orgScope(org));
         const bob = yield* signIn(send, "bob");
-        const theirs = yield* tokenOf(bob);
-        const refused = yield* send("/v1/node/health", { bearer: theirs.secret });
-        assert.strictEqual(refused.status, 403, "only a node admin's token may ask");
+        yield* answersProblem(send("/v1/node/health", { cookie: bob }), 403);
+        const theirs = yield* tokenOf(bob, []);
+        const theirRefusal = yield* forbidden(send("/v1/node/health", { bearer: theirs.secret }));
+        assert.isUndefined(theirRefusal.extendUrl, "Bob holds no Node read to hand on");
       }),
     ),
+  );
+
+  it.effect(
+    "tells a member, and a token granted a role, whether the node is up and about how much room it has",
+    () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const cookie = yield* signIn(send);
+          const { second } = yield* seed(send, cookie, org);
+          const membership = yield* inviteBob(send, cookie, Access.unitScope(second.id));
+          const bob = yield* signIn(send, "bob");
+          yield* TestLifecycle.engineHost(6, 6000);
+          const tokenOf = (owner: string, grants: ReadonlyArray<Access.TokenGrant>) =>
+            send("/v1/me/tokens", {
+              method: "POST",
+              cookie: owner,
+              json: { name: "reader", grants },
+            }).pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
+          const token = yield* tokenOf(bob, [
+            { scope: Access.unitScope(second.id), roleId: Access.VIEWER_ROLE_ID },
+          ]);
+          const bare = yield* tokenOf(bob, []);
+          const adminBare = yield* tokenOf(cookie, []);
+          const statusAs = (who: { readonly cookie?: string; readonly bearer?: string }) =>
+            send("/v1/node/status", who).pipe(
+              Effect.flatMap((sent) => {
+                assert.strictEqual(sent.status, 200);
+                return Effect.map(as(NodeStatusSnapshot)(sent.json), ({ status }) => ({
+                  status,
+                  json: sent.json,
+                }));
+              }),
+            );
+
+          const admin = yield* statusAs({ cookie });
+          assert.deepInclude(admin.status, { engineUp: true, gatewayUp: true, degraded: false });
+          assert.deepInclude(
+            admin.status.headroom,
+            { cpuMillis: 4000, memoryMiB: 4096 },
+            "6 CPUs and 6000 MiB free are told as the doubling step below them, never to the unit",
+          );
+          assert.include(
+            Arr.map(Arr.range(0, 30), (power) => 1024 * 2 ** power),
+            admin.status.headroom.diskMiB,
+          );
+          for (const who of [{ cookie: bob }, { bearer: token.secret }]) {
+            const seen = yield* statusAs(who);
+            assert.deepStrictEqual(
+              { ...seen.status, observedAt: null },
+              { ...admin.status, observedAt: null },
+              "a member with one server, and a token granted a role on it, read what the admin reads",
+            );
+            const { status: raw } = yield* as(Schema.Struct({ status: Loose }))(seen.json);
+            assert.deepStrictEqual(
+              Object.keys(raw).toSorted(),
+              ["checkedAt", "degraded", "engineUp", "gatewayUp", "headroom", "observedAt"],
+              "no check's title, finding or fix, no organisation",
+            );
+            const text = yield* jsonText(raw);
+            assert.notInclude(text, "/", "no path");
+          }
+          yield* answersProblem(send("/v1/node/status"), 401);
+          for (const { secret } of [bare, adminBare]) {
+            yield* answersProblem(send("/v1/node/status", { bearer: secret }), 403);
+          }
+
+          yield* TestLifecycle.engineDown;
+          const down = yield* statusAs({ bearer: token.secret });
+          assert.deepInclude(down.status, { engineUp: false, gatewayUp: true, degraded: true });
+          assert.deepInclude(down.status.headroom, { cpuMillis: null, memoryMiB: null });
+
+          yield* answers(
+            send(`/v1/memberships/${membership.id}`, { method: "DELETE", cookie }),
+            204,
+          );
+          const outside = yield* signIn(send, "bob");
+          yield* answersProblem(send("/v1/node/status", { cookie: outside }), 403);
+          yield* answersProblem(send("/v1/node/status", { bearer: token.secret }), 403);
+        }),
+      ),
   );
 });
 
@@ -234,6 +320,45 @@ describe("gateway readiness", () => {
       gatewayVerdict(container("running"), { ...refused, appliedRevision: 3, desiredRevision: 4 }),
       { ready: true, detail: "Serving configuration 3, pending: bad config" },
       "a later refused revision leaves the last good one serving, and says it is behind",
+    );
+  });
+
+  it("tells anyone the gateway's state, and nothing an error, a count or a revision would say", () => {
+    const anyone = (
+      state: Parameters<typeof container>[0],
+      sync: Parameters<typeof gatewayVerdict>[1],
+    ) => gatewayVerdict(container(state), sync, "anyone").detail;
+    const refused = {
+      ...idle,
+      lastError: { tag: "CaddyRejected", detail: "play.rivals.example: bad route", at: 1 },
+      fenced: { addresses: 2, hostnames: 1 },
+    };
+    assert.deepStrictEqual(
+      [
+        anyone("unmanaged", refused),
+        anyone("missing", refused),
+        anyone("running", idle),
+        anyone("running", refused),
+        anyone("running", { ...refused, unreachableSince: 0 }),
+        anyone("running", { ...refused, appliedRevision: 3, desiredRevision: 4 }),
+        anyone("running", {
+          ...idle,
+          desiredRevision: 3,
+          desiredHash: "h3",
+          appliedRevision: 3,
+          appliedHash: "h3",
+          checkedAt: 5,
+        }),
+      ],
+      [
+        "No managed gateway",
+        "Gateway container is missing",
+        "No configuration applied yet",
+        "No configuration applied yet (rejected)",
+        "No configuration applied yet (unreachable)",
+        "Serving configuration, rejected",
+        "Serving configuration",
+      ],
     );
   });
 

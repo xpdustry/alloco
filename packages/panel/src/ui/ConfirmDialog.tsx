@@ -1,6 +1,8 @@
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 import { Button } from "./Button.tsx";
+import { CopyChip } from "./CopyChip.tsx";
+import { Input } from "./Field.tsx";
 import { ProblemBanner } from "./ProblemBanner.tsx";
 import {
   AlertDialog,
@@ -18,6 +20,7 @@ export function ConfirmDialog({
   cancelLabel = "Cancel",
   pending,
   confirmDisabled = false,
+  typeToConfirm,
   error,
   onConfirm,
   onClose,
@@ -28,10 +31,15 @@ export function ConfirmDialog({
   readonly cancelLabel?: string;
   readonly pending: boolean;
   readonly confirmDisabled?: boolean;
+  /** A name the person types before confirming, for what cannot be undone. */
+  readonly typeToConfirm?: string;
   readonly error?: unknown;
   readonly onConfirm: () => void;
   readonly onClose: () => void;
 }) {
+  const typedId = useId();
+  const [typed, setTyped] = useState("");
+  const unconfirmed = typeToConfirm !== undefined && typed !== typeToConfirm;
   return (
     <AlertDialog
       open
@@ -46,6 +54,22 @@ export function ConfirmDialog({
             {children}
           </AlertDialogDescription>
         </AlertDialogHeader>
+        {typeToConfirm === undefined ? null : (
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor={typedId} className="text-sm text-muted-foreground">
+              Type <CopyChip text={typeToConfirm} /> to confirm
+            </label>
+            <Input
+              id={typedId}
+              aria-label={`Type ${typeToConfirm} to confirm`}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={pending}
+              value={typed}
+              onChange={(event) => setTyped(event.target.value)}
+            />
+          </div>
+        )}
         <ProblemBanner error={error} />
         <AlertDialogFooter>
           <Button disabled={pending} onClick={onClose}>
@@ -54,7 +78,7 @@ export function ConfirmDialog({
           <Button
             variant="destructive"
             loading={pending}
-            disabled={confirmDisabled}
+            disabled={confirmDisabled || unconfirmed}
             onClick={onConfirm}
           >
             {confirmLabel}

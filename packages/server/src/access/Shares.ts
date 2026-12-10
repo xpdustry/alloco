@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { SqlClient, type Statement } from "effect/sql";
 
+import * as EndedAlerts from "#events/EndedAlerts.ts";
 import { NotFound, Conflict, Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
@@ -15,8 +16,8 @@ import {
   Authorizer,
   type ReadFailure,
   type RunFailure,
-  type RunOptions,
   type Seen,
+  rightsChanged,
 } from "./Authorizer.ts";
 import { type Forbidden } from "./Errors.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
@@ -34,13 +35,11 @@ interface Shape {
   readonly create: (
     principal: PrincipalLoader.Principal,
     input: Access.ShareCreate,
-    options?: RunOptions,
   ) => Effect.Effect<Access.Share, RunFailure<Invalid | Conflict>>;
   /** Revokes a share; requires `access:write` on either the shared unit or the receiving organisation. */
   readonly revoke: (
     principal: PrincipalLoader.Principal,
     share: Ids.ShareId,
-    options?: RunOptions,
   ) => Effect.Effect<void, RunFailure<NotFound>>;
   readonly list: (
     principal: PrincipalLoader.Principal,
@@ -92,18 +91,17 @@ const fetchShares = (where: Statement.Fragment) =>
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
 
-  const create: Shape["create"] = (principal, input, options) =>
+  const create: Shape["create"] = (principal, input) =>
     authorizer.run(
       principal,
       "share.create",
       { scope: input.scope },
-      { receivingOrgId: input.receivingOrgId },
       Effect.fn("Shares.create")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const shared = proof.targets.scope;
         const receiver = input.receivingOrgId;
         const place = (yield* PrincipalLoader.resolvePlaces([shared])).get(shared);
-        if (place === undefined) {
+        if (place === undefined || place.kind === "node") {
           return yield* NotFound.make({ resource: shared });
         }
         if (place.org === receiver) {
@@ -131,54 +129,61 @@ const make = Effect.gen(function* () {
         if (share === undefined) {
           return yield* Effect.die("an inserted share returned no row");
         }
-        const sourceRights = yield* authorizer.invalidateAllowances({
-          scope: shared,
-          resourceId: id,
-        });
-        const receiverRights = yield* authorizer.invalidateAllowances({
-          scope: Access.orgScope(receiver),
-          resourceId: id,
-        });
+        const sourceRights = [
+          yield* rightsChanged({
+            scope: shared,
+            resourceId: id,
+          }),
+        ];
+        const receiverRights = [
+          yield* rightsChanged({
+            scope: Access.orgScope(receiver),
+            resourceId: id,
+          }),
+        ];
         return {
           result: share,
-          events: [sourceRights, receiverRights],
+          events: [...sourceRights, ...receiverRights],
         };
       }),
       {
-        ...options,
         additionalChecks: [
-          ...(options?.additionalChecks ?? []),
           { action: "share.create", targets: { scope: Access.orgScope(input.receivingOrgId) } },
         ],
       },
     );
 
-  const revoke: Shape["revoke"] = (principal, share, options) =>
+  const revoke: Shape["revoke"] = (principal, share) =>
     authorizer.run(
       principal,
       "share.revoke",
       { resource: share },
-      {},
       Effect.fn("Shares.revokeShare")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const { resource } = proof.targets;
         const now = yield* Clock.currentTimeMillis;
-        const revoked = yield* sql`
-          UPDATE share SET revoked_at = ${now}
-          WHERE id = ${resource} AND revoked_at IS NULL
-          RETURNING id, scope, receiving_organisation_id
-        `.pipe(Rows.oneOr(RevokedShareRow, () => NotFound.make({ resource })));
-        const sourceRights = yield* authorizer.invalidateAllowances({
-          scope: revoked.scope,
-          resourceId: resource,
-        });
-        const receiverRights = yield* authorizer.invalidateAllowances({
-          scope: Access.orgScope(revoked.receiving_organisation_id),
-          resourceId: resource,
-        });
-        return { result: undefined, events: [sourceRights, receiverRights] };
+        // A server that started without the shared one stops waiting for it: its alert ends.
+        const [revoked, alerts] = yield* EndedAlerts.during(
+          sql`
+            UPDATE share SET revoked_at = ${now}
+            WHERE id = ${resource} AND revoked_at IS NULL
+            RETURNING id, scope, receiving_organisation_id
+          `.pipe(Rows.oneOr(RevokedShareRow, () => NotFound.make({ resource }))),
+        );
+        const sourceRights = [
+          yield* rightsChanged({
+            scope: revoked.scope,
+            resourceId: resource,
+          }),
+        ];
+        const receiverRights = [
+          yield* rightsChanged({
+            scope: Access.orgScope(revoked.receiving_organisation_id),
+            resourceId: resource,
+          }),
+        ];
+        return { result: undefined, events: [...sourceRights, ...receiverRights, ...alerts] };
       }),
-      options,
     );
 
   const list: Shape["list"] = (principal, org) =>

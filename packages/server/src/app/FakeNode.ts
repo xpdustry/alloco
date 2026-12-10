@@ -8,6 +8,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { HttpRouter } from "effect/http";
@@ -16,9 +17,10 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 
 import { Authenticator } from "#access/Authenticator.ts";
-import type * as Credentials from "#access/Credentials.ts";
 import { Organisations } from "#access/Organisations.ts";
 import type * as PrincipalLoader from "#access/PrincipalLoader.ts";
+// A fake node's passwords guard nothing, and its tests sign in often.
+import { CHEAP_PASSWORD_HASH } from "#access/TestAccess.ts";
 import * as Router from "#api/Router.ts";
 import * as WebSocketTransport from "#api/WebSocketTransport.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
@@ -41,6 +43,7 @@ import { BackupPolicies } from "#lifecycle/BackupPolicies.ts";
 import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
 import * as FakeHelpers from "#lifecycle/FakeHelpers.ts";
 import { UnitChanges } from "#lifecycle/UnitChanges.ts";
+import * as UnitProbes from "#lifecycle/UnitProbes.ts";
 import * as Logger from "#observability/Logger.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
@@ -94,7 +97,8 @@ export interface Options {
   readonly dataDir: string;
   readonly panelDir: string;
   readonly origins?: ReadonlyArray<URL> | undefined;
-  readonly passwordHash?: Credentials.PasswordHash | undefined;
+  /** How long a `*.slow.*` archive job and a release update take; 4 seconds unless given. */
+  readonly slow?: Duration.Duration | undefined;
 }
 
 const PASSWD = `root:x:0:0:root:/root:/bin/bash
@@ -114,34 +118,38 @@ const WORLD_ARCHIVE = archive(
 
 const ARCHIVE_JOBS = new Set(["extract", "compress"]);
 
-const helpers = Effect.fn("FakeNode.helpers")(function* (body: CreateBody) {
-  const command = Arr.join(body.Cmd ?? [], " ");
-  const archiving = AllocoWorker.isWorker(body.Entrypoint) && ARCHIVE_JOBS.has(body.Cmd?.[0] ?? "");
-  // Archives named `*.slow.*` take a while and `*.broken.*` fail, so the panel shows both.
-  const job = archiving ? (body.Cmd?.[1] ?? "") : "";
-  const archived = {
-    exitCode: 0,
-    logs: `ran: ${command}\n${AllocoWorker.RESULT_PREFIX}{"status":"ok"}\n`,
-  };
-  if (job.includes(".slow.")) return yield* Effect.as(Effect.sleep("4 seconds"), archived);
-  if (job.includes(".broken.")) {
-    return {
-      exitCode: 2,
-      logs: "gzip: stdin: unexpected end of file\ntar: Error is not recoverable\n",
+const helpersOf = (slow: Duration.Duration) =>
+  Effect.fn("FakeNode.helpers")(function* (body: CreateBody) {
+    const command = Arr.join(body.Cmd ?? [], " ");
+    const archiving =
+      AllocoWorker.isWorker(body.Entrypoint) && ARCHIVE_JOBS.has(body.Cmd?.[0] ?? "");
+    // Archives named `*.slow.*` take a while and `*.broken.*` fail, so the panel shows both.
+    const job = archiving ? (body.Cmd?.[1] ?? "") : "";
+    const archived = {
+      exitCode: 0,
+      logs: `ran: ${command}\n${AllocoWorker.RESULT_PREFIX}{"status":"ok"}\n`,
     };
-  }
-  const done = Option.orElse(FakeHelpers.succeeded(body), () => FakeHelpers.refusesReplacing(body));
-  if (Option.isSome(done)) return done.value;
-  if (archiving) return archived;
-  const out = Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === "/out");
-  if (body.Cmd?.[0] === "backup" && Option.isSome(out)) {
-    const fs = yield* FileSystem.FileSystem;
-    yield* fs.makeDirectory(out.value.Source, { recursive: true });
-    yield* fs.writeFile(`${out.value.Source}/archive.tar.zst`, WORLD_ARCHIVE);
-  }
-  const exit = /\bexit ([1-9]\d*)\s*$/u.exec(command)?.[1];
-  return { exitCode: exit === undefined ? 0 : Number(exit), logs: `ran: ${command}\n` };
-}, Effect.orDie);
+    if (job.includes(".slow.")) return yield* Effect.as(Effect.sleep(slow), archived);
+    if (job.includes(".broken.")) {
+      return {
+        exitCode: 2,
+        logs: "gzip: stdin: unexpected end of file\ntar: Error is not recoverable\n",
+      };
+    }
+    const done = Option.orElse(FakeHelpers.succeeded(body), () =>
+      FakeHelpers.refusesReplacing(body),
+    );
+    if (Option.isSome(done)) return done.value;
+    if (archiving) return archived;
+    const out = Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === "/out");
+    if (body.Cmd?.[0] === "backup" && Option.isSome(out)) {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.makeDirectory(out.value.Source, { recursive: true });
+      yield* fs.writeFile(`${out.value.Source}/archive.tar.zst`, WORLD_ARCHIVE);
+    }
+    const exit = /\bexit ([1-9]\d*)\s*$/u.exec(command)?.[1];
+    return { exitCode: exit === undefined ? 0 : Number(exit), logs: `ran: ${command}\n` };
+  }, Effect.orDie);
 
 /** Bridges `store/` commits to `EventBus` here because `store/` cannot import `events/`. */
 const storeOf = (dataDir: string) => {
@@ -160,6 +168,8 @@ const storeOf = (dataDir: string) => {
   );
 };
 
+const slowOf = (options: Options) => options.slow ?? Duration.seconds(4);
+
 const logDirOf = (options: Options) => `${options.dataDir}/${LogFile.DIRECTORY}`;
 
 const domainOf = (options: Options) =>
@@ -173,11 +183,11 @@ const domainOf = (options: Options) =>
       consoleDir: `${options.dataDir}/console`,
       logDir: logDirOf(options),
       workerImage: WORKER,
-      passwordHash: options.passwordHash,
+      passwordHash: CHEAP_PASSWORD_HASH,
       update: { dataDir: options.dataDir },
     },
     {
-      engine: TestWorker.scripted(helpers),
+      engine: TestWorker.scripted(helpersOf(slowOf(options))),
       host: FakeHost.layer,
       gateway: GatewayLayer.layer({
         adminSocket: `${options.dataDir}/gateway.sock`,
@@ -192,8 +202,9 @@ const domainOf = (options: Options) =>
       httpClient: NodeHttpClient.layerUndici,
       cloudflareDns: FakeCloudflareDns.layer(),
       buildKit: FakeBuildKit.layer,
-      selfContainers: FakeUpdates.selfContainers(options.dataDir),
+      selfContainers: FakeUpdates.selfContainers(options.dataDir, slowOf(options)),
       releases: FakeUpdates.releases,
+      probe: UnitProbes.accepting,
     },
   );
 

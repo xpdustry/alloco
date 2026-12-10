@@ -20,7 +20,6 @@ export type Actor =
       readonly kind: "person";
       readonly personId: Ids.PersonId;
       readonly sessionId: Ids.SessionId;
-      readonly nodeAdmin: boolean;
     }
   | { readonly kind: "token"; readonly tokenId: Ids.TokenId; readonly personId: Ids.PersonId }
   | { readonly kind: "system"; readonly reason: string };
@@ -36,6 +35,8 @@ export const actorKey = (actor: Actor): Access.Actor => {
 export interface Loaded {
   readonly actor: Caller;
   readonly subject: PermissionMatrix.Subject;
+  /** When the credential ends by the clock alone; `null` for never. */
+  readonly expiresAt: number | null;
 }
 
 export const LEVEL_COLUMNS = {
@@ -45,7 +46,15 @@ export const LEVEL_COLUMNS = {
   configuration_level: Access.Level,
   network_level: Access.Level,
   access_level: Access.Level,
+  node_level: Access.Level,
 };
+
+/** `LEVEL_COLUMNS` as a select list, each qualified by the `role` table's alias. */
+export const levelColumns = (alias: string) =>
+  Arr.join(
+    Arr.map(Object.keys(LEVEL_COLUMNS), (column) => `${alias}.${column}`),
+    ", ",
+  );
 
 type LevelRow = Schema.Struct<typeof LEVEL_COLUMNS>["Type"];
 
@@ -57,14 +66,15 @@ export const levelsOf = (row: LevelRow): Access.Levels =>
     config: row.configuration_level,
     network: row.network_level,
     access: row.access_level,
+    node: row.node_level,
   });
 
 const SqliteBoolean = Schema.Literals([0, 1]);
 
 const HolderRow = Schema.Struct({
   person_id: Ids.PersonId,
-  node_admin: SqliteBoolean,
   secret_hash: Schema.String,
+  expires_at: Schema.NullOr(Schema.Int),
 });
 const GrantRow = Schema.Struct({ scope: Access.Scope, ...LEVEL_COLUMNS });
 const PlaceRow = Schema.Struct({
@@ -73,7 +83,16 @@ const PlaceRow = Schema.Struct({
   project: Schema.NullOr(Ids.ProjectId),
   unit: Schema.NullOr(Ids.UnitId),
 });
-const RoleRow = Schema.Struct({ organisation_id: Schema.NullOr(Ids.OrgId), ...LEVEL_COLUMNS });
+const LevelGrantRow = Schema.Struct({
+  scope: Access.Scope,
+  category: Access.Category,
+  level: Access.GrantedLevel,
+});
+const RoleRow = Schema.Struct({
+  id: Ids.RoleId,
+  organisation_id: Schema.NullOr(Ids.OrgId),
+  ...LEVEL_COLUMNS,
+});
 const ScopeRow = Schema.Struct({ scope: Access.Scope });
 const encodeScopes = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 
@@ -88,9 +107,12 @@ const placeOf = (row: typeof PlaceRow.Type): PermissionMatrix.Place | undefined 
 export const resolvePlaces = Effect.fn("PrincipalLoader.resolvePlaces")(function* (
   scopes: ReadonlyArray<string>,
 ) {
-  if (scopes.length === 0) return new Map<string, PermissionMatrix.Place>();
+  const found = new Map<string, PermissionMatrix.Place>();
+  if (Arr.contains(scopes, Access.NODE_SCOPE)) found.set(Access.NODE_SCOPE, PermissionMatrix.NODE);
+  const inside = Arr.filter(Arr.dedupe(scopes), (scope) => scope !== Access.NODE_SCOPE);
+  if (inside.length === 0) return found;
   const sql = yield* SqlClient.SqlClient;
-  const wanted = yield* Effect.orDie(encodeScopes(Arr.dedupe(scopes)));
+  const wanted = yield* Effect.orDie(encodeScopes(inside));
   const rows = yield* sql`
     SELECT wanted.value AS scope,
       coalesce(o.id, po.id, uo.id) AS org,
@@ -107,12 +129,17 @@ export const resolvePlaces = Effect.fn("PrincipalLoader.resolvePlaces")(function
     LEFT JOIN project up ON up.id = u.project_id AND up.deleted_at IS NULL
     LEFT JOIN organisation uo ON uo.id = up.organisation_id AND uo.deleted_at IS NULL
   `.pipe(Rows.all(PlaceRow));
-  return new Map(
-    Arr.flatMap(rows, (row) => {
-      const place = placeOf(row);
-      return place === undefined ? [] : [[row.scope, place] as const];
-    }),
-  );
+  for (const row of rows) {
+    const place = placeOf(row);
+    if (place !== undefined) found.set(row.scope, place);
+  }
+  return found;
+});
+
+/** One category at one level, every other at `none`. */
+const levelsOfGrant = (category: Access.Category, level: Access.Level): Access.Levels => ({
+  ...PermissionMatrix.NO_LEVELS,
+  [category]: level,
 });
 
 const grantsOf = Effect.fn("PrincipalLoader.grantsOf")(function* (
@@ -120,17 +147,30 @@ const grantsOf = Effect.fn("PrincipalLoader.grantsOf")(function* (
   id: string,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql`
-    SELECT held.scope, r.console_level, r.power_level, r.data_level, r.configuration_level,
-      r.network_level, r.access_level
+  const roles = yield* sql`
+    SELECT held.scope, ${sql.literal(levelColumns("r"))}
     FROM ${sql(holder.table)} AS held
     JOIN role r ON r.id = held.role_id AND r.deleted_at IS NULL
     WHERE held.${sql(holder.column)} = ${id}
   `.pipe(Rows.all(GrantRow));
-  const places = yield* resolvePlaces(Arr.map(rows, (row) => row.scope));
-  return Arr.flatMap(rows, (row): ReadonlyArray<PermissionMatrix.Grant> => {
-    const place = places.get(row.scope);
-    return place === undefined ? [] : [{ place, levels: levelsOf(row) }];
+  const levels =
+    holder.table === "membership"
+      ? []
+      : yield* sql`
+          SELECT scope, category, level FROM token_grant
+          WHERE token_id = ${id} AND category IS NOT NULL
+        `.pipe(Rows.all(LevelGrantRow));
+  const held = [
+    ...Arr.map(roles, (row) => ({ scope: row.scope, levels: levelsOf(row) })),
+    ...Arr.map(levels, (row) => ({
+      scope: row.scope,
+      levels: PermissionMatrix.clampLevels(levelsOfGrant(row.category, row.level)),
+    })),
+  ];
+  const places = yield* resolvePlaces(Arr.map(held, (grant) => grant.scope));
+  return Arr.flatMap(held, (grant): ReadonlyArray<PermissionMatrix.Grant> => {
+    const place = places.get(grant.scope);
+    return place === undefined ? [] : [{ place, levels: grant.levels }];
   });
 });
 
@@ -138,13 +178,13 @@ const MEMBERSHIPS = { table: "membership", column: "person_id" } as const;
 const TOKEN_GRANTS = { table: "token_grant", column: "token_id" } as const;
 
 const sessionHolder = (sql: SqlClient.SqlClient, id: Ids.SessionId, now: number) => sql`
-  SELECT s.person_id, p.node_admin, s.secret_hash FROM session s
+  SELECT s.person_id, s.secret_hash, s.expires_at FROM session s
   JOIN person p ON p.id = s.person_id AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
   WHERE s.id = ${id} AND s.revoked_at IS NULL AND s.expires_at > ${now}
 `;
 
 const tokenHolder = (sql: SqlClient.SqlClient, id: Ids.TokenId, now: number) => sql`
-  SELECT t.person_id, p.node_admin, t.secret_hash FROM token t
+  SELECT t.person_id, t.secret_hash, t.expires_at FROM token t
   JOIN person p ON p.id = t.person_id AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
   WHERE t.id = ${id} AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ${now})
 `;
@@ -165,67 +205,63 @@ export const loadSubject = Effect.fn("PrincipalLoader.loadSubject")(function* (
   if (row === undefined) {
     return yield* Unauthenticated.make({});
   }
-  const person: PermissionMatrix.Holder = {
-    nodeAdmin: row.node_admin === 1,
-    grants: yield* grantsOf(MEMBERSHIPS, row.person_id),
-  };
+  const person: PermissionMatrix.Holder = { grants: yield* grantsOf(MEMBERSHIPS, row.person_id) };
   if (principal.kind === "session") {
     const loaded: Loaded = {
-      actor: {
-        kind: "person",
-        personId: row.person_id,
-        sessionId: principal.id,
-        nodeAdmin: person.nodeAdmin,
-      },
+      actor: { kind: "person", personId: row.person_id, sessionId: principal.id },
       subject: { kind: "person", holder: person },
+      expiresAt: row.expires_at,
     };
     return loaded;
   }
-  const own: PermissionMatrix.Holder = {
-    nodeAdmin: false,
-    grants: yield* grantsOf(TOKEN_GRANTS, principal.id),
-  };
+  const own: PermissionMatrix.Holder = { grants: yield* grantsOf(TOKEN_GRANTS, principal.id) };
   const loaded: Loaded = {
     actor: { kind: "token", tokenId: principal.id, personId: row.person_id },
     subject: { kind: "token", own, owner: person },
+    expiresAt: row.expires_at,
   };
   return loaded;
 });
 
+/** What an active person holds; `undefined` for one who is gone or disabled. */
 export const loadPerson = Effect.fn("PrincipalLoader.loadPerson")(function* (
   personId: Ids.PersonId,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const row = yield* sql`
-    SELECT node_admin FROM person
+  const active = yield* sql`
+    SELECT count(*) AS count FROM person
     WHERE id = ${personId} AND deactivated_at IS NULL AND disabled_at IS NULL
-  `.pipe(Rows.oneOption(Schema.Struct({ node_admin: SqliteBoolean })));
-  if (Option.isNone(row)) return undefined;
-  const holder: PermissionMatrix.Holder = {
-    nodeAdmin: row.value.node_admin === 1,
-    grants: yield* grantsOf(MEMBERSHIPS, personId),
-  };
+  `.pipe(Rows.count);
+  if (active === 0) return undefined;
+  const holder: PermissionMatrix.Holder = { grants: yield* grantsOf(MEMBERSHIPS, personId) };
   return holder;
 });
 
 interface StoredRole {
   readonly org: Ids.OrgId | null;
+  readonly builtIn: boolean;
   readonly levels: Access.Levels;
 }
+
+export const isBuiltIn = (role: Ids.RoleId) =>
+  Arr.some(Access.BUILT_IN_ROLES, ({ id }) => id === role);
 
 const roleOf = (id: Ids.RoleId) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      SELECT organisation_id, console_level, power_level, data_level, configuration_level,
-        network_level, access_level
-      FROM role WHERE id = ${id} AND deleted_at IS NULL
+      SELECT r.id, r.organisation_id, ${sql.literal(levelColumns("r"))}
+      FROM role r WHERE r.id = ${id} AND r.deleted_at IS NULL
     `,
   ).pipe(
     Rows.oneOption(RoleRow),
     Effect.map(
       Option.match({
         onNone: (): StoredRole | undefined => undefined,
-        onSome: (row) => ({ org: row.organisation_id, levels: levelsOf(row) }),
+        onSome: (row) => ({
+          org: row.organisation_id,
+          builtIn: isBuiltIn(row.id),
+          levels: levelsOf(row),
+        }),
       }),
     ),
   );
@@ -385,14 +421,24 @@ const mountersOf = (volume: Ids.VolumeId | undefined) =>
         Effect.map(Arr.map((row) => Access.unitScope(row.unit_id))),
       );
 
+/**
+ * Where a role may be held. On the node: the built-in roles and the node's own. Inside an
+ * organisation: its own roles and the built-in ones, none of which may carry a Node level.
+ */
 const usableOn = (role: StoredRole, place: PermissionMatrix.Place) =>
-  role.org === null || role.org === place.org;
+  place.kind === "node"
+    ? role.org === null
+    : role.levels.node === "none" && (role.org === null ? role.builtIn : role.org === place.org);
 
 interface Wanted {
   readonly scope: Access.Scope;
-  readonly role: StoredRole;
+  /** The role handed out; `undefined` for a level granted with none. */
+  readonly role: StoredRole | undefined;
   readonly levels: Access.Levels;
 }
+
+const fits = ({ levels, role }: Wanted, place: PermissionMatrix.Place) =>
+  role === undefined ? levels.node === "none" || place.kind === "node" : usableOn(role, place);
 
 /** Resolves wanted grants to places; fails with `undefined` under `strict`, whereas role edits skip deleted scopes. */
 const handedOf = (
@@ -401,10 +447,10 @@ const handedOf = (
   strict: boolean,
 ): ReadonlyArray<PermissionMatrix.Grant> | undefined => {
   const handed: Array<PermissionMatrix.Grant> = [];
-  for (const { levels, role, scope } of wanted) {
-    const place = places.get(scope);
-    if (place !== undefined && usableOn(role, place)) {
-      handed.push({ place, levels });
+  for (const grant of wanted) {
+    const place = places.get(grant.scope);
+    if (place !== undefined && fits(grant, place)) {
+      handed.push({ place, levels: grant.levels });
     } else if (strict) {
       return undefined;
     }
@@ -417,9 +463,14 @@ const grantsWanted = Effect.fn("PrincipalLoader.grantsWanted")(function* (
 ) {
   const wanted: Array<Wanted> = [];
   for (const grant of grants) {
-    const role = yield* roleOf(grant.roleId);
-    if (role === undefined) return undefined;
-    wanted.push({ scope: grant.scope, role, levels: role.levels });
+    if ("roleId" in grant) {
+      const role = yield* roleOf(grant.roleId);
+      if (role === undefined) return undefined;
+      wanted.push({ scope: grant.scope, role, levels: role.levels });
+    } else {
+      const levels = levelsOfGrant(grant.category, grant.level);
+      wanted.push({ scope: grant.scope, role: undefined, levels });
+    }
   }
   return wanted;
 });
@@ -484,6 +535,12 @@ export const ownsTarget = (
     : ownsToken(actor.personId, targets.resource, now, own.live);
 };
 
+const isPersonId = Schema.is(Ids.PersonId);
+
+/** Everything the person a password reset lets in as holds. */
+const heldBy = (person: string | undefined) =>
+  person !== undefined && isPersonId(person) ? grantsOf(MEMBERSHIPS, person) : Effect.succeed([]);
+
 const recipesOnlyIn = (org: Ids.OrgId) =>
   SqlClient.SqlClient.use(
     (sql) => sql`SELECT recipes_only FROM organisation WHERE id = ${org}`,
@@ -516,6 +573,7 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
   const wanted = yield* wantedOf(action, targets, scope, roleId, role, now);
   if (wanted === undefined) return undefined;
   const mounters = yield* mountersOf(targets.volume);
+  const letIn = action === "person.resetPassword" ? yield* heldBy(targets.resource) : [];
   const named = Arr.filter([scope, origin], (held) => held !== undefined);
   const places = yield* resolvePlaces([
     ...named,
@@ -540,8 +598,9 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
     origin: origin === undefined ? undefined : places.get(origin),
     mounters: present(places, mounters),
     handed,
+    letIn,
     recipesOnly:
-      place !== undefined && PermissionMatrix.bindsRecipePolicy(action)
+      place !== undefined && place.kind !== "node" && PermissionMatrix.bindsRecipePolicy(action)
         ? yield* recipesOnlyIn(place.org)
         : undefined,
     customUnit:

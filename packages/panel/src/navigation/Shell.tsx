@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { AlertsBell } from "../alerts/AlertsBell.tsx";
 import { orgQuery, orgsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { useAwaitedStream, useLiveness } from "../api/events.ts";
@@ -46,18 +47,18 @@ import { Tooltip } from "../ui/Tooltip.tsx";
 import { usePlaceCrumbs, type Crumb } from "./crumbs.ts";
 import { orgOr, rememberOrg, useLastOrg } from "./lastOrg.ts";
 import { Link } from "./Link.tsx";
-import { MeContext } from "./me.ts";
+import { holdsOnNode, MeContext } from "./me.ts";
 import { setPalette } from "./palette.ts";
 import { Palette } from "./Palette.tsx";
 import { parseRoute, paths, useRoutePath, type Route } from "./router.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { Stream } from "./Stream.tsx";
 
-const Approvals = lazy(() =>
-  import("../approvals/Approvals.tsx").then((module) => ({ default: module.Approvals })),
-);
 const Account = lazy(() =>
   import("../auth/Account.tsx").then((module) => ({ default: module.Account })),
+);
+const TokenPage = lazy(() =>
+  import("../auth/TokenPage.tsx").then((module) => ({ default: module.TokenPage })),
 );
 const NodePage = lazy(() =>
   import("../node/NodePage.tsx").then((module) => ({ default: module.NodePage })),
@@ -174,13 +175,17 @@ const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame
     <OrgPage key={route.org} org={route.org} me={me} tab={route.tab} role={route.role} />
   ),
   shared: (route) => <SharedPage key={route.org} org={route.org} />,
-  approvals: () => <Approvals />,
   account: (_route, { me, org }) => <Account me={me} org={org} />,
+  token: (route) => <TokenPage key={route.token} token={route.token} />,
   orgs: (_route, { org }) => <OrgsPage current={org} />,
-  recipes: (_route, { me }) => <RecipesPage me={me} />,
+  recipes: (_route, { me, org }) => <RecipesPage me={me} org={org} />,
   recipe: (route, { me }) => <RecipeDetailPage key={route.recipe} me={me} recipe={route.recipe} />,
   node: (route, { me, org }) =>
-    me.person.nodeAdmin ? <NodePage me={me.person.id} tab={route.tab} /> : <NotFound org={org} />,
+    holdsOnNode(me, "node", "read") || holdsOnNode(me, "access", "read") ? (
+      <NodePage me={me.person.id} tab={route.tab} />
+    ) : (
+      <NotFound org={org} />
+    ),
   bootstrap: (_route, { org }) => <AlreadySetUp org={org} />,
   invite: () => <AcceptInvite />,
   "not-found": (_route, { org }) => <NotFound org={org} />,
@@ -199,8 +204,8 @@ const SECTIONS: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => string }
   server: () => "Servers",
   org: (route) => ORG_TAB_LABELS[route.tab],
   shared: () => "Shared",
-  approvals: () => "Requests",
   account: () => "Account",
+  token: () => "Account",
   orgs: () => "Organisations",
   recipes: () => "Recipes",
   recipe: () => "Recipe",
@@ -344,6 +349,7 @@ function TopBar({
       >
         <Search />
       </Button>
+      {org === null ? null : <AlertsBell org={org} />}
       {pending ? PENDING_LINE : null}
     </header>
   );
@@ -430,7 +436,7 @@ export function Shell({ me }: { readonly me: Schemas["Me"] }) {
               </ScrollArea>
             </main>
           </SidebarInset>
-          <Palette org={org} admin={me.person.nodeAdmin} />
+          <Palette org={org} />
           <Announcer />
         </SidebarProvider>
       </TooltipProvider>

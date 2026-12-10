@@ -4,15 +4,14 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
-import type { Authorizer } from "#access/Authorizer.ts";
+import { rightsChanged } from "#access/Authorizer.ts";
 import * as Rows from "#store/Rows.ts";
 
 const ReceiverRow = Schema.Struct({ receiving_organisation_id: Ids.OrgId });
 
 /** Removes memberships, token grants, pending invites, and active shares on a deleted scope and returns `rights.changed` events. */
 export const endScope = Effect.fn("Scopes.endScope")(function* (
-  authorizer: Authorizer["Service"],
-  place: { readonly scope: Access.Scope; readonly id: Ids.ProjectId | Ids.UnitId },
+  place: { readonly scope: Access.TenantScope; readonly id: Ids.ProjectId | Ids.UnitId },
   now: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
@@ -27,7 +26,7 @@ export const endScope = Effect.fn("Scopes.endScope")(function* (
     UPDATE share SET revoked_at = ${now} WHERE scope = ${scope} AND revoked_at IS NULL
     RETURNING receiving_organisation_id
   `.pipe(Rows.all(ReceiverRow));
-  const sourceRights = yield* authorizer.invalidateAllowances({ scope, resourceId: place.id });
+  const sourceRights = yield* rightsChanged({ scope, resourceId: place.id });
   const receivers = [...new Set(revoked.map((row) => row.receiving_organisation_id))];
   const receiverRights: ReadonlyArray<Events.EventDraft> = receivers.map((org) => ({
     type: "rights.changed",

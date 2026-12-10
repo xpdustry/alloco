@@ -78,6 +78,10 @@ export const Image = Schema.Struct({
   }).pipe(Schema.NullOr, Schema.optionalKey),
 });
 
+export const Distribution = Schema.Struct({
+  Descriptor: Schema.Struct({ digest: Schema.String }),
+});
+
 export const Progress = Schema.Struct({
   stream: Schema.String.pipe(Schema.optionalKey),
   error: Schema.String.pipe(Schema.optionalKey),
@@ -99,6 +103,7 @@ export const ContainerInspect = Schema.Struct({
     Pid: Schema.Finite,
     StartedAt: Schema.String,
     FinishedAt: Schema.String,
+    Health: Schema.Struct({ Status: Schema.String }).pipe(Schema.NullOr, Schema.optionalKey),
   }),
   Config: Schema.Struct({ Labels }),
   HostConfig: Schema.Struct({
@@ -108,6 +113,8 @@ export const ContainerInspect = Schema.Struct({
     CpuQuota: Count,
     PidsLimit: Schema.NullOr(Schema.Finite).pipe(Schema.optionalKey),
     RestartPolicy: Schema.Struct({ Name: Schema.String }).pipe(Schema.NullOr, Schema.optionalKey),
+    Tmpfs: Schema.Record(Schema.String, Schema.String).pipe(Schema.NullOr, Schema.optionalKey),
+    ShmSize: Count,
   }),
   Mounts: Schema.Array(
     Schema.Struct({

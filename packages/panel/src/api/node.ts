@@ -1,7 +1,7 @@
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
 
 import { toast } from "../ui/Toaster.tsx";
-import { api, isApprovalPending, read, useAction, type Schemas } from "./client.ts";
+import { api, read, useAction, type Schemas } from "./client.ts";
 import { keys } from "./keys.ts";
 
 export const nodeIdentityQuery = queryOptions({
@@ -12,12 +12,7 @@ export const nodeIdentityQuery = queryOptions({
 
 export const nodeHealthQuery = queryOptions({
   queryKey: keys.nodeHealth,
-  queryFn: async ({ signal }) => {
-    const answer = await read(api.GET("/v1/node/health", { signal }));
-    // Only an agent token's read waits for approval; the panel always reads as a person.
-    if (isApprovalPending(answer)) throw new Error("Node health is waiting for approval.");
-    return answer;
-  },
+  queryFn: ({ signal }) => read(api.GET("/v1/node/health", { signal })),
 });
 
 export const observedAt = (check: Schemas["NodeHealthCheck"]) => check.ranAt;

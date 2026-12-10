@@ -5,11 +5,18 @@ import * as Effect from "effect/Effect";
 
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
+import * as Client from "./Client.ts";
 import * as Render from "./Render.ts";
 
-export const showAccepted = Render.answer(Backups.OperationAccepted, (accepted) => [
-  `started ${accepted.operationId}; track with: alloco operation get ${accepted.operationId}`,
+const showStarted = Render.answer(Backups.OperationAccepted, ({ operationId }) => [
+  `started ${operationId}; wait for it with: alloco operation wait ${operationId}`,
 ]);
+const showDone = Render.answer(Backups.OperationAccepted, ({ operationId }) => [
+  `${operationId} done`,
+]);
+
+export const showAccepted = (accepted: Backups.OperationAccepted) =>
+  Effect.flatMap(Calls.waiting, (waited) => (waited ? showDone : showStarted)(accepted));
 
 const operationRow = (operation: Runtime.Operation) => [
   operation.id,
@@ -33,7 +40,6 @@ const operationLines = (operation: Runtime.Operation) => [
     ["kind", operation.kind],
     ["state", operation.state],
     ["actor", operation.actor],
-    ["request", Render.orDash(operation.requestId)],
     ["error", Render.orDash(operation.error)],
     ["output", Render.orDash(operation.outputCursor)],
   ]),
@@ -52,12 +58,12 @@ const operationLines = (operation: Runtime.Operation) => [
 const showOperation = Render.answer(Runtime.OperationSnapshot, (snapshot) =>
   operationLines(snapshot.operation),
 );
-const showRecovered = Render.answer(Runtime.Operation, operationLines);
+const showFinal = Render.answer(Runtime.Operation, operationLines);
 
 const showLog = Render.answer(Runtime.OperationLog, (log) => [
   ...Arr.flatMap(log.entries, (entry) => [
     `== step ${entry.step} ${entry.tag} (attempt ${entry.attempts}, ${entry.outcome}${entry.exitCode === null ? "" : ` ${entry.exitCode}`})`,
-    ...(entry.output === "" ? [] : [entry.output.trimEnd()]),
+    ...(entry.output === "" ? [] : [Render.program(entry.output.trimEnd())]),
   ]),
   ...(log.outputCursor === null ? [] : [`(continue with --after ${log.outputCursor})`]),
 ]);
@@ -65,27 +71,33 @@ const showLog = Render.answer(Runtime.OperationLog, (log) => [
 const operationList = Command.make(
   "list",
   {
-    scope: Args.place.pipe(Flag.optional),
+    ...Args.placeFlags,
     state: Args.flag("state", Events.OperationState, "Filter by operation state").pipe(
       Flag.optional,
     ),
     before: Args.flag("before", Ids.OperationId, "Pagination cursor (op_...)").pipe(Flag.optional),
     limit: Args.limit,
   },
-  ({ scope, state, before, limit }) =>
-    Calls.read(
-      (api) =>
-        api.operations.listOperations({
-          query: {
-            ...Args.some("scope", scope),
-            ...Args.some("state", state),
-            ...Args.some("before", before),
-            ...Args.some("limit", limit),
-          },
-        }),
-      showOperations,
+  ({ state, before, limit, ...given }) =>
+    Effect.flatMap(Args.maybePlace(given), (scope) =>
+      Calls.read(
+        (api) =>
+          api.operations.listOperations({
+            query: {
+              ...Args.some("scope", scope),
+              ...Args.some("state", state),
+              ...Args.some("before", before),
+              ...Args.some("limit", limit),
+            },
+          }),
+        showOperations,
+      ),
     ),
-).pipe(Command.withDescription("List visible operations, newest first"));
+).pipe(
+  Command.withDescription(
+    "List visible operations, newest first (--node lists the node's own, with Node read)",
+  ),
+);
 
 const operationGet = Command.make("get", { operation: Args.operation }, ({ operation }) =>
   Calls.read(
@@ -93,6 +105,19 @@ const operationGet = Command.make("get", { operation: Args.operation }, ({ opera
     showOperation,
   ),
 ).pipe(Command.withDescription("Show an operation and its steps"));
+
+const operationWait = Command.make("wait", { operation: Args.operation }, ({ operation }) =>
+  Effect.gen(function* () {
+    const api = yield* Client.connect;
+    const last = yield* Calls.operationEnd(api, operation);
+    const finished = yield* Calls.ended(last);
+    return yield* showFinal(finished);
+  }),
+).pipe(
+  Command.withDescription(
+    "Wait for an operation to end (--timeout to give up waiting). Exits 0 when done, 7 or its problem's code when not, 8 on timeout",
+  ),
+);
 
 const operationLog = Command.make(
   "log",
@@ -124,21 +149,30 @@ const operationRecover = Command.make(
       Runtime.OperationRecover.fields.decision,
       "Recovery action: retry or abandon",
     ),
-    approval: Calls.approval,
   },
-  ({ operation, decision, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.operations.recoverOperation({
-        params: { operationId: operation },
-        headers,
-        payload: { decision },
-      }),
-    ).pipe(Effect.flatMap(showRecovered)),
+  ({ operation, decision }) =>
+    Calls.send(
+      (api) =>
+        api.operations.recoverOperation({
+          params: { operationId: operation },
+          payload: { decision },
+        }),
+      {
+        until: decision === "abandon" ? "stopped" : "done",
+        reread: (_api, _recovered, finished) => Effect.succeed(finished),
+      },
+    ).pipe(Effect.flatMap(showFinal)),
 ).pipe(Command.withDescription("Retry or abandon an operation needing attention"));
 
 export const operation = Command.make("operation").pipe(
   Command.withDescription("Inspect and recover durable operations"),
-  Command.withSubcommands([operationList, operationGet, operationLog, operationRecover]),
+  Command.withSubcommands([
+    operationList,
+    operationGet,
+    operationWait,
+    operationLog,
+    operationRecover,
+  ]),
 );
 
 const showHistory = Render.answer(History.HistoryPage, (page) => [
@@ -157,25 +191,31 @@ const showHistory = Render.answer(History.HistoryPage, (page) => [
 const historyList = Command.make(
   "list",
   {
-    scope: Args.place,
+    ...Args.placeFlags,
     before: Args.flag("before", Ids.HistoryEntryId, "Pagination cursor (his_...)").pipe(
       Flag.optional,
     ),
     limit: Args.limit,
   },
-  ({ scope, before, limit }) =>
-    Calls.read(
-      (api) =>
-        api.history.listHistory({
-          query: {
-            scope,
-            ...Args.some("before", before),
-            ...Args.some("limit", limit),
-          },
-        }),
-      showHistory,
+  ({ before, limit, ...given }) =>
+    Effect.flatMap(Args.placeOf(given), (scope) =>
+      Calls.read(
+        (api) =>
+          api.history.listHistory({
+            query: {
+              scope,
+              ...Args.some("before", before),
+              ...Args.some("limit", limit),
+            },
+          }),
+        showHistory,
+      ),
     ),
-).pipe(Command.withDescription("List audit entries for a scope, newest first"));
+).pipe(
+  Command.withDescription(
+    "List audit entries of an organisation, project, unit or the node, newest first (the node's own need Node read)",
+  ),
+);
 
 export const history = Command.make("history").pipe(
   Command.withDescription("View the audit log"),

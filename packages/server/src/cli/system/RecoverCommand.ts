@@ -123,7 +123,7 @@ const credentialsProblem = {
 };
 
 const accountsProblem = {
-  what: "The restored database holds every account as it was when the backup was taken, whatever --revoke-credentials did: its password of then, enabled again if disabled or removed since, with the roles, organization memberships and node admin it had.",
+  what: "The restored database holds every account as it was when the backup was taken, whatever --revoke-credentials did: its password of then, enabled again if disabled or removed since, with the roles and memberships, the node's included, it had.",
   fix: "before starting alloco, `alloco recover reset-password` every account whose password changed since; once it runs, review Node → People and each organization's members, and disable or demote what changed since",
 };
 

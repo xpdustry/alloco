@@ -22,7 +22,7 @@ import * as TestStore from "./TestStore.ts";
 import { WriteDb } from "./WriteDb.ts";
 
 const TABLES = [
-  "approval_request",
+  "alert",
   "backup",
   "backup_policy",
   "bootstrap_token",
@@ -30,6 +30,8 @@ const TABLES = [
   "build_quota",
   "dns_record",
   "domain_claim",
+  "domain_verification_override",
+  "domain_zone",
   "effective_spec",
   "file_redaction",
   "gateway_fence",
@@ -57,7 +59,6 @@ const TABLES = [
   "run",
   "secret_version",
   "session",
-  "session_allowance",
   "share",
   "stop_intent",
   "token",
@@ -82,11 +83,13 @@ const SECRET_REF_SCANNED = [
 
 /** The other `*_json` and `*secret_version_id` columns, and why none names a secret version. */
 const SECRET_REF_EXEMPT: Readonly<Record<string, string>> = {
-  "approval_request.constraints_json": "what an approval allows, never a value",
-  "approval_request.targets_json": "the ids a call names",
+  "alert.detail_json": "names and counts an alert shows, never a value",
+  "alert.related_json": "the ids of units an alert also concerns",
   "backup_policy.destination_json": "a bucket and the integration id reaching it",
   "backup_policy.tiers_json": "retention counts",
   "backup.destination_json": "a bucket and the integration id reaching it",
+  "domain_claim.last_check_json": "what a DNS check asked and heard, all of it public DNS",
+  "domain_verification_override.hostnames_json": "hostnames a node admin exempted",
   "health_finding.check_json": "a finding's text",
   "history_entry.detail_json": "history redacts secret values before it records",
   "history_entry.targets_json": "the ids an entry names",
@@ -96,8 +99,7 @@ const SECRET_REF_EXEMPT: Readonly<Record<string, string>> = {
   "operation_step.writer_states_json": "units and their states",
   "organisation.allowed_recipe_ids_json": "recipe ids",
   "recipe.share_groups_json": "group names and ids",
-  "session_allowance.constraints_json": "what an allowance allows, never a value",
-  "session_allowance.targets_json": "the ids a call names",
+  "run.ready_probe_json": "a readiness check's answer",
   "unit.applied_limits_json": "resource limits",
   "unit.limits_json": "resource limits",
   "volume_allocation.preparation_json": "how a volume was prepared",
@@ -115,6 +117,7 @@ const RoleRow = Schema.Struct({
   configuration_level: Schema.String,
   network_level: Schema.String,
   access_level: Schema.String,
+  node_level: Schema.String,
 });
 
 const InstallationRow = Schema.Struct({
@@ -227,7 +230,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
     ),
   );
 
-  it.effect("seeds migration 1's built-in roles as the live ones still are", () =>
+  it.effect("seeds the built-in roles as the live ones still are", () =>
     unseeded(
       Effect.gen(function* () {
         const readDb = yield* ReadDb;
@@ -235,7 +238,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           SqlClient.SqlClient.use((sql) =>
             sql`
             SELECT id, name, console_level, power_level, data_level, configuration_level,
-              network_level, access_level
+              network_level, access_level, node_level
             FROM role WHERE organisation_id IS NULL ORDER BY id
           `.pipe(Rows.all(RoleRow)),
           ),
@@ -252,6 +255,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
             configuration_level: levels.config,
             network_level: levels.network,
             access_level: levels.access,
+            node_level: levels.node,
           })),
         );
       }),

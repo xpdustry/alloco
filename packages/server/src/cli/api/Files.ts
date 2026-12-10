@@ -1,4 +1,4 @@
-import { Api, type Backups, type Errors, Files, Ids } from "@alloco/contract";
+import { Api, type Backups, Files, Ids } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, Command, Flag } from "effect/cli";
@@ -85,7 +85,9 @@ const fileRead = Command.make(
       if (text.encoding === "base64") {
         return yield* usage(`${at} is binary (not UTF-8); use --out FILE or --json`);
       }
-      yield* Console.log(text.content);
+      // A file's text is passed on as it is unless a terminal would be the one to read it.
+      const interactive = yield* Render.Interactive;
+      yield* interactive ? Render.out(Render.program(text.content)) : Console.log(text.content);
     }),
 ).pipe(Command.withDescription("Read a file from a unit's volumes"));
 
@@ -149,9 +151,8 @@ const fileWrite = Command.make(
       Flag.optional,
     ),
     version,
-    approval: Calls.approval,
   },
-  ({ unit, path: at, content, from, version: base, approval }) =>
+  ({ unit, path: at, content, from, version: base }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       if (Option.isSome(content) === Option.isSome(from)) {
@@ -160,12 +161,12 @@ const fileWrite = Command.make(
       const bytes = Option.isSome(from)
         ? yield* fs.readFile(from.value)
         : encoder.encode(Option.getOrElse(content, () => ""));
-      yield* Calls.send(approval, (api, headers) =>
+      yield* Calls.send((api) =>
         api.files.writeFile({
           params: { unitId: unit },
           ...(base === NEW
-            ? { query: { path: at, createOnly: true }, headers }
-            : { query: { path: at }, headers: { ...headers, "if-match": base } }),
+            ? { query: { path: at, createOnly: true }, headers: {} }
+            : { query: { path: at }, headers: { "if-match": base } }),
           payload: bytes,
         }),
       );
@@ -178,34 +179,24 @@ const fileWrite = Command.make(
 
 /** Sends a change the node does as an operation and waits for it to end. */
 const settled = <E, R>(
-  approval: Option.Option<Ids.RequestId>,
-  request: (
-    api: Client.V1,
-    headers: Calls.Approved,
-  ) => Effect.Effect<Backups.OperationAccepted | Errors.ApprovalPending, E, R>,
+  request: (api: Client.V1) => Effect.Effect<Backups.OperationAccepted, E, R>,
 ) =>
   Effect.flatMap(Client.connect, (api) =>
-    Effect.flatMap(Calls.sendOn(api, approval, request), (accepted) =>
+    Effect.flatMap(Calls.sendOn(api, request), (accepted) =>
       Calls.awaitOperation(api, accepted.operationId),
     ),
   );
 
-const fileMkdir = Command.make(
-  "mkdir",
-  { unit: Args.unit, path, approval: Calls.approval },
-  ({ unit, path: at, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.files.makeDirectory({ params: { unitId: unit }, headers, payload: { path: at } }),
-    ).pipe(Effect.andThen(Render.done(`created ${at}`, { path: at }))),
+const fileMkdir = Command.make("mkdir", { unit: Args.unit, path }, ({ unit, path: at }) =>
+  Calls.send((api) =>
+    api.files.makeDirectory({ params: { unitId: unit }, payload: { path: at } }),
+  ).pipe(Effect.andThen(Render.done(`created ${at}`, { path: at }))),
 ).pipe(Command.withDescription("Create a directory"));
 
-const fileDelete = Command.make(
-  "delete",
-  { unit: Args.unit, path, approval: Calls.approval },
-  ({ unit, path: at, approval }) =>
-    settled(approval, (api, headers) =>
-      api.files.deleteFile({ params: { unitId: unit }, headers, payload: { path: at } }),
-    ).pipe(Effect.andThen(Render.done(`deleted ${at}`, { path: at }))),
+const fileDelete = Command.make("delete", { unit: Args.unit, path }, ({ unit, path: at }) =>
+  settled((api) => api.files.deleteFile({ params: { unitId: unit }, payload: { path: at } })).pipe(
+    Effect.andThen(Render.done(`deleted ${at}`, { path: at })),
+  ),
 ).pipe(Command.withDescription("Delete a file or directory, waiting until it is gone"));
 
 const showRoots = Render.answer(Files.FileRoots, (roots) =>
@@ -235,11 +226,10 @@ const fileRename = Command.make(
     unit: Args.unit,
     from: pathArgument("from", "Path to move"),
     to: pathArgument("to", "New path; never replaces what is there"),
-    approval: Calls.approval,
   },
-  ({ unit, from, to, approval }) =>
-    settled(approval, (api, headers) =>
-      api.files.renameFile({ params: { unitId: unit }, headers, payload: { from, to } }),
+  ({ unit, from, to }) =>
+    settled((api) =>
+      api.files.renameFile({ params: { unitId: unit }, payload: { from, to } }),
     ).pipe(Effect.andThen(Render.done(`moved ${from} to ${to}`, { from, to }))),
 ).pipe(Command.withDescription("Rename or move a file or directory"));
 
@@ -250,13 +240,11 @@ const fileExtract = Command.make(
     archive: pathArgument("archive", "Archive to extract: tar (plain, gz, xz, zst, bz2) or zip"),
     into: pathArgument("into", "Directory to extract into"),
     replace: replace("existing files (directories are merged either way)"),
-    approval: Calls.approval,
   },
-  ({ unit, archive, into, replace: replaced, approval }) =>
-    settled(approval, (api, headers) =>
+  ({ unit, archive, into, replace: replaced }) =>
+    settled((api) =>
       api.files.extractArchive({
         params: { unitId: unit },
-        headers,
         payload: { archive, into, replace: replaced },
       }),
     ).pipe(Effect.andThen(Render.done(`extracted ${archive} into ${into}`, { archive, into }))),
@@ -272,13 +260,11 @@ const fileCompress = Command.make(
       "Archive to write; its extension picks the format: .tar.gz, .tar.xz, .tar.zst, .zip, or .tar",
     ),
     replace: replace("an existing archive"),
-    approval: Calls.approval,
   },
-  ({ unit, source, archive, replace: replaced, approval }) =>
-    settled(approval, (api, headers) =>
+  ({ unit, source, archive, replace: replaced }) =>
+    settled((api) =>
       api.files.compressArchive({
         params: { unitId: unit },
-        headers,
         payload: { source, archive, replace: replaced },
       }),
     ).pipe(
@@ -309,7 +295,6 @@ const upload = Effect.fn("Files.upload")(function* (
   at: string,
   local: string,
   base: string,
-  approval: Option.Option<Ids.RequestId>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const info = yield* fs
@@ -320,10 +305,9 @@ const upload = Effect.fn("Files.upload")(function* (
   if (info.type !== "File") return yield* usage(`${local} is not a regular file`);
   const totalBytes = Number(info.size);
   const api = yield* Client.connect;
-  const started = yield* Calls.sendOn(api, approval, (client, headers) =>
+  const started = yield* Calls.sendOn(api, (client) =>
     client.files.createUpload({
       params: { unitId: unit },
-      headers,
       payload: { path: at, totalBytes, ifMatch: base === NEW ? null : base },
     }),
   );
@@ -336,16 +320,14 @@ const upload = Effect.fn("Files.upload")(function* (
         offset,
         Math.min(started.chunkBytes, totalBytes - offset),
       );
-      const progressed = yield* Calls.sendOn(api, Option.none(), (client, headers) =>
-        client.files.appendUploadChunk({ params, query: { offset }, headers, payload: chunk }),
+      const progressed = yield* Calls.sendOn(api, (client) =>
+        client.files.appendUploadChunk({ params, query: { offset }, payload: chunk }),
       );
       offset = progressed.offset;
     }
-    return yield* Calls.sendOn(api, Option.none(), (client, headers) =>
-      client.files.completeUpload({ params, headers }),
-    );
+    return yield* Calls.sendOn(api, (client) => client.files.completeUpload({ params }));
   });
-  const abort = Effect.ignore(api.files.abortUpload({ params, headers: {} }));
+  const abort = Effect.ignore(api.files.abortUpload({ params }));
   const accepted = yield* send.pipe(Effect.onError(() => abort));
   // Accepted, the node owns the upload until its operation ends: neither a failed read of it nor
   // Ctrl-C says anything about the upload. Refused, it would hold its size against the volume.
@@ -365,9 +347,8 @@ const fileUpload = Command.make(
     path,
     local: Argument.String("local").pipe(Argument.withDescription("Local file to upload")),
     version,
-    approval: Calls.approval,
   },
-  ({ unit, path: at, local, version: base, approval }) => upload(unit, at, local, base, approval),
+  ({ unit, path: at, local, version: base }) => upload(unit, at, local, base),
 ).pipe(Command.withDescription("Upload a local file of any size, one chunk at a time"));
 
 export const file = Command.make("file").pipe(

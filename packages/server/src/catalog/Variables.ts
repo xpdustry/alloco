@@ -10,14 +10,8 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-  type Seen,
-} from "#access/Authorizer.ts";
-import type { ApprovalRequired, Forbidden } from "#access/Errors.ts";
+import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
+import type { Forbidden } from "#access/Errors.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { resourceChanged } from "#events/Drafts.ts";
@@ -61,11 +55,10 @@ interface Shape {
     principal: Principal,
     owner: Owner,
     edits: ReadonlyArray<E>,
-    options?: RunOptions,
     guard?: EditGuard<E>,
   ) => Effect.Effect<ReadonlyArray<Catalog.Variable>, RunFailure<NotFound | Invalid | Conflict>>;
   /**
-   * Decrypts a secret for a person with `config.write` on `owner`. Commits the `secret.revealed`
+   * Decrypts a secret for a caller with `config.write` on `owner`. Commits the `secret.revealed`
    * history entry before decrypting so no reveal goes unrecorded.
    */
   readonly reveal: (
@@ -74,10 +67,7 @@ interface Shape {
     key: string,
   ) => Effect.Effect<
     Catalog.RevealedSecret,
-    | Exclude<RunFailure<NotFound>, ApprovalRequired>
-    | SecretNotFound
-    | SecretDecryptError
-    | StoreFailure
+    RunFailure<NotFound> | SecretNotFound | SecretDecryptError | StoreFailure
   >;
 }
 
@@ -94,7 +84,7 @@ const VariableRow = Schema.Struct({
 const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
 const SealedRow = Schema.Struct({ secret_version_id: Ids.SecretVersionId });
 
-const scopeOf = (owner: Owner): Access.Scope =>
+const scopeOf = (owner: Owner): Access.TenantScope =>
   owner.kind === "project" ? Access.projectScope(owner.id) : Access.unitScope(owner.id);
 
 const ownerColumn = (sql: SqlClient.SqlClient, owner: Owner) =>
@@ -188,9 +178,9 @@ const recordReveal = Effect.fn("Variables.recordReveal")(function* (
   return appended;
 });
 
-const ownerOf = (scope: Access.Scope): Owner | undefined => {
+const ownerOf = (scope: Access.TenantScope): Owner | undefined => {
   const place = Access.parseScope(scope);
-  return place.kind === "org" ? undefined : place;
+  return place.kind === "project" || place.kind === "unit" ? place : undefined;
 };
 
 const basedOn = (edit: Edit) => (edit.op === "keep" ? undefined : edit.revision);
@@ -292,19 +282,12 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  /** Wraps secret values in `Redacted` so the authorizer digests them without storing plaintext. */
-  const payloadOf = (edits: ReadonlyArray<Edit>) =>
-    Arr.map(edits, (one) =>
-      one.op === "set" && one.kind === "secret" ? { ...one, value: Redacted.make(one.value) } : one,
-    );
-
   const edit: Shape["edit"] = Effect.fn("Variables.edit")(
-    function* (principal, owner, edits, options, guard) {
+    function* (principal, owner, edits, guard) {
       return yield* authorizer.run(
         principal,
         "config.write",
         { scope: scopeOf(owner) },
-        { edits: payloadOf(edits) },
         Effect.fn("Variables.editBody")(function* (proof) {
           const target = ownerOf(proof.targets.scope);
           if (target === undefined) {
@@ -326,34 +309,27 @@ const make = Effect.gen(function* () {
             ],
           };
         }),
-        options,
       );
     },
   );
 
   const reveal: Shape["reveal"] = Effect.fn("Variables.reveal")(function* (principal, owner, key) {
-    const version = yield* authorizer
-      .run(
-        principal,
-        "secret.reveal",
-        { scope: scopeOf(owner) },
-        { key },
-        Effect.fn("Variables.revealBody")(function* (proof) {
-          const target = ownerOf(proof.targets.scope);
-          if (target === undefined) {
-            return yield* NotFound.make({ resource: proof.targets.scope });
-          }
-          yield* organisationOf(target);
-          const sealed = yield* sealedVersion(target, key);
-          const now = yield* Clock.currentTimeMillis;
-          const appended = yield* recordReveal(proof.actor, target, key, now);
-          return { result: sealed, events: [appended] };
-        }),
-      )
-      .pipe(
-        // `secret.reveal` is person-only and never returns `ApprovalRequired`.
-        Effect.catchTags({ ApprovalRequired: (asked) => Effect.die(asked) }),
-      );
+    const version = yield* authorizer.run(
+      principal,
+      "secret.reveal",
+      { scope: scopeOf(owner) },
+      Effect.fn("Variables.revealBody")(function* (proof) {
+        const target = ownerOf(proof.targets.scope);
+        if (target === undefined) {
+          return yield* NotFound.make({ resource: proof.targets.scope });
+        }
+        yield* organisationOf(target);
+        const sealed = yield* sealedVersion(target, key);
+        const now = yield* Clock.currentTimeMillis;
+        const appended = yield* recordReveal(proof.actor, target, key, now);
+        return { result: sealed, events: [appended] };
+      }),
+    );
     const opened = yield* secrets.decryptVersion(version);
     const revealed: Catalog.RevealedSecret = { value: Redacted.value(opened) };
     return revealed;

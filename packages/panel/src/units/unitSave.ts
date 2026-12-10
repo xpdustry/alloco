@@ -1,17 +1,18 @@
-import { isApprovalPending, type Schemas } from "../api/client.ts";
+import type { Schemas } from "../api/client.ts";
 import { isStale } from "../api/problem.ts";
 import { same } from "../api/seen.ts";
 
 type Unit = Schemas["Unit"];
-export type Edit = Omit<Schemas["UnitUpdate"], "revision">;
+/** The panel always sends a whole process, which the server merges like any other patch. */
+export type Edit = Omit<Schemas["UnitUpdate"], "revision" | "process"> & {
+  readonly process?: Schemas["ProcessInput"];
+};
 
 export type Outcome =
   | { readonly kind: "saved" }
-  | { readonly kind: "approval" }
   | { readonly kind: "stale" }
   | { readonly kind: "refused"; readonly error: unknown }
   | { readonly kind: "restarted" }
-  | { readonly kind: "restart-approval" }
   | { readonly kind: "restart-failed"; readonly error: unknown };
 
 const operationIdOf = (saved: unknown): string | null =>
@@ -33,7 +34,6 @@ export const saveThenRestart = async (
   } catch (error) {
     return isStale(error) ? { kind: "stale" } : { kind: "refused", error };
   }
-  if (isApprovalPending(saved)) return { kind: "approval" };
   const operationId = operationIdOf(saved);
   if (operationId !== null && waitForOperation !== undefined) {
     try {
@@ -44,8 +44,8 @@ export const saveThenRestart = async (
   }
   if (restart === null) return { kind: "saved" };
   try {
-    const restarted = await restart();
-    return isApprovalPending(restarted) ? { kind: "restart-approval" } : { kind: "restarted" };
+    await restart();
+    return { kind: "restarted" };
   } catch (error) {
     return { kind: "restart-failed", error };
   }

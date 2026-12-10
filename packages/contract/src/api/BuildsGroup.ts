@@ -9,15 +9,7 @@ import * as Schema from "effect/Schema";
 import * as Builds from "../Builds.ts";
 import * as Ids from "../Ids.ts";
 import { Authentication } from "./Authentication.ts";
-import {
-  acceptedWith,
-  changed,
-  Approved,
-  EngineRefusals,
-  ProjectParams,
-  Query,
-  Refusals,
-} from "./Endpoints.ts";
+import { acceptedWith, EngineRefusals, ProjectParams, Query, Refusals } from "./Endpoints.ts";
 
 const BuildParams = { buildId: Ids.BuildId };
 
@@ -30,7 +22,6 @@ export class BuildsGroup extends HttpApiGroup.make("builds")
     }),
     HttpApiEndpoint.post("createBuild", "/projects/:projectId/builds", {
       params: ProjectParams,
-      headers: Approved,
       payload: Builds.BuildCreate,
       success: acceptedWith(Builds.BuildAccepted),
       error: EngineRefusals,
@@ -48,8 +39,7 @@ export class BuildsGroup extends HttpApiGroup.make("builds")
     }),
     HttpApiEndpoint.post("cancelBuild", "/builds/:buildId/cancel", {
       params: BuildParams,
-      headers: Approved,
-      success: changed(Builds.Build),
+      success: Builds.Build,
       error: Refusals,
     }),
   )

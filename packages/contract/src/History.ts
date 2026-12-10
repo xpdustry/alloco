@@ -34,7 +34,6 @@ export const HistoryEntry = Schema.Struct({
   verb: Schema.String,
   detail: Detail,
   operationId: Schema.NullOr(Ids.OperationId),
-  requestId: Schema.NullOr(Ids.RequestId),
 }).annotate({
   identifier: "HistoryEntry",
   description:

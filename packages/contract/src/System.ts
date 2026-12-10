@@ -1,6 +1,6 @@
 /**
- * Wire schemas for node-admin routes: accounts, `alloco.db` backups, node and gateway status,
- * and server logs. Every route here requires a node admin session (never an agent token).
+ * Wire schemas for the node's own routes: accounts, `alloco.db` backups, node and gateway status,
+ * and server logs. Accounts take Access on the `node` scope, the rest the Node category there.
  */
 import * as Schema from "effect/Schema";
 
@@ -15,6 +15,12 @@ const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 export const Person = Schema.Struct({
   ...PersonSummary.fields,
+  nodeMembership: Schema.NullOr(
+    Schema.Struct({ id: Ids.MembershipId, roleId: Ids.RoleId }),
+  ).annotate({
+    description:
+      "The role the person holds on the `node` scope, such as Node Admin; `null` for none. Granted, changed and removed as any membership is.",
+  }),
   disabled: Schema.Boolean,
   createdAt: Schema.DateTimeUtcFromString,
   activeSessionCount: Count,
@@ -33,20 +39,19 @@ export const PersonList = Schema.Struct({
 export const PersonCreate = Schema.Struct({
   username: Username,
   password: Password,
-  nodeAdmin: Schema.optionalKey(Schema.Boolean),
 }).annotate({
   identifier: "PersonCreate",
-  description: "A new account with an initial password the node admin hands over themselves.",
+  description:
+    "A new account with an initial password to hand over. It holds nothing until it is granted a membership.",
 });
 export type PersonCreate = typeof PersonCreate.Type;
 
 export const PersonUpdate = Schema.Struct({
-  nodeAdmin: Schema.optionalKey(Schema.Boolean),
-  disabled: Schema.optionalKey(Schema.Boolean),
+  disabled: Schema.Boolean,
 }).annotate({
   identifier: "PersonUpdate",
   description:
-    "Grants or takes the node admin switch, or disables and re-enables the account. The last active node admin can lose neither: that refuses as a conflict coded `last_node_admin`.",
+    "Disables or re-enables the account. The last active person holding both Node full and Access full on `node` cannot be disabled: that refuses as a conflict coded `last_node_admin`, as removing or lowering their membership there does.",
 });
 export type PersonUpdate = typeof PersonUpdate.Type;
 
@@ -163,6 +168,36 @@ export const DEFAULT_BUILD_SETTINGS: BuildSettings = {
   memoryBytes: 4 * GiB,
   diskBytes: 20 * GiB,
   timeoutMinutes: 30,
+};
+
+export const StartSettings = Schema.Struct({
+  maxConcurrentStarts: bounded(1, 64).annotate({
+    description:
+      "How many servers alloco starts on its own at once: after a reboot, after a crash, or when it finds one stopped that should run. Each holds its turn until it is ready. A start a person or a token asks for never waits for a turn.",
+  }),
+  readyTimeoutSeconds: bounded(5, 3600).annotate({
+    description:
+      "How long a start may take to become ready once it has its turn, unless its own readiness says otherwise. After that its turn goes to the next server, and the servers that start after it start anyway, with an alert.",
+  }),
+}).annotate({
+  identifier: "StartSettings",
+  description: "How alloco paces the starts it makes on its own.",
+});
+export type StartSettings = typeof StartSettings.Type;
+
+export const RevisedStartSettings = Schema.Struct({
+  ...StartSettings.fields,
+  revision: Revision,
+}).annotate({
+  identifier: "RevisedStartSettings",
+  description:
+    "How alloco paces the starts it makes on its own. Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
+});
+export type RevisedStartSettings = typeof RevisedStartSettings.Type;
+
+export const DEFAULT_START_SETTINGS: StartSettings = {
+  maxConcurrentStarts: 4,
+  readyTimeoutSeconds: 300,
 };
 
 export const DEFAULT_SYSTEM_LOG_LIMIT = 100;

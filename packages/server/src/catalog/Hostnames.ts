@@ -48,3 +48,11 @@ export const check = (input: string): Checked => {
 
 export const within = (hostname: string, zone: string): boolean =>
   hostname === zone || Str.endsWith(`.${zone}`)(hostname);
+
+/** `name`, then each name above it, down to its top-level domain. */
+export const ancestry = (name: string): ReadonlyArray<string> => {
+  const labels = Str.split(name, ".");
+  return Arr.map(Arr.range(0, labels.length - 1), (index) =>
+    Arr.join(Arr.drop(labels, index), "."),
+  );
+};

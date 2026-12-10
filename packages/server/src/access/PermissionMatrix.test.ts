@@ -20,6 +20,7 @@ const site = Ids.UnitId.make(`unt_${suffix(3)}`);
 const far = Ids.UnitId.make(`unt_${suffix(4)}`);
 const elsewhere = Ids.ProjectId.make(`prj_${suffix(3)}`);
 
+const { NODE } = PermissionMatrix;
 const inA: PermissionMatrix.Place = { kind: "org", org: orgA };
 const inB: PermissionMatrix.Place = { kind: "org", org: orgB };
 const inGames: PermissionMatrix.Place = { kind: "project", org: orgA, project: games };
@@ -29,50 +30,111 @@ const onLobby: PermissionMatrix.Place = { kind: "unit", org: orgA, project: game
 const onSite: PermissionMatrix.Place = { kind: "unit", org: orgA, project: web, unit: site };
 const onFar: PermissionMatrix.Place = { kind: "unit", org: orgB, project: elsewhere, unit: far };
 
-const [OWNER, HOST, OPERATOR, VIEWER] = Arr.map(Access.BUILT_IN_ROLES, (role) => role.levels);
-
-const role = (levels: Access.Levels | undefined): Access.Levels => {
-  assert.isDefined(levels);
-  return levels;
+const levelsOf = (id: Ids.RoleId): Access.Levels => {
+  const found = Arr.findFirst(Access.BUILT_IN_ROLES, (role) => role.id === id);
+  assert.isTrue(found._tag === "Some", id);
+  return found._tag === "Some" ? found.value.levels : PermissionMatrix.NO_LEVELS;
 };
 
+const OWNER = levelsOf(Access.OWNER_ROLE_ID);
+const HOST = levelsOf(Access.HOST_ROLE_ID);
+const OPERATOR = levelsOf(Access.OPERATOR_ROLE_ID);
+const VIEWER = levelsOf(Access.VIEWER_ROLE_ID);
+const NODE_ADMIN = levelsOf(Access.NODE_ADMIN_ROLE_ID);
+const NODE_OPERATOR = levelsOf(Access.NODE_OPERATOR_ROLE_ID);
+const NODE_VIEWER = levelsOf(Access.NODE_VIEWER_ROLE_ID);
+
+/** One category at one level, as a token's level grant is loaded. */
+const only = (category: Access.Category, level: Access.Level): Access.Levels =>
+  PermissionMatrix.clampLevels({ ...PermissionMatrix.NO_LEVELS, [category]: level });
+
 const holding = (
-  ...grants: ReadonlyArray<readonly [PermissionMatrix.Place, Access.Levels | undefined]>
-) => ({
-  nodeAdmin: false,
-  grants: Arr.map(grants, ([place, levels]): PermissionMatrix.Grant => ({
-    place,
-    levels: role(levels),
-  })),
+  ...grants: ReadonlyArray<readonly [PermissionMatrix.Place, Access.Levels]>
+): PermissionMatrix.Holder => ({
+  grants: Arr.map(grants, ([place, levels]): PermissionMatrix.Grant => ({ place, levels })),
 });
+
+const ADMIN = holding([NODE, NODE_ADMIN]);
+/** Manages the node's people and nothing else. */
+const PEOPLE = holding([NODE, only("access", "full")]);
 
 const person = (holder: PermissionMatrix.Holder): PermissionMatrix.Subject => ({
   kind: "person",
   holder,
 });
-const NODE_ADMIN: PermissionMatrix.Holder = { nodeAdmin: true, grants: [] };
 
 const token = (
   own: PermissionMatrix.Holder,
   owner: PermissionMatrix.Holder,
-): PermissionMatrix.Subject => ({
-  kind: "token",
-  own,
-  owner,
-});
+): PermissionMatrix.Subject => ({ kind: "token", own, owner });
+
+const decide = PermissionMatrix.decide;
 
 const statusOf = (
   subject: PermissionMatrix.Subject,
   action: Access.Action,
   facts: PermissionMatrix.Facts,
-) => PermissionMatrix.decide(subject, action, facts).status;
+) => decide(subject, action, facts).status;
+
+const level = (
+  category: Access.Category,
+  wanted: Access.Level,
+  place: PermissionMatrix.Place,
+): Access.MissingRight => ({
+  kind: "level",
+  category,
+  level: wanted,
+  scope: PermissionMatrix.scopeOf(place),
+});
+
+const ALLOW: PermissionMatrix.Decision = {
+  status: "allow",
+  reason: null,
+  missing: [],
+  cause: null,
+};
+
+const PERSON_ONLY: PermissionMatrix.Decision = {
+  status: "deny",
+  reason: "Sign in as a person to do this.",
+  missing: [{ kind: "person" }],
+  cause: "rights",
+};
+
+const beyondOwner = (missing: ReadonlyArray<Access.MissingRight>): PermissionMatrix.Decision => ({
+  status: "deny",
+  reason: "The token's owner lacks the rights for this.",
+  missing,
+  cause: "rights",
+});
+
+const beyondToken = (
+  missing: ReadonlyArray<{
+    readonly kind: "level";
+    readonly category: Access.Category;
+    readonly level: Access.GrantedLevel;
+    readonly scope: Access.Scope;
+  }>,
+): PermissionMatrix.Decision => ({
+  status: "deny",
+  reason: "The token lacks the rights for this. Its owner can add them.",
+  missing,
+  cause: "rights",
+  extend: Arr.map(missing, ({ category, level: wanted, scope }) => ({
+    category,
+    level: wanted,
+    scope,
+  })),
+});
 
 const LEVELS = ["none", "read", "write", "full"] as const;
+
+const byString = Arr.sort(Order.String);
 
 describe("access/PermissionMatrix", () => {
   it("clamps every category to the levels it has", () => {
     const clamped = Record.map(PermissionMatrix.CATEGORIES, (_, category) =>
-      Arr.map(LEVELS, (level) => PermissionMatrix.clamp(category, level)),
+      Arr.map(LEVELS, (wanted) => PermissionMatrix.clamp(category, wanted)),
     );
     assert.deepStrictEqual(clamped, {
       console: ["none", "read", "write", "write"],
@@ -80,7 +142,8 @@ describe("access/PermissionMatrix", () => {
       data: ["none", "read", "write", "full"],
       config: ["none", "read", "write", "full"],
       network: ["read", "read", "write", "write"],
-      access: ["none", "read", "write", "write"],
+      access: ["none", "read", "write", "full"],
+      node: ["none", "read", "write", "full"],
     });
     assert.deepStrictEqual(Arr.map(LEVELS, PermissionMatrix.rank), [0, 1, 2, 3]);
     assert.deepStrictEqual(
@@ -91,6 +154,7 @@ describe("access/PermissionMatrix", () => {
         config: "none",
         network: "none",
         access: "full",
+        node: "full",
       }),
       {
         console: "write",
@@ -98,65 +162,34 @@ describe("access/PermissionMatrix", () => {
         data: "full",
         config: "none",
         network: "read",
-        access: "write",
+        access: "full",
+        node: "full",
       },
     );
   });
 
-  it("keeps the four built-in roles at their decided levels", () => {
+  it("keeps the built-in roles at their decided levels: four in organisations, three on the node", () => {
     assert.deepStrictEqual(
-      Arr.map(Access.BUILT_IN_ROLES, ({ id, levels, name }) => [id, name, levels]),
+      Arr.map(Access.BUILT_IN_ROLES, ({ levels, name }) => [name, levels.access, levels.node]),
       [
-        [
-          "rol_00000000000000000000000001",
-          "Owner",
-          {
-            console: "write",
-            power: "write",
-            data: "full",
-            config: "full",
-            network: "write",
-            access: "write",
-          },
-        ],
-        [
-          "rol_00000000000000000000000004",
-          "Host",
-          {
-            console: "write",
-            power: "write",
-            data: "full",
-            config: "write",
-            network: "write",
-            access: "read",
-          },
-        ],
-        [
-          "rol_00000000000000000000000002",
-          "Operator",
-          {
-            console: "write",
-            power: "write",
-            data: "write",
-            config: "read",
-            network: "read",
-            access: "read",
-          },
-        ],
-        [
-          "rol_00000000000000000000000003",
-          "Viewer",
-          {
-            console: "read",
-            power: "read",
-            data: "read",
-            config: "read",
-            network: "read",
-            access: "read",
-          },
-        ],
+        ["Owner", "write", "none"],
+        ["Host", "read", "none"],
+        ["Operator", "read", "none"],
+        ["Viewer", "read", "none"],
+        ["Node Admin", "full", "full"],
+        ["Node Operator", "none", "write"],
+        ["Node Viewer", "none", "read"],
       ],
     );
+    assert.deepStrictEqual(NODE_ADMIN, {
+      console: "write",
+      power: "write",
+      data: "full",
+      config: "full",
+      network: "write",
+      access: "full",
+      node: "full",
+    });
     assert.isTrue(
       Arr.every(Access.BUILT_IN_ROLES, ({ levels }) =>
         Record.every(
@@ -168,7 +201,7 @@ describe("access/PermissionMatrix", () => {
     );
   });
 
-  it("keeps Full to what leaves the recipe sandbox or cannot be undone", () => {
+  it("keeps Full to what leaves the recipe sandbox, cannot be undone, or runs the node", () => {
     const fullNeeds = Arr.flatMap(Access.Action.literals, (action) =>
       Arr.filterMap(
         PermissionMatrix.needsOf(action, { place: onPaper, customUnit: true }) ?? [],
@@ -178,7 +211,10 @@ describe("access/PermissionMatrix", () => {
             : Result.failVoid,
       ),
     );
-    assert.deepStrictEqual(Arr.sort(fullNeeds, Order.String), [
+    assert.deepStrictEqual(byString(fullNeeds), [
+      "access:person.resetPassword",
+      "config:backupPolicy.delete",
+      "config:backupPolicy.update",
       "config:build.cancel",
       "config:build.create",
       "config:org.update",
@@ -190,6 +226,12 @@ describe("access/PermissionMatrix", () => {
       "data:volume.delete",
       "data:volume.restore",
       "data:volume.setBackupPolicy",
+      "node:node.settings.update",
+      "node:org.delete",
+      "node:org.setDomainVerification",
+      "node:system.update",
+      "node:systemBackup.create",
+      "node:systemBackup.delete",
     ]);
     const operator = person(holding([inGames, OPERATOR]));
     assert.deepStrictEqual(
@@ -202,20 +244,31 @@ describe("access/PermissionMatrix", () => {
     );
   });
 
-  it("lets a role cover its place and everything inside it, and touch what contains it", () => {
-    const places = [inA, inGames, onPaper, onLobby, inWeb, inB];
+  it("lets the node cover everything, and nothing but the node cover the node", () => {
+    const places = [NODE, inA, inGames, onPaper, onLobby, inWeb, inB];
     const matrix = (
       relation: (held: PermissionMatrix.Place, target: PermissionMatrix.Place) => boolean,
     ) =>
-      Arr.map([inA, inGames, onPaper], (held) =>
+      Arr.map([NODE, inA, inGames, onPaper], (held) =>
         Arr.join(
           Arr.map(places, (target) => (relation(held, target) ? "x" : ".")),
           "",
         ),
       );
-    assert.deepStrictEqual(matrix(PermissionMatrix.covers), ["xxxxx.", ".xxx..", "..x..."]);
-    assert.deepStrictEqual(matrix(PermissionMatrix.touches), ["xxxxx.", "xxxx..", "xxx..."]);
-    assert.deepStrictEqual(Arr.map([inA, inGames, onPaper], PermissionMatrix.scopeOf), [
+    assert.deepStrictEqual(matrix(PermissionMatrix.covers), [
+      "xxxxxxx",
+      ".xxxxx.",
+      "..xxx..",
+      "...x...",
+    ]);
+    assert.deepStrictEqual(matrix(PermissionMatrix.touches), [
+      "xxxxxxx",
+      "xxxxxx.",
+      "xxxxx..",
+      "xxxx...",
+    ]);
+    assert.deepStrictEqual(Arr.map([NODE, inA, inGames, onPaper], PermissionMatrix.scopeOf), [
+      Access.NODE_SCOPE,
       Access.orgScope(orgA),
       Access.projectScope(games),
       Access.unitScope(paper),
@@ -228,50 +281,29 @@ describe("access/PermissionMatrix", () => {
       Record.map(PermissionMatrix.CATEGORIES, (_, category) =>
         PermissionMatrix.levelOn(holder, category, target),
       );
-    assert.deepStrictEqual(levels(onPaper), role(OWNER));
-    assert.deepStrictEqual(levels(onLobby), role(OPERATOR));
-    assert.deepStrictEqual(levels(inGames), role(OPERATOR));
-    assert.deepStrictEqual(levels(onSite), role(VIEWER));
-    assert.deepStrictEqual(levels(inA), role(VIEWER));
+    assert.deepStrictEqual(levels(onPaper), OWNER);
+    assert.deepStrictEqual(levels(onLobby), OPERATOR);
+    assert.deepStrictEqual(levels(inGames), OPERATOR);
+    assert.deepStrictEqual(levels(onSite), VIEWER);
+    assert.deepStrictEqual(levels(inA), VIEWER);
+    assert.deepStrictEqual(levels(NODE), PermissionMatrix.NO_LEVELS, "nothing inside covers it");
     assert.isTrue(PermissionMatrix.can(holder, "config", "full", onPaper));
     assert.isFalse(PermissionMatrix.can(holder, "config", "full", onLobby));
   });
 
-  it("floors Power and Network at Read for whoever sees the place, and for nobody else", () => {
-    const caretaker = holding([
-      onPaper,
-      {
-        console: "none",
-        power: "none",
-        data: "write",
-        config: "none",
-        network: "none",
-        access: "none",
-      },
-    ]);
+  it("floors Power and Network at Read for whoever sees a place inside, never on the node", () => {
+    const caretaker = holding([onPaper, only("data", "write")]);
     const levels = (target: PermissionMatrix.Place) =>
       Record.map(PermissionMatrix.CATEGORIES, (_, category) =>
         PermissionMatrix.levelOn(caretaker, category, target),
       );
-    const floorOnly = {
-      console: "none",
-      power: "read",
-      data: "none",
-      config: "none",
-      network: "read",
-      access: "none",
-    };
+    const floorOnly = { ...PermissionMatrix.NO_LEVELS, power: "read", network: "read" } as const;
     assert.deepStrictEqual(levels(onPaper), { ...floorOnly, data: "write" });
     assert.deepStrictEqual(levels(inGames), floorOnly, "the project of a server they hold");
     assert.deepStrictEqual(levels(inA), floorOnly, "the organisation of a server they hold");
-    assert.deepStrictEqual(levels(onLobby), {
-      console: "none",
-      power: "none",
-      data: "none",
-      config: "none",
-      network: "none",
-      access: "none",
-    });
+    assert.deepStrictEqual(levels(onLobby), PermissionMatrix.NO_LEVELS);
+    assert.deepStrictEqual(levels(NODE), PermissionMatrix.NO_LEVELS, "the node has no floor");
+    assert.deepStrictEqual(PermissionMatrix.nodeLevels(caretaker), PermissionMatrix.NO_LEVELS);
     assert.deepStrictEqual(
       Arr.map([onPaper, inGames, inA, onLobby, inB], (target) =>
         PermissionMatrix.sees(caretaker, target),
@@ -280,98 +312,178 @@ describe("access/PermissionMatrix", () => {
     );
   });
 
-  it("gives the node admin every category's cap everywhere, as a person", () => {
-    const levels = Record.map(PermissionMatrix.CATEGORIES, (_, category) =>
-      PermissionMatrix.levelOn(NODE_ADMIN, category, inB),
+  it("lets a role on the node reach every organisation, as a person", () => {
+    const levels = (holder: PermissionMatrix.Holder, target: PermissionMatrix.Place) =>
+      Record.map(PermissionMatrix.CATEGORIES, (_, category) =>
+        PermissionMatrix.levelOn(holder, category, target),
+      );
+    assert.deepStrictEqual(levels(ADMIN, onFar), NODE_ADMIN);
+    assert.deepStrictEqual(levels(ADMIN, NODE), NODE_ADMIN);
+    assert.deepStrictEqual(PermissionMatrix.nodeLevels(ADMIN), NODE_ADMIN);
+    const watcher = holding([NODE, NODE_VIEWER]);
+    assert.deepStrictEqual(levels(watcher, onFar), NODE_VIEWER);
+    assert.deepStrictEqual(PermissionMatrix.nodeLevels(watcher), NODE_VIEWER);
+    assert.isTrue(PermissionMatrix.sees(watcher, onSite));
+    assert.deepStrictEqual(
+      [
+        statusOf(person(watcher), "org.read", { place: inB }),
+        statusOf(person(watcher), "power.read", { place: onFar }),
+        statusOf(person(watcher), "config.read", { place: onFar }),
+      ],
+      ["allow", "allow", "deny"],
     );
-    assert.deepStrictEqual(levels, role(OWNER));
-    assert.isTrue(PermissionMatrix.sees(NODE_ADMIN, onSite));
-    assert.strictEqual(PermissionMatrix.organisationsSeen(person(NODE_ADMIN)), "all");
+    assert.strictEqual(PermissionMatrix.organisationsSeen(person(ADMIN)), "all");
+    assert.strictEqual(PermissionMatrix.organisationsSeen(person(watcher)), "all");
   });
 
   it("holds grant ceilings: nobody hands out a level they lack where it lands", () => {
     const operator = holding([inGames, OPERATOR]);
     const owner = holding([inGames, OWNER]);
-    assert.isTrue(PermissionMatrix.coversRole(operator, role(VIEWER), inGames));
-    assert.isTrue(PermissionMatrix.coversRole(operator, role(OPERATOR), onPaper));
-    assert.isFalse(PermissionMatrix.coversRole(operator, role(OWNER), onPaper));
-    assert.isFalse(PermissionMatrix.coversRole(operator, role(VIEWER), inWeb), "another project");
-    assert.isFalse(
-      PermissionMatrix.coversRole(owner, role(VIEWER), inA),
-      "above where they hold it",
-    );
+    assert.isTrue(PermissionMatrix.coversRole(operator, VIEWER, inGames));
+    assert.isTrue(PermissionMatrix.coversRole(operator, OPERATOR, onPaper));
+    assert.isFalse(PermissionMatrix.coversRole(operator, OWNER, onPaper));
+    assert.isFalse(PermissionMatrix.coversRole(operator, VIEWER, inWeb), "another project");
+    assert.isFalse(PermissionMatrix.coversRole(owner, VIEWER, inA), "above where they hold it");
 
     assert.isFalse(
-      PermissionMatrix.canGrantRoleOnScope(operator, role(VIEWER), inGames),
+      PermissionMatrix.canGrantRoleOnScope(operator, VIEWER, inGames),
       "covering a role is not enough without Access write",
     );
-    assert.isTrue(PermissionMatrix.canGrantRoleOnScope(owner, role(OWNER), onPaper));
-    assert.isFalse(PermissionMatrix.canGrantRoleOnScope(owner, role(VIEWER), inWeb));
+    assert.isTrue(PermissionMatrix.canGrantRoleOnScope(owner, OWNER, onPaper));
+    assert.isFalse(PermissionMatrix.canGrantRoleOnScope(owner, VIEWER, inWeb));
+  });
+
+  it("hands out roles on the node with Access full there, and within the giver's own rights", () => {
+    const orgOwner = holding([inA, OWNER]);
+    const nodeWriter = holding([NODE, { ...NODE_OPERATOR, access: "write" }]);
+    const deputy = holding([NODE, { ...NODE_OPERATOR, access: "full" }]);
+    assert.deepStrictEqual(
+      Arr.map([orgOwner, nodeWriter, PEOPLE, deputy, ADMIN], (holder) => [
+        PermissionMatrix.canGrantRoleOnScope(holder, NODE_VIEWER, NODE),
+        PermissionMatrix.canGrantRoleOnScope(holder, NODE_OPERATOR, NODE),
+        PermissionMatrix.canGrantRoleOnScope(holder, NODE_ADMIN, NODE),
+        PermissionMatrix.canGrantRoleOnScope(holder, OWNER, inB),
+      ]),
+      [
+        [false, false, false, false],
+        [false, false, false, false],
+        [false, false, false, false],
+        [true, true, false, false],
+        [true, true, true, true],
+      ],
+      "an organisation's Owner, Access write or Node levels alone, Node write, then Node Admin",
+    );
+    assert.isTrue(
+      PermissionMatrix.canGrantRoleOnScope(nodeWriter, only("power", "read"), inB),
+      "Access write on the node is Access write in every organisation",
+    );
+
+    const grants = (holder: PermissionMatrix.Holder, levels: Access.Levels) =>
+      decide(person(holder), "member.grant", {
+        place: NODE,
+        handed: [{ place: NODE, levels }],
+      });
+    assert.deepStrictEqual(grants(ADMIN, NODE_ADMIN), ALLOW);
+    assert.deepStrictEqual(grants(PEOPLE, NODE_VIEWER), {
+      status: "deny",
+      reason: "Missing rights.",
+      missing: [level("node", "read", NODE)],
+      cause: "ceiling",
+    });
+    assert.deepStrictEqual(
+      grants(orgOwner, NODE_VIEWER),
+      {
+        status: "deny",
+        reason: "Missing rights.",
+        missing: [level("access", "full", NODE)],
+        cause: "rights",
+      },
+      "without the call's own right, nothing of the role handed out is named",
+    );
+    assert.deepStrictEqual(
+      Arr.map(
+        ["role.create", "role.update", "role.delete", "member.grant", "member.remove"] as const,
+        (action) => PermissionMatrix.needsOf(action, { place: NODE })?.[0],
+      ),
+      Arr.map(Arr.range(1, 5), (): PermissionMatrix.Need => ({
+        kind: "level",
+        category: "access",
+        level: "full",
+        place: NODE,
+        ceiling: false,
+      })),
+    );
+    assert.deepStrictEqual(
+      PermissionMatrix.needsOf("member.update", { place: NODE, origin: inA }),
+      [
+        { kind: "level", category: "access", level: "full", place: NODE, ceiling: false },
+        { kind: "level", category: "access", level: "write", place: inA, ceiling: false },
+      ],
+      "moving someone from an organisation onto the node takes each end's own level",
+    );
+    assert.deepStrictEqual(PermissionMatrix.needsOf("role.create", { place: inGames }), [
+      { kind: "level", category: "access", level: "write", place: inA, ceiling: false },
+    ]);
   });
 
   it("rechecks every holder when a role is edited", () => {
-    const owner = holding([inGames, OWNER]);
-    const raised = { ...role(VIEWER), data: "full" } as const;
-    assert.isTrue(
-      PermissionMatrix.canEditRoleForAllHolders(owner, raised, [inGames, onPaper, onLobby]),
-    );
-    assert.isFalse(
-      PermissionMatrix.canEditRoleForAllHolders(owner, raised, [onPaper, onSite]),
-      "one holder sits where the editor holds nothing",
-    );
-    assert.isTrue(
-      PermissionMatrix.canEditRoleForAllHolders(owner, raised, []),
-      "nobody holds it yet",
-    );
-
+    const raised = { ...VIEWER, data: "full" } as const;
     const editing = { place: inA, handed: [{ place: onSite, levels: raised }] };
-    const decision = PermissionMatrix.decide(
-      person(holding([inA, OPERATOR])),
-      "role.update",
-      editing,
-    );
+    const decision = decide(person(holding([inA, OPERATOR])), "role.update", editing);
     assert.strictEqual(decision.status, "deny");
     assert.strictEqual(decision.cause, "rights", "Access write on the organisation is missing too");
-    const ceilingOnly = PermissionMatrix.decide(
-      person(holding([inA, { ...role(OPERATOR), access: "write" }])),
-      "role.update",
-      editing,
+    assert.deepStrictEqual(
+      decide(person(holding([inA, { ...OPERATOR, access: "write" }])), "role.update", editing),
+      {
+        status: "deny",
+        reason: "Missing rights.",
+        missing: [level("data", "full", onSite)],
+        cause: "ceiling",
+      },
     );
-    assert.deepStrictEqual(ceilingOnly, {
-      status: "deny",
-      reason: "Missing rights.",
-      missing: [{ kind: "level", category: "data", level: "full", scope: Access.unitScope(site) }],
-      cause: "ceiling",
-    });
+    assert.strictEqual(
+      statusOf(person(holding([inA, OWNER])), "role.update", { place: inA, handed: [] }),
+      "allow",
+      "nobody holds it yet",
+    );
+    const nodeRole = { ...NODE_VIEWER, node: "write" } as const;
+    assert.deepStrictEqual(
+      decide(person(holding([NODE, { ...NODE_VIEWER, access: "full" }])), "role.update", {
+        place: NODE,
+        handed: [{ place: NODE, levels: nodeRole }],
+      }),
+      {
+        status: "deny",
+        reason: "Missing rights.",
+        missing: [level("node", "write", NODE)],
+        cause: "ceiling",
+      },
+      "a node role is raised only to what its editor holds on the node",
+    );
   });
 
   it("allows or refuses a person, naming what is missing", () => {
     const operator = person(holding([inGames, OPERATOR]));
-    assert.deepStrictEqual(PermissionMatrix.decide(operator, "power.restart", { place: onPaper }), {
-      status: "allow",
-      reason: null,
-      missing: [],
-      cause: null,
-    });
-    assert.deepStrictEqual(PermissionMatrix.decide(operator, "config.write", { place: onPaper }), {
+    assert.deepStrictEqual(decide(operator, "power.restart", { place: onPaper }), ALLOW);
+    assert.deepStrictEqual(decide(operator, "config.write", { place: onPaper }), {
       status: "deny",
       reason: "Missing rights.",
-      missing: [
-        { kind: "level", category: "config", level: "write", scope: Access.unitScope(paper) },
-      ],
+      missing: [level("config", "write", onPaper)],
       cause: "rights",
     });
     assert.deepStrictEqual(
-      PermissionMatrix.decide(operator, "org.read", { place: inB }),
+      decide(operator, "org.read", { place: inB }),
       PermissionMatrix.NO_TARGET,
     );
     assert.strictEqual(statusOf(operator, "org.read", { place: inA }), "allow");
-    assert.deepStrictEqual(
-      PermissionMatrix.decide(operator, "org.setBudget", { place: inA }).missing,
-      [{ kind: "nodeAdmin" }],
-    );
-    assert.strictEqual(statusOf(person(NODE_ADMIN), "org.setBudget", { place: inA }), "allow");
-    assert.deepStrictEqual(PermissionMatrix.decide(operator, "power.restart", {}), {
+    assert.deepStrictEqual(decide(operator, "org.setBudget", { place: inA }), {
+      status: "deny",
+      reason: "Missing rights.",
+      missing: [level("node", "write", NODE)],
+      cause: "rights",
+    });
+    assert.strictEqual(statusOf(person(ADMIN), "org.setBudget", { place: inA }), "allow");
+    assert.deepStrictEqual(decide(operator, "power.restart", {}), {
       status: "deny",
       reason: "The target does not exist.",
       missing: [],
@@ -382,32 +494,219 @@ describe("access/PermissionMatrix", () => {
       "an organisation has no project",
     );
     assert.strictEqual(
-      PermissionMatrix.decide(person(NODE_ADMIN), "power.restart", { place: inGames }).cause,
+      decide(person(ADMIN), "power.restart", { place: inGames }).cause,
       "target",
       "a server's action lands on a server, never on its project",
     );
   });
 
-  it("keeps node administration to node admins", () => {
+  it("maps each node action to the level it takes on the node", () => {
+    const onNode = (action: Access.Action) =>
+      Arr.filterMap(PermissionMatrix.needsOf(action, { place: inA, handed: [] }) ?? [], (need) =>
+        need.kind === "level" && need.place.kind === "node"
+          ? Result.succeed(`${need.category}:${need.level}`)
+          : Result.failVoid,
+      );
+    const none: Readonly<Record<string, ReadonlyArray<string>>> = {};
+    const grouped = Arr.reduce(Access.Action.literals, none, (groups, action) =>
+      Arr.reduce(onNode(action), groups, (acc, need) => ({
+        ...acc,
+        [need]: [...(acc[need] ?? []), action],
+      })),
+    );
+    assert.deepStrictEqual(Record.map(grouped, byString), {
+      "node:read": byString([
+        "node.health.read",
+        "node.operations.read",
+        "system.read",
+        "system.builds.read",
+      ]),
+      "node:write": byString([
+        "org.create",
+        "org.setBudget",
+        "org.addPortRange",
+        "org.releasePortRange",
+        "org.setPortRanges",
+        "org.setRecipePolicy",
+        "recipe.write",
+        "system.builds.update",
+        "gateway.reconcile",
+        "node.alerts.update",
+      ]),
+      "node:full": byString([
+        "node.settings.update",
+        "system.update",
+        "systemBackup.create",
+        "systemBackup.delete",
+        "org.setDomainVerification",
+        "org.delete",
+      ]),
+      "access:read": ["person.list"],
+      "access:write": byString(["person.create", "person.update", "person.revokeSessions"]),
+      "access:full": ["person.resetPassword"],
+    });
+  });
+
+  it("refuses a node action for what is missing, never as a target that does not exist", () => {
+    const nobody = person(holding());
     const owner = person(holding([inA, OWNER]));
-    const nodeActions = [
-      "node.settings.update",
-      "node.health.read",
-      "recipe.write",
-      "org.create",
-      "org.delete",
-      "org.setBudget",
-      "org.addPortRange",
-      "org.releasePortRange",
-      "org.setPortRanges",
-    ] as const;
+    for (const subject of [nobody, owner]) {
+      assert.deepStrictEqual(decide(subject, "system.update", {}), {
+        status: "deny",
+        reason: "Missing rights.",
+        missing: [level("node", "full", NODE)],
+        cause: "rights",
+      });
+      assert.deepStrictEqual(decide(subject, "person.list", {}).missing, [
+        level("access", "read", NODE),
+      ]);
+    }
+    const viewer = person(holding([NODE, NODE_VIEWER]));
+    const operator = person(holding([NODE, NODE_OPERATOR]));
+    const probe = (action: Access.Action) =>
+      Arr.map([viewer, operator, person(ADMIN)], (subject) =>
+        statusOf(subject, action, { place: inA }),
+      );
+    assert.deepStrictEqual(probe("node.health.read"), ["allow", "allow", "allow"]);
+    assert.deepStrictEqual(probe("org.setBudget"), ["deny", "allow", "allow"]);
+    assert.deepStrictEqual(probe("org.delete"), ["deny", "deny", "allow"]);
+    assert.deepStrictEqual(probe("person.list"), ["deny", "deny", "allow"]);
     assert.deepStrictEqual(
-      Arr.map(nodeActions, (action) => statusOf(owner, action, { place: inA })),
-      Arr.map(nodeActions, () => "deny"),
+      Arr.map(
+        ["person.list", "person.create", "person.update", "person.revokeSessions"] as const,
+        (action) => statusOf(person(PEOPLE), action, { place: inA }),
+      ),
+      ["allow", "allow", "allow", "allow"],
+    );
+    assert.strictEqual(statusOf(person(PEOPLE), "system.read", {}), "deny");
+  });
+
+  it("lets a password reset in only as someone the resetter covers whole", () => {
+    const resets = (subject: PermissionMatrix.Subject, held: PermissionMatrix.Holder) =>
+      decide(subject, "person.resetPassword", { letIn: held.grants });
+    assert.deepStrictEqual(resets(person(PEOPLE), holding()), ALLOW, "they hold nothing");
+    assert.deepStrictEqual(resets(person(PEOPLE), holding([onPaper, VIEWER])), {
+      status: "deny",
+      reason: "Missing rights.",
+      missing: [
+        level("console", "read", onPaper),
+        level("data", "read", onPaper),
+        level("config", "read", onPaper),
+      ],
+      cause: "ceiling",
+    });
+    assert.deepStrictEqual(resets(person(PEOPLE), ADMIN).cause, "ceiling");
+    assert.deepStrictEqual(resets(person(ADMIN), ADMIN), ALLOW);
+    assert.deepStrictEqual(resets(person(ADMIN), holding([inB, OWNER], [onPaper, VIEWER])), ALLOW);
+    assert.deepStrictEqual(
+      resets(person(holding([inA, OWNER])), holding([onPaper, VIEWER])).missing,
+      [level("access", "full", NODE)],
+      "covering the person is not enough without Access full on the node",
+    );
+  });
+
+  it("names only a reset's own right to whoever lacks it, and what the person holds after", () => {
+    const resets = (subject: PermissionMatrix.Subject, held: PermissionMatrix.Holder) =>
+      decide(subject, "person.resetPassword", { letIn: held.grants });
+    assert.deepStrictEqual(
+      resets(person(holding()), ADMIN),
+      {
+        status: "deny",
+        reason: "Missing rights.",
+        missing: [level("access", "full", NODE)],
+        cause: "rights",
+      },
+      "nothing of what a Node Admin holds is told to someone with no business resetting it",
     );
     assert.deepStrictEqual(
-      Arr.map(nodeActions, (action) => statusOf(person(NODE_ADMIN), action, { place: inA })),
-      Arr.map(nodeActions, () => "allow"),
+      resets(person(holding([inA, OWNER])), holding([inB, OWNER])),
+      resets(person(holding([inA, OWNER])), holding()),
+      "nor whether they hold anything, anywhere",
+    );
+    assert.deepStrictEqual(resets(person(PEOPLE), ADMIN), {
+      status: "deny",
+      reason: "Missing rights.",
+      missing: [
+        level("console", "write", NODE),
+        level("power", "write", NODE),
+        level("data", "full", NODE),
+        level("config", "full", NODE),
+        level("network", "write", NODE),
+        level("node", "full", NODE),
+      ],
+      cause: "ceiling",
+    });
+    assert.deepStrictEqual(
+      resets(person(holding([inA, OWNER])), holding([inB, OWNER])),
+      {
+        status: "deny",
+        reason: "Missing rights.",
+        missing: [level("access", "full", NODE)],
+        cause: "rights",
+      },
+      "a place the person holds that the resetter cannot see is no missing target",
+    );
+    assert.deepStrictEqual(
+      resets(token(holding([NODE, only("node", "read")]), ADMIN), holding([onPaper, VIEWER])),
+      beyondToken([
+        { kind: "level", category: "access", level: "full", scope: "node" },
+        { kind: "level", category: "console", level: "read", scope: `unit:${paper}` },
+        { kind: "level", category: "data", level: "read", scope: `unit:${paper}` },
+        { kind: "level", category: "config", level: "read", scope: `unit:${paper}` },
+        { kind: "level", category: "access", level: "read", scope: `unit:${paper}` },
+      ]),
+      "within its owner's rights, a token is told everything to add, in one link",
+    );
+    assert.deepStrictEqual(
+      resets(token(holding([NODE, NODE_ADMIN]), holding([inA, OWNER])), ADMIN),
+      beyondOwner([level("access", "full", NODE)]),
+      "beyond its owner, a token is told only the call's own right",
+    );
+  });
+
+  it("leaves changing an alert to whoever operates where it is filed", () => {
+    const viewer = person(holding([inGames, VIEWER]));
+    const operator = person(holding([inGames, OPERATOR]));
+    for (const place of [onPaper, inGames]) {
+      assert.strictEqual(statusOf(operator, "alert.update", { place }), "allow");
+      assert.deepStrictEqual(decide(viewer, "alert.update", { place }), {
+        status: "deny",
+        reason: "Missing rights.",
+        missing: [level("power", "write", place)],
+        cause: "rights",
+      });
+    }
+    assert.strictEqual(decide(operator, "alert.update", { place: onFar }).cause, "target");
+    assert.deepStrictEqual(
+      decide(token(holding([inGames, VIEWER]), holding([inGames, OPERATOR])), "alert.update", {
+        place: onPaper,
+      }),
+      beyondToken([{ kind: "level", category: "power", level: "write", scope: `unit:${paper}` }]),
+    );
+    assert.deepStrictEqual(
+      decide(token(holding([inGames, VIEWER]), holding([inGames, VIEWER])), "alert.update", {
+        place: onPaper,
+      }),
+      beyondOwner([level("power", "write", onPaper)]),
+      "its owner only reads the alert too",
+    );
+
+    const nodeAlert = (subject: PermissionMatrix.Subject) =>
+      statusOf(subject, "node.alerts.update", {});
+    assert.deepStrictEqual(
+      Arr.map(
+        [
+          operator,
+          person(ADMIN),
+          person(holding([NODE, NODE_OPERATOR])),
+          person(holding([NODE, NODE_VIEWER])),
+          token(holding([NODE, only("node", "write")]), ADMIN),
+          token(holding([NODE, only("node", "read")]), ADMIN),
+        ],
+        nodeAlert,
+      ),
+      ["deny", "allow", "allow", "deny", "allow", "deny"],
+      "an alert about the node: whoever holds Node write, a token too",
     );
   });
 
@@ -415,13 +714,11 @@ describe("access/PermissionMatrix", () => {
     const serverOwner = person(holding([onPaper, OWNER]));
     const projectOwner = person(holding([inGames, OWNER]));
     const deletes = (subject: PermissionMatrix.Subject) =>
-      PermissionMatrix.decide(subject, "unit.delete", { place: onPaper });
-    assert.deepStrictEqual(deletes(serverOwner).missing, [
-      { kind: "level", category: "config", level: "write", scope: Access.projectScope(games) },
-    ]);
+      decide(subject, "unit.delete", { place: onPaper });
+    assert.deepStrictEqual(deletes(serverOwner).missing, [level("config", "write", inGames)]);
     assert.strictEqual(deletes(projectOwner).status, "allow");
 
-    const dataFull = { ...role(VIEWER), data: "full" } as const;
+    const dataFull = { ...VIEWER, data: "full" } as const;
     const volume = { place: inGames, mounters: [onPaper, onLobby] };
     assert.strictEqual(
       statusOf(person(holding([onPaper, dataFull])), "volume.delete", volume),
@@ -433,12 +730,9 @@ describe("access/PermissionMatrix", () => {
       "allow",
     );
     assert.deepStrictEqual(
-      PermissionMatrix.decide(
-        person(holding([inGames, dataFull], [onPaper, OPERATOR])),
-        "volume.restore",
-        volume,
-      ).missing,
-      [{ kind: "level", category: "power", level: "write", scope: Access.unitScope(lobby) }],
+      decide(person(holding([inGames, dataFull], [onPaper, OPERATOR])), "volume.restore", volume)
+        .missing,
+      [level("power", "write", onLobby)],
       "every mounter is stopped and started: Power write on each",
     );
     assert.strictEqual(
@@ -456,106 +750,258 @@ describe("access/PermissionMatrix", () => {
   });
 
   it("needs Data write and Power write for save and restart", () => {
-    const dataOnly = { ...role(VIEWER), data: "write" } as const;
-    const powerOnly = { ...role(VIEWER), power: "write" } as const;
+    const dataOnly = { ...VIEWER, data: "write" } as const;
+    const powerOnly = { ...VIEWER, power: "write" } as const;
     const saves = (levels: Access.Levels) =>
-      PermissionMatrix.decide(person(holding([onPaper, levels])), "files.saveAndRestart", {
-        place: onPaper,
-      });
-    assert.deepStrictEqual(saves(dataOnly).missing, [
-      { kind: "level", category: "power", level: "write", scope: Access.unitScope(paper) },
-    ]);
-    assert.deepStrictEqual(saves(powerOnly).missing, [
-      { kind: "level", category: "data", level: "write", scope: Access.unitScope(paper) },
-    ]);
-    assert.strictEqual(saves(role(OPERATOR)).status, "allow");
+      decide(person(holding([onPaper, levels])), "files.saveAndRestart", { place: onPaper });
+    assert.deepStrictEqual(saves(dataOnly).missing, [level("power", "write", onPaper)]);
+    assert.deepStrictEqual(saves(powerOnly).missing, [level("data", "write", onPaper)]);
+    assert.strictEqual(saves(OPERATOR).status, "allow");
     assert.strictEqual(
       statusOf(person(holding([onPaper, dataOnly])), "files.write", { place: onPaper }),
       "allow",
     );
   });
 
-  it("reveals a secret to a person with Configuration write, and never to a token", () => {
+  it("reveals a secret to whoever may write it, a token included", () => {
     const reveals = (subject: PermissionMatrix.Subject) =>
-      PermissionMatrix.decide(subject, "secret.reveal", { place: onPaper });
+      decide(subject, "secret.reveal", { place: onPaper });
     assert.strictEqual(reveals(person(holding([inGames, OWNER]))).status, "allow");
     assert.deepStrictEqual(reveals(person(holding([inGames, OPERATOR]))).missing, [
-      { kind: "level", category: "config", level: "write", scope: Access.unitScope(paper) },
+      level("config", "write", onPaper),
     ]);
-    assert.strictEqual(reveals(person(holding([inGames, VIEWER]))).status, "deny");
-    const agent = reveals(token(holding([inA, OWNER]), holding([inA, OWNER])));
-    assert.strictEqual(agent.status, "deny", "never ask: no approval lets a token read one");
-    assert.deepStrictEqual(agent.missing, [{ kind: "person" }]);
+    assert.strictEqual(reveals(person(holding([inGames, HOST]))).status, "allow");
+    assert.deepStrictEqual(reveals(token(holding([inA, OWNER]), holding([inA, OWNER]))), ALLOW);
+    assert.deepStrictEqual(
+      reveals(token(holding([inA, VIEWER]), holding([inA, OWNER]))),
+      beyondToken([{ kind: "level", category: "config", level: "write", scope: `unit:${paper}` }]),
+    );
   });
 
-  it("lets a token act inside its grants, ask within its owner's, and refuses it beyond", () => {
+  it("allows a token what both it and its owner hold, and names what to add within its owner's", () => {
     const owner = holding([inA, OWNER]);
     const agent = token(holding([inGames, OPERATOR]), owner);
-    assert.strictEqual(statusOf(agent, "power.restart", { place: onPaper }), "allow");
-    assert.deepStrictEqual(PermissionMatrix.decide(agent, "unit.delete", { place: onPaper }), {
-      status: "ask",
-      reason: "This action needs the token owner's approval.",
-      missing: [
-        { kind: "level", category: "config", level: "write", scope: Access.projectScope(games) },
-      ],
-      cause: "rights",
-    });
+    assert.deepStrictEqual(decide(agent, "power.restart", { place: onPaper }), ALLOW);
     assert.deepStrictEqual(
-      PermissionMatrix.decide(agent, "power.restart", { place: onSite }),
+      decide(agent, "unit.delete", { place: onPaper }),
+      beyondToken([
+        { kind: "level", category: "config", level: "write", scope: `project:${games}` },
+      ]),
+    );
+    const reader = token(holding([inA, VIEWER]), owner);
+    assert.deepStrictEqual(
+      decide(reader, "volume.restore", { place: inGames, mounters: [onPaper, onLobby] }),
+      beyondToken([
+        { kind: "level", category: "data", level: "full", scope: `project:${games}` },
+        { kind: "level", category: "power", level: "write", scope: `unit:${paper}` },
+        { kind: "level", category: "power", level: "write", scope: `unit:${lobby}` },
+      ]),
+      "exactly the level grants that let it through, each where it is needed",
+    );
+    assert.deepStrictEqual(
+      decide(agent, "power.restart", { place: onSite }),
       PermissionMatrix.NO_TARGET,
       "its owner holds the site, its own grants reach nothing of it",
     );
     assert.deepStrictEqual(
-      PermissionMatrix.decide(agent, "power.restart", { place: onFar }),
+      decide(agent, "power.restart", { place: onFar }),
       PermissionMatrix.NO_TARGET,
-    );
-    const reader = token(holding([inA, VIEWER]), owner);
-    assert.strictEqual(
-      statusOf(reader, "power.restart", { place: onSite }),
-      "ask",
-      "a grant that only reads still reaches, so it may ask",
     );
     assert.strictEqual(
       statusOf(token(holding([onPaper, VIEWER]), owner), "unit.create", { place: inGames }),
-      "ask",
+      "deny",
       "a grant inside the project reaches it",
+    );
+    assert.notDeepEqual(
+      decide(token(holding([onPaper, VIEWER]), owner), "unit.create", { place: inGames }),
+      PermissionMatrix.NO_TARGET,
     );
 
     const outgrown = token(holding([inGames, OWNER]), holding([inGames, VIEWER]));
-    assert.strictEqual(
-      statusOf(outgrown, "power.restart", { place: onPaper }),
-      "deny",
+    assert.deepStrictEqual(
+      decide(outgrown, "power.restart", { place: onPaper }),
+      beyondOwner([level("power", "write", onPaper)]),
       "a token never acts above its owner, whatever its grants still say",
     );
-    assert.deepStrictEqual(PermissionMatrix.organisationsSeen(agent), new Set([orgA]));
     assert.deepStrictEqual(
-      PermissionMatrix.organisationsSeen(
-        token(holding([inA, VIEWER], [inB, VIEWER]), holding([inB, VIEWER])),
-      ),
-      new Set([orgB]),
+      decide(token(holding([inGames, VIEWER]), holding([inGames, VIEWER])), "config.write", {
+        place: onPaper,
+      }),
+      beyondOwner([level("config", "write", onPaper)]),
+      "what the owner lacks too is not offered to add",
     );
   });
 
-  it("lets a node admin's token ask for node health, and nobody else's", () => {
-    const asks = PermissionMatrix.decide(
-      token(holding([inA, VIEWER]), NODE_ADMIN),
-      "node.health.read",
-      {},
-    );
-    assert.deepStrictEqual(asks, {
-      status: "ask",
-      reason: "This action needs the token owner's approval.",
-      missing: [{ kind: "nodeAdmin" }],
-      cause: "rights",
-    });
+  it("lets a level grant carry its category on its place, and the floors that seeing it brings", () => {
+    const agent = token(holding([onPaper, only("power", "write")]), holding([inA, OWNER]));
+    assert.deepStrictEqual(decide(agent, "power.restart", { place: onPaper }), ALLOW);
     assert.deepStrictEqual(
-      PermissionMatrix.decide(
-        token(holding([inA, OWNER]), holding([inA, OWNER])),
-        "node.health.read",
-        {},
-      ).reason,
-      "Sign in as a person to do this.",
+      decide(agent, "console.write", { place: onPaper }),
+      beyondToken([{ kind: "level", category: "console", level: "write", scope: `unit:${paper}` }]),
     );
+    assert.deepStrictEqual(
+      decide(agent, "power.restart", { place: onLobby }),
+      PermissionMatrix.NO_TARGET,
+    );
+    assert.deepStrictEqual(decide(agent, "network.read", { place: onPaper }), ALLOW);
+    assert.deepStrictEqual(decide(agent, "org.read", { place: inA }), ALLOW);
+  });
+
+  it("lets a token run node-wide and system actions when both it and its owner hold them", () => {
+    const system = token(holding([NODE, only("node", "full")]), ADMIN);
+    assert.deepStrictEqual(decide(system, "system.update", {}), ALLOW);
+    assert.deepStrictEqual(decide(system, "org.delete", { place: inB }), ALLOW);
+    assert.deepStrictEqual(
+      decide(system, "person.create", {}),
+      beyondToken([{ kind: "level", category: "access", level: "write", scope: "node" }]),
+    );
+    const delegate = token(holding([NODE, NODE_ADMIN]), ADMIN);
+    for (const action of Access.Action.literals) {
+      const facts: PermissionMatrix.Facts = {
+        place: onPaper,
+        origin: onPaper,
+        mounters: [onPaper],
+        handed: [{ place: onPaper, levels: VIEWER }],
+      };
+      const personal = Arr.some(
+        PermissionMatrix.needsOf(action, facts) ?? [],
+        (need) => need.kind === "person",
+      );
+      const allowed = personal ? PERSON_ONLY : decide(person(ADMIN), action, facts);
+      assert.deepStrictEqual(decide(delegate, action, facts), allowed, action);
+    }
+    assert.deepStrictEqual(
+      decide(token(holding([inA, OWNER]), ADMIN), "system.update", {}),
+      beyondToken([{ kind: "level", category: "node", level: "full", scope: "node" }]),
+      "the node is never hidden from a token: it is told what to add",
+    );
+    assert.deepStrictEqual(
+      decide(token(holding([NODE, NODE_ADMIN]), holding([inA, OWNER])), "system.update", {}),
+      beyondOwner([level("node", "full", NODE)]),
+      "a Node Admin grant whose owner is no Node Admin",
+    );
+    assert.deepStrictEqual(
+      decide(token(holding([NODE, NODE_ADMIN]), holding([inA, OWNER])), "power.restart", {
+        place: onPaper,
+      }),
+      ALLOW,
+      "within its owner's organisation it still acts",
+    );
+  });
+
+  it("keeps a person's own account to the person: no token mints, widens or answers for it", () => {
+    const agent = token(holding([NODE, NODE_ADMIN]), ADMIN);
+    const personOnly = [
+      "token.list",
+      "token.mint",
+      "token.update",
+      "token.revoke",
+      "session.revoke",
+      "invite.accept",
+    ] as const;
+    assert.deepStrictEqual(
+      Arr.map(personOnly, (action) => decide(agent, action, {})),
+      Arr.map(personOnly, () => PERSON_ONLY),
+    );
+    assert.deepStrictEqual(
+      Arr.map(personOnly, (action) => statusOf(person(holding()), action, {})),
+      Arr.map(personOnly, () => "allow"),
+    );
+    assert.deepStrictEqual(
+      Arr.filter(Access.Action.literals, (action) =>
+        Arr.some(
+          PermissionMatrix.needsOf(action, { place: onPaper, handed: [] }) ?? [],
+          (need) => need.kind === "person",
+        ),
+      ),
+      Arr.filter(Access.Action.literals, (action) => Arr.contains(personOnly, action)),
+      "and nothing else",
+    );
+  });
+
+  it("keeps a person from minting a token above their own rights", () => {
+    const owner = holding([inGames, OPERATOR]);
+    const minting = (levels: Access.Levels, place: PermissionMatrix.Place) =>
+      decide(person(owner), "token.mint", { handed: [{ place, levels }] });
+    assert.deepStrictEqual(minting(OPERATOR, onPaper), ALLOW);
+    assert.deepStrictEqual(minting(only("power", "write"), onPaper), ALLOW);
+    assert.deepStrictEqual(
+      [minting(OWNER, onPaper).status, minting(OWNER, onPaper).cause],
+      ["deny", "ceiling"],
+    );
+    assert.deepStrictEqual(minting(VIEWER, inWeb), PermissionMatrix.NO_TARGET);
+    assert.deepStrictEqual(
+      minting(only("node", "read"), NODE),
+      {
+        status: "deny",
+        reason: "Missing rights.",
+        missing: [
+          level("power", "read", NODE),
+          level("network", "read", NODE),
+          level("node", "read", NODE),
+        ],
+        cause: "ceiling",
+      },
+      "the node is no secret, and it is beyond them, the floors a level grant brings included",
+    );
+    assert.deepStrictEqual(
+      decide(person(ADMIN), "token.mint", {
+        handed: [
+          { place: NODE, levels: NODE_ADMIN },
+          { place: inB, levels: only("node", "full") },
+        ],
+      }),
+      ALLOW,
+    );
+    assert.deepStrictEqual(
+      decide(person(holding([inB, OWNER])), "token.mint", {
+        handed: [{ place: inA, levels: VIEWER }],
+      }),
+      PermissionMatrix.NO_TARGET,
+      "a place handed out on that the minter cannot see does not exist for them",
+    );
+  });
+
+  it("checks a move on both ends and a grant where it lands", () => {
+    const mover = person(holding([inGames, OWNER]));
+    const moving = (to: PermissionMatrix.Place) =>
+      decide(mover, "member.update", {
+        place: to,
+        origin: onPaper,
+        handed: [{ place: to, levels: OPERATOR }],
+      });
+    assert.strictEqual(moving(onLobby).status, "allow");
+    assert.strictEqual(moving(inGames).status, "allow");
+    assert.deepStrictEqual(moving(inWeb), PermissionMatrix.NO_TARGET, "a place they do not see");
+    assert.deepStrictEqual(
+      decide(mover, "member.update", {
+        place: NODE,
+        origin: onPaper,
+        handed: [{ place: NODE, levels: OPERATOR }],
+      }),
+      {
+        status: "deny",
+        reason: "Missing rights.",
+        missing: [level("access", "full", NODE)],
+        cause: "rights",
+      },
+      "the node is no secret, and it is beyond them: they are told the right the move takes",
+    );
+    assert.strictEqual(
+      statusOf(person(holding([inGames, OWNER], [onSite, VIEWER])), "member.update", {
+        place: onPaper,
+        origin: onSite,
+        handed: [{ place: onPaper, levels: VIEWER }],
+      }),
+      "deny",
+      "no Access write where the member leaves",
+    );
+
+    const inviter = person(holding([inGames, { ...OPERATOR, access: "write" }]));
+    const granting = (levels: Access.Levels) =>
+      decide(inviter, "member.grant", { place: onPaper, handed: [{ place: onPaper, levels }] });
+    assert.strictEqual(granting(OPERATOR).status, "allow");
+    assert.deepStrictEqual([granting(OWNER).status, granting(OWNER).cause], ["deny", "ceiling"]);
   });
 
   it("keeps custom workloads to Configuration full, and recipe servers to write", () => {
@@ -569,36 +1015,32 @@ describe("access/PermissionMatrix", () => {
     );
     const customWork = ["unit.custom", "build.create", "build.cancel"] as const;
     assert.deepStrictEqual(
-      Arr.map(customWork, (action) => PermissionMatrix.decide(host, action, onProject).missing),
-      Arr.map(customWork, (): ReadonlyArray<Access.MissingRight> => [
-        { kind: "level", category: "config", level: "full", scope: Access.projectScope(games) },
-      ]),
+      Arr.map(customWork, (action) => decide(host, action, onProject).missing),
+      Arr.map(customWork, () => [level("config", "full", inGames)]),
     );
     assert.deepStrictEqual(
       Arr.map(customWork, (action) => statusOf(owner, action, onProject)),
       ["allow", "allow", "allow"],
     );
     const deletes = (subject: PermissionMatrix.Subject, customUnit: boolean) =>
-      PermissionMatrix.decide(subject, "unit.delete", { place: onPaper, customUnit });
+      decide(subject, "unit.delete", { place: onPaper, customUnit });
     assert.strictEqual(deletes(host, false).status, "allow", "a recipe server");
-    assert.deepStrictEqual(deletes(host, true).missing, [
-      { kind: "level", category: "config", level: "full", scope: Access.projectScope(games) },
-    ]);
+    assert.deepStrictEqual(deletes(host, true).missing, [level("config", "full", inGames)]);
     assert.strictEqual(deletes(owner, true).status, "allow");
   });
 
   it("refuses custom workloads to everyone where only recipes run, but not deleting them", () => {
-    const only = { place: inGames, recipesOnly: true };
+    const recipesOnly = { place: inGames, recipesOnly: true };
     const refused: PermissionMatrix.Decision = {
       status: "deny",
       reason: "This organisation only runs recipes.",
       missing: [],
       cause: "rights",
     };
-    for (const subject of [person(holding([inA, OWNER])), person(NODE_ADMIN)]) {
-      assert.deepStrictEqual(PermissionMatrix.decide(subject, "unit.custom", only), refused);
-      assert.deepStrictEqual(PermissionMatrix.decide(subject, "build.create", only), refused);
-      assert.strictEqual(statusOf(subject, "unit.create", only), "allow");
+    for (const subject of [person(holding([inA, OWNER])), person(ADMIN)]) {
+      assert.deepStrictEqual(decide(subject, "unit.custom", recipesOnly), refused);
+      assert.deepStrictEqual(decide(subject, "build.create", recipesOnly), refused);
+      assert.strictEqual(statusOf(subject, "unit.create", recipesOnly), "allow");
       assert.strictEqual(
         statusOf(subject, "unit.delete", { place: onPaper, recipesOnly: true, customUnit: true }),
         "allow",
@@ -608,112 +1050,63 @@ describe("access/PermissionMatrix", () => {
     assert.isFalse(PermissionMatrix.bindsRecipePolicy("unit.delete"));
   });
 
-  it("never lets the node admin switch flow into a token", () => {
-    const agent = token(holding([inA, OWNER]), NODE_ADMIN);
-    assert.deepStrictEqual(PermissionMatrix.decide(agent, "org.setBudget", { place: inA }), {
-      status: "deny",
-      reason: "Sign in as a person to do this.",
-      missing: [{ kind: "nodeAdmin" }],
-      cause: "rights",
-    });
-    assert.strictEqual(statusOf(agent, "recipe.write", {}), "deny");
-    assert.deepStrictEqual(
-      PermissionMatrix.decide(agent, "power.restart", { place: onFar }),
-      PermissionMatrix.NO_TARGET,
-      "its owner reaches everywhere, the token only where it was granted",
-    );
-    assert.strictEqual(
-      statusOf(token(holding([inB, VIEWER]), NODE_ADMIN), "power.restart", { place: onFar }),
-      "ask",
-      "within its grants the matrix lets it ask for what its owner may do",
-    );
-    assert.strictEqual(statusOf(agent, "power.restart", { place: onPaper }), "allow");
-    assert.deepStrictEqual(PermissionMatrix.organisationsSeen(agent), new Set([orgA]));
+  it("weighs an organisation's backup policies exactly as the organisation itself", () => {
+    for (const levels of [OWNER, OPERATOR, VIEWER]) {
+      const standing = holding([inA, levels]);
+      for (const subject of [person(standing), token(standing, holding([inA, OWNER]))]) {
+        for (const action of ["backupPolicy.update", "backupPolicy.delete"] as const) {
+          assert.deepStrictEqual(
+            decide(subject, action, { place: inA }),
+            decide(subject, "org.update", { place: inA }),
+            action,
+          );
+        }
+      }
+    }
   });
 
-  it("keeps a token from minting above its own grants and from answering requests", () => {
-    const owner = holding([inA, OWNER]);
-    const agent = token(holding([inGames, OPERATOR]), owner);
-    const minting = (levels: Access.Levels | undefined, place: PermissionMatrix.Place) =>
-      PermissionMatrix.decide(agent, "token.mint", { handed: [{ place, levels: role(levels) }] });
-    assert.strictEqual(minting(OPERATOR, onPaper).status, "allow");
+  it("tells which organisations a caller sees, and which ones change what it may do", () => {
+    const tenant = holding([inA, OWNER]);
+    const both = holding([inA, VIEWER], [inB, VIEWER]);
+    const seen = (subject: PermissionMatrix.Subject) => PermissionMatrix.organisationsSeen(subject);
+    const affecting = (subject: PermissionMatrix.Subject) =>
+      PermissionMatrix.organisationsAffecting(subject);
     assert.deepStrictEqual(
-      [minting(OWNER, onPaper).status, minting(OWNER, onPaper).cause],
-      ["deny", "ceiling"],
-      "within its owner's rights, yet it does not ask",
-    );
-    assert.strictEqual(minting(VIEWER, inWeb).status, "deny");
-    assert.strictEqual(
-      statusOf(person(owner), "token.mint", { handed: [{ place: inA, levels: role(OWNER) }] }),
-      "allow",
-    );
-    assert.strictEqual(
-      statusOf(person(holding([inGames, OPERATOR])), "token.mint", {
-        handed: [{ place: onPaper, levels: role(OWNER) }],
-      }),
-      "deny",
-    );
-    assert.deepStrictEqual(
-      PermissionMatrix.decide(person(holding([inB, OWNER])), "token.mint", {
-        handed: [{ place: inA, levels: role(VIEWER) }],
-      }),
-      PermissionMatrix.NO_TARGET,
-      "a place handed out on that the minter cannot see does not exist for them",
-    );
-    assert.deepStrictEqual(minting(VIEWER, inB), PermissionMatrix.NO_TARGET, "nor for its owner");
-
-    const personOnly = [
-      "request.decide",
-      "request.list",
-      "token.list",
-      "token.update",
-      "token.revoke",
-      "session.revoke",
-      "invite.accept",
-    ] as const;
-    assert.deepStrictEqual(
-      Arr.map(personOnly, (action) => PermissionMatrix.decide(agent, action, {})),
-      Arr.map(personOnly, (): PermissionMatrix.Decision => ({
-        status: "deny",
-        reason: "Sign in as a person to do this.",
-        missing: [{ kind: "person" }],
-        cause: "rights",
-      })),
+      Arr.map(
+        [
+          person(ADMIN),
+          person(tenant),
+          person(holding()),
+          token(holding([NODE, NODE_VIEWER]), tenant),
+          token(holding([inA, VIEWER]), ADMIN),
+          token(holding([NODE, only("node", "read")]), ADMIN),
+          token(both, holding([inB, VIEWER])),
+        ],
+        (subject) => [seen(subject), affecting(subject)],
+      ),
+      [
+        ["all", "all"],
+        [new Set([orgA]), new Set([orgA])],
+        [new Set<Ids.OrgId>(), new Set<Ids.OrgId>()],
+        [new Set([orgA]), "all"],
+        [new Set([orgA]), "all"],
+        ["all", "all"],
+        [new Set([orgB]), new Set([orgA, orgB])],
+      ],
     );
     assert.deepStrictEqual(
-      Arr.map(personOnly, (action) => statusOf(person(holding()), action, {})),
-      Arr.map(personOnly, () => "allow"),
+      Arr.map(
+        [
+          [token(holding([inA, VIEWER]), ADMIN), onPaper],
+          [token(holding([inA, VIEWER]), ADMIN), onFar],
+          [token(holding([onPaper, VIEWER]), tenant), inGames],
+          [token(holding([NODE, NODE_VIEWER]), tenant), onFar],
+          [person(ADMIN), NODE],
+        ] as const,
+        ([subject, target]) => PermissionMatrix.reach(subject, target),
+      ),
+      ["covers", "none", "touches", "none", "covers"],
+      "a token reaches no further than the lesser of it and its owner",
     );
-  });
-
-  it("checks a move on both ends and a grant where it lands", () => {
-    const mover = person(holding([inGames, OWNER]));
-    const moving = (to: PermissionMatrix.Place) =>
-      PermissionMatrix.decide(mover, "member.update", {
-        place: to,
-        origin: onPaper,
-        handed: [{ place: to, levels: role(OPERATOR) }],
-      });
-    assert.strictEqual(moving(onLobby).status, "allow");
-    assert.strictEqual(moving(inGames).status, "allow");
-    assert.strictEqual(moving(inWeb).status, "deny", "no Access write where the member lands");
-    assert.strictEqual(
-      PermissionMatrix.decide(mover, "member.update", {
-        place: onPaper,
-        origin: onSite,
-        handed: [{ place: onPaper, levels: role(VIEWER) }],
-      }).status,
-      "deny",
-      "no Access write where the member leaves",
-    );
-
-    const inviter = person(holding([inGames, { ...role(OPERATOR), access: "write" }]));
-    const granting = (levels: Access.Levels | undefined) =>
-      PermissionMatrix.decide(inviter, "member.grant", {
-        place: onPaper,
-        handed: [{ place: onPaper, levels: role(levels) }],
-      });
-    assert.strictEqual(granting(OPERATOR).status, "allow");
-    assert.deepStrictEqual([granting(OWNER).status, granting(OWNER).cause], ["deny", "ceiling"]);
   });
 });

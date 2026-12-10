@@ -1,0 +1,726 @@
+/**
+ * The node as a place: its roles, the memberships held on it, the people it manages, its last
+ * admin, and the tokens that act on it.
+ */
+import { Access, Ids } from "@alloco/contract";
+import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import * as Str from "effect/String";
+
+import * as TestStore from "#store/TestStore.ts";
+
+import { Authenticator } from "./Authenticator.ts";
+import { Authorizer } from "./Authorizer.ts";
+import { Memberships } from "./Memberships.ts";
+import { Organisations } from "./Organisations.ts";
+import * as PermissionMatrix from "./PermissionMatrix.ts";
+import type { Principal } from "./PrincipalLoader.ts";
+import { Roles } from "./Roles.ts";
+import * as TestAccess from "./TestAccess.ts";
+import { Tokens } from "./Tokens.ts";
+import { Users } from "./Users.ts";
+
+const { refusal } = TestAccess;
+const NODE = Access.NODE_SCOPE;
+
+const levels = (held: Partial<Access.Levels>): Access.Levels => ({
+  ...PermissionMatrix.NO_LEVELS,
+  ...held,
+});
+
+/** Manages the node's people and nothing else. */
+const STEWARD = levels({ access: "full", power: "read", network: "read" });
+/** Everything a Node Admin holds, in a role the node owns. */
+const ROOT = levels({
+  console: "write",
+  power: "write",
+  data: "full",
+  config: "full",
+  network: "write",
+  access: "full",
+  node: "full",
+});
+
+/** The code a refusal carries: a conflict's own, or the error's tag. */
+const coded = <A, E extends { readonly _tag: string }, R>(call: Effect.Effect<A, E, R>) =>
+  Effect.map(Effect.flip(call), (error) =>
+    error._tag === "Conflict" && "code" in error ? `Conflict ${String(error.code)}` : error._tag,
+  );
+
+const run = (principal: Principal, action: "system.update" | "person.list") =>
+  Effect.flatMap(Authorizer, (authorizer) =>
+    authorizer.run(principal, action, {}, () => Effect.succeed({ result: "ran" })),
+  );
+
+const login = (username: string) =>
+  Effect.map(
+    Effect.flatMap(Authenticator, (authenticator) =>
+      authenticator.login(username, TestAccess.PASSWORD),
+    ),
+    (session) => session.principal,
+  );
+
+/** Piper, the node's first admin, as people see her. */
+const piperOf = Effect.fn("piperOf")(function* (admin: Principal) {
+  const users = yield* Users;
+  const { value: people } = yield* users.list(admin);
+  const piper = Arr.findFirst(people, (person) => person.username === TestAccess.ADMIN.username);
+  assert.isTrue(piper._tag === "Some");
+  if (piper._tag === "None" || piper.value.nodeMembership === null) {
+    return yield* Effect.die("piper holds nothing on the node");
+  }
+  return { id: piper.value.id, membership: piper.value.nodeMembership.id };
+});
+
+const rightsChanges = (events: ReadonlyArray<string>) =>
+  Arr.filter(events, (event) => Str.startsWith("rights.changed:")(event));
+
+layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
+  it.effect(
+    "holds on the node only roles no organisation owns, and none with a Node level inside one",
+    () =>
+      TestAccess.world((world) =>
+        Effect.gen(function* () {
+          const roles = yield* Roles;
+          const memberships = yield* Memberships;
+          const organisations = yield* Organisations;
+          const users = yield* Users;
+          const { admin, org } = world;
+          const beta = yield* organisations.create(admin, {
+            name: "beta",
+            budget: TestAccess.BUDGET,
+          });
+          const kim = yield* users.create(admin, {
+            username: "kim",
+            password: TestAccess.PASSWORD,
+          });
+          const games = yield* TestAccess.project(org, "games");
+          const server = yield* TestAccess.unit(games, "paper");
+          const local = yield* roles.create(admin, org, {
+            name: "Local",
+            levels: { ...ROOT, access: "read" },
+          });
+          const steward = yield* roles.create(admin, NODE, { name: "Steward", levels: STEWARD });
+          const grant = (scope: Access.Scope, role: Ids.RoleId) =>
+            refusal(memberships.grant(admin, { person: kim.id, scope, role }));
+
+          const refused = yield* Effect.all(
+            [
+              grant(Access.orgScope(org), Access.NODE_ADMIN_ROLE_ID),
+              grant(Access.unitScope(server), Access.NODE_VIEWER_ROLE_ID),
+              grant(NODE, local.id),
+              grant(Access.orgScope(beta.id), local.id),
+              grant(Access.orgScope(org), steward.id),
+            ],
+            { concurrency: 1 },
+          );
+          const onNode = yield* memberships.grant(admin, {
+            person: kim.id,
+            scope: NODE,
+            role: steward.id,
+          });
+          const tenantOnNode = yield* memberships.update(admin, onNode.id, {
+            role: Access.VIEWER_ROLE_ID,
+          });
+          const { value: nodeRoles } = yield* roles.list(admin, NODE);
+          const { value: orgRoles } = yield* roles.list(admin, org);
+
+          assert.deepStrictEqual(refused, [
+            "NotFound",
+            "NotFound",
+            "NotFound",
+            "NotFound",
+            "NotFound",
+          ]);
+          assert.deepStrictEqual(
+            [local.organisationId, local.levels.node, local.levels.access],
+            [org, "none", "read"],
+            "an organisation's role never keeps a Node level",
+          );
+          assert.deepStrictEqual(
+            [steward.organisationId, steward.builtIn, steward.levels],
+            [null, false, STEWARD],
+          );
+          assert.deepStrictEqual(
+            [tenantOnNode.scope, tenantOnNode.roleId],
+            [NODE, Access.VIEWER_ROLE_ID],
+            "a built-in role without a Node level is held on the node too: in every organisation",
+          );
+          assert.deepStrictEqual(
+            Arr.map(nodeRoles, ({ builtIn, holders, name }) => [name, builtIn, holders]),
+            [
+              ["Owner", true, 0],
+              ["Host", true, 0],
+              ["Operator", true, 0],
+              ["Viewer", true, 1],
+              ["Node Admin", true, 1],
+              ["Node Operator", true, 0],
+              ["Node Viewer", true, 0],
+              ["Steward", false, 0],
+            ],
+            "every built-in role and the node's own, counted where they are held on the node",
+          );
+          assert.deepStrictEqual(
+            Arr.map(orgRoles, ({ name }) => name),
+            ["Owner", "Host", "Operator", "Viewer", "Local"],
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "keeps the node's own roles to Access full on the node, and under their editors' ceilings",
+    () =>
+      TestAccess.world((world) =>
+        Effect.gen(function* () {
+          const roles = yield* Roles;
+          const memberships = yield* Memberships;
+          const { admin, org } = world;
+          const lena = yield* TestAccess.join(
+            admin,
+            "lena",
+            Access.orgScope(org),
+            Access.OWNER_ROLE_ID,
+          );
+          const operator = yield* TestAccess.staff(admin, "otto", Access.NODE_OPERATOR_ROLE_ID);
+          const deputyRole = yield* roles.create(admin, NODE, {
+            name: "Deputy",
+            levels: { ...STEWARD, node: "write" },
+          });
+          const dana = yield* TestAccess.staff(admin, "dana", deputyRole.id);
+          const watch = yield* roles.duplicate(
+            dana.principal,
+            NODE,
+            Access.NODE_VIEWER_ROLE_ID,
+            "Watch",
+          );
+          const kept = yield* TestAccess.staff(admin, "wade", watch.id);
+
+          const outsiders = yield* Effect.all(
+            [
+              refusal(roles.list(lena.principal, NODE)),
+              refusal(roles.create(lena.principal, NODE, { name: "Mine", levels: STEWARD })),
+              refusal(roles.list(operator.principal, NODE)),
+              refusal(roles.create(operator.principal, NODE, { name: "Mine", levels: STEWARD })),
+              refusal(roles.duplicate(admin, org, Access.NODE_ADMIN_ROLE_ID, "Smuggled")),
+            ],
+            { concurrency: 1 },
+          );
+          const builtIn = yield* Effect.all(
+            [
+              coded(
+                roles.update(admin, NODE, Access.NODE_VIEWER_ROLE_ID, {
+                  name: "Node Viewer",
+                  levels: STEWARD,
+                  revision: 1,
+                }),
+              ),
+              coded(roles.delete(admin, NODE, Access.NODE_ADMIN_ROLE_ID)),
+            ],
+            { concurrency: 1 },
+          );
+          const before = yield* world.published;
+          const within = yield* roles.update(dana.principal, NODE, watch.id, {
+            name: "Watch",
+            levels: { ...watch.levels, node: "write" },
+            revision: watch.revision,
+          });
+          const after = yield* world.published;
+          const beyond = yield* Effect.flip(
+            roles.update(dana.principal, NODE, watch.id, {
+              name: "Watch",
+              levels: { ...watch.levels, node: "full" },
+              revision: within.revision,
+            }),
+          );
+          const raised = yield* roles.update(admin, NODE, watch.id, {
+            name: "Watch",
+            levels: { ...watch.levels, node: "full" },
+            revision: within.revision,
+          });
+          const wadeUpdates = yield* run(kept.principal, "system.update");
+          const held = yield* coded(roles.delete(admin, NODE, watch.id));
+          yield* memberships.remove(admin, kept.membership.id);
+          yield* roles.delete(admin, NODE, watch.id);
+          const { value: listed } = yield* roles.list(admin, NODE);
+
+          assert.deepStrictEqual(outsiders, [
+            "Forbidden",
+            "Forbidden",
+            "Forbidden",
+            "Forbidden",
+            "NotFound",
+          ]);
+          assert.deepStrictEqual(builtIn, ["Conflict built_in_role", "Conflict built_in_role"]);
+          assert.deepStrictEqual(
+            [watch.organisationId, watch.builtIn, watch.levels],
+            [null, false, levels({ power: "read", network: "read", node: "read" })],
+          );
+          assert.deepStrictEqual(TestAccess.since(before, after), [
+            `rights.changed:${watch.id}`,
+            `rights.changed:${watch.id}`,
+          ]);
+          assert.deepStrictEqual(
+            beyond._tag === "GrantCeilingExceeded" ? beyond.missing : beyond._tag,
+            [{ kind: "level", category: "node", level: "full", scope: NODE }],
+            "she raises it no higher than she holds where it is held",
+          );
+          assert.strictEqual(raised.levels.node, "full");
+          assert.strictEqual(wadeUpdates, "ran", "whoever holds it holds the new levels at once");
+          assert.strictEqual(held, "Conflict role_in_use");
+          assert.isFalse(Arr.some(listed, ({ id }) => id === watch.id));
+        }),
+      ),
+  );
+
+  it.effect("grants, moves and removes roles on the node within what the giver holds there", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const memberships = yield* Memberships;
+        const roles = yield* Roles;
+        const users = yield* Users;
+        const { admin, org } = world;
+        const lena = yield* TestAccess.join(
+          admin,
+          "lena",
+          Access.orgScope(org),
+          Access.OWNER_ROLE_ID,
+        );
+        const steward = yield* roles.create(admin, NODE, {
+          name: "Steward",
+          levels: { ...STEWARD, node: "read" },
+        });
+        const sam = yield* TestAccess.staff(admin, "sam", steward.id);
+        const kim = yield* users.create(admin, { username: "kim", password: TestAccess.PASSWORD });
+        const grant = (by: Principal, role: Ids.RoleId) =>
+          memberships.grant(by, { person: kim.id, scope: NODE, role });
+
+        const byTenant = yield* Effect.flip(grant(lena.principal, Access.NODE_VIEWER_ROLE_ID));
+        const aboveSam = yield* Effect.all(
+          [
+            refusal(grant(sam.principal, Access.NODE_OPERATOR_ROLE_ID)),
+            refusal(grant(sam.principal, Access.NODE_ADMIN_ROLE_ID)),
+          ],
+          { concurrency: 1 },
+        );
+        const before = yield* world.published;
+        const granted = yield* grant(sam.principal, Access.NODE_VIEWER_ROLE_ID);
+        const afterGrant = yield* world.published;
+        const twice = yield* coded(grant(admin, Access.NODE_OPERATOR_ROLE_ID));
+        const promotedBySam = yield* refusal(
+          memberships.update(sam.principal, granted.id, { role: Access.NODE_OPERATOR_ROLE_ID }),
+        );
+        const promoted = yield* memberships.update(admin, granted.id, {
+          role: Access.NODE_OPERATOR_ROLE_ID,
+        });
+        const intoOrg = yield* refusal(
+          memberships.update(admin, granted.id, { scope: Access.orgScope(org) }),
+        );
+        const { value: people } = yield* users.list(admin);
+        const { value: onNode } = yield* memberships.list(sam.principal, NODE);
+        const kimSession = yield* login("kim");
+        const kimReads = yield* refusal(run(kimSession, "person.list"));
+        yield* memberships.remove(sam.principal, granted.id);
+        const { value: kimAfter } = yield* users.get(admin, kim.id);
+
+        assert.deepStrictEqual(
+          byTenant._tag === "Forbidden" ? byTenant.missing : byTenant._tag,
+          [{ kind: "level", category: "access", level: "full", scope: NODE }],
+          "an organisation's Owner hands out nothing on the node, and is told only what the call takes",
+        );
+        assert.deepStrictEqual(aboveSam, ["GrantCeilingExceeded", "GrantCeilingExceeded"]);
+        assert.deepStrictEqual(
+          [granted.scope, granted.roleId, granted.person.id],
+          [NODE, Access.NODE_VIEWER_ROLE_ID, kim.id],
+        );
+        assert.deepStrictEqual(TestAccess.since(before, afterGrant), [
+          `rights.changed:${granted.id}`,
+          `rights.changed:${granted.id}`,
+        ]);
+        assert.strictEqual(twice, "Conflict already_exists", "one role per person on the node");
+        assert.strictEqual(promotedBySam, "GrantCeilingExceeded");
+        assert.strictEqual(promoted.roleId, Access.NODE_OPERATOR_ROLE_ID);
+        assert.strictEqual(intoOrg, "NotFound", "a Node role is held on the node only");
+        assert.sameDeepMembers(
+          Arr.map(people, ({ nodeMembership, username }) => [
+            username,
+            nodeMembership?.roleId ?? null,
+          ]),
+          [
+            ["piper", Access.NODE_ADMIN_ROLE_ID],
+            ["lena", null],
+            ["sam", steward.id],
+            ["kim", Access.NODE_OPERATOR_ROLE_ID],
+          ],
+        );
+        assert.deepStrictEqual(
+          Arr.map(
+            Arr.filter(onNode, ({ scope }) => scope === NODE),
+            ({ person, roleId }) => [person.username, roleId],
+          ),
+          [
+            ["kim", Access.NODE_OPERATOR_ROLE_ID],
+            ["piper", Access.NODE_ADMIN_ROLE_ID],
+            ["sam", steward.id],
+          ],
+        );
+        assert.strictEqual(kimReads, "Forbidden", "Node write is no Access on the node");
+        assert.isNull(
+          kimAfter.nodeMembership,
+          "Access full on the node takes back what it may not hand out",
+        );
+      }),
+    ),
+  );
+
+  it.effect("keeps the node's last admin: no disabling, demoting or removing them", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const users = yield* Users;
+        const memberships = yield* Memberships;
+        const { admin } = world;
+        const piper = yield* piperOf(admin);
+        const before = yield* world.published;
+        const refused = yield* Effect.all(
+          [
+            coded(users.update(admin, piper.id, { disabled: true })),
+            coded(
+              memberships.update(admin, piper.membership, { role: Access.NODE_OPERATOR_ROLE_ID }),
+            ),
+            coded(memberships.remove(admin, piper.membership)),
+          ],
+          { concurrency: 1 },
+        );
+        const after = yield* world.published;
+        const { value: still } = yield* users.get(admin, piper.id);
+        const updates = yield* run(admin, "system.update");
+
+        assert.deepStrictEqual(
+          refused,
+          Arr.map(Arr.range(1, 3), () => "Conflict last_node_admin"),
+        );
+        assert.deepStrictEqual(
+          [still.disabled, still.nodeMembership],
+          [false, { id: piper.membership, roleId: Access.NODE_ADMIN_ROLE_ID }],
+          "each change was rolled back whole",
+        );
+        assert.deepStrictEqual(after, before, "and published nothing");
+        assert.strictEqual(updates, "ran", "her session and her rights are intact");
+      }),
+    ),
+  );
+
+  it.effect("lets a node admin step down once another holds Node full and Access full", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const users = yield* Users;
+        const memberships = yield* Memberships;
+        const roles = yield* Roles;
+        const authenticator = yield* Authenticator;
+        const { admin } = world;
+        const piper = yield* piperOf(admin);
+        const root = yield* roles.create(admin, NODE, { name: "Root", levels: ROOT });
+        const olga = yield* TestAccess.staff(admin, "olga", root.id);
+
+        const disabled = yield* users.update(olga.principal, piper.id, { disabled: true });
+        const enabled = yield* users.update(olga.principal, piper.id, { disabled: false });
+        const piperAgain = (yield* authenticator.login(
+          TestAccess.ADMIN.username,
+          TestAccess.PASSWORD,
+        )).principal;
+        const demoted = yield* memberships.update(olga.principal, piper.membership, {
+          role: Access.NODE_VIEWER_ROLE_ID,
+        });
+        const lowerRoot = (revision: number) =>
+          roles.update(olga.principal, NODE, root.id, {
+            name: "Root",
+            levels: { ...ROOT, access: "write" },
+            revision,
+          });
+        const lastByRole = yield* coded(lowerRoot(root.revision));
+        const { value: rootAfter } = yield* roles.list(olga.principal, NODE);
+        yield* memberships.update(olga.principal, piper.membership, {
+          role: Access.NODE_ADMIN_ROLE_ID,
+        });
+        const lowered = yield* lowerRoot(root.revision);
+        const olgaUpdates = yield* run(olga.principal, "system.update");
+        yield* memberships.remove(piperAgain, olga.membership.id);
+        const removed = yield* coded(memberships.remove(piperAgain, piper.membership));
+
+        assert.deepStrictEqual([disabled.disabled, enabled.disabled], [true, false]);
+        assert.strictEqual(demoted.roleId, Access.NODE_VIEWER_ROLE_ID);
+        assert.strictEqual(
+          lastByRole,
+          "Conflict last_node_admin",
+          "nobody would hold both any more",
+        );
+        assert.deepStrictEqual(
+          Arr.map(
+            Arr.filter(rootAfter, ({ id }) => id === root.id),
+            (role) => [role.levels.access, role.revision],
+          ),
+          [["full", root.revision]],
+          "the role edit was rolled back",
+        );
+        assert.strictEqual(lowered.levels.access, "write");
+        assert.strictEqual(olgaUpdates, "ran", "Node full alone still updates the node");
+        assert.strictEqual(removed, "Conflict last_node_admin");
+      }),
+    ),
+  );
+
+  it.effect("manages people with Access on the node, and resets only passwords it covers", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const users = yield* Users;
+        const roles = yield* Roles;
+        const authenticator = yield* Authenticator;
+        const { admin, org } = world;
+        const lena = yield* TestAccess.join(
+          admin,
+          "lena",
+          Access.orgScope(org),
+          Access.OWNER_ROLE_ID,
+        );
+        const clerk = yield* roles.create(admin, NODE, {
+          name: "Clerk",
+          levels: levels({ access: "write" }),
+        });
+        const steward = yield* roles.create(admin, NODE, { name: "Steward", levels: STEWARD });
+        const cleo = yield* TestAccess.staff(admin, "cleo", clerk.id);
+        const sam = yield* TestAccess.staff(admin, "sam", steward.id);
+        const nora = yield* TestAccess.staff(admin, "nora", Access.NODE_ADMIN_ROLE_ID);
+        const piper = yield* piperOf(admin);
+        const newPassword = Redacted.make("a new passphrase entirely");
+
+        const tenant = yield* Effect.all(
+          [
+            refusal(users.list(lena.principal)),
+            refusal(users.create(lena.principal, { username: "x", password: TestAccess.PASSWORD })),
+            refusal(users.resetPassword(lena.principal, cleo.person.id, newPassword)),
+          ],
+          { concurrency: 1 },
+        );
+        const kim = yield* users.create(cleo.principal, {
+          username: "kim",
+          password: TestAccess.PASSWORD,
+        });
+        const taken = yield* coded(
+          users.create(cleo.principal, { username: "kim", password: TestAccess.PASSWORD }),
+        );
+        const clerkResets = yield* refusal(
+          users.resetPassword(cleo.principal, kim.id, newPassword),
+        );
+        yield* users.resetPassword(sam.principal, kim.id, newPassword);
+        const samResets = yield* Effect.all(
+          [
+            Effect.flip(users.resetPassword(sam.principal, lena.person.id, newPassword)),
+            Effect.flip(users.resetPassword(sam.principal, piper.id, newPassword)),
+          ],
+          { concurrency: 1 },
+        );
+        yield* users.resetPassword(nora.principal, piper.id, newPassword);
+        const piperSignsIn = yield* authenticator.login(TestAccess.ADMIN.username, newPassword);
+
+        assert.deepStrictEqual(tenant, ["Forbidden", "Forbidden", "Forbidden"]);
+        assert.deepStrictEqual(
+          [kim.username, kim.nodeMembership, kim.disabled],
+          ["kim", null, false],
+          "a new account holds nothing",
+        );
+        assert.strictEqual(taken, "Conflict already_exists");
+        assert.strictEqual(clerkResets, "Forbidden", "a reset takes Access full on the node");
+        const [overLena, overPiper] = Arr.map(samResets, (error) =>
+          error._tag === "GrantCeilingExceeded"
+            ? Arr.map(error.missing, (right) =>
+                right.kind === "level"
+                  ? `${right.category}:${right.level}:${right.scope}`
+                  : right.kind,
+              )
+            : [error._tag],
+        );
+        const tenantOwner = (scope: string) => [
+          `console:write:${scope}`,
+          `power:write:${scope}`,
+          `data:full:${scope}`,
+          `config:full:${scope}`,
+          `network:write:${scope}`,
+        ];
+        assert.deepStrictEqual(
+          overLena,
+          tenantOwner(Access.orgScope(org)),
+          "a new password lets in as them: the resetter covers all they hold",
+        );
+        assert.sameMembers(overPiper ?? [], [
+          ...tenantOwner(NODE),
+          "node:full:node",
+          ...tenantOwner(Access.orgScope(org)),
+        ]);
+        assert.strictEqual(piperSignsIn.person.username, TestAccess.ADMIN.username);
+      }),
+    ),
+  );
+
+  it.effect("ends every session and token of a person who is disabled", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const users = yield* Users;
+        const authenticator = yield* Authenticator;
+        const { admin, org } = world;
+        const lena = yield* TestAccess.join(
+          admin,
+          "lena",
+          Access.orgScope(org),
+          Access.OWNER_ROLE_ID,
+        );
+        const agent = yield* TestAccess.agent(lena.principal, [
+          { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
+        ]);
+        const before = yield* world.published;
+        const disabled = yield* users.update(admin, lena.person.id, { disabled: true });
+        const after = yield* world.published;
+        const refused = yield* Effect.all(
+          [
+            refusal(authenticator.login("lena", TestAccess.PASSWORD)),
+            refusal(
+              Effect.flatMap(Authorizer, (authorizer) =>
+                authorizer.read(lena.principal, () => Effect.void),
+              ),
+            ),
+            refusal(
+              Effect.flatMap(Authorizer, (authorizer) => authorizer.read(agent, () => Effect.void)),
+            ),
+          ],
+          { concurrency: 1 },
+        );
+        yield* users.update(admin, lena.person.id, { disabled: false });
+        const back = yield* authenticator.login("lena", TestAccess.PASSWORD);
+        const ended = yield* TestAccess.select`
+          SELECT (SELECT count(*) FROM session WHERE id = ${lena.principal.id} AND revoked_at IS NULL),
+            (SELECT count(*) FROM token WHERE id = ${agent.id} AND revoked_at IS NULL)
+        `;
+
+        assert.deepStrictEqual([disabled.disabled, disabled.activeSessionCount], [true, 0]);
+        assert.deepStrictEqual(rightsChanges(TestAccess.since(before, after)), [
+          `rights.changed:${lena.person.id}`,
+        ]);
+        assert.deepStrictEqual(refused, [
+          "InvalidCredentials",
+          "Unauthenticated",
+          "Unauthenticated",
+        ]);
+        assert.strictEqual(back.person.id, lena.person.id);
+        assert.deepStrictEqual(ended, [[0, 0]], "re-enabling brings back neither");
+      }),
+    ),
+  );
+
+  it.effect("mints and edits tokens of role and level grants, within what their owner holds", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const tokens = yield* Tokens;
+        const { admin, org } = world;
+        const lena = yield* TestAccess.join(
+          admin,
+          "lena",
+          Access.orgScope(org),
+          Access.OWNER_ROLE_ID,
+        );
+        const orgScope = Access.orgScope(org);
+        const beyond = yield* Effect.all(
+          [
+            refusal(
+              tokens.mint(lena.principal, {
+                name: "n",
+                grants: [{ scope: NODE, category: "node", level: "read" }],
+              }),
+            ),
+            refusal(
+              tokens.mint(lena.principal, {
+                name: "n",
+                grants: [{ scope: NODE, roleId: Access.NODE_VIEWER_ROLE_ID }],
+              }),
+            ),
+            refusal(
+              tokens.mint(lena.principal, {
+                name: "n",
+                grants: [{ scope: orgScope, category: "access", level: "full" }],
+              }),
+            ),
+          ],
+          { concurrency: 1 },
+        );
+        const minted = yield* tokens.mint(lena.principal, {
+          name: "deployer",
+          grants: [
+            { scope: orgScope, roleId: Access.VIEWER_ROLE_ID },
+            { scope: orgScope, category: "power", level: "read" },
+            { scope: orgScope, category: "power", level: "write" },
+          ],
+        });
+        const agent: Principal = { kind: "token", id: minted.token.id };
+        const byToken = yield* Effect.flip(tokens.update(agent, minted.token.id, { name: "self" }));
+        const before = yield* world.published;
+        const replaced = yield* tokens.update(lena.principal, minted.token.id, {
+          grants: [{ scope: orgScope, category: "config", level: "write" }],
+        });
+        const after = yield* world.published;
+        const widened = yield* refusal(
+          tokens.update(lena.principal, minted.token.id, {
+            grants: [{ scope: NODE, roleId: Access.NODE_ADMIN_ROLE_ID }],
+          }),
+        );
+        const nodeWide = yield* tokens.mint(admin, {
+          name: "operator",
+          grants: [
+            { scope: NODE, roleId: Access.NODE_ADMIN_ROLE_ID },
+            { scope: NODE, category: "node", level: "full" },
+          ],
+        });
+        const decode = Schema.decodeUnknownExit(Access.TokenLevelGrant);
+        const decodeAny = Schema.decodeUnknownExit(Access.TokenGrant);
+
+        assert.deepStrictEqual(beyond, [
+          "GrantCeilingExceeded",
+          "GrantCeilingExceeded",
+          "GrantCeilingExceeded",
+        ]);
+        assert.deepStrictEqual(
+          minted.token.grants,
+          [
+            { scope: orgScope, roleId: Access.VIEWER_ROLE_ID },
+            { scope: orgScope, category: "power", level: "write" },
+          ],
+          "one level per category and place: the later replaces the earlier",
+        );
+        assert.deepStrictEqual(
+          byToken._tag === "Forbidden" ? [byToken.reason, byToken.missing] : byToken._tag,
+          ["Sign in as a person to do this.", [{ kind: "person" }]],
+          "no token widens itself",
+        );
+        assert.deepStrictEqual(replaced.grants, [
+          { scope: orgScope, category: "config", level: "write" },
+        ]);
+        assert.deepStrictEqual(TestAccess.since(before, after), [
+          `rights.changed:${minted.token.id}`,
+        ]);
+        assert.strictEqual(widened, "GrantCeilingExceeded");
+        assert.deepStrictEqual(nodeWide.token.grants, [
+          { scope: NODE, roleId: Access.NODE_ADMIN_ROLE_ID },
+          { scope: NODE, category: "node", level: "full" },
+        ]);
+        assert.isTrue(Exit.isSuccess(decode({ scope: NODE, category: "node", level: "read" })));
+        assert.isTrue(Exit.isFailure(decode({ scope: orgScope, category: "node", level: "read" })));
+        assert.isTrue(
+          Exit.isFailure(decodeAny({ scope: orgScope, category: "node", level: "read" })),
+          "the node category is granted on the node only",
+        );
+        assert.isTrue(Exit.isFailure(decode({ scope: NODE, category: "power", level: "none" })));
+      }),
+    ),
+  );
+});

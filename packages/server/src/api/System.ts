@@ -7,24 +7,21 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import type { ApprovalRequired } from "#access/Errors.ts";
 import { Users } from "#access/Users.ts";
 import * as BuildSettings from "#builds/BuildSettings.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import { CaddySync } from "#gateway/CaddySync.ts";
 import * as GatewaySettings from "#gateway/Settings.ts";
+import * as StartSettings from "#lifecycle/StartSettings.ts";
+import { UnitReconciler } from "#lifecycle/UnitReconciler.ts";
 import { NodeBuild } from "#system/NodeBuild.ts";
 import { SelfUpdate } from "#system/SelfUpdate.ts";
 import { SystemBackups } from "#system/SystemBackups.ts";
 import { SystemLogs } from "#system/SystemLogs.ts";
 
-import { asCaller, approved } from "./Callers.ts";
+import { asCaller } from "./Callers.ts";
 import { statusOf } from "./Gateway.ts";
 import { problems, problemsUpstream } from "./ProblemMap.ts";
-
-/** Node-admin routes never accept agent tokens, so `ApprovalRequired` is impossible here. */
-const neverAsks = <A, E, R>(call: Effect.Effect<A, E | ApprovalRequired, R>) =>
-  Effect.catchTags(call, { ApprovalRequired: Effect.die });
 
 export const layer = HttpApiBuilder.group(
   Api,
@@ -38,6 +35,7 @@ export const layer = HttpApiBuilder.group(
     const build = yield* NodeBuild;
     const logs = yield* SystemLogs;
     const updates = yield* SelfUpdate;
+    const reconciler = yield* UnitReconciler;
 
     const statusFor = Effect.fn("System.status")(function* (principal: Principal) {
       const { value: settings } = yield* authorizer.read(principal, (viewer) =>
@@ -60,7 +58,14 @@ export const layer = HttpApiBuilder.group(
     const buildSettingsFor = (principal: Principal) =>
       authorizer
         .read(principal, (viewer) =>
-          Effect.andThen(viewer.require("node.settings.update", {}), BuildSettings.readRevised),
+          Effect.andThen(viewer.require("system.builds.read", {}), BuildSettings.readRevised),
+        )
+        .pipe(Effect.map(({ value }) => value));
+
+    const startSettingsFor = (principal: Principal) =>
+      authorizer
+        .read(principal, (viewer) =>
+          Effect.andThen(viewer.require("node.settings.update", {}), StartSettings.readRevised),
         )
         .pipe(Effect.map(({ value }) => value));
 
@@ -72,60 +77,36 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("createPerson", ({ headers, payload }) =>
+      .handle("createPerson", ({ payload }) =>
         asCaller((principal) =>
           problems(
-            users
-              .create(
-                principal,
-                {
-                  username: payload.username,
-                  password: Redacted.make(payload.password),
-                  nodeAdmin: payload.nodeAdmin ?? false,
-                },
-                approved(headers),
-              )
-              .pipe(neverAsks),
+            users.create(principal, {
+              username: payload.username,
+              password: Redacted.make(payload.password),
+            }),
           ),
         ),
       )
-      .handle("updatePerson", ({ headers, params, payload }) =>
+      .handle("updatePerson", ({ params, payload }) =>
+        asCaller((principal) => problems(users.update(principal, params.personId, payload))),
+      )
+      .handle("resetPassword", ({ params, payload }) =>
         asCaller((principal) =>
           problems(
-            users.update(principal, params.personId, payload, approved(headers)).pipe(neverAsks),
+            users.resetPassword(principal, params.personId, Redacted.make(payload.password)),
           ),
         ),
       )
-      .handle("resetPassword", ({ headers, params, payload }) =>
-        asCaller((principal) =>
-          problems(
-            users
-              .resetPassword(
-                principal,
-                params.personId,
-                Redacted.make(payload.password),
-                approved(headers),
-              )
-              .pipe(neverAsks),
-          ),
-        ),
-      )
-      .handle("revokePersonSessions", ({ headers, params }) =>
-        asCaller((principal) =>
-          problems(
-            users.revokeSessions(principal, params.personId, approved(headers)).pipe(neverAsks),
-          ),
-        ),
+      .handle("revokePersonSessions", ({ params }) =>
+        asCaller((principal) => problems(users.revokeSessions(principal, params.personId))),
       )
       .handle("getSystem", () => asCaller((principal) => problemsUpstream(statusFor(principal))))
       .handle("getSystemUpdate", () => asCaller((principal) => problems(updates.status(principal))))
       .handle("checkSystemUpdate", () =>
         asCaller((principal) => problemsUpstream(updates.check(principal))),
       )
-      .handle("startSystemUpdate", ({ headers, payload }) =>
-        asCaller((principal) =>
-          problemsUpstream(updates.start(principal, payload, approved(headers)).pipe(neverAsks)),
-        ),
+      .handle("startSystemUpdate", ({ payload }) =>
+        asCaller((principal) => problemsUpstream(updates.start(principal, payload))),
       )
       .handle("readSystemLogs", ({ query }) =>
         asCaller((principal) => problems(logs.read(principal, query))),
@@ -133,23 +114,32 @@ export const layer = HttpApiBuilder.group(
       .handle("getBuildSettings", () =>
         asCaller((principal) => problems(buildSettingsFor(principal))),
       )
-      .handle("updateBuildSettings", ({ headers, payload }) =>
+      .handle("updateBuildSettings", ({ payload }) =>
+        asCaller((principal) =>
+          problems(
+            authorizer.run(principal, "system.builds.update", {}, () =>
+              Clock.currentTimeMillis.pipe(
+                Effect.flatMap((now) => BuildSettings.write(payload, now)),
+                Effect.map((saved) => ({ result: saved })),
+              ),
+            ),
+          ),
+        ),
+      )
+      .handle("getStartSettings", () =>
+        asCaller((principal) => problems(startSettingsFor(principal))),
+      )
+      .handle("updateStartSettings", ({ payload }) =>
         asCaller((principal) =>
           problems(
             authorizer
-              .run(
-                principal,
-                "node.settings.update",
-                {},
-                payload,
-                () =>
-                  Clock.currentTimeMillis.pipe(
-                    Effect.flatMap((now) => BuildSettings.write(payload, now)),
-                    Effect.map((saved) => ({ result: saved })),
-                  ),
-                approved(headers),
+              .run(principal, "node.settings.update", {}, () =>
+                Clock.currentTimeMillis.pipe(
+                  Effect.flatMap((now) => StartSettings.write(payload, now)),
+                  Effect.map((saved) => ({ result: saved })),
+                ),
               )
-              .pipe(neverAsks),
+              .pipe(Effect.tap(() => reconciler.dispatch)),
           ),
         ),
       )
@@ -160,17 +150,11 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("createSystemBackup", ({ headers }) =>
-        asCaller((principal) =>
-          problemsUpstream(backups.create(principal, approved(headers)).pipe(neverAsks)),
-        ),
+      .handle("createSystemBackup", () =>
+        asCaller((principal) => problemsUpstream(backups.create(principal))),
       )
-      .handle("deleteSystemBackup", ({ headers, params }) =>
-        asCaller((principal) =>
-          problemsUpstream(
-            backups.remove(principal, params.backupId, approved(headers)).pipe(neverAsks),
-          ),
-        ),
+      .handle("deleteSystemBackup", ({ params }) =>
+        asCaller((principal) => problemsUpstream(backups.remove(principal, params.backupId))),
       );
   }),
 );

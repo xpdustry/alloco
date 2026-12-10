@@ -1,30 +1,20 @@
-import { Access, Errors, Ids, Refusals, Runtime } from "@alloco/contract";
+import { Access, Ids, Refusals, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import { Flag } from "effect/cli";
-import * as Console from "effect/Console";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
-import { parse } from "./Args.ts";
 import * as Client from "./Client.ts";
 import { CliExit, EXIT, type ExitCode, ofStatus } from "./Exit.ts";
 import * as Render from "./Render.ts";
 import * as Settings from "./Settings.ts";
 
-export const approval = Flag.String("approval").pipe(
-  Flag.withMetavar("REQUEST"),
-  Flag.withDescription("Approved request ID (req_...) to retry a gated command"),
-  Flag.mapEffect(parse(Ids.RequestId)),
-  Flag.optional,
-);
-
-interface Refusal {
+export interface Refusal {
   readonly code: ExitCode;
   readonly wire: Readonly<Record<string, unknown>>;
   readonly lines: ReadonlyArray<string>;
@@ -33,14 +23,14 @@ interface Refusal {
 const decodeMissing = Schema.decodeUnknownOption(Schema.Array(Access.MissingRight));
 const decodeLocks = Schema.decodeUnknownOption(Schema.Array(Schema.String));
 
+const placeOf = (scope: Access.Scope) => (scope === Access.NODE_SCOPE ? "the node" : scope);
+
 export const describeRight = (right: Access.MissingRight) => {
   switch (right.kind) {
     case "level":
-      return `${right.category} ${right.level} on ${right.scope}`;
+      return `${right.category} ${right.level} on ${placeOf(right.scope)}`;
     case "membership":
-      return `membership in ${right.scope}`;
-    case "nodeAdmin":
-      return "node admin";
+      return `membership in ${placeOf(right.scope)}`;
     case "person":
       return "a signed-in user (not an agent token)";
   }
@@ -55,30 +45,47 @@ const detailLines = (problem: Readonly<Record<string, unknown>>): ReadonlyArray<
   text("detail", "detail");
   text("code", "code");
   text("id", "id");
-  text("requestId", "request");
   text("service", "service");
   const retryAfter = problem["retryAfterSeconds"];
   if (Predicate.isNumber(retryAfter)) lines.push(`  retry after: ${retryAfter}s`);
   const missing = Option.getOrElse(decodeMissing(problem["missing"]), () => []);
   for (const right of missing) lines.push(`  missing: ${describeRight(right)}`);
+  const extendUrl = problem["extendUrl"];
+  if (Predicate.isString(extendUrl) && extendUrl !== "") {
+    lines.push("  the token's owner can add it at:", extendUrl);
+  }
   const locks = Option.getOrElse(decodeLocks(problem["locks"]), () => []);
   if (locks.length > 0) lines.push(`  held by: ${Arr.join(locks, ", ")}`);
   return lines;
 };
 
+/** One line of advice for a refusal, by HTTP status, from the command that made the call. */
+export type Hints = Readonly<Record<number, string>>;
+
 const fromProblem = (
   problem: Readonly<Record<string, unknown>> & { readonly status: number; readonly title: string },
-): Refusal => ({
-  code: ofStatus(problem.status),
-  wire: problem,
-  lines: [`error: ${problem.title} (${problem.status})`, ...detailLines(problem)],
-});
+  hints: Hints = {},
+): Refusal => {
+  const hint = hints[problem.status];
+  return {
+    code: ofStatus(problem.status),
+    wire: hint === undefined ? problem : { ...problem, hint },
+    lines: [
+      `error: ${problem.title} (${problem.status})`,
+      ...detailLines(problem),
+      ...(hint === undefined ? [] : [`  hint: ${hint}`]),
+    ],
+  };
+};
 
-const refusalOf = Effect.fn("Calls.refusalOf")(function* (error: unknown) {
+const refusalOf = Effect.fn("Calls.refusalOf")(function* (error: unknown, hints: Hints) {
   const refused = yield* Refusals.read(error);
   switch (refused._tag) {
     case "problem":
-      return fromProblem({ ...refused.problem, status: refused.status, title: refused.title });
+      return fromProblem(
+        { ...refused.problem, status: refused.status, title: refused.title },
+        hints,
+      );
     case "status": {
       const refusal: Refusal = {
         code: ofStatus(refused.status),
@@ -106,60 +113,32 @@ const refusalOf = Effect.fn("Calls.refusalOf")(function* (error: unknown) {
   }
 });
 
-const refuse = Effect.fn("Calls.refuse")(function* (error: unknown) {
-  const refusal = yield* refusalOf(error);
+const refuse = Effect.fn("Calls.refuse")(function* (error: unknown, hints: Hints) {
+  const refusal = yield* refusalOf(error, hints);
   return yield* refuseWith(refusal);
 });
 
-const refuseWith = Effect.fn("Calls.refuseWith")(function* (refusal: Refusal) {
+export const refuseWith = Effect.fn("Calls.refuseWith")(function* (refusal: Refusal) {
   if (yield* Settings.Json) {
     yield* Render.json({ error: refusal.wire });
   } else {
-    for (const line of refusal.lines) yield* Console.error(line);
+    for (const line of refusal.lines) yield* Render.err(line);
   }
   return yield* CliExit.make({ code: refusal.code });
 });
 
 const isCliExit = Schema.is(CliExit);
 
-/** Reports a failed `/v1` call and exits with its code; a `CliExit` the request raised itself passes through. */
-export const call = <A, E, R>(request: Effect.Effect<A, E, R>) =>
-  Effect.catchIf(request, (error) => !isCliExit(error), refuse);
-
-const isApproval = Schema.is(Errors.ApprovalPending);
-
-const pending = Effect.fn("Calls.pending")(function* (
-  api: Client.V1,
-  answered: Errors.ApprovalPending,
-) {
-  const requests = yield* api.access.listRequests().pipe(Effect.option);
-  const filed = Option.flatMap(requests, (list) =>
-    Arr.findFirst(list.requests, (request) => request.id === answered.requestId),
+/**
+ * Reports a failed `/v1` call and exits with its code; a `CliExit` the request raised itself
+ * passes through. `hints` add a line of advice to the refusals of the statuses they name.
+ */
+export const call = <A, E, R>(request: Effect.Effect<A, E, R>, hints: Hints = {}) =>
+  Effect.catchIf(
+    request,
+    (error) => !isCliExit(error),
+    (error) => refuse(error, hints),
   );
-  const expiresAt = Option.map(filed, (request) => DateTime.formatIso(request.expiresAt));
-  if (yield* Settings.Json) {
-    yield* Render.json({
-      status: answered.status,
-      requestId: answered.requestId,
-      expiresAt: Option.getOrNull(expiresAt),
-    });
-  } else {
-    yield* Console.error(
-      `approval required: request ${answered.requestId}${Option.match(expiresAt, {
-        onNone: () => "",
-        onSome: (at) => ` (expires ${at})`,
-      })}`,
-    );
-    yield* Console.error(
-      `Waiting for the token owner's approval (alloco approval decide ${answered.requestId} allow_once). Once approved, retry with --approval ${answered.requestId}`,
-    );
-  }
-  return yield* CliExit.make({ code: EXIT.approvalPending });
-});
-
-export interface Approved {
-  readonly "x-alloco-approval"?: Ids.RequestId;
-}
 
 export const read = <A, E, R, R2>(
   request: (api: Client.V1) => Effect.Effect<A, E, R>,
@@ -170,22 +149,17 @@ export const read = <A, E, R, R2>(
     Effect.flatMap(show),
   );
 
-/** Sends `request` over `api` with the approval `given`, ending in exit 6 when the node asks for one. */
-export const sendOn = Effect.fn("Calls.sendOn")(function* <A, E, R>(
+/** Sends `request` over `api`, reporting a refusal and exiting with its code. */
+export const sendOn = <A, E, R>(
   api: Client.V1,
-  given: Option.Option<Ids.RequestId>,
-  request: (api: Client.V1, headers: Approved) => Effect.Effect<A | Errors.ApprovalPending, E, R>,
-) {
-  const headers: Approved = Option.match(given, {
-    onNone: () => ({}),
-    onSome: (requestId) => ({ "x-alloco-approval": requestId }),
-  });
-  const answered = yield* call(request(api, headers));
-  if (isApproval(answered)) return yield* pending(api, answered);
-  return answered;
-});
+  request: (api: Client.V1) => Effect.Effect<A, E, R>,
+  hints: Hints = {},
+) => call(request(api), hints);
 
 const FINISHED: ReadonlySet<string> = new Set(["done", "failed", "cancelled", "needs_attention"]);
+const DONE: ReadonlySet<string> = new Set(["done"]);
+/** What an operation asked to stop may end as: anything that leaves nothing to a person. */
+const STOPPED: ReadonlySet<string> = new Set(["done", "failed", "cancelled"]);
 
 const encodeProblem = Schema.encodeEffect(Runtime.OperationProblem);
 
@@ -211,18 +185,40 @@ const transient = (error: unknown) =>
         TRANSIENT_STATUSES.has(refused.status)),
   );
 
+/** IDs a wait that ends badly still has to hand over, beside the operation's own. */
+type Handles = Readonly<Record<string, string>>;
+
+const handleLines = (handles: Handles) =>
+  Arr.map(Object.entries(handles), ([name, id]) => `  ${name}: ${id}`);
+
+const followUp = (operationId: Ids.OperationId) =>
+  `follow it with: alloco operation wait ${operationId}`;
+
+/** When what a command reads again and again has settled, and what it says when it stops short. */
+export interface Watch<A> {
+  readonly settled: (seen: A) => boolean;
+  /** Said once on stderr when the first read has not settled. */
+  readonly waitingFor: string;
+  /** What goes on without the command, and how to pick the wait up again. */
+  readonly keepsGoing: string;
+  readonly followUp: string;
+  readonly timedOut: (last: A | null) => Refusal;
+}
+
 /**
- * Reads `operationId` until it ended or needs attention, retrying transient failures with capped
- * backoff; says once on stderr that it waits, so an interrupted wait leaves the operation's id.
+ * Reads until `watch.settled`, retrying transient failures with capped backoff. `--timeout` or
+ * Ctrl-C stop only the waiting, never what is waited on, and say how to follow it.
  */
-export const operationEnd = Effect.fn("Calls.operationEnd")(function* (
-  api: Client.V1,
-  operationId: Ids.OperationId,
+export const watched = Effect.fn("Calls.watched")(function* <A, E, R>(
+  read: Effect.Effect<A, E, R>,
+  watch: Watch<A>,
 ) {
   const interval = yield* PollInterval;
   const patience = yield* PollPatience;
+  const limit = yield* Settings.Timeout;
+  const seen = yield* Ref.make<Option.Option<A>>(Option.none());
   const poll = call(
-    api.operations.getOperation({ params: { operationId } }).pipe(
+    read.pipe(
       Effect.retry({
         while: transient,
         schedule: Schedule.exponential(interval).pipe(
@@ -233,72 +229,188 @@ export const operationEnd = Effect.fn("Calls.operationEnd")(function* (
         ),
       }),
     ),
+  ).pipe(
+    Effect.tapError((error) =>
+      isCliExit(error) && error.code === EXIT.failed
+        ? Render.err(`  ${watch.followUp}`)
+        : Effect.void,
+    ),
+    Effect.tap((value) => Ref.set(seen, Option.some(value))),
   );
-  let { operation } = yield* poll;
-  if (!FINISHED.has(operation.state) && !(yield* Settings.Json)) {
-    yield* Console.error(`Waiting for operation ${operationId}…`);
-  }
-  while (!FINISHED.has(operation.state)) {
-    yield* Effect.sleep(interval);
-    ({ operation } = yield* poll);
-  }
-  return operation;
+  const polling = Effect.gen(function* () {
+    let value = yield* poll;
+    if (!watch.settled(value) && !(yield* Settings.Json)) yield* Render.err(watch.waitingFor);
+    while (!watch.settled(value)) {
+      yield* Effect.sleep(interval);
+      value = yield* poll;
+    }
+    return value;
+  });
+  const bounded = Option.match(limit, {
+    onNone: () => polling,
+    onSome: (duration) =>
+      Effect.flatMap(
+        Effect.timeoutOption(polling, duration),
+        Option.match({
+          onNone: () =>
+            Effect.flatMap(Ref.get(seen), (last) =>
+              refuseWith(watch.timedOut(Option.getOrNull(last))),
+            ),
+          onSome: Effect.succeed,
+        }),
+      ),
+  });
+  return yield* Effect.onInterrupt(bounded, () =>
+    Render.err(`interrupted: ${watch.keepsGoing}; ${watch.followUp}`),
+  );
 });
 
-/** Exits as an operation that ended other than done says; returns a done one. */
-export const ended = Effect.fn("Calls.ended")(function* (operation: Runtime.Operation) {
+/**
+ * Reads `operationId` until it ended or needs attention. Stopping the wait never stops the
+ * operation, and names its ID.
+ */
+export const operationEnd = (api: Client.V1, operationId: Ids.OperationId, handles: Handles = {}) =>
+  watched(
+    Effect.map(
+      api.operations.getOperation({ params: { operationId } }),
+      ({ operation }) => operation,
+    ),
+    {
+      settled: (operation) => FINISHED.has(operation.state),
+      waitingFor: `Waiting for operation ${operationId}…`,
+      keepsGoing: `operation ${operationId} keeps going`,
+      followUp: followUp(operationId),
+      timedOut: (last) => {
+        const state = last?.state ?? null;
+        return {
+          code: EXIT.waitTimedOut,
+          wire: { title: "wait timed out", operationId, state, ...handles },
+          lines: [
+            `error: stopped waiting; operation ${operationId} is ${state ?? "unread"} and keeps going`,
+            ...handleLines(handles),
+            `  ${followUp(operationId)}`,
+          ],
+        };
+      },
+    },
+  );
+
+/** Exits as an operation that ended outside `accepted` says; returns one inside it. */
+export const ended = Effect.fn("Calls.ended")(function* (
+  operation: Runtime.Operation,
+  handles: Handles = {},
+  accepted: ReadonlySet<string> = DONE,
+) {
   const operationId = operation.id;
-  if (operation.state === "done") return operation;
+  if (accepted.has(operation.state)) return operation;
   const problem = operation.problem;
   if (problem !== null) {
     const wire = yield* Effect.orDie(encodeProblem(problem));
-    return yield* refuseWith(
-      fromProblem({ ...wire, status: problem.status, title: problem.title }),
-    );
+    const refusal = fromProblem({ ...wire, status: problem.status, title: problem.title });
+    return yield* refuseWith({
+      ...refusal,
+      wire: { ...refusal.wire, operationId, ...handles },
+      lines: [...refusal.lines, `  operation: ${operationId}`, ...handleLines(handles)],
+    });
   }
   const how =
     operation.state === "needs_attention"
       ? `needs attention: alloco operation recover ${operationId} retry|abandon`
       : operation.state;
   return yield* refuseWith({
-    code: EXIT.failed,
-    wire: { title: `operation ${operation.state}`, detail: operation.error, operationId },
+    code: EXIT.operationFailed,
+    wire: {
+      title: `operation ${operation.state}`,
+      detail: operation.error,
+      operationId,
+      ...handles,
+    },
     lines: [
       `error: operation ${operationId} ${how}`,
       ...(operation.error === null ? [] : [`  detail: ${operation.error}`]),
+      ...handleLines(handles),
     ],
   });
 });
 
 /**
  * Follows an operation the node accepted until it ends: done returns, a refusal exits as the same
- * request refused at once would have, any other end exits 1 saying how it ended.
+ * request refused at once would have, any other end exits 7 saying how it ended.
  */
 export const awaitOperation = (api: Client.V1, operationId: Ids.OperationId) =>
-  Effect.flatMap(operationEnd(api, operationId), ended);
+  Effect.flatMap(operationEnd(api, operationId), (operation) => ended(operation));
 
-export const send = <A, E, R>(
-  given: Option.Option<Ids.RequestId>,
-  request: (api: Client.V1, headers: Approved) => Effect.Effect<A | Errors.ApprovalPending, E, R>,
-) => Effect.flatMap(Client.connect, (api) => sendOn(api, given, request));
+/** Whether `--wait` or `--timeout` asks to follow the operation a command starts. */
+export const waiting = Effect.gen(function* () {
+  const asked = yield* Settings.Wait;
+  const timeout = yield* Settings.Timeout;
+  return asked || Option.isSome(timeout);
+});
+
+const isOperationId = Schema.is(Ids.OperationId);
+const isBuildId = Schema.is(Ids.BuildId);
+
+/** The operation an answer names: its `operationId`, or its own `id` when it is one. */
+const operationNamed = (answer: unknown) => {
+  if (Predicate.hasProperty(answer, "operationId") && isOperationId(answer.operationId)) {
+    return Option.some(answer.operationId);
+  }
+  return Predicate.hasProperty(answer, "id") && isOperationId(answer.id)
+    ? Option.some(answer.id)
+    : Option.none();
+};
+
+const handlesOf = (answer: unknown): Handles =>
+  Predicate.hasProperty(answer, "buildId") && isBuildId(answer.buildId)
+    ? { buildId: answer.buildId }
+    : {};
+
+/** How `--wait` treats one command's operation. */
+export interface Follow<A, E, R> {
+  /** `stopped`: the command asked the operation to end, so ending short of `done` is success. */
+  readonly until?: "done" | "stopped";
+  /** What to answer once it ended, for an answer that described the state before. */
+  readonly reread?: (
+    api: Client.V1,
+    answer: A,
+    operation: Runtime.Operation,
+  ) => Effect.Effect<A, E, R>;
+}
+
+const followed = Effect.fn("Calls.followed")(function* <A, E, R>(
+  api: Client.V1,
+  answer: A,
+  follow: Follow<A, E, R>,
+) {
+  const named = operationNamed(answer);
+  if (Option.isNone(named) || !(yield* waiting)) return answer;
+  const handles = handlesOf(answer);
+  const operation = yield* operationEnd(api, named.value, handles);
+  yield* ended(operation, handles, follow.until === "stopped" ? STOPPED : DONE);
+  return follow.reread === undefined ? answer : yield* call(follow.reread(api, answer, operation));
+});
+
+/** {@link sendOn} on a fresh connection; with `--wait`, follows the operation it answers with. */
+export const send = <A, E, R, E2 = never, R2 = never>(
+  request: (api: Client.V1) => Effect.Effect<A, E, R>,
+  follow: Follow<A, E2, R2> = {},
+) =>
+  Effect.flatMap(Client.connect, (api) =>
+    Effect.flatMap(sendOn(api, request), (answer) => followed(api, answer, follow)),
+  );
 
 /**
  * Sends `request` based on the revision given, or on the one `read` finds right before; refused as
  * stale, it exits 5 and is never retried.
  */
 export const revise = <A, E, R, E2, R2>(
-  given: Option.Option<Ids.RequestId>,
   revision: Option.Option<number>,
   read: (api: Client.V1) => Effect.Effect<number, E2, R2>,
-  request: (
-    api: Client.V1,
-    headers: Approved,
-    revision: number,
-  ) => Effect.Effect<A | Errors.ApprovalPending, E, R>,
+  request: (api: Client.V1, revision: number) => Effect.Effect<A, E, R>,
 ) =>
-  send(given, (api, headers) =>
+  send((api) =>
     Effect.flatMap(
       Option.match(revision, { onNone: () => read(api), onSome: Effect.succeed }),
-      (based) => request(api, headers, based),
+      (based) => request(api, based),
     ),
   );

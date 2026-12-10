@@ -7,6 +7,7 @@ import { HttpApiBuilder } from "effect/http-api";
 import { Authorizer } from "#access/Authorizer.ts";
 import { NodeHealth } from "#catalog/NodeHealth.ts";
 import { NodeIdentity } from "#catalog/NodeIdentity.ts";
+import { parentOf } from "#catalog/Parents.ts";
 import { Projects } from "#catalog/Projects.ts";
 import { Recipes } from "#catalog/Recipes.ts";
 import { Units } from "#catalog/Units.ts";
@@ -17,11 +18,11 @@ import * as Readiness from "#lifecycle/Readiness.ts";
 import { UnitChanges } from "#lifecycle/UnitChanges.ts";
 import { checkProjectEdits, checkRecipeEdits } from "#lifecycle/UnitSpecs.ts";
 
-import { asCaller, approved } from "./Callers.ts";
+import { asCaller } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";
 import { referenced } from "./Named.ts";
 import { DEFAULT_PAGE_LIMIT } from "./Operations.ts";
-import { concealed, problems, settled, settledOnEngine } from "./ProblemMap.ts";
+import { concealed, problems, problemsOnEngine } from "./ProblemMap.ts";
 
 const projectOwner = (id: Ids.ProjectId): Owner => ({ kind: "project", id });
 const unitOwner = (id: Ids.UnitId): Owner => ({ kind: "unit", id });
@@ -57,14 +58,10 @@ export const layer = HttpApiBuilder.group(
           Effect.map(({ cursor, value }) => ({ cursor, variables: value })),
         ),
       );
-    const editVariables = (
-      owner: Owner,
-      headers: Parameters<typeof approved>[0],
-      edits: ReadonlyArray<Catalog.VariableEdit>,
-    ) =>
+    const editVariables = (owner: Owner, edits: ReadonlyArray<Catalog.VariableEdit>) =>
       asCaller((principal) =>
-        settled(
-          variables.edit(principal, owner, edits, approved(headers), (target, sent) =>
+        problems(
+          variables.edit(principal, owner, edits, (target, sent) =>
             target.kind === "unit"
               ? checkRecipeEdits(target.id, sent)
               : checkProjectEdits(target.id, sent),
@@ -82,10 +79,8 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("createProject", ({ headers, params, payload }) =>
-        asCaller((principal) =>
-          settled(projects.create(principal, params.orgId, payload, approved(headers))),
-        ),
+      .handle("createProject", ({ params, payload }) =>
+        asCaller((principal) => problems(projects.create(principal, params.orgId, payload))),
       )
       .handle("getProject", ({ params }) =>
         asCaller((principal) =>
@@ -94,15 +89,11 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("updateProject", ({ headers, params, payload }) =>
-        asCaller((principal) =>
-          settled(projects.update(principal, params.projectId, payload, approved(headers))),
-        ),
+      .handle("updateProject", ({ params, payload }) =>
+        asCaller((principal) => problems(projects.update(principal, params.projectId, payload))),
       )
-      .handle("deleteProject", ({ headers, params }) =>
-        asCaller((principal) =>
-          settled(projects.delete(principal, params.projectId, approved(headers))),
-        ),
+      .handle("deleteProject", ({ params }) =>
+        asCaller((principal) => problems(projects.delete(principal, params.projectId))),
       )
       .handle("listUnits", ({ params }) =>
         asCaller((principal) =>
@@ -111,7 +102,7 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("createUnit", ({ headers, params, payload }) =>
+      .handle("createUnit", ({ params, payload }) =>
         asCaller((principal) => {
           const primary = {
             action: "unit.create",
@@ -120,8 +111,8 @@ export const layer = HttpApiBuilder.group(
           const named = referenced("catalog.createUnit", { body: payload });
           return Effect.andThen(
             problems(authorizer.admits(principal, [primary], named)),
-            settledOnEngine(
-              changes.create(principal, params.projectId, payload, approved(headers), (checks) =>
+            problemsOnEngine(
+              changes.create(principal, params.projectId, payload, (checks) =>
                 engine.required(principal, [primary, ...checks], named),
               ),
             ),
@@ -135,27 +126,27 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("updateUnit", ({ headers, params, payload }) =>
+      .handle("updateUnit", ({ params, payload }) =>
         asCaller((principal) => {
           const primary = { action: "unit.update", targets: { unit: params.unitId } } as const;
           const named = referenced("catalog.updateUnit", { body: payload });
           return Effect.andThen(
             problems(authorizer.admits(principal, [primary], named)),
-            settledOnEngine(
-              changes.update(principal, params.unitId, payload, approved(headers), (checks) =>
+            problemsOnEngine(
+              changes.update(principal, params.unitId, payload, (checks) =>
                 engine.required(principal, [primary, ...checks], named),
               ),
             ),
           ).pipe(concealed(params.unitId));
         }),
       )
-      .handle("deleteUnit", ({ headers, params }) =>
+      .handle("deleteUnit", ({ params }) =>
         asCaller((principal) =>
           engine
             .gated(
               principal,
               [{ action: "unit.delete", targets: { unit: params.unitId } }],
-              Effect.map(changes.remove(principal, params.unitId, approved(headers)), accepted),
+              Effect.map(changes.remove(principal, params.unitId), accepted),
             )
             .pipe(concealed(params.unitId)),
         ),
@@ -167,33 +158,29 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("addPort", ({ headers, params, payload }) =>
+      .handle("addPort", ({ params, payload }) =>
+        asCaller((principal) => problems(units.addPort(principal, params.unitId, payload))),
+      )
+      .handle("updatePort", ({ params, payload }) =>
         asCaller((principal) =>
-          settled(units.addPort(principal, params.unitId, payload, approved(headers))),
+          problems(units.updatePort(principal, params.unitId, params.portId, payload)),
         ),
       )
-      .handle("updatePort", ({ headers, params, payload }) =>
+      .handle("removePort", ({ params }) =>
         asCaller((principal) =>
-          settled(
-            units.updatePort(principal, params.unitId, params.portId, payload, approved(headers)),
-          ),
-        ),
-      )
-      .handle("removePort", ({ headers, params }) =>
-        asCaller((principal) =>
-          settled(units.removePort(principal, params.unitId, params.portId, approved(headers))),
+          problems(units.removePort(principal, params.unitId, params.portId)),
         ),
       )
       .handle("listProjectVariables", ({ params }) => listVariables(projectOwner(params.projectId)))
-      .handle("editProjectVariables", ({ headers, params, payload }) =>
-        editVariables(projectOwner(params.projectId), headers, payload.edits),
+      .handle("editProjectVariables", ({ params, payload }) =>
+        editVariables(projectOwner(params.projectId), payload.edits),
       )
       .handle("revealProjectSecret", ({ params }) =>
         revealSecret(projectOwner(params.projectId), params.key),
       )
       .handle("listUnitVariables", ({ params }) => listVariables(unitOwner(params.unitId)))
-      .handle("editUnitVariables", ({ headers, params, payload }) =>
-        editVariables(unitOwner(params.unitId), headers, payload.edits),
+      .handle("editUnitVariables", ({ params, payload }) =>
+        editVariables(unitOwner(params.unitId), payload.edits),
       )
       .handle("revealUnitSecret", ({ params }) =>
         revealSecret(unitOwner(params.unitId), params.key),
@@ -205,8 +192,8 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("createRecipe", ({ headers, payload }) =>
-        asCaller((principal) => settled(recipes.create(principal, payload, approved(headers)))),
+      .handle("createRecipe", ({ payload }) =>
+        asCaller((principal) => problems(recipes.create(principal, payload))),
       )
       .handle("getRecipe", ({ params }) =>
         asCaller((principal) =>
@@ -232,14 +219,17 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("updateRecipe", ({ headers, params, payload }) =>
-        asCaller((principal) =>
-          settled(recipes.update(principal, params.recipeId, payload, approved(headers))),
-        ),
+      .handle("updateRecipe", ({ params, payload }) =>
+        asCaller((principal) => problems(recipes.update(principal, params.recipeId, payload))),
       )
-      .handle("deleteRecipe", ({ headers, params }) =>
+      .handle("deleteRecipe", ({ params }) =>
+        asCaller((principal) => problems(recipes.delete(principal, params.recipeId))),
+      )
+      .handle("getResourceParent", ({ params }) =>
         asCaller((principal) =>
-          settled(recipes.delete(principal, params.recipeId, approved(headers))),
+          problems(
+            authorizer.read(principal, (viewer) => parentOf(viewer, params.resourceId)),
+          ).pipe(Effect.map(({ value }) => value)),
         ),
       )
       .handle("getNode", () =>
@@ -249,10 +239,10 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
-      .handle("getNodeHealth", ({ headers }) =>
+      .handle("getNodeHealth", () =>
         asCaller((principal) =>
-          settled(
-            health.read(principal, approved(headers)).pipe(
+          problems(
+            health.read(principal).pipe(
               Effect.zipWith(live, ({ cursor, value }, fresh) => ({
                 cursor,
                 report: {

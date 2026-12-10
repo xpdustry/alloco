@@ -9,13 +9,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-  type Seen,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import * as GitUrls from "#catalog/GitUrls.ts";
@@ -48,12 +42,11 @@ interface Shape {
     principal: PrincipalLoader.Principal,
     build: Ids.BuildId,
   ) => Effect.Effect<Seen<Wire.Build>, ReadFailure<Refused | NotFound>>;
-  /** Submits a build operation under `node:builds`; pins `project` and `source` for token approvals. */
+  /** Submits a build operation that builds `source` for `project`. */
   readonly create: (
     principal: PrincipalLoader.Principal,
     project: Ids.ProjectId,
     source: Wire.BuildCreate,
-    options?: RunOptions,
   ) => Effect.Effect<
     Wire.BuildAccepted,
     RunFailure<OperationBusy | Conflict | Invalid> | StoreFailure
@@ -62,7 +55,6 @@ interface Shape {
   readonly cancel: (
     principal: PrincipalLoader.Principal,
     build: Ids.BuildId,
-    options?: RunOptions,
   ) => Effect.Effect<Wire.Build, RunFailure<NotFound> | NotFound | StoreFailure>;
   /** Reads build log lines after `after` within `epoch`; resets to line 1 with `reset: true` on epoch mismatch. */
   readonly log: (
@@ -168,7 +160,7 @@ const make = Effect.gen(function* () {
       });
 
   const create: Shape["create"] = Effect.fn("Builds.create")(
-    function* (principal, project, source, options) {
+    function* (principal, project, source) {
       // Probe BuildKit outside the submit write transaction; `beforeInsert` reads only the cached result.
       yield* Effect.ignore(buildKit.usable);
       const limits = yield* readDb.read(BuildSettings.read);
@@ -183,11 +175,9 @@ const make = Effect.gen(function* () {
             scope: Access.projectScope(project),
             steps: BuildSteps.stepsOf(build, limits),
             locks: [Locks.nodeBuildsLock],
-            request: { projectId: project, source },
             input: { buildId: build },
             beforeInsert: recordBuild(project, source, build),
           },
-          options,
         )
         .pipe(Effect.map((operationId): Wire.BuildAccepted => ({ operationId, buildId: build })));
     },
@@ -207,10 +197,10 @@ const make = Effect.gen(function* () {
 
   /**
    * Records `cancel_requested_at` and abandons a `needs_attention` operation in one gated
-   * transaction so a single approval covers both. `build.cancel` holds the rights the build's
+   * transaction. `build.cancel` holds the rights the build's
    * recorded `build.create` needs, without the recipe policy that refuses new builds.
    */
-  const cancel: Shape["cancel"] = Effect.fn("Builds.cancel")(function* (principal, build, options) {
+  const cancel: Shape["cancel"] = Effect.fn("Builds.cancel")(function* (principal, build) {
     const { project, operation } = yield* readDb.read(
       Effect.map(BuildRows.rowOf(build), (row) => ({
         project: row.project_id,
@@ -222,7 +212,6 @@ const make = Effect.gen(function* () {
       principal,
       "build.cancel",
       { project, resource: build },
-      { build },
       Effect.fn("Builds.cancelBody")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         yield* Ref.set(abandoned, false);
@@ -256,7 +245,6 @@ const make = Effect.gen(function* () {
           hotUpdates: stopping.hotUpdates,
         };
       }),
-      options,
     );
     if (yield* Ref.get(abandoned)) {
       yield* operationRunner

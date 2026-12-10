@@ -90,11 +90,34 @@ const decodeProblemBody = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
 );
 
-/** Stamps RFC 9457 `instance` with `urn:alloco:request:<requestId>` matching `x-request-id` and log annotations. */
-const withInstance = (response: HttpServerResponse.HttpServerResponse, requestId: string) =>
+/**
+ * `link`, a path on the panel, under the panel's public origin once the node has one: the gateway
+ * serves the panel there over HTTPS. Relative until then, for the client to resolve.
+ */
+export const publicLink = (panelHostname: string | null, link: string) =>
+  panelHostname === null || !Str.startsWith("/")(link) ? link : `https://${panelHostname}${link}`;
+
+/**
+ * Stamps RFC 9457 `instance` with `urn:alloco:request:<requestId>` matching `x-request-id` and log
+ * annotations, and makes a 403's `extendUrl` absolute through `publicLink`.
+ */
+const finishProblem = (
+  response: HttpServerResponse.HttpServerResponse,
+  requestId: string,
+  panelHostname: Effect.Effect<string | null>,
+) =>
   !isProblem(response) || response.body._tag !== "Uint8Array"
     ? Effect.succeed(response)
     : decodeProblemBody(new TextDecoder().decode(response.body.body)).pipe(
+        Effect.flatMap((problem) => {
+          const extendUrl = problem["extendUrl"];
+          return typeof extendUrl === "string"
+            ? Effect.map(panelHostname, (panel) => ({
+                ...problem,
+                extendUrl: publicLink(panel, extendUrl),
+              }))
+            : Effect.succeed(problem);
+        }),
         Effect.match({
           onFailure: () => response,
           onSuccess: (problem) =>
@@ -271,7 +294,11 @@ export const layer = (options: Options) =>
               status: response.status,
               durationMs: finished - started,
             });
-            const named = yield* withInstance(normalizeProblem(response), requestId);
+            const named = yield* finishProblem(
+              normalizeProblem(response),
+              requestId,
+              domains.panelHostname,
+            );
             const guarded = HttpServerResponse.setHeaders(named, {
               ...headers,
               [REQUEST_ID_HEADER]: requestId,

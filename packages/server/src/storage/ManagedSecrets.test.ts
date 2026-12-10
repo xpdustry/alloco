@@ -203,7 +203,7 @@ const lastExclusions = Effect.flatMap(FakeEngineControl, (control) =>
 );
 
 layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", (it) => {
-  it.effect("reach no token and no one without the server's settings, through every route", () =>
+  it.effect("reach no one without the server's settings, through every route", () =>
     onNode(({ unit, volume, callers }) =>
       Effect.gen(function* () {
         const files = yield* TestFiles.settling;
@@ -280,7 +280,7 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
             "save over",
             (caller) =>
               outcomeOf(
-                files.writeFile(caller, unit, SECRET_FILE, encoder.encode("x"), undefined, {
+                files.writeFile(caller, unit, SECRET_FILE, encoder.encode("x"), {
                   // Whether this guess is right must not show: a stale version answers differently.
                   ifMatch: versionOf(encoder.encode(RENDERED)),
                 }),
@@ -336,18 +336,17 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
           list: row(hidden, shown),
           // A literal file holds nothing the server's settings do not show its readers.
           "read literal": everyone("hello\n"),
-          // Archives leave a managed file out for everyone: they are volume data. A token beyond
-          // its grants asks its owner, and the job it asks for leaves the file out as well.
+          // Archives leave a managed file out for everyone: they are volume data.
           compress: { ...readers, ...writers("left out") },
           extract: { ...readers, ...writers("left out") },
-          "move folder": { ...row("Forbidden", "moved") },
-          delete: { ...row("Forbidden", "deleted"), "owner token": "deleted" },
-          "save over": { ...row("Forbidden", "saved"), "owner token": "saved" },
-          "upload over": { ...row("Forbidden", "uploading"), "owner token": "uploading" },
-          "move onto": { ...row("Forbidden", "moved"), "owner token": "moved" },
-          // Checked before asking for approval, as every worker-backed change is: no approval
-          // of a file write grants what the managed file needs.
-          "complete upload": { ...row("Forbidden", "completed"), "owner token": "completed" },
+          "move folder": row("Forbidden", "moved"),
+          delete: row("Forbidden", "deleted"),
+          "save over": row("Forbidden", "saved"),
+          "upload over": row("Forbidden", "uploading"),
+          "move onto": row("Forbidden", "moved"),
+          // Checked before the operation starts, as every worker-backed change is: holding the
+          // file write alone grants nothing the managed file needs.
+          "complete upload": row("Forbidden", "completed"),
         });
       }),
     ),
@@ -666,14 +665,15 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
   );
 });
 
-/** `refused` for every caller but a person with the owner's role, who gets `allowed`. */
+/** `refused` for every caller but those holding the owner's role, who get `allowed`. */
 const row = (refused: string, allowed: string) => ({
   ...everyone(refused),
+  "owner token": allowed,
   "owner person": allowed,
 });
 const everyone = (outcome: string) =>
   Object.fromEntries(Arr.map(CALLERS, (caller) => [caller, outcome] as const));
-const readers = { "viewer token": "ApprovalRequired", "viewer person": "Forbidden" };
+const readers = { "viewer token": "Forbidden", "viewer person": "Forbidden" };
 const writers = (outcome: string) => ({
   "operator token": outcome,
   "operator person": outcome,

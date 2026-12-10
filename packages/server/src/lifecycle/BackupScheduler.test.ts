@@ -152,6 +152,7 @@ const onNode = <A, E>(
     readonly volume: Ids.VolumeId;
     readonly script: Script;
     readonly held: Ref.Ref<boolean>;
+    readonly starting: Ref.Ref<boolean>;
     readonly scheduler: () => Effect.Effect<
       BackupScheduler.BackupScheduler["Service"],
       never,
@@ -190,13 +191,16 @@ const onNode = <A, E>(
         checks: yield* Ref.make(0),
       };
       const held = yield* Ref.make(false);
+      const starting = yield* Ref.make(false);
       // Each call is a node starting afresh: nothing seen yet, only timestamps to go by.
       const scheduler = () =>
         Effect.provide(
           Effect.service(BackupScheduler.BackupScheduler),
-          BackupScheduler.layer({ held: Ref.get(held) }).pipe(Layer.provide(fakeBackups(script))),
+          BackupScheduler.layer({ held: Ref.get(held), starting: Ref.get(starting) }).pipe(
+            Layer.provide(fakeBackups(script)),
+          ),
         );
-      return yield* test({ volume, script, held, scheduler });
+      return yield* test({ volume, script, held, starting, scheduler });
     }),
   );
 
@@ -311,6 +315,42 @@ layer(TestStore.platform, { buildPerTest: true })("BackupScheduler", (it) => {
           const stale = NodeHealth.asOf([current], now)[0]?.status === "unknown";
           assert.isFalse(stale, `stale after ${(step + 1) * 20} minutes`);
         }
+      }),
+    ),
+  );
+
+  it.effect(
+    "takes no overdue backup while the servers a boot starts are still starting, then takes it",
+    () =>
+      onNode(({ volume, script, starting, scheduler }) =>
+        Effect.gen(function* () {
+          yield* Ref.set(starting, true);
+          const running = yield* scheduler();
+          yield* ticks(running, [], "a backup would pause a volume a server is about to mount");
+          yield* TestClock.adjust("10 minutes");
+          yield* ticks(running, [], "still starting");
+          yield* counted(script.submitted, 0);
+          yield* Ref.set(starting, false);
+          yield* ticks(running, [volume], "the boot's starts are through");
+          yield* counted(script.submitted, 1);
+        }),
+      ),
+  );
+
+  it.effect("waits for a boot's starts half an hour at most, however long they take", () =>
+    onNode(({ volume, script, starting, scheduler }) =>
+      Effect.gen(function* () {
+        yield* Ref.set(starting, true);
+        const running = yield* scheduler();
+        yield* ticks(running, []);
+        yield* TestClock.adjust("29 minutes");
+        yield* ticks(running, [], "within the wait");
+        yield* counted(script.submitted, 0);
+        yield* TestClock.adjust("1 minute");
+        yield* ticks(running, [volume], "a start that never ends holds no backup for good");
+        yield* TestClock.adjust("1 hour");
+        yield* ticks(running, [volume], "nor the one after");
+        yield* counted(script.submitted, 2);
       }),
     ),
   );

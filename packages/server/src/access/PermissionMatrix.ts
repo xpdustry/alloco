@@ -17,7 +17,8 @@ export const CATEGORIES: {
   data: { floor: "none", cap: "full" },
   config: { floor: "none", cap: "full" },
   network: { floor: "read", cap: "write" },
-  access: { floor: "none", cap: "write" },
+  access: { floor: "none", cap: "full" },
+  node: { floor: "none", cap: "full" },
 };
 
 const CATEGORY_IDS: ReadonlyArray<Category> = [
@@ -27,7 +28,18 @@ const CATEGORY_IDS: ReadonlyArray<Category> = [
   "config",
   "network",
   "access",
+  "node",
 ];
+
+export const NO_LEVELS: Levels = {
+  console: "none",
+  power: "none",
+  data: "none",
+  config: "none",
+  network: "none",
+  access: "none",
+  node: "none",
+};
 
 export const rank = (level: Level): number => LEVELS.indexOf(level);
 
@@ -46,9 +58,11 @@ export const clampLevels = (levels: Levels): Levels => ({
   config: clamp("config", levels.config),
   network: clamp("network", levels.network),
   access: clamp("access", levels.access),
+  node: clamp("node", levels.node),
 });
 
-export type Place =
+/** A place inside an organisation. */
+export type TenantPlace =
   | { readonly kind: "org"; readonly org: Ids.OrgId }
   | { readonly kind: "project"; readonly org: Ids.OrgId; readonly project: Ids.ProjectId }
   | {
@@ -58,21 +72,32 @@ export type Place =
       readonly unit: Ids.UnitId;
     };
 
+/** The node holds every organisation, an organisation its projects, a project its servers. */
+export type Place = { readonly kind: "node" } | TenantPlace;
+
+export const NODE: Place = { kind: "node" };
+
 export const scopeOf = (place: Place): Access.Scope => {
+  if (place.kind === "node") return Access.NODE_SCOPE;
   if (place.kind === "org") return Access.orgScope(place.org);
   return place.kind === "project"
     ? Access.projectScope(place.project)
     : Access.unitScope(place.unit);
 };
 
-const orgOf = (place: Place): Place => ({ kind: "org", org: place.org });
+/** The organisation `place` is in; the node itself for the node, which is in none. */
+const orgOf = (place: Place): Place =>
+  place.kind === "node" ? place : { kind: "org", org: place.org };
 
 const projectOf = (place: Place): Place | undefined =>
-  place.kind === "org" ? undefined : { kind: "project", org: place.org, project: place.project };
+  place.kind === "node" || place.kind === "org"
+    ? undefined
+    : { kind: "project", org: place.org, project: place.project };
 
 /** Returns true if a grant on `held` covers the entirety of `target`. */
 export const covers = (held: Place, target: Place): boolean => {
-  if (held.org !== target.org) return false;
+  if (held.kind === "node") return true;
+  if (target.kind === "node" || held.org !== target.org) return false;
   if (held.kind === "org") return true;
   if (target.kind === "org" || held.project !== target.project) return false;
   return held.kind === "project" || (target.kind === "unit" && held.unit === target.unit);
@@ -82,31 +107,47 @@ export const covers = (held: Place, target: Place): boolean => {
 export const touches = (held: Place, target: Place): boolean =>
   covers(held, target) || covers(target, held);
 
+/** A role's levels on a place, or one category at one level there with every other at `none`. */
 export interface Grant {
   readonly place: Place;
   readonly levels: Levels;
 }
 
-/** Principal rights; `nodeAdmin` applies only to persons (tokens always set `nodeAdmin: false`). */
+/** What a person or a token holds. */
 export interface Holder {
-  readonly nodeAdmin: boolean;
   readonly grants: ReadonlyArray<Grant>;
 }
 
+/** Whether `holder` is a member at `target`: a grant there, above or below it. */
 export const sees = (holder: Holder, target: Place): boolean =>
-  holder.nodeAdmin || Arr.some(holder.grants, (grant) => touches(grant.place, target));
+  Arr.some(holder.grants, (grant) => touches(grant.place, target));
 
-/** Computes the highest level covering `target`, floored at the category floor when `holder` sees `target`. */
+/**
+ * Computes the highest level covering `target`, floored at the category floor when `holder` sees
+ * `target`. The node has no floor: whoever holds something inside it reads nothing of the node.
+ */
 export const levelOn = (holder: Holder, category: Category, target: Place): Level => {
-  if (holder.nodeAdmin) return CATEGORIES[category].cap;
   const held = Arr.reduce(holder.grants, "none" satisfies Level, (level: Level, grant) =>
     covers(grant.place, target) ? maxLevel(level, clamp(category, grant.levels[category])) : level,
   );
-  return sees(holder, target) ? maxLevel(held, CATEGORIES[category].floor) : held;
+  return target.kind !== "node" && sees(holder, target)
+    ? maxLevel(held, CATEGORIES[category].floor)
+    : held;
 };
 
 export const can = (holder: Holder, category: Category, level: Level, target: Place): boolean =>
   rank(levelOn(holder, category, target)) >= rank(level);
+
+/** What `holder` holds on the node itself, and so on everything in it. */
+export const nodeLevels = (holder: Holder): Levels => ({
+  console: levelOn(holder, "console", NODE),
+  power: levelOn(holder, "power", NODE),
+  data: levelOn(holder, "data", NODE),
+  config: levelOn(holder, "config", NODE),
+  network: levelOn(holder, "network", NODE),
+  access: levelOn(holder, "access", NODE),
+  node: levelOn(holder, "node", NODE),
+});
 
 export type Need =
   | {
@@ -117,8 +158,9 @@ export type Need =
       readonly ceiling: boolean;
     }
   | { readonly kind: "membership"; readonly place: Place }
-  | { readonly kind: "nodeAdmin" }
   | { readonly kind: "person" };
+
+type LevelNeed = Extract<Need, { readonly kind: "level" }>;
 
 const meets = (holder: Holder, need: Need): boolean => {
   switch (need.kind) {
@@ -126,8 +168,6 @@ const meets = (holder: Holder, need: Need): boolean => {
       return can(holder, need.category, need.level, need.place);
     case "membership":
       return sees(holder, need.place);
-    case "nodeAdmin":
-      return holder.nodeAdmin;
     case "person":
       return true;
   }
@@ -144,36 +184,36 @@ const ceilingNeeds = (handed: ReadonlyArray<Grant>): ReadonlyArray<Need> =>
 export const coversRole = (holder: Holder, levels: Levels, place: Place): boolean =>
   Arr.every(ceilingNeeds([{ place, levels }]), (need) => meets(holder, need));
 
+/**
+ * The Access level that hands out roles on `place`. On the node a role reaches every organisation
+ * and the node itself, so it takes the level above the one an organisation asks.
+ */
+const grantingLevel = (place: Place): Level => (place.kind === "node" ? "full" : "write");
+
 export const canGrantRoleOnScope = (holder: Holder, levels: Levels, place: Place): boolean =>
-  can(holder, "access", "write", place) && coversRole(holder, levels, place);
+  can(holder, "access", grantingLevel(place), place) && coversRole(holder, levels, place);
 
-/** Checks that `holder` covers the edited role's new levels on every scope where the role is held. */
-export const canEditRoleForAllHolders = (
-  holder: Holder,
-  levels: Levels,
-  heldOn: ReadonlyArray<Place>,
-): boolean => Arr.every(heldOn, (place) => coversRole(holder, levels, place));
-
-type On = "target" | "project" | "org" | "origin" | "mounters";
+type On = "target" | "project" | "org" | "origin" | "mounters" | "node";
 
 interface Rule {
-  readonly who?: "nodeAdmin" | "person" | "member";
+  readonly who?: "person" | "member";
   readonly needs?: ReadonlyArray<readonly [Category, Level, On]>;
   /** Enforces the grant ceiling: every handed-out level must fit within the actor's own rights. */
   readonly ceiling?: true;
-  /** Denies tokens exceeding their own grants instead of requesting owner approval. */
-  readonly neverAsk?: true;
+  /** Hands out or takes roles: on the node its Access need is `grantingLevel`'s. */
+  readonly grants?: true;
   /** Restricts the action to unit targets; non-unit targets evaluate as `NO_TARGET`. */
   readonly unitOnly?: true;
   /** Runs a workload that is not a recipe: an organisation that only runs recipes refuses it to everyone. */
   readonly custom?: true;
   /** Extra needs when the target server runs no recipe (`Facts.customUnit`). */
   readonly customUnitNeeds?: ReadonlyArray<readonly [Category, Level, On]>;
-  /** A token whose owner is a node admin asks its owner instead of being refused. */
-  readonly adminAsks?: true;
 }
 
-const NODE_ADMIN: Rule = { who: "nodeAdmin" };
+/**
+ * A person's own account: its sessions, its tokens and the invites it takes. A token never acts
+ * here, whatever it holds, so none can mint another or widen itself.
+ */
 const PERSON: Rule = { who: "person" };
 const on = (category: Category, level: Level, where: On = "target"): Rule => ({
   needs: [[category, level, where]],
@@ -182,45 +222,51 @@ const onUnit = (category: Category, level: Level, where: On = "target"): Rule =>
   ...on(category, level, where),
   unitOnly: true,
 });
+/** The node's own: its health, settings, updates, organisations and recipes. */
+const node = (level: Level): Rule => on("node", level, "node");
+/** The people on the node, whatever organisation they are in. */
+const people = (level: Level): Rule => on("access", level, "node");
 
 const ACTION_RULES: { readonly [A in Action]: Rule } = {
-  "node.settings.update": NODE_ADMIN,
-  "node.health.read": { ...NODE_ADMIN, adminAsks: true },
-  "recipe.write": NODE_ADMIN,
-  "org.create": NODE_ADMIN,
+  "node.settings.update": node("full"),
+  "node.health.read": node("read"),
+  "node.operations.read": node("read"),
+  "node.alerts.update": node("write"),
+  "recipe.write": node("write"),
+  "org.create": node("write"),
   "org.read": { who: "member" },
   "org.update": on("config", "full", "org"),
-  "org.delete": NODE_ADMIN,
-  "org.setBudget": NODE_ADMIN,
-  "org.addPortRange": NODE_ADMIN,
-  "org.releasePortRange": NODE_ADMIN,
-  "org.setPortRanges": NODE_ADMIN,
-  "org.setRecipePolicy": NODE_ADMIN,
+  "org.delete": node("full"),
+  "org.setBudget": node("write"),
+  "org.addPortRange": node("write"),
+  "org.releasePortRange": node("write"),
+  "org.setPortRanges": node("write"),
+  "org.setRecipePolicy": node("write"),
+  "org.setDomainVerification": node("full"),
   "role.list": on("access", "read", "org"),
-  "role.create": on("access", "write", "org"),
-  "role.update": { needs: [["access", "write", "org"]], ceiling: true },
-  "role.delete": on("access", "write", "org"),
+  "role.create": { ...on("access", "write", "org"), grants: true },
+  "role.update": { ...on("access", "write", "org"), grants: true, ceiling: true },
+  "role.delete": { ...on("access", "write", "org"), grants: true },
   "member.list": on("access", "read"),
-  "member.grant": { needs: [["access", "write", "target"]], ceiling: true },
+  "member.grant": { ...on("access", "write"), grants: true, ceiling: true },
   "member.update": {
     needs: [
       ["access", "write", "target"],
       ["access", "write", "origin"],
     ],
+    grants: true,
     ceiling: true,
   },
-  "member.remove": on("access", "write"),
+  "member.remove": { ...on("access", "write"), grants: true },
   "invite.list": on("access", "read"),
-  "invite.create": { needs: [["access", "write", "target"]], ceiling: true },
-  "invite.withdraw": on("access", "write"),
+  "invite.create": { ...on("access", "write"), grants: true, ceiling: true },
+  "invite.withdraw": { ...on("access", "write"), grants: true },
   "invite.accept": PERSON,
   "session.revoke": PERSON,
   "token.list": PERSON,
-  "token.mint": { ceiling: true, neverAsk: true },
-  "token.update": { who: "person", ceiling: true },
+  "token.mint": { ...PERSON, ceiling: true },
+  "token.update": { ...PERSON, ceiling: true },
   "token.revoke": PERSON,
-  "request.list": PERSON,
-  "request.decide": PERSON,
   "share.list": { who: "member" },
   "share.create": on("access", "write"),
   "share.revoke": on("access", "write"),
@@ -237,6 +283,7 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   },
   "volume.create": on("config", "write", "project"),
   "volume.update": on("config", "write", "project"),
+  // A shorter retention has the scheduler prune backups, as surely as `backup.delete` does.
   "volume.setBackupPolicy": on("data", "full", "project"),
   "volume.delete": on("data", "full", "project"),
   "volume.restore": {
@@ -249,6 +296,9 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "backup.create": on("data", "write"),
   "backup.delete": on("data", "full"),
   "backup.download": on("data", "write"),
+  // Weighed as `org.update` is for a role; the scheduler prunes every volume on the policy by it.
+  "backupPolicy.update": on("config", "full", "org"),
+  "backupPolicy.delete": on("config", "full", "org"),
   "build.list": on("config", "read"),
   "build.create": { ...on("config", "full", "project"), custom: true },
   "build.cancel": on("config", "full", "project"),
@@ -261,8 +311,11 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "power.redeploy": onUnit("power", "write"),
   "power.update": onUnit("power", "write"),
   "power.startNew": on("power", "write", "project"),
+  // Acknowledging or resolving an alert: whoever operates what it is filed on.
+  "alert.update": on("power", "write"),
   "files.read": onUnit("data", "read"),
   "files.write": onUnit("data", "write"),
+  "files.remove": onUnit("data", "write"),
   "files.saveAndRestart": {
     unitOnly: true,
     needs: [
@@ -272,20 +325,24 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   },
   "config.read": on("config", "read"),
   "config.write": on("config", "write"),
-  // Plaintext secrets are restricted to interactive person sessions; tokens cannot reveal them even with approval.
-  "secret.reveal": { who: "person", needs: [["config", "write", "target"]] },
+  // Whoever may write a secret may read it back, a token included.
+  "secret.reveal": on("config", "write"),
   "network.read": on("network", "read"),
   "network.write": on("network", "write"),
+  "gateway.reconcile": node("write"),
   "access.read": on("access", "read"),
-  "person.list": NODE_ADMIN,
-  "person.create": NODE_ADMIN,
-  "person.update": NODE_ADMIN,
-  "person.resetPassword": NODE_ADMIN,
-  "person.revokeSessions": NODE_ADMIN,
-  "system.read": NODE_ADMIN,
-  "system.update": NODE_ADMIN,
-  "systemBackup.create": NODE_ADMIN,
-  "systemBackup.delete": NODE_ADMIN,
+  "person.list": people("read"),
+  "person.create": people("write"),
+  "person.update": people("write"),
+  // A new password is a way in as that person: it takes covering all they hold.
+  "person.resetPassword": { ...people("full"), ceiling: true },
+  "person.revokeSessions": people("write"),
+  "system.read": node("read"),
+  "system.update": node("full"),
+  "system.builds.read": node("read"),
+  "system.builds.update": node("write"),
+  "systemBackup.create": node("full"),
+  "systemBackup.delete": node("full"),
 };
 
 export interface Facts {
@@ -294,8 +351,13 @@ export interface Facts {
   readonly altPlace?: Place | undefined;
   readonly origin?: Place | undefined;
   readonly mounters?: ReadonlyArray<Place> | undefined;
-  /** Grants being assigned by the action, checked against the actor's ceiling. */
+  /** Grants the action hands out: checked against the actor's ceiling, on places the actor must see. */
   readonly handed?: ReadonlyArray<Grant> | undefined;
+  /**
+   * What the person the action lets in as holds: checked against the actor's ceiling. The call
+   * never named these places, so not seeing them is no reason to call its target missing.
+   */
+  readonly letIn?: ReadonlyArray<Grant> | undefined;
   /** The target's organisation only runs recipes; resolved only for `custom` rules. */
   readonly recipesOnly?: boolean | undefined;
   /** The target server runs no recipe; resolved only for rules with `customUnitNeeds`. */
@@ -310,6 +372,7 @@ export const weighsCustomUnit = (action: Action): boolean =>
   ACTION_RULES[action].customUnitNeeds !== undefined;
 
 const placesOn = (where: On, facts: Facts): ReadonlyArray<Place> | undefined => {
+  if (where === "node") return [NODE];
   if (where === "mounters") return facts.mounters ?? [];
   if (where === "origin") return facts.origin === undefined ? [] : [facts.origin];
   if (facts.place === undefined) return undefined;
@@ -320,12 +383,13 @@ const placesOn = (where: On, facts: Facts): ReadonlyArray<Place> | undefined => 
 
 const whoNeeds = (who: Rule["who"], facts: Facts): ReadonlyArray<Need> | undefined => {
   if (who === undefined) return [];
-  if (who !== "member") return [{ kind: who }];
+  if (who === "person") return [{ kind: "person" }];
   return facts.place === undefined ? undefined : [{ kind: "membership", place: facts.place }];
 };
 
 const levelNeeds = (
   needs: NonNullable<Rule["needs"]>,
+  grants: boolean,
   facts: Facts,
 ): ReadonlyArray<Need> | undefined => {
   const levels: Array<Need> = [];
@@ -336,7 +400,7 @@ const levelNeeds = (
       ...Arr.map(places, (place): Need => ({
         kind: "level",
         category,
-        level,
+        level: grants && category === "access" ? grantingLevel(place) : level,
         place,
         ceiling: false,
       })),
@@ -350,20 +414,35 @@ export const needsOf = (action: Action, facts: Facts): ReadonlyArray<Need> | und
   const who = whoNeeds(rule.who, facts);
   const levels = levelNeeds(
     [...(rule.needs ?? []), ...(facts.customUnit === true ? (rule.customUnitNeeds ?? []) : [])],
+    rule.grants === true,
     facts,
   );
   const misplaced = rule.unitOnly === true && facts.place?.kind !== "unit";
   if (who === undefined || levels === undefined || misplaced) return undefined;
-  return [...who, ...levels, ...(rule.ceiling === true ? ceilingNeeds(facts.handed ?? []) : [])];
+  const within = [...(facts.handed ?? []), ...(facts.letIn ?? [])];
+  return [...who, ...levels, ...(rule.ceiling === true ? ceilingNeeds(within) : [])];
 };
 
-export type Subject =
-  | { readonly kind: "person"; readonly holder: Holder }
-  | { readonly kind: "token"; readonly own: Holder; readonly owner: Holder };
+type TokenSubject = {
+  readonly kind: "token";
+  readonly own: Holder;
+  readonly owner: Holder;
+};
 
-export interface Decision extends Access.CapabilityDecision {
+/** A token is allowed only what both it and its owner hold, as its owner's rights stand now. */
+export type Subject = { readonly kind: "person"; readonly holder: Holder } | TokenSubject;
+
+export interface Decision {
+  readonly status: "allow" | "deny";
+  readonly reason: string | null;
+  readonly missing: ReadonlyArray<Access.MissingRight>;
   /** Denial reason: `target` (missing/unseen), `ceiling` (grant ceiling exceeded), or `rights` (missing permission). */
   readonly cause: "target" | "ceiling" | "rights" | null;
+  /**
+   * Set on a token denied what its owner may do: the levels that, granted to the token, would let
+   * the call through.
+   */
+  readonly extend?: ReadonlyArray<Access.TokenLevelGrant> | undefined;
 }
 
 const missingOf = (need: Need): Access.MissingRight => {
@@ -377,8 +456,6 @@ const missingOf = (need: Need): Access.MissingRight => {
       };
     case "membership":
       return { kind: "membership", scope: scopeOf(need.place) };
-    case "nodeAdmin":
-      return { kind: "nodeAdmin" };
     case "person":
       return { kind: "person" };
   }
@@ -400,8 +477,8 @@ export const NO_TARGET: Decision = {
   cause: "target",
 };
 
-const refusal = (status: "ask" | "deny", reason: string, unmet: ReadonlyArray<Need>): Decision => ({
-  status,
+const refusal = (reason: string, unmet: ReadonlyArray<Need>): Decision => ({
+  status: "deny",
   reason,
   missing: Arr.map(unmet, missingOf),
   cause:
@@ -413,70 +490,82 @@ const refusal = (status: "ask" | "deny", reason: string, unmet: ReadonlyArray<Ne
 const unmetBy = (holder: Holder, needs: ReadonlyArray<Need>) =>
   Arr.filter(needs, (need) => !meets(holder, need));
 
-const decideToken = (
-  subject: Extract<Subject, { kind: "token" }>,
-  action: Action,
-  needs: ReadonlyArray<Need>,
-): Decision => {
-  const adminAsks = ACTION_RULES[action].adminAsks === true && subject.owner.nodeAdmin;
-  const personOnly = Arr.filter(
-    needs,
-    (need) => (need.kind === "nodeAdmin" && !adminAsks) || need.kind === "person",
+const isLevel = (need: Need): need is LevelNeed => need.kind === "level";
+
+/**
+ * What a refusal names of `unmet`: the rights the call itself takes, and what it would hand out
+ * beyond the caller's own only once those are held. Whoever has no business with the call learns
+ * nothing of what its target holds.
+ */
+const named = (unmet: ReadonlyArray<Need>): ReadonlyArray<Need> => {
+  const own = Arr.filter(unmet, (need) => !(need.kind === "level" && need.ceiling));
+  return own.length > 0 ? own : unmet;
+};
+
+/** What granting `unmet` to a token would take, or nothing when a grant cannot bring all of it. */
+const extensionOf = (
+  unmet: ReadonlyArray<Need>,
+): ReadonlyArray<Access.TokenLevelGrant> | undefined => {
+  const levels = Arr.filter(unmet, isLevel);
+  if (levels.length !== unmet.length) return undefined;
+  return Arr.flatMap(levels, ({ category, level, place }) =>
+    level === "none" ? [] : [{ category, level, scope: scopeOf(place) }],
   );
-  if (personOnly.length > 0) {
-    return refusal("deny", "Sign in as a person to do this.", personOnly);
-  }
+};
+
+const decideToken = (subject: TokenSubject, needs: ReadonlyArray<Need>): Decision => {
+  const personal = Arr.filter(needs, (need) => need.kind === "person");
+  if (personal.length > 0) return refusal("Sign in as a person to do this.", personal);
   const beyondOwner = unmetBy(subject.owner, needs);
   if (beyondOwner.length > 0) {
-    return refusal("deny", "The token owner lacks permission for this action.", beyondOwner);
+    return refusal("The token's owner lacks the rights for this.", named(beyondOwner));
   }
   const beyondOwn = unmetBy(subject.own, needs);
   if (beyondOwn.length === 0) return ALLOW;
-  return ACTION_RULES[action].neverAsk === true
-    ? refusal("deny", "A token can only assign roles within its own permissions.", beyondOwn)
-    : refusal("ask", "This action needs the token owner's approval.", beyondOwn);
+  return {
+    ...refusal("The token lacks the rights for this. Its owner can add them.", beyondOwn),
+    extend: extensionOf(beyondOwn),
+  };
 };
 
 export type Reach = "covers" | "touches" | "none";
 
 const reachOf = (holder: Holder, target: Place): Reach => {
-  if (holder.nodeAdmin || Arr.some(holder.grants, (grant) => covers(grant.place, target))) {
-    return "covers";
-  }
+  if (Arr.some(holder.grants, (grant) => covers(grant.place, target))) return "covers";
   return sees(holder, target) ? "touches" : "none";
 };
 
 const REACH_RANK: Readonly<Record<Reach, number>> = { none: 0, touches: 1, covers: 2 };
 
+const lesser = (own: Reach, owner: Reach): Reach =>
+  REACH_RANK[own] <= REACH_RANK[owner] ? own : owner;
+
 /** Computes the effective reach of `subject` on `target` (for tokens, the minimum of token and owner reach). */
-export const reach = (subject: Subject, target: Place): Reach => {
-  if (subject.kind === "person") return reachOf(subject.holder, target);
-  const own = reachOf(subject.own, target);
-  const owner = reachOf(subject.owner, target);
-  return REACH_RANK[own] <= REACH_RANK[owner] ? own : owner;
-};
+export const reach = (subject: Subject, target: Place): Reach =>
+  subject.kind === "person"
+    ? reachOf(subject.holder, target)
+    : lesser(reachOf(subject.own, target), reachOf(subject.owner, target));
 
 /**
  * Returns true if `subject` has no reach to the target or any handed-out place.
- * Unseen places return `NO_TARGET` instead of `Forbidden` so callers cannot probe IDs outside their reach.
+ * Unseen places return `NO_TARGET` instead of `Forbidden` so callers cannot probe IDs outside their
+ * reach. The node is no secret: a call on it is refused for what it lacks, never as missing.
  */
 const unseen = (subject: Subject, facts: Facts) => {
   const places = [
     ...(facts.place === undefined ? [] : [facts.place]),
     ...Arr.map(facts.handed ?? [], (grant) => grant.place),
   ];
-  return Arr.some(places, (place) => reach(subject, place) === "none");
+  return Arr.some(places, (place) => place.kind !== "node" && reach(subject, place) === "none");
 };
 
 const decideOne = (subject: Subject, action: Action, facts: Facts): Decision => {
   const needs = needsOf(action, facts);
   if (needs === undefined || unseen(subject, facts)) return NO_TARGET;
   if (ACTION_RULES[action].custom === true && facts.recipesOnly === true) return RECIPES_ONLY;
-  if (subject.kind === "token") {
-    return decideToken(subject, action, needs);
-  }
+  if (subject.kind === "token") return decideToken(subject, needs);
   const unmet = unmetBy(subject.holder, needs);
-  return unmet.length === 0 ? ALLOW : refusal("deny", "Missing rights.", unmet);
+  return unmet.length === 0 ? ALLOW : refusal("Missing rights.", named(unmet));
 };
 
 export const decide = (subject: Subject, action: Action, facts: Facts): Decision => {
@@ -491,39 +580,35 @@ export const decide = (subject: Subject, action: Action, facts: Facts): Decision
     altPlace: undefined,
   });
   if (secondary.status === "allow") return secondary;
-  if (primary.status === "ask") return primary;
-  if (secondary.status === "ask") return secondary;
   return primary.cause === "target" ? secondary : primary;
 };
 
-const organisationsHeld = (holder: Holder): "all" | ReadonlySet<Ids.OrgId> =>
-  holder.nodeAdmin ? "all" : new Set(Arr.map(holder.grants, (grant) => grant.place.org));
+const organisationsHeld = (holder: Holder): "all" | ReadonlySet<Ids.OrgId> => {
+  const orgs = new Set<Ids.OrgId>();
+  for (const { place } of holder.grants) {
+    if (place.kind === "node") return "all";
+    orgs.add(place.org);
+  }
+  return orgs;
+};
 
-const organisationsFor = (
-  subject: Subject,
-  combine: (own: ReadonlySet<Ids.OrgId>, owner: ReadonlySet<Ids.OrgId>) => ReadonlySet<Ids.OrgId>,
-  whenAll: (own: "all" | ReadonlySet<Ids.OrgId>) => "all" | ReadonlySet<Ids.OrgId>,
-): "all" | ReadonlySet<Ids.OrgId> => {
+/** The organisations `subject` is a member of: a token's within its owner's. */
+export const organisationsSeen = (subject: Subject): "all" | ReadonlySet<Ids.OrgId> => {
   if (subject.kind === "person") return organisationsHeld(subject.holder);
   const own = organisationsHeld(subject.own);
   const owner = organisationsHeld(subject.owner);
-  return own === "all" || owner === "all" ? whenAll(own) : combine(own, owner);
+  if (own === "all") return owner;
+  if (owner === "all") return own;
+  return new Set(Arr.filter(Arr.fromIterable(own), (org) => owner.has(org)));
 };
 
-export const organisationsSeen = (subject: Subject): "all" | ReadonlySet<Ids.OrgId> =>
-  organisationsFor(
-    subject,
-    (own, owner) => new Set(Arr.filter(Arr.fromIterable(own), (org) => owner.has(org))),
-    (own) => own,
-  );
-
 /**
- * Organisations whose rights changes can alter what `subject` may do, including actions a token
- * can reach only through owner approval (`ask` vs `deny`).
+ * Organisations whose rights changes can alter what `subject` may do or is told: for a token, its
+ * owner's too, since they decide what a refusal offers to extend.
  */
-export const organisationsAffecting = (subject: Subject): "all" | ReadonlySet<Ids.OrgId> =>
-  organisationsFor(
-    subject,
-    (own, owner) => new Set([...own, ...owner]),
-    () => "all",
-  );
+export const organisationsAffecting = (subject: Subject): "all" | ReadonlySet<Ids.OrgId> => {
+  if (subject.kind === "person") return organisationsHeld(subject.holder);
+  const own = organisationsHeld(subject.own);
+  const owner = organisationsHeld(subject.owner);
+  return own === "all" || owner === "all" ? "all" : new Set([...own, ...owner]);
+};

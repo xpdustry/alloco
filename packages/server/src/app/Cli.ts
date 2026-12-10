@@ -26,14 +26,13 @@ const SESSION_FLAG = "unsafe-person-session";
 
 const MINT_A_TOKEN = [
   "Mint a token scoped to what the agent should manage, and give it to the MCP server:",
-  "  alloco auth tokens mint --name agent --grant project:<prj_...>=operator",
+  "  alloco token mint --name agent --grant project:<prj_...>=operator",
   "  ALLOCO_TOKEN=<secret> alloco mcp",
-  "Changes beyond its grants then wait for your approval (alloco approval list).",
 ];
 
 /**
- * An agent on a person's session holds every right of that person and never asks for approval,
- * so `alloco mcp` serves only on an agent token unless told otherwise.
+ * An agent on a person's session holds every right of that person, whereas a token holds only
+ * what it was granted, so `alloco mcp` serves only on an agent token unless told otherwise.
  */
 const admit = (credential: Option.Option<Credentials.Credential>, personSession: boolean) => {
   if (Option.isNone(credential)) {
@@ -48,13 +47,13 @@ const admit = (credential: Option.Option<Credentials.Credential>, personSession:
   if (credential.value.kind === "token") return Effect.void;
   return personSession
     ? Console.error(
-        `warning: alloco mcp is serving on your person session (--${SESSION_FLAG}): the agent holds all of your rights, and none of its changes asks for approval.`,
+        `warning: alloco mcp is serving on your person session (--${SESSION_FLAG}): the agent holds all of your rights, not only what a token would grant it.`,
       )
     : Exit.stop(
         Exit.EXIT.denied,
         Arr.join(
           [
-            "error: alloco mcp refuses to serve on your person session: the agent would hold all of your rights and never ask for approval.",
+            "error: alloco mcp refuses to serve on your person session: the agent would hold all of your rights, whereas a token holds only what you grant it.",
             ...MINT_A_TOKEN,
             `To serve on your session anyway, pass --${SESSION_FLAG}.`,
           ],
@@ -72,7 +71,7 @@ const mcp = Command.make(
   {
     personSession: Flag.Boolean(SESSION_FLAG).pipe(
       Flag.withDescription(
-        "Serve on a stored person session instead of an agent token: the agent gets all of your rights and skips approvals",
+        "Serve on a stored person session instead of an agent token: the agent gets all of your rights instead of only a token's grants",
       ),
       Flag.withDefault(false),
     ),
@@ -80,8 +79,11 @@ const mcp = Command.make(
   ({ personSession }) =>
     Credentials.resolve.pipe(
       Effect.tap((connection) => admit(connection.credential, personSession)),
-      Effect.flatMap(Client.make),
-      Effect.flatMap((api) => McpServer.stdio(api).pipe(Layer.launch, Effect.forkChild)),
+      Effect.flatMap((connection) =>
+        Effect.flatMap(Client.make(connection), (api) =>
+          McpServer.stdio(api, connection.server.origin).pipe(Layer.launch, Effect.forkChild),
+        ),
+      ),
       Effect.flatMap(Fiber.await),
       Effect.asVoid,
       Effect.provideService(Logger.LogToStderr, true),

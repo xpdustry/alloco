@@ -1,4 +1,4 @@
-import { Access, Console, Ids, Runtime } from "@alloco/contract";
+import { Access, Catalog, Console, Ids, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
@@ -7,6 +7,8 @@ import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 import * as Str from "effect/String";
+
+import { usage } from "./Exit.ts";
 
 export const parse = <T>(schema: Schema.Codec<T, unknown>) => {
   const decode = Schema.decodeUnknownEffect(schema);
@@ -37,12 +39,53 @@ export const operation = argument("operation", Ids.OperationId, "Operation ID (o
 
 export const orgFlag = flag("org", Ids.OrgId, "Organisation ID (org_...)");
 export const projectFlag = flag("project", Ids.ProjectId, "Project ID (prj_...)");
+export const unitFlag = flag("unit", Ids.UnitId, "Unit ID (unt_...)");
 
-export const scope = argument(
-  "scope",
-  Access.Scope,
-  "Where the role is held: org:<id>, project:<id>, or unit:<id>",
-);
+interface ScopeGiven {
+  readonly org: Option.Option<Ids.OrgId>;
+  readonly project: Option.Option<Ids.ProjectId>;
+  readonly unit: Option.Option<Ids.UnitId>;
+}
+
+/**
+ * `--org`, `--project`, `--unit` or `--node`: the place something is listed, made or moved at, the
+ * node itself included.
+ */
+export const placeFlags = {
+  org: orgFlag.pipe(Flag.optional),
+  project: projectFlag.pipe(Flag.optional),
+  unit: unitFlag.pipe(Flag.optional),
+  node: Flag.Boolean("node").pipe(
+    Flag.withDescription("The node itself, in place of --org, --project or --unit"),
+    Flag.withDefault(false),
+  ),
+};
+
+const scopesGiven = ({ org, project, unit }: ScopeGiven): ReadonlyArray<Access.TenantScope> => [
+  ...Option.toArray(Option.map(org, Access.orgScope)),
+  ...Option.toArray(Option.map(project, Access.projectScope)),
+  ...Option.toArray(Option.map(unit, Access.unitScope)),
+];
+
+const atMostOne = <A>(given: ReadonlyArray<A>, flags: string) =>
+  given.length > 1 ? usage(`pass only one of ${flags}`) : Effect.succeed(Arr.head(given));
+
+const exactlyOne = <A>(given: Option.Option<A>, flags: string) =>
+  Option.match(given, {
+    onNone: () => usage(`pass one of ${flags}`),
+    onSome: Effect.succeed,
+  });
+
+const PLACE_FLAGS = "--org, --project, --unit or --node";
+
+export const maybePlace = (given: ScopeGiven & { readonly node: boolean }) =>
+  atMostOne<Access.Scope>(
+    [...scopesGiven(given), ...(given.node ? ([Access.NODE_SCOPE] as const) : [])],
+    PLACE_FLAGS,
+  );
+
+export const placeOf = (given: ScopeGiven & { readonly node: boolean }) =>
+  Effect.flatMap(maybePlace(given), (found) => exactlyOne(found, PLACE_FLAGS));
 
 const BUILT_IN = new Map(
   Arr.map(Access.BUILT_IN_ROLES, (role) => [Str.toLowerCase(role.name), role.id] as const),
@@ -123,12 +166,6 @@ export const pairs = <A>(
   );
 };
 
-export const place = flag(
-  "scope",
-  Runtime.Place,
-  "Scope filter: org:<id>, project:<id>, unit:<id>, or node",
-);
-
 const Positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
 /** A schema's value, or `null` spelled `none`. */
@@ -140,6 +177,13 @@ export const orNone = <T>(schema: Schema.Codec<T, unknown>) => {
 export const revision = Flag.Int("revision").pipe(
   Flag.withDescription("The revision you read; omit to fetch the current revision"),
   Flag.mapEffect(parse(Positive)),
+  Flag.optional,
+);
+
+/** `--revision` of something whose revision starts at 0, as an organisation's domain verification. */
+export const revisionFromZero = Flag.Int("revision").pipe(
+  Flag.withDescription("The revision you read; omit to fetch the current revision"),
+  Flag.mapEffect(parse(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))),
   Flag.optional,
 );
 
@@ -188,6 +232,62 @@ export const name = (description: string) =>
 export const newName = Argument.String("name").pipe(
   Argument.withDescription("New name"),
   Argument.mapEffect(parse(Name)),
+);
+
+const quantity = (
+  name: string,
+  metavar: string,
+  description: string,
+  read: (given: string) => number,
+  schema: Schema.Codec<number, number>,
+) => {
+  const decode = Schema.decodeUnknownEffect(schema);
+  return Flag.String(name).pipe(
+    Flag.withMetavar(metavar),
+    Flag.withDescription(description),
+    Flag.mapEffect((given) =>
+      Effect.mapError(decode(read(given)), () =>
+        CliError.ValidationError.make({
+          message: `invalid --${name} "${given}": expected ${description}`,
+        }),
+      ),
+    ),
+  );
+};
+
+const CPU = /^(?:(?<millis>\d+)m|(?<cores>\d+(?:\.\d+)?))$/u;
+
+const cpuMillisOf = (given: string) => {
+  const { millis, cores } = CPU.exec(given)?.groups ?? {};
+  return millis === undefined ? Number(cores) * 1000 : Number(millis);
+};
+
+export const cpu = quantity(
+  "cpu",
+  "CPU",
+  "CPU as cores (2, 0.5) or millicores (500m)",
+  cpuMillisOf,
+  Catalog.UnitLimits.fields.cpuMillis,
+);
+
+const SIZE = /^(?<amount>\d+(?:\.\d+)?)(?<unit>[mgt])(?:i?b)?$/iu;
+const MIB_PER = new Map([
+  ["m", 1],
+  ["g", 1024],
+  ["t", 1024 * 1024],
+]);
+
+const mibOf = (given: string) => {
+  const { amount, unit: letter = "" } = SIZE.exec(given)?.groups ?? {};
+  return Number(amount) * (MIB_PER.get(Str.toLowerCase(letter)) ?? Number.NaN);
+};
+
+export const memory = quantity(
+  "memory",
+  "SIZE",
+  "a size with its unit, such as 512M, 2GiB or 1.5G (powers of 1024)",
+  mibOf,
+  Catalog.UnitLimits.fields.memoryMiB,
 );
 
 export const some = <const K extends string, A>(key: K, value: Option.Option<A>) =>

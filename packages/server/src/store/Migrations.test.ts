@@ -66,14 +66,122 @@ const ddlOf = (file: string) =>
  * still tested. A row each migration must carry forward untouched.
  */
 const SEED = [
-  `INSERT INTO person (id, username, password_hash, node_admin, created_at, updated_at)
-   VALUES ('per_00000000000000000000000001', 'ada', 'hash', 1, 1, 1)`,
+  `INSERT INTO person (id, username, password_hash, created_at, updated_at)
+   VALUES ('per_00000000000000000000000001', 'ada', 'hash', 1, 1)`,
   `INSERT INTO session (id, person_id, secret_hash, created_at, last_seen_at, expires_at)
    VALUES ('ses_00000000000000000000000001', 'per_00000000000000000000000001', 's', 1, 1, 2)`,
   `INSERT INTO organisation
      (id, name, budget_cpu_millis, budget_memory_bytes, budget_disk_bytes, created_at, updated_at)
    VALUES ('org_00000000000000000000000001', 'acme', 1000, 1048576, NULL, 1, 1)`,
 ];
+
+/** Three `http` claims as migration 1 kept them: two verified, one still waiting. */
+const DOMAINS = [
+  `INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
+   VALUES ('prj_00000000000000000000000001', 'org_00000000000000000000000001', 'web',
+     '10.200.0.0/24', 1, 1)`,
+  `INSERT INTO unit (id, project_id, name, kind, bridge_ip, limits_json, wanted_state, created_at,
+     updated_at)
+   VALUES ('unt_00000000000000000000000001', 'prj_00000000000000000000000001', 'web', 'app',
+     '10.200.0.2', '{}', 'stopped', 1, 1)`,
+  `INSERT INTO unit_port (id, unit_id, container_port, protocol, http, created_at)
+   VALUES ('prt_00000000000000000000000001', 'unt_00000000000000000000000001', 8080, 'tcp', 1, 1)`,
+  `INSERT INTO domain_claim (id, port_id, kind, hostname, verification_token, verified_at,
+     acme_state, dns_lost_at, dns_lost_detail, created_at, updated_at)
+   VALUES
+     ('dom_00000000000000000000000001', 'prt_00000000000000000000000001', 'http',
+       'proof-gone.example.com', '0123456789abcdef0123456789abcdef', 5, 'active', 7,
+       'The verification TXT record is gone.', 1, 7),
+     ('dom_00000000000000000000000002', 'prt_00000000000000000000000001', 'http',
+       'moved.example.com', '1123456789abcdef0123456789abcdef', 6, 'active', 8,
+       'DNS no longer points at this node.', 1, 8),
+     ('dom_00000000000000000000000003', 'prt_00000000000000000000000001', 'http',
+       'waiting.example.com', '2123456789abcdef0123456789abcdef', NULL, 'waiting_for_dns', NULL,
+       NULL, 1, 1),
+     ('dom_00000000000000000000000004', 'prt_00000000000000000000000001', 'http',
+       'example.org', '3123456789abcdef0123456789abcdef', 9, 'active', NULL, NULL, 1, 9),
+     ('dom_00000000000000000000000005', 'prt_00000000000000000000000001', 'http',
+       '*.shop.example.co.uk', '4123456789abcdef0123456789abcdef', 10, 'active', NULL, NULL, 1, 10),
+     ('dom_00000000000000000000000006', 'prt_00000000000000000000000001', 'http',
+       '*.example.net', '5123456789abcdef0123456789abcdef', 11, 'active', NULL, NULL, 1, 11),
+     ('dom_00000000000000000000000007', 'prt_00000000000000000000000001', 'http',
+       'example.dev', '6123456789abcdef0123456789abcdef', NULL, 'waiting_for_dns', NULL, NULL, 1,
+       1)`,
+];
+
+/** Migration 2 takes every row these tables held with them. */
+const DROPPED_BY_2 = new Set(["approval_request", "session_allowance"]);
+
+/** The rows migration 2 adds to every database: the node's built-in roles. */
+const NODE_ROLES = 3;
+
+/**
+ * Who could do what as migration 1 kept it: Ada a node admin and Owner of acme, Bob a Viewer
+ * there, an invite Ada made to acme, Ada's token with a role on acme and on its project, a request
+ * it once asked, the allowance it was answered with, and the operation and History entry that
+ * named it.
+ */
+const PERMISSIONS_SEED = [
+  `UPDATE person SET node_admin = 1 WHERE id = 'per_00000000000000000000000001'`,
+  `INSERT INTO person (id, username, password_hash, node_admin, created_at, updated_at)
+   VALUES ('per_00000000000000000000000002', 'bob', 'hash', 0, 1, 1)`,
+  `INSERT INTO membership (id, person_id, role_id, scope, created_at)
+   VALUES
+     ('mem_00000000000000000000000001', 'per_00000000000000000000000001',
+       'rol_00000000000000000000000001', 'org:org_00000000000000000000000001', 2),
+     ('mem_00000000000000000000000002', 'per_00000000000000000000000002',
+       'rol_00000000000000000000000003', 'org:org_00000000000000000000000001', 2)`,
+  `INSERT INTO role (id, organisation_id, name, console_level, power_level, data_level,
+     configuration_level, network_level, access_level, created_at, updated_at)
+   VALUES ('rol_00000000000000000000000009', 'org_00000000000000000000000001', 'ops', 'read',
+     'write', 'read', 'read', 'read', 'none', 1, 1)`,
+  `INSERT INTO invite (id, organisation_id, role_id, scope, code_hash, created_by_person_id,
+     created_at, expires_at, used_at, used_by_person_id, withdrawn_at)
+   VALUES
+     ('inv_00000000000000000000000001', 'org_00000000000000000000000001',
+       'rol_00000000000000000000000003', 'org:org_00000000000000000000000001', 'used',
+       'per_00000000000000000000000001', 2, 9, 2, 'per_00000000000000000000000002', NULL),
+     ('inv_00000000000000000000000002', 'org_00000000000000000000000001',
+       'rol_00000000000000000000000009', 'project:prj_00000000000000000000000001', 'pending',
+       'per_00000000000000000000000001', 3, 9, NULL, NULL, NULL)`,
+  `INSERT INTO token (id, person_id, name, secret_hash, created_at, expires_at)
+   VALUES ('tok_00000000000000000000000001', 'per_00000000000000000000000001', 'agent', 't', 3, 9)`,
+  `INSERT INTO token_grant (token_id, scope, role_id, created_at)
+   VALUES
+     ('tok_00000000000000000000000001', 'org:org_00000000000000000000000001',
+       'rol_00000000000000000000000009', 4),
+     ('tok_00000000000000000000000001', 'project:prj_00000000000000000000000001',
+       'rol_00000000000000000000000003', 4)`,
+  `INSERT INTO approval_request (id, token_id, person_id, action, payload_digest, targets_json,
+     named_versions, state, allowed_for, created_at, expires_at, decided_at)
+   VALUES ('req_00000000000000000000000001', 'tok_00000000000000000000000001',
+     'per_00000000000000000000000001', 'power.restart', 'digest', '{}', 'pins', 'allowed',
+     'session', 5, 6, 5)`,
+  `INSERT INTO session_allowance (id, request_id, token_id, person_id, action, targets_json,
+     created_at, expires_at)
+   VALUES ('als_00000000000000000000000001', 'req_00000000000000000000000001',
+     'tok_00000000000000000000000001', 'per_00000000000000000000000001', 'power.restart', '{}',
+     5, 6)`,
+  `INSERT INTO operation (id, kind, actor, request_id, state, scope, input_json, created_at,
+     finished_at)
+   VALUES ('op_00000000000000000000000001', 'unit.restart',
+     'token:tok_00000000000000000000000001', 'req_00000000000000000000000001', 'done',
+     'unit:unt_00000000000000000000000001', '{"input":{}}', 5, 6)`,
+  `INSERT INTO history_entry (id, at, organisation_id, project_id, unit_id, actor, verb,
+     operation_id, request_id)
+   VALUES ('aud_00000000000000000000000001', 5, 'org_00000000000000000000000001',
+     'prj_00000000000000000000000001', 'unt_00000000000000000000000001',
+     'token:tok_00000000000000000000000001', 'unit.restart', 'op_00000000000000000000000001',
+     'req_00000000000000000000000001')`,
+];
+
+const rowsOf = (file: string, query: string) =>
+  withFile(file, (db) =>
+    db
+      .prepare(query)
+      .all()
+      .map((row) => ({ ...row })),
+  );
 
 const rowCounts = (file: string) =>
   withFile(file, (db) =>
@@ -107,7 +215,12 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
 
         const after = rowCounts(file);
         for (const [table, count] of Object.entries(before)) {
-          assert.strictEqual(after[table], count, `rows of ${table}`);
+          if (id < 2 && DROPPED_BY_2.has(table)) {
+            assert.notProperty(after, table, `${table} is gone`);
+            continue;
+          }
+          const added = id < 2 && table === "role" ? NODE_ROLES : 0;
+          assert.strictEqual(after[table], Number(count) + added, `rows of ${table}`);
         }
         const report = yield* Preflight.check({ dataDir: directory, depth: "full" });
         assert.deepStrictEqual(report.problems, []);
@@ -118,6 +231,343 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
         const fresh = yield* TestStore.dataDir;
         yield* builtThrough(fresh, LATEST_MIGRATION);
         assert.strictEqual(ddlOf(file), ddlOf(TestStore.databaseFile(fresh)));
+      }),
+  );
+
+  it.effect(
+    "keeps the domains migration 1 verified, records the zones they proved, and drops only their proof-gone warnings",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const file = TestStore.databaseFile(directory);
+        yield* builtThrough(directory, 1);
+        withFile(file, (db) => {
+          for (const statement of [...SEED, ...DOMAINS]) db.exec(statement);
+        });
+
+        yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+        const claims = withFile(file, (db) =>
+          db
+            .prepare(
+              `SELECT hostname, acme_state, verified_at, verification_method, verification_zone,
+               verification_by, dns_lost_detail, last_check_json
+             FROM domain_claim ORDER BY id LIMIT 3`,
+            )
+            .all()
+            .map((row) => ({ ...row })),
+        );
+        const kept = { verification_zone: null, verification_by: null, last_check_json: null };
+        assert.deepStrictEqual(claims, [
+          {
+            hostname: "proof-gone.example.com",
+            acme_state: "active",
+            verified_at: 5,
+            verification_method: "txt",
+            dns_lost_detail: null,
+            ...kept,
+          },
+          {
+            hostname: "moved.example.com",
+            acme_state: "active",
+            verified_at: 6,
+            verification_method: "txt",
+            dns_lost_detail: "DNS no longer points at this node.",
+            ...kept,
+          },
+          {
+            hostname: "waiting.example.com",
+            acme_state: "waiting_for_dns",
+            verified_at: null,
+            verification_method: null,
+            dns_lost_detail: null,
+            ...kept,
+          },
+        ]);
+        const zones = withFile(file, (db) =>
+          db
+            .prepare("SELECT zone, organisation_id, verified_at FROM domain_zone ORDER BY zone")
+            .all()
+            .map((row) => ({ ...row })),
+        );
+        const organisation_id = "org_00000000000000000000000001";
+        assert.deepStrictEqual(
+          zones,
+          [
+            { zone: "example.net", organisation_id, verified_at: 11 },
+            { zone: "example.org", organisation_id, verified_at: 9 },
+          ],
+          "a claim verified at a zone's apex proved the zone; one beneath it, or unverified, did not",
+        );
+        const violations = withFile(file, (db) => db.prepare("PRAGMA foreign_key_check").all());
+        assert.deepStrictEqual(violations, []);
+      }),
+  );
+
+  it.effect("carries an integration over with nothing yet said of its zone", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 4);
+      withFile(file, (db) => {
+        for (const statement of SEED) db.exec(statement);
+        db.exec(
+          `INSERT INTO integration (id, organisation_id, name, kind, address, created_at, updated_at)
+           VALUES ('int_00000000000000000000000001', 'org_00000000000000000000000001', 'dns',
+             'cloudflare', 'example.com', 3, 3)`,
+        );
+      });
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+      assert.deepStrictEqual(
+        rowsOf(file, "SELECT id, address, revision, zone_status, zone_status_at FROM integration"),
+        [
+          {
+            id: "int_00000000000000000000000001",
+            address: "example.com",
+            revision: 1,
+            zone_status: null,
+            zone_status_at: null,
+          },
+        ],
+      );
+    }),
+  );
+
+  it.effect(
+    "carries a direct claim over holding nothing, beside the claims that share its name",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const file = TestStore.databaseFile(directory);
+        yield* builtThrough(directory, 4);
+        const claim = (id: number, port: number, kind: string, columns: string, values: string) =>
+          `INSERT INTO domain_claim (id, port_id, kind, hostname, created_at, updated_at, ${columns})
+         VALUES ('dom_0000000000000000000000000${id}', 'prt_0000000000000000000000000${port}',
+           '${kind}', 'play.example.com', 1, 1, ${values})`;
+        const direct = claim(
+          8,
+          2,
+          "direct",
+          "dns_integration_id, dns_provision, dns_state",
+          "'int_00000000000000000000000001', 1, 'synced'",
+        );
+        const http = claim(
+          9,
+          1,
+          "http",
+          "verification_token, acme_state",
+          "'7123456789abcdef0123456789abcdef', 'waiting_for_dns'",
+        );
+        withFile(file, (db) => {
+          for (const statement of [...SEED, ...DOMAINS]) db.exec(statement);
+          db.exec(
+            `INSERT INTO integration (id, organisation_id, name, kind, address, created_at, updated_at)
+           VALUES ('int_00000000000000000000000001', 'org_00000000000000000000000001', 'dns',
+             'cloudflare', 'example.com', 3, 3)`,
+          );
+          db.exec(
+            `INSERT INTO unit_port (id, unit_id, container_port, protocol, http, created_at)
+           VALUES ('prt_00000000000000000000000002', 'unt_00000000000000000000000001', 25565,
+             'tcp', 0, 1)`,
+          );
+          db.exec(direct);
+          assert.throws(() => db.exec(http), /shares its hostname/u, "as migration 1 had it");
+        });
+
+        yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+        assert.deepStrictEqual(
+          rowsOf(file, "SELECT id, dns_state, held_at FROM domain_claim WHERE kind = 'direct'"),
+          [{ id: "dom_00000000000000000000000008", dns_state: "synced", held_at: null }],
+          "nothing says its zone was ever active",
+        );
+        const held = "UPDATE domain_claim SET held_at = 2 WHERE kind = 'direct'";
+        withFile(file, (db) => {
+          db.exec(http);
+          db.exec(
+            "UPDATE domain_claim SET verified_at = 2, acme_state = 'active' WHERE id LIKE '%9'",
+          );
+          assert.throws(() => db.exec(held), /UNIQUE/u, "one claim holds a hostname");
+          assert.throws(
+            () => db.exec("UPDATE domain_claim SET held_at = 2 WHERE id LIKE '%9'"),
+            /CHECK/u,
+            "only a direct claim is held by its zone",
+          );
+        });
+      }),
+  );
+
+  it.effect(
+    "makes every node admin a Node Admin on the node, keeps every other right, and drops approvals",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const file = TestStore.databaseFile(directory);
+        yield* builtThrough(directory, 1);
+        withFile(file, (db) => {
+          for (const statement of [...SEED, ...DOMAINS, ...PERMISSIONS_SEED]) db.exec(statement);
+        });
+        const tokens =
+          "SELECT id, person_id, name, secret_hash, created_at, expires_at, revoked_at FROM token";
+        const operations = `SELECT id, kind, actor, state, scope, input_json, created_at, finished_at
+          FROM operation`;
+        const history = `SELECT id, at, organisation_id, project_id, unit_id, actor, verb,
+          operation_id FROM history_entry`;
+        const invites = `SELECT id, organisation_id, role_id, scope, code_hash,
+          created_by_person_id, created_at, expires_at, used_at, used_by_person_id, withdrawn_at
+          FROM invite ORDER BY id`;
+        const before = [tokens, operations, history, invites].map((query) => rowsOf(file, query));
+
+        yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+        const ada = "per_00000000000000000000000001";
+        const bob = "per_00000000000000000000000002";
+        const acme = "org:org_00000000000000000000000001";
+        assert.deepStrictEqual(
+          rowsOf(
+            file,
+            "SELECT person_id, role_id, scope FROM membership ORDER BY person_id, scope",
+          ),
+          [
+            { person_id: ada, role_id: "rol_00000000000000000000000005", scope: "node" },
+            { person_id: ada, role_id: "rol_00000000000000000000000001", scope: acme },
+            { person_id: bob, role_id: "rol_00000000000000000000000003", scope: acme },
+          ],
+          "the node admin holds Node Admin on the node beside what she held; nobody else does",
+        );
+        assert.deepStrictEqual(
+          rowsOf(
+            file,
+            "SELECT token_id, scope, role_id, category, level, created_at FROM token_grant ORDER BY scope",
+          ),
+          [
+            {
+              token_id: "tok_00000000000000000000000001",
+              scope: acme,
+              role_id: "rol_00000000000000000000000009",
+              category: null,
+              level: null,
+              created_at: 4,
+            },
+            {
+              token_id: "tok_00000000000000000000000001",
+              scope: "project:prj_00000000000000000000000001",
+              role_id: "rol_00000000000000000000000003",
+              category: null,
+              level: null,
+              created_at: 4,
+            },
+          ],
+          "every role a token held, it holds",
+        );
+        assert.deepStrictEqual(
+          [tokens, operations, history, invites].map((query) => rowsOf(file, query)),
+          before,
+          "tokens, operations, History and invites stay as they were",
+        );
+        const columns = (table: string) =>
+          rowsOf(file, `SELECT name FROM pragma_table_info('${table}')`).map((row) => row["name"]);
+        assert.notInclude(columns("operation"), "request_id");
+        assert.notInclude(columns("history_entry"), "request_id");
+        assert.notInclude(columns("person"), "node_admin");
+        assert.deepStrictEqual(
+          rowsOf(
+            file,
+            `SELECT name FROM sqlite_schema
+             WHERE name IN ('approval_request', 'session_allowance', 'operation_request')`,
+          ),
+          [],
+        );
+        assert.deepStrictEqual<unknown>(
+          rowsOf(
+            file,
+            `SELECT id, organisation_id, name, console_level, power_level, data_level,
+               configuration_level, network_level, access_level, node_level
+             FROM role ORDER BY id`,
+          ),
+          [
+            ["01", "Owner", "write", "write", "full", "full", "write", "write", "none"],
+            ["02", "Operator", "write", "write", "write", "read", "read", "read", "none"],
+            ["03", "Viewer", "read", "read", "read", "read", "read", "read", "none"],
+            ["04", "Host", "write", "write", "full", "write", "write", "read", "none"],
+            ["05", "Node Admin", "write", "write", "full", "full", "write", "full", "full"],
+            ["06", "Node Operator", "none", "read", "none", "none", "read", "none", "write"],
+            ["07", "Node Viewer", "none", "read", "none", "none", "read", "none", "read"],
+            ["09", "ops", "read", "write", "read", "read", "read", "none", "none"],
+          ].map(([suffix, name, console, power, data, config, network, access, node]) => ({
+            id: `rol_${"0".repeat(24)}${suffix}`,
+            organisation_id: suffix === "09" ? "org_00000000000000000000000001" : null,
+            name,
+            console_level: console,
+            power_level: power,
+            data_level: data,
+            configuration_level: config,
+            network_level: network,
+            access_level: access,
+            node_level: node,
+          })),
+        );
+        const violations = withFile(file, (db) => db.prepare("PRAGMA foreign_key_check").all());
+        assert.deepStrictEqual(violations, []);
+
+        withFile(file, (db) => {
+          db.exec(
+            `INSERT INTO token_grant (token_id, scope, category, level, created_at)
+             VALUES ('tok_00000000000000000000000001', 'node', 'node', 'write', 7),
+               ('tok_00000000000000000000000001', '${acme}', 'power', 'full', 7)`,
+          );
+          db.exec(
+            `INSERT INTO membership (id, person_id, role_id, scope, created_at)
+             VALUES ('mem_00000000000000000000000003', '${bob}', 'rol_00000000000000000000000007',
+               'node', 7)`,
+          );
+          const invite = (id: number, org: string, scope: string, hash: string) =>
+            db.exec(
+              `INSERT INTO invite (id, organisation_id, role_id, scope, code_hash,
+                 created_by_person_id, created_at, expires_at)
+               VALUES ('inv_0000000000000000000000000${id}', ${org},
+                 'rol_00000000000000000000000005', '${scope}', '${hash}', '${ada}', 7, 9)`,
+            );
+          invite(3, "NULL", "node", "node");
+          assert.throws(
+            () => invite(4, "NULL", acme, "nowhere"),
+            /CHECK/u,
+            "an invite into an organisation names it",
+          );
+          assert.throws(
+            () => invite(5, "'org_00000000000000000000000001'", "node", "somewhere"),
+            /CHECK/u,
+            "an invite to the node is in no organisation",
+          );
+          assert.throws(
+            () => invite(6, "NULL", "node", "node"),
+            /UNIQUE/u,
+            "no two open invites share a code",
+          );
+          assert.throws(
+            () =>
+              db.exec(
+                `INSERT INTO token_grant (token_id, scope, category, level, created_at)
+                 VALUES ('tok_00000000000000000000000001', '${acme}', 'node', 'read', 7)`,
+              ),
+            /CHECK/u,
+            "the node's own rights are held on the node alone",
+          );
+          assert.throws(
+            () =>
+              db.exec(
+                `INSERT INTO role (id, organisation_id, name, console_level, power_level,
+                   data_level, configuration_level, network_level, access_level, node_level,
+                   created_at, updated_at)
+                 VALUES ('rol_00000000000000000000000010', 'org_00000000000000000000000001',
+                   'climber', 'none', 'none', 'none', 'none', 'none', 'none', 'read', 7, 7)`,
+              ),
+            /CHECK/u,
+            "an organisation's role holds nothing on the node",
+          );
+        });
       }),
   );
 });

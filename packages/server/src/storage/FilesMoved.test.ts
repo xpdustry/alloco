@@ -1,7 +1,7 @@
 /**
- * A save or an upload is decided on the place its path lands: the authorizer spends any approval in
+ * A save or an upload is decided on the place its path lands: the authorizer checks its caller in
  * the very transaction that sees the path still lands there. A mount moved while the change
- * waited for the volume refuses it instead of landing it where nobody approved.
+ * waited for the volume refuses it instead of landing it where nobody meant it to.
  */
 import { assert, layer } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";

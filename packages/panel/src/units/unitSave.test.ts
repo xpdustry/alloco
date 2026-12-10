@@ -7,7 +7,6 @@ import { finished, rebase, saveThenRestart, seedOf } from "./unitSave.ts";
 const conflict = (code: string) =>
   new ProblemError({ type: "https://alloco.dev/problems/conflict", code, detail: code }, 409);
 
-const APPROVAL = { status: "approval_required", requestId: "req_1" };
 const CHANGE = { unit: { id: "unt_1" }, operationId: null };
 
 describe("saveThenRestart", () => {
@@ -47,12 +46,6 @@ describe("saveThenRestart", () => {
     expect(restart).not.toHaveBeenCalled();
   });
 
-  it("restarts nothing while the edit waits on approval", async () => {
-    const restart = vi.fn(async () => undefined);
-    expect(await saveThenRestart(async () => APPROVAL, restart)).toEqual({ kind: "approval" });
-    expect(restart).not.toHaveBeenCalled();
-  });
-
   it("keeps the edit saved when the restart fails", async () => {
     const error = new ProblemError(undefined, 0);
     const outcome = await saveThenRestart(
@@ -63,17 +56,6 @@ describe("saveThenRestart", () => {
     );
     expect(outcome).toEqual({ kind: "restart-failed", error });
     expect(finished(outcome)).toBe(false);
-  });
-
-  it("says when the restart itself waits on approval", async () => {
-    expect(
-      await saveThenRestart(
-        async () => CHANGE,
-        async () => APPROVAL,
-      ),
-    ).toEqual({
-      kind: "restart-approval",
-    });
   });
 
   it("saves alone when no restart is asked", async () => {
@@ -128,7 +110,15 @@ describe("rebase", () => {
     limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
     wantedState: "running",
     observedState: "running",
-    runtime: { cause: null, runId: null, observedAt: null, startedAt: null },
+    runtime: {
+      cause: null,
+      runId: null,
+      observedAt: null,
+      startedAt: null,
+      ready: false,
+      readyAt: null,
+      readinessProbe: null,
+    },
     setup: null,
     config: null,
     startsAfter: [],
@@ -180,6 +170,8 @@ describe("rebase", () => {
       pinnedRecipeRevisionId: null,
       mounts: mounts.map((each) => ({ ...each, volumeName: each.volumeId })),
       pendingRestart: false,
+      pendingRestartReasons: [],
+      restartNotes: [],
     });
     const before = server({ config: config(mount("vol_a", "/data"), mount("vol_d", "/old")) });
     const now = server({
@@ -209,12 +201,15 @@ describe("rebase", () => {
       tmpfs: [],
       capAdd: [],
       shmSizeBytes: null,
+      readiness: { type: "running" as const },
     };
     const config = (over: Partial<typeof process>) => ({
       process: { ...process, ...over },
       pinnedRecipeRevisionId: null,
       mounts: [],
       pendingRestart: false,
+      pendingRestartReasons: [],
+      restartNotes: [],
     });
     const before = server({ config: config({}) });
     const now = server({ config: config({ image: "nextcloud:32" }), revision: 4 });

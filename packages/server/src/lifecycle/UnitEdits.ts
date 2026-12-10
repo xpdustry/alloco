@@ -10,12 +10,15 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
+import * as Struct from "effect/Struct";
 
 import { refuseCustomProcess, refuseUnallowedRecipe } from "#access/Organisations.ts";
+import { checkedBy } from "#catalog/RecipeRevisions.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
-import { fetchUnit, type Located, sameProcess } from "#catalog/UnitRows.ts";
+import { fetchUnit, type Located, processInput, sameProcess } from "#catalog/UnitRows.ts";
 import { type RecordUpdate, type Sees, updateRecord } from "#catalog/Units.ts";
 import { resourceChanged } from "#events/Drafts.ts";
+import * as Alerts from "#ops/Alerts.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import type { Recipe, Volume as RecipeVolume } from "#recipe-format/Schema.ts";
 import { placesOf, recordRedactions, refuseSharedPlaces } from "#storage/ManagedFiles.ts";
@@ -133,22 +136,50 @@ const movedTo = Effect.fn("UnitEdits.movedTo")(function* (
   return yield* recipeOf(revision);
 });
 
-const askedProcess = (
+/** `patch` merged one level deep over the saved process; a `null` it names reads as left out. */
+const patched = (
+  before: ContainerSpec.UnitSpec | null,
+  patch: Catalog.ProcessPatch,
+): Catalog.ProcessInput => {
+  const saved: Catalog.ProcessInput = before === null ? {} : processInput(before);
+  const repointed = patch.image !== undefined || (patch.buildId ?? null) !== null;
+  const { console, tmpfs, capAdd, ...merged } = {
+    ...(repointed ? Struct.omit(saved, ["image", "buildId"]) : saved),
+    ...patch,
+  };
+  return {
+    ...merged,
+    ...(console === undefined || console === null ? {} : { console }),
+    ...(tmpfs === undefined || tmpfs === null ? {} : { tmpfs }),
+    ...(capAdd === undefined || capAdd === null ? {} : { capAdd }),
+  };
+};
+
+/**
+ * The process an edit asks for, or `null` when it asks for the one saved. A recipe server whose
+ * spec names no readiness is shown the check its recipe gives it (`RecipeRevisions.checkedBy`):
+ * that check and the `running` its spec reads as both name what is saved.
+ */
+const askedProcess = Effect.fn("UnitEdits.askedProcess")(function* (
   input: Catalog.UnitUpdate,
   before: ContainerSpec.UnitSpec | null,
+  from: Ids.RecipeRevisionId | null,
   fromRecipe: boolean,
-) => {
-  const process = input.process;
-  if (process === undefined) return Effect.succeed(null);
-  if (before !== null && sameProcess(before, askedSpec(process))) return Effect.succeed(null);
-  return fromRecipe
-    ? Effect.fail(
-        invalid(
-          "A game runs its recipe's process: move it to another revision of its recipe instead.",
-        ),
-      )
-    : Effect.succeed(process);
-};
+) {
+  if (input.process === undefined) return null;
+  const process = patched(before, input.process);
+  if (before !== null) {
+    const asked = askedSpec(process);
+    const readiness = yield* checkedBy({ readiness: before.readiness, recipeRevisionId: from });
+    if (sameProcess(before, asked) || sameProcess({ ...before, readiness }, asked)) return null;
+  }
+  if (fromRecipe) {
+    return yield* invalid(
+      "A game runs its recipe's process: move it to another revision of its recipe instead.",
+    );
+  }
+  return process;
+});
 
 const editedMounts = Effect.fn("UnitEdits.editedMounts")(function* (
   located: Located,
@@ -192,6 +223,7 @@ export const planEdit = Effect.fn("UnitEdits.planEdit")(function* (
   const asked = yield* askedProcess(
     input,
     before,
+    from,
     moved || from !== null || located.unit.recipeId !== null,
   );
   const fromRecipe = from === null ? undefined : yield* recipeOf(from);
@@ -359,6 +391,7 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
   yield* refuseSharedPlaces(unitId);
   yield* recordRedactions(unitId, before);
   const updated = yield* fetchUnit(unitId);
+  const settled = input.startsAfter === undefined ? [] : yield* Alerts.settleWaits(now);
   const events: ReadonlyArray<Events.EventDraft> = [
     resourceChanged({
       scope: Access.unitScope(unitId),
@@ -369,6 +402,7 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
     }),
     ...written.events,
     ...adopted,
+    ...settled,
   ];
   return events;
 });

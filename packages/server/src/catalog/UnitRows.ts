@@ -5,10 +5,12 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
+import * as Struct from "effect/Struct";
 
 import { NotFound } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
+import { checkedBy } from "./RecipeRevisions.ts";
 import * as UnitConfig from "./UnitConfig.ts";
 
 const MiB = 1024 * 1024;
@@ -29,7 +31,10 @@ const SavedProcess = Schema.Struct({
   }).pipe(Schema.Array, Schema.optionalKey),
   capAdd: Catalog.UnitCapability.pipe(Schema.Array, Schema.optionalKey),
   shmSizeBytes: Schema.optionalKey(Schema.Int),
+  readiness: Schema.optionalKey(Catalog.UnitReadiness),
 });
+
+const ReadyProbe = Schema.Struct({ at: Schema.Int, ok: Schema.Boolean, detail: Schema.String });
 
 const UnitRow = Schema.Struct({
   id: Ids.UnitId,
@@ -45,6 +50,8 @@ const UnitRow = Schema.Struct({
   observed_cause: Schema.NullOr(Schema.String),
   observed_run_id: Schema.NullOr(Ids.RunId),
   run_started_at: Schema.NullOr(Schema.Int),
+  run_ready_at: Schema.NullOr(Schema.Int),
+  run_ready_probe: Schema.NullOr(Schema.fromJsonString(ReadyProbe)),
   observed_at: Schema.NullOr(Schema.Int),
   observed_unconfirmed: Schema.Int,
   spec_json: SavedProcess.pipe(Schema.fromJsonString, Schema.NullOr),
@@ -107,6 +114,22 @@ const setupOf = (row: typeof UnitRow.Type): Catalog.UnitSetup | null =>
         at: DateTime.makeUnsafe(row.setup_at),
       };
 
+/** A run is ready while alloco knows it runs; an unconfirmed one says nothing either way. */
+const readinessOf = (
+  row: typeof UnitRow.Type,
+): Pick<Catalog.UnitRuntime, "ready" | "readyAt" | "readinessProbe"> => {
+  const runs = row.observed_unconfirmed === 0 && row.observed_state === "running";
+  const probe = row.run_ready_probe;
+  return {
+    ready: runs && row.run_ready_at !== null,
+    readyAt: runs && row.run_ready_at !== null ? DateTime.makeUnsafe(row.run_ready_at) : null,
+    readinessProbe:
+      !runs || probe === null
+        ? null
+        : { at: DateTime.makeUnsafe(probe.at), ok: probe.ok, detail: probe.detail },
+  };
+};
+
 export type ProcessSpec = Omit<typeof SavedProcess.Type, "user"> & {
   readonly user?: (typeof SavedProcess.Type)["user"] | undefined;
 };
@@ -119,6 +142,9 @@ const buildOf = (image: string) => {
   return id !== null && isBuildId(id) ? id : null;
 };
 
+const RUNNING: Catalog.UnitReadiness = { type: "running" };
+
+/** A saved process as the wire's `ProcessInput` fields, defaults spelled out. */
 const processView = (spec: ProcessSpec) => ({
   image: spec.image,
   buildId: buildOf(spec.image),
@@ -138,16 +164,57 @@ const processView = (spec: ProcessSpec) => ({
   })),
   capAdd: spec.capAdd ?? [],
   shmSizeBytes: spec.shmSizeBytes ?? null,
+  readiness: spec.readiness ?? RUNNING,
 });
+
+/**
+ * A saved process as the input that writes the same spec back: what the spec leaves to a default
+ * stays unsaid, so merging an edit over it changes only what the edit names.
+ */
+export const processInput = (spec: ProcessSpec): Catalog.ProcessInput => {
+  const view = processView(spec);
+  return {
+    ...Struct.omit(view, ["console", "tmpfs", "readiness"]),
+    ...(spec.console === undefined ? {} : { console: spec.console }),
+    ...(spec.readiness === undefined ? {} : { readiness: spec.readiness }),
+    tmpfs: Arr.zipWith(spec.tmpfs ?? [], view.tmpfs, (entry, shown) =>
+      entry.mode === undefined ? Struct.omit(shown, ["mode"]) : shown,
+    ),
+  };
+};
 
 export const sameProcess = (a: ProcessSpec, b: ProcessSpec) =>
   Equal.equals(processView(a), processView(b));
 
-const processOf = (row: typeof UnitRow.Type): Catalog.UnitProcess | null => {
+const processOf = (
+  row: typeof UnitRow.Type,
+  readiness: Catalog.UnitReadiness,
+): Catalog.UnitProcess | null => {
   if (row.spec_json === null || row.image_digest === null) return null;
   const { user, ...view } = processView(row.spec_json);
-  return { ...view, user, imageDigest: row.image_digest, runsAs: row.spec_json.user };
+  return { ...view, user, imageDigest: row.image_digest, runsAs: row.spec_json.user, readiness };
 };
+
+/** What each unit's runs are checked by, a recipe revision read once however many units pin it. */
+const checksOf = Effect.fn("UnitRows.checksOf")(function* (
+  rows: ReadonlyArray<typeof UnitRow.Type>,
+) {
+  const pinned = new Map<Ids.RecipeRevisionId, Catalog.UnitReadiness>();
+  const found = new Map<Ids.UnitId, Catalog.UnitReadiness>();
+  for (const row of rows) {
+    const saved = row.spec_json?.readiness;
+    const revision = row.recipe_revision_id;
+    if (saved !== undefined || revision === null) {
+      found.set(row.id, saved ?? RUNNING);
+      continue;
+    }
+    const check =
+      pinned.get(revision) ?? (yield* checkedBy({ readiness: null, recipeRevisionId: revision }));
+    pinned.set(revision, check);
+    found.set(row.id, check);
+  }
+  return found;
+});
 
 const mountsOf = (units: ReadonlyArray<Ids.UnitId>) =>
   units.length === 0
@@ -173,25 +240,40 @@ export const edges = SqlClient.SqlClient.use((sql) =>
 
 const CONTAINED: ReadonlySet<string> = new Set(["starting", "running", "stopping"]);
 
-const pendingRestarts = Effect.fn("UnitRows.pendingRestarts")(function* (
+const IN_SYNC: UnitConfig.Difference = { reasons: [], notes: [] };
+
+const differenceOf = Effect.fnUntraced(function* (unitId: Ids.UnitId, applied: string) {
+  const difference = yield* UnitConfig.compare(unitId, applied);
+  // Limits an operation is still applying have not failed.
+  if (
+    !difference.reasons.includes("limits_live_failed") ||
+    !(yield* UnitConfig.applyingLimits(unitId))
+  ) {
+    return difference;
+  }
+  return {
+    ...difference,
+    reasons: Arr.filter(difference.reasons, (reason) => reason !== "limits_live_failed"),
+  };
+});
+
+const differences = Effect.fn("UnitRows.differences")(function* (
   rows: ReadonlyArray<typeof UnitRow.Type>,
 ) {
-  const running = Arr.filter(
-    rows,
-    (row) =>
-      row.applied_config !== null &&
-      row.observed_state !== null &&
-      CONTAINED.has(row.observed_state),
-  );
-  const stale = yield* Effect.filter(
-    running,
-    (row) =>
-      Effect.map(UnitConfig.fingerprint(row.id), (now) =>
-        UnitConfig.behind(row.applied_config, now),
-      ),
-    { concurrency: 1 },
-  );
-  return new Set(Arr.map(stale, (row) => row.id));
+  const found = new Map<Ids.UnitId, UnitConfig.Difference>();
+  for (const row of rows) {
+    if (row.applied_config === null || row.observed_state === null) continue;
+    if (!CONTAINED.has(row.observed_state)) continue;
+    const difference = yield* differenceOf(row.id, row.applied_config);
+    found.set(row.id, difference);
+  }
+  return found;
+});
+
+const restartOf = ({ reasons, notes }: UnitConfig.Difference) => ({
+  pendingRestart: reasons.length > 0,
+  pendingRestartReasons: reasons,
+  restartNotes: notes,
 });
 
 export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
@@ -201,7 +283,8 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
   const rows = yield* sql`
     SELECT u.id, u.project_id, p.organisation_id, u.name, u.kind, u.recipe_id, u.bridge_ip,
       u.limits_json, u.wanted_state, u.observed_state, u.observed_cause, u.observed_run_id,
-      r.started_at AS run_started_at, u.observed_at, u.observed_unconfirmed, s.spec_json, s.image_digest, s.recipe_revision_id,
+      r.started_at AS run_started_at, r.ready_at AS run_ready_at,
+      r.ready_probe_json AS run_ready_probe, u.observed_at, u.observed_unconfirmed, s.spec_json, s.image_digest, s.recipe_revision_id,
       u.applied_config, c.id AS setup_id, c.state AS setup_state, c.error AS setup_error,
       coalesce(c.finished_at, c.created_at) AS setup_at, u.revision, u.created_at
     FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
@@ -218,7 +301,8 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
   `.pipe(Rows.all(UnitRow));
   const all = yield* edges;
   const mounts = yield* mountsOf(Arr.map(rows, (row) => row.id));
-  const pending = yield* pendingRestarts(rows);
+  const found = yield* differences(rows);
+  const checks = yield* checksOf(rows);
   return Arr.map(rows, (row): Located => ({
     organisationId: row.organisation_id,
     unconfirmed: row.observed_unconfirmed === 1,
@@ -238,9 +322,10 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
         runId: row.observed_run_id,
         startedAt: row.run_started_at === null ? null : DateTime.makeUnsafe(row.run_started_at),
         observedAt: row.observed_at === null ? null : DateTime.makeUnsafe(row.observed_at),
+        ...readinessOf(row),
       },
       config: {
-        process: processOf(row),
+        process: processOf(row, checks.get(row.id) ?? RUNNING),
         pinnedRecipeRevisionId: row.recipe_revision_id,
         mounts: Arr.map(
           Arr.filter(mounts, (mount) => mount.unit_id === row.id),
@@ -251,7 +336,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
             readOnly: mount.read_only === 1,
           }),
         ),
-        pendingRestart: pending.has(row.id),
+        ...restartOf(found.get(row.id) ?? IN_SYNC),
       },
       startsAfter: Arr.map(
         Arr.filter(all, ([unit]) => unit === row.id),
@@ -290,7 +375,7 @@ export const selectPorts = (unit: Ids.UnitId) =>
     ),
   );
 
-export const unitIn = (scope: Access.Scope) => {
+export const unitIn = (scope: Access.TenantScope) => {
   const place = Access.parseScope(scope);
   return place.kind === "unit"
     ? Effect.succeed(place.id)

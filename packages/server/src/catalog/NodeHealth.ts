@@ -9,38 +9,37 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-  type Seen,
-} from "#access/Authorizer.ts";
-import type { Forbidden } from "#access/Errors.ts";
+import { Authorizer, type ReadFailure, type Seen } from "#access/Authorizer.ts";
+import { Forbidden } from "#access/Errors.ts";
+import type { Viewer } from "#access/Policy.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { resourceChanged } from "#events/Drafts.ts";
 import type { NotFound } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 import { healthCheckOf, WriteDb } from "#store/WriteDb.ts";
 
 interface Shape {
   /**
-   * Node admin only; reads stored health checks, live findings, and live database integrity. A
-   * node admin's token asks its owner, then spends the approval like any approved call.
+   * Needs `node: read` on the node; reads stored health checks, live findings, and live database
+   * integrity.
    */
   readonly read: (
     principal: Principal,
-    options?: RunOptions,
-  ) => Effect.Effect<
-    Seen<Catalog.NodeHealthReport>,
-    ReadFailure<Forbidden | NotFound> | RunFailure
-  >;
-  /** Replaces stored node health check results. */
-  readonly write: (
-    principal: Principal,
-    report: Catalog.NodeHealthReport,
-    options?: RunOptions,
-  ) => Effect.Effect<Catalog.NodeHealthReport, RunFailure>;
+  ) => Effect.Effect<Seen<Catalog.NodeHealthReport>, ReadFailure<Forbidden | NotFound>>;
+  /**
+   * What a member of the node may know of it: whether a check found it degraded, when the checks
+   * last ran, and what its running servers are promised. Never a check's text. For a caller holding
+   * a role anywhere on the node (a token, within its owner's rights); anyone else signed in is
+   * refused.
+   */
+  readonly summary: (principal: Principal) => Effect.Effect<Seen<Summary>, ReadFailure<Forbidden>>;
+}
+
+interface Summary {
+  readonly degraded: boolean;
+  /** When the stored checks last ran; `null` before the first run. */
+  readonly checkedAt: number | null;
+  /** CPU and memory limits of every server meant to run, whatever its organisation. */
+  readonly committed: { readonly cpuMillis: number; readonly memoryMiB: number };
 }
 
 export class NodeHealth extends Context.Service<NodeHealth, Shape>()("alloco/catalog/NodeHealth") {}
@@ -76,88 +75,87 @@ const StoredRow = Schema.Struct({ health_checks_json: ChecksJson });
 const FindingRow = Schema.Struct({
   check_json: Schema.fromJsonString(Catalog.NodeHealthCheck),
 });
-const encodeChecks = Schema.encodeEffect(ChecksJson);
+const CommittedRow = Schema.Struct({ cpu_millis: Schema.Finite, memory_mib: Schema.Finite });
 
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
   const writeDb = yield* WriteDb;
 
-  const readAs = (principal: Principal) =>
+  const stored = SqlClient.SqlClient.use((sql) =>
+    Effect.all(
+      [
+        sql`SELECT health_checks_json FROM installation WHERE singleton = 1`.pipe(
+          Rows.oneOption(StoredRow),
+        ),
+        sql`SELECT check_json FROM health_finding ORDER BY id`.pipe(Rows.all(FindingRow)),
+        Clock.currentTimeMillis,
+      ],
+      { concurrency: 1 },
+    ).pipe(
+      Effect.map(([row, findings, now]): ReadonlyArray<Catalog.NodeHealthCheck> => [
+        ...Option.match(row, {
+          onNone: (): ReadonlyArray<Catalog.NodeHealthCheck> => [],
+          onSome: (found) => asOf(found.health_checks_json, now),
+        }),
+        ...asOf(
+          findings.map((finding) => finding.check_json),
+          now,
+        ),
+      ]),
+    ),
+  );
+
+  const read: Shape["read"] = (principal) =>
     authorizer.read(principal, (viewer) =>
       Effect.andThen(
-        // A token was authorized above, spending its approval.
-        viewer.actor.kind === "token" ? Effect.void : viewer.require("node.health.read", {}),
-        SqlClient.SqlClient.use((sql) =>
-          Effect.all(
-            [
-              sql`SELECT health_checks_json FROM installation WHERE singleton = 1`.pipe(
-                Rows.oneOption(StoredRow),
-              ),
-              sql`SELECT check_json FROM health_finding ORDER BY id`.pipe(Rows.all(FindingRow)),
-              Clock.currentTimeMillis,
-            ],
-            { concurrency: 1 },
-          ).pipe(
-            Effect.map(([row, findings, now]): ReadonlyArray<Catalog.NodeHealthCheck> => [
-              ...Option.match(row, {
-                onNone: (): ReadonlyArray<Catalog.NodeHealthCheck> => [],
-                onSome: (stored) => asOf(stored.health_checks_json, now),
-              }),
-              ...asOf(
-                findings.map((finding) => finding.check_json),
-                now,
-              ),
-            ]),
-            // Read live SQLite integrity from `WriteDb` in memory rather than from a stored row.
-            Effect.flatMap((stored) =>
-              Effect.map(writeDb.integrity, (integrity): Catalog.NodeHealthReport => {
-                const store = healthCheckOf(integrity);
-                return {
-                  checks: store.status === "pass" ? [...stored, store] : [store, ...stored],
-                };
-              }),
-            ),
-          ),
-        ),
+        viewer.require("node.health.read", {}),
+        // Read live SQLite integrity from `WriteDb` in memory rather than from a stored row.
+        Effect.zipWith(stored, writeDb.integrity, (checks, integrity): Catalog.NodeHealthReport => {
+          const store = healthCheckOf(integrity);
+          return { checks: store.status === "pass" ? [...checks, store] : [store, ...checks] };
+        }),
       ),
     );
 
-  const read: Shape["read"] = (principal, options) =>
-    (principal.kind === "token"
-      ? Effect.asVoid(authorizer.authorize(principal, "node.health.read", {}, {}, options))
-      : Effect.void
-    ).pipe(Effect.andThen(readAs(principal)));
+  const committed = SqlClient.SqlClient.use(
+    (sql) => sql`
+      SELECT coalesce(sum(json_extract(u.limits_json, '$.cpuMillis')), 0) AS cpu_millis,
+        coalesce(sum(json_extract(u.limits_json, '$.memoryMiB')), 0) AS memory_mib
+      FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
+      WHERE u.deleted_at IS NULL AND u.wanted_state = 'running'
+    `,
+  ).pipe(Rows.one(CommittedRow));
 
-  const write: Shape["write"] = (principal, report, options) =>
-    authorizer.run(
-      principal,
-      "node.settings.update",
-      {},
-      report,
-      Effect.fn("NodeHealth.write")(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const json = yield* encodeChecks(report.checks).pipe(
-          Effect.catchTags({ SchemaError: Effect.die }),
-        );
-        yield* sql`UPDATE installation SET health_checks_json = ${json} WHERE singleton = 1`;
-        const now = yield* Clock.currentTimeMillis;
-        return {
-          result: report,
-          events: [
-            resourceChanged({
-              scope: "node",
-              resourceId: null,
-              revision: null,
-              kind: "node_health",
-              now,
-            }),
-          ],
-        };
-      }),
-      options,
+  const belongs = Effect.fn("NodeHealth.belongs")(function* (viewer: Viewer) {
+    const seen = viewer.organisationsSeen;
+    if (seen === "all" || seen.size > 0) return;
+    return yield* Forbidden.make({
+      action: "node.status.read",
+      reason: "Only members of this node read its status.",
+      missing: [],
+    });
+  });
+
+  const summary: Shape["summary"] = (principal) =>
+    authorizer.read(principal, (viewer) =>
+      Effect.andThen(
+        belongs(viewer),
+        Effect.all([stored, writeDb.integrity, committed], { concurrency: 1 }),
+      ).pipe(
+        Effect.map(([checks, integrity, held]): Summary => ({
+          degraded: Arr.some(
+            [...checks, healthCheckOf(integrity)],
+            (check) => check.status === "degraded",
+          ),
+          checkedAt: Arr.isReadonlyArrayNonEmpty(checks)
+            ? Math.max(...Arr.map(checks, (check) => DateTime.toEpochMillis(check.ranAt)))
+            : null,
+          committed: { cpuMillis: held.cpu_millis, memoryMiB: held.memory_mib },
+        })),
+      ),
     );
 
-  return NodeHealth.of({ read, write });
+  return NodeHealth.of({ read, summary });
 });
 
 export const layer = Layer.effect(NodeHealth, make);

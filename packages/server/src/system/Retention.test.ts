@@ -104,11 +104,10 @@ const seed = Effect.fn("RetentionTest.seed")(function* (org: Ids.OrgId, year: Ye
   const aud = yield* Ids.make("aud");
   const run = yield* Ids.make("run");
   const unt = yield* Ids.make("unt");
-  const req = yield* Ids.make("req");
   const ses = yield* Ids.make("ses");
   const inv = yield* Ids.make("inv");
+  const alr = yield* Ids.make("alr");
   const project = yield* Ids.make("prj");
-  const token = yield* Ids.make("tok");
   const units = Arr.makeBy(UNITS, (k) => Ids.UnitId.make(fixedId("unt", k, unt)));
   const quiet = Ids.UnitId.make(fixedId("unt", UNITS, unt));
   const scopes = [
@@ -124,8 +123,6 @@ const seed = Effect.fn("RetentionTest.seed")(function* (org: Ids.OrgId, year: Ye
   const locked = fixedId("op", OPERATIONS + 1, op);
   const waiting = fixedId("op", OPERATIONS + 3, op);
   const quietOps = Arr.makeBy(3, (k) => fixedId("op", OPERATIONS + 4 + k, op));
-  const approved = fixedId("op", OPERATIONS + 10, op);
-  const keptRequest = fixedId("req", 1_000, req);
   const openRun = fixedId("run", RUNS + 1, run);
   const shownRun = fixedId("run", RUNS + 2, run);
   const quietRun = fixedId("run", RUNS + 3, run);
@@ -195,32 +192,6 @@ const seed = Effect.fn("RetentionTest.seed")(function* (org: Ids.OrgId, year: Ye
           INSERT INTO operation_lock (resource_key, operation_id, acquired_at)
           VALUES (${Access.unitScope(units[0] ?? quiet)}, ${locked}, ${old})
         `;
-        // Approval requests: lapsed long ago, fresh, and one a recent operation names.
-        yield* sql`
-          INSERT INTO token (id, person_id, name, secret_hash, created_at)
-          VALUES (${token}, ${personId}, 'year', 'hash', 0)
-        `;
-        yield* sql.unsafe(
-          `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40)
-           INSERT INTO approval_request (id, token_id, person_id, action, payload_digest,
-             targets_json, named_versions, state, created_at, expires_at)
-           SELECT ${idSql("req", "i", req)}, ?, ?, 'power.start', 'd', '{}', 'v', 'expired', ?,
-             CASE WHEN i % 2 = 0 THEN ? ELSE ? END FROM n`,
-          [token, personId, old, now - 100 * DAY, now + DAY],
-        );
-        yield* sql`
-          INSERT INTO approval_request (id, token_id, person_id, action, payload_digest,
-            targets_json, named_versions, state, created_at, expires_at)
-          VALUES (${keptRequest}, ${token}, ${personId}, 'power.start', 'd', '{}', 'v', 'expired',
-            ${old}, ${now - 100 * DAY})
-        `;
-        const orgInput = yield* inputJson;
-        yield* sql`
-          INSERT INTO operation (id, kind, actor, request_id, state, scope, input_json,
-            created_at, finished_at)
-          VALUES (${approved}, 'unit.restart', 'system', ${keptRequest}, 'done',
-            ${Access.orgScope(org)}, ${orgInput}, ${now - DAY}, ${now - DAY})
-        `;
         yield* sql.unsafe(
           `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40)
            INSERT INTO session (id, person_id, secret_hash, created_at, last_seen_at, expires_at)
@@ -276,6 +247,15 @@ const seed = Effect.fn("RetentionTest.seed")(function* (org: Ids.OrgId, year: Ye
              CASE WHEN i % 3 = 0 THEN NULL WHEN i % 3 = 1 THEN ? ELSE ? END FROM n`,
           [unitsJson, old, now - 60 * DAY, now - DAY],
         );
+        // Alerts: a third still open, a third resolved long ago, a third resolved yesterday.
+        yield* sql.unsafe(
+          `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+           INSERT INTO alert (id, kind, severity, scope, subject, summary, raised_at,
+             last_raised_at, resolved_at)
+           SELECT ${idSql("alr", "i", alr)}, 'backup_failed', 'warning', ?, 'volume:' || i, 's',
+             ?, ?, CASE WHEN i % 3 = 0 THEN NULL WHEN i % 3 = 1 THEN ? ELSE ? END FROM n`,
+          [Access.projectScope(project), old, old, now - 120 * DAY, now - DAY],
+        );
         return { result: undefined };
       }),
     ),
@@ -285,7 +265,7 @@ const seed = Effect.fn("RetentionTest.seed")(function* (org: Ids.OrgId, year: Ye
     project,
     units,
     quiet,
-    kept: [locked, waiting, quietOps[2] ?? "", keptRequest, openRun, shownRun, quietRun],
+    kept: [locked, waiting, quietOps[2] ?? "", openRun, shownRun, quietRun],
     gone: [quietOps[0] ?? "", quietOps[1] ?? ""],
   } satisfies Seeded;
 });
@@ -481,13 +461,17 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
               );
               const lapsed = (table: string) =>
                 count(`SELECT count(*) AS count FROM ${table} WHERE expires_at >= ?`, [cutoff(30)]);
-              const expectRequests = (yield* lapsed("approval_request")) + 1;
               const expectSessions = yield* lapsed("session");
               const expectInvites = yield* lapsed("invite");
               const expectStops = yield* count(
                 "SELECT count(*) AS count FROM stop_intent WHERE ended_at IS NULL OR ended_at >= ?",
                 [cutoff(30)],
               );
+              const expectAlerts = yield* count(
+                "SELECT count(*) AS count FROM alert WHERE resolved_at IS NULL OR resolved_at >= ?",
+                [cutoff(90)],
+              );
+              assert.strictEqual(expectAlerts, 40);
               const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
                 effect.pipe(
                   Effect.timed,
@@ -551,18 +535,13 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
               );
               yield* expectCount("SELECT count(*) AS count FROM history_entry", [], expectHistory);
               yield* expectCount("SELECT count(*) AS count FROM run", [], expectRuns);
-              yield* expectCount(
-                "SELECT count(*) AS count FROM approval_request",
-                [],
-                expectRequests,
-              );
               yield* expectCount("SELECT count(*) AS count FROM session", [], expectSessions);
               yield* expectCount("SELECT count(*) AS count FROM invite", [], expectInvites);
               yield* expectCount("SELECT count(*) AS count FROM stop_intent", [], expectStops);
+              yield* expectCount("SELECT count(*) AS count FROM alert", [], expectAlerts);
               for (const id of seeded.kept) {
                 yield* expectCount(
                   `SELECT (SELECT count(*) FROM operation WHERE id = ?1)
-                   + (SELECT count(*) FROM approval_request WHERE id = ?1)
                    + (SELECT count(*) FROM run WHERE id = ?1) AS count`,
                   [id],
                   1,
@@ -646,6 +625,9 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
             "unit_port",
             "port_claim",
             "domain_claim",
+            // One row per zone an organisation proved, and one per organisation a node admin exempted.
+            "domain_zone",
+            "domain_verification_override",
             // One row per record kept at Cloudflare for a domain, gone with it.
             "dns_record",
             "effective_spec",
@@ -781,6 +763,49 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
         ),
       ),
     );
+    it.effect(
+      "keeps the newest resolved alerts up to a count, however recent, and every open one",
+      () =>
+        TestLifecycle.world(({ org }) =>
+          Effect.gen(function* () {
+            const project = yield* TestAccess.project(org, "flapping");
+            const retention = yield* Retention.Retention;
+            const commits = yield* CommitCoordinator;
+            const now = yield* Clock.currentTimeMillis;
+            const over = 30;
+            const tail = yield* Ids.make("alr");
+            // A condition that flapped all week: each a few minutes apart, all within the window.
+            yield* commits.commit(
+              SqlClient.SqlClient.use((sql) =>
+                Effect.as(
+                  sql.unsafe(
+                    `WITH RECURSIVE n(i) AS (
+                     SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${Retention.ALERTS_KEPT + over}
+                   )
+                   INSERT INTO alert (id, kind, severity, scope, subject, summary, raised_at,
+                     last_raised_at, resolved_at)
+                   SELECT ${idSql("alr", "i", tail)}, 'crash_loop_halted', 'critical', ?,
+                     'unit:' || i, 's', ? + i * 60000, ? + i * 60000,
+                     CASE WHEN i <= 5 THEN NULL ELSE ? + i * 60000 END FROM n`,
+                    [Access.projectScope(project), now - 30 * DAY, now - 30 * DAY, now - 30 * DAY],
+                  ),
+                  { result: undefined },
+                ),
+              ),
+            );
+            const report = yield* retention.pass;
+            assert.strictEqual(report.removed["alert"], over - 5);
+            const left = yield* TestAccess.select`
+            SELECT count(*), sum(resolved_at IS NULL), min(id) FILTER (WHERE resolved_at IS NOT NULL)
+            FROM alert
+          `;
+            assert.deepStrictEqual(left, [
+              [Retention.ALERTS_KEPT + 5, 5, fixedId("alr", over + 1, tail)],
+            ]);
+          }).pipe(Effect.provide(Retention.layer({ volumesDir: "/srv/alloco/volumes" }))),
+        ),
+    );
+
     it.effect("removes a volume's cut-off temporaries once no write can be filling them", () =>
       TestLifecycle.world(({ admin, org }) =>
         Effect.gen(function* () {

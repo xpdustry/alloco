@@ -1,6 +1,6 @@
-import { Access, Catalog, Healthz, Ids, Readiness, SESSION_COOKIE } from "@alloco/contract";
+import { Access, Ids, SESSION_COOKIE } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import { CliError, Command, Flag } from "effect/cli";
+import { Command, Flag } from "effect/cli";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import { Cookies } from "effect/http";
@@ -15,66 +15,25 @@ import * as Credentials from "./Credentials.ts";
 import { CliExit, EXIT, stop, usage } from "./Exit.ts";
 import * as Render from "./Render.ts";
 
-const showHealthz = Render.answer(Healthz, (health) => [
-  `alloco ${health.version}: ${health.status}`,
-]);
-
-const checkRows = (report: Catalog.NodeHealthReport) =>
-  Render.table(
-    ["CHECK", "STATUS", "RAN", "FOUND", "FIX"],
-    Arr.map(report.checks, (check) => [
-      check.id,
-      check.status,
-      Render.when(check.ranAt),
-      check.found,
-      Render.orDash(check.fix),
-    ]),
-  );
-
-const showNodeHealth = Render.answer(Catalog.NodeHealthSnapshot, (snapshot) =>
-  checkRows(snapshot.report),
-);
-const showReport = Render.answer(Catalog.NodeHealthReport, checkRows);
-
-const healthNode = Command.make("node", { approval: Calls.approval }, ({ approval }) =>
-  Calls.send(approval, (api, headers) => api.catalog.getNodeHealth({ headers })).pipe(
-    Effect.flatMap(showNodeHealth),
-  ),
-).pipe(Command.withDescription("Show node health checks and fixes (node admin)"));
-
-const healthRecheck = Command.make("recheck", { approval: Calls.approval }, ({ approval }) =>
-  Calls.send(approval, (api, headers) => api.runtime.recheckNodeHealth({ headers })).pipe(
-    Effect.flatMap(showReport),
-  ),
-).pipe(Command.withDescription("Re-run all node health checks now (node admin)"));
-
-const showReady = Render.answer(Readiness, (ready: Readiness) => [
-  `alloco ${ready.version}: ${ready.status}`,
-  ...Render.table(
-    ["CHECK", "READY", "DETAIL"],
-    Arr.map(ready.checks, (check) => [check.name, check.ready ? "yes" : "no", check.detail]),
-  ),
-]);
-
-const healthReady = Command.make("ready", {}, () =>
-  Calls.read((api) => api.health.readyz(), showReady),
-).pipe(Command.withDescription("Check full node readiness: store, engine, and gateway"));
-
-export const health = Command.make("health", {}, () =>
-  Calls.read((api) => api.health.healthz(), showHealthz),
-).pipe(
-  Command.withDescription("Check node liveness and health checks"),
-  Command.withSubcommands([healthReady, healthNode, healthRecheck]),
-);
-
 const showSignedIn = Render.answer(Access.SignedIn, (signedIn) => [
   `signed in as ${signedIn.person.username} (session ${signedIn.sessionId}, expires ${Render.when(signedIn.expiresAt)})`,
 ]);
 
+/** The categories held on the node, strongest first as `Access.Levels` lists them. */
+const nodeLevels = (levels: Access.Levels) => {
+  const held = Arr.filter(Object.entries(levels), ([, level]) => level !== "none");
+  return held.length === 0
+    ? "-"
+    : Arr.join(
+        Arr.map(held, ([category, level]) => `${category} ${level}`),
+        ", ",
+      );
+};
+
 const showMe = Render.answer(Access.Me, (me) =>
   Render.fields([
     ["person", `${me.person.username} (${me.person.id})`],
-    ["node admin", me.person.nodeAdmin ? "yes" : "no"],
+    ["node", nodeLevels(me.node)],
     ["via", me.tokenId === null ? `session ${Render.orDash(me.sessionId)}` : `token ${me.tokenId}`],
   ]),
 );
@@ -189,12 +148,11 @@ const sessionsRevoke = Command.make(
   "revoke",
   {
     session: Args.argument("session", Ids.SessionId, "Session ID (ses_...)"),
-    approval: Calls.approval,
   },
-  ({ session, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.auth.revokeSession({ params: { sessionId: session }, headers }),
-    ).pipe(Effect.andThen(Render.done(`revoked ${session}`, { sessionId: session }))),
+  ({ session }) =>
+    Calls.send((api) => api.auth.revokeSession({ params: { sessionId: session } })).pipe(
+      Effect.andThen(Render.done(`revoked ${session}`, { sessionId: session })),
+    ),
 ).pipe(Command.withDescription("Revoke one of your sessions"));
 
 const sessions = Command.make("sessions").pipe(
@@ -202,211 +160,9 @@ const sessions = Command.make("sessions").pipe(
   Command.withSubcommands([sessionsList, sessionsRevoke]),
 );
 
-const grantsText = (grants: ReadonlyArray<Access.TokenGrant>) =>
-  Arr.join(
-    Arr.map(grants, (grant) => `${grant.scope}=${Args.roleName(grant.roleId)}`),
-    ", ",
-  );
-
-const showTokens = Render.answer(Access.TokenList, (list) =>
-  Render.table(
-    ["TOKEN", "NAME", "GRANTS", "LAST USED", "EXPIRES", "REVOKED"],
-    Arr.map(list.tokens, (token) => [
-      token.id,
-      token.name,
-      grantsText(token.grants),
-      Render.when(token.lastUsedAt),
-      Render.when(token.expiresAt),
-      Render.when(token.revokedAt),
-    ]),
-  ),
-);
-
-const isScope = Schema.is(Access.Scope);
-
-const grantOf = (pair: string) => {
-  const at = pair.lastIndexOf("=");
-  const scope = pair.slice(0, at);
-  const roleId = Args.roleIdOf(pair.slice(at + 1));
-  if (at <= 0 || !isScope(scope) || Option.isNone(roleId)) {
-    return Effect.fail(
-      `invalid --grant "${pair}": expected SCOPE=ROLE (e.g. project:prj_...=viewer)`,
-    );
-  }
-  const grant: Access.TokenGrant = { scope, roleId: roleId.value };
-  return Effect.succeed(grant);
-};
-
-const showMinted = Render.answer(Access.AgentTokenCreated, (created) => [
-  `minted ${created.token.id} (${created.token.name})`,
-  `secret (shown once): ${created.secret}`,
-]);
-
-const grantsFlag = (least: number, description: string) =>
-  Flag.String("grant").pipe(
-    Flag.withMetavar("SCOPE=ROLE"),
-    Flag.withDescription(`${description}: a built-in role name or rol_... (repeatable)`),
-    Flag.atLeast(least),
-    Flag.mapEffect((pairs) =>
-      Effect.mapError(Effect.forEach(pairs, grantOf, { concurrency: 1 }), (message) =>
-        CliError.ValidationError.make({ message }),
-      ),
-    ),
-  );
-
-const tokenId = Args.argument("token", Ids.TokenId, "Token ID (tok_...)");
-
-const tokensMint = Command.make(
-  "mint",
-  {
-    name: Args.name("Token label"),
-    grants: grantsFlag(1, "Scope and role grant"),
-    expiresAt: Flag.String("expires-at").pipe(
-      Flag.withMetavar("ISO"),
-      Flag.withDescription("Expiration timestamp in ISO-8601 UTC"),
-      Flag.mapEffect(Args.parse(Schema.DateTimeUtcFromString)),
-      Flag.optional,
-    ),
-    store: Flag.Boolean("store").pipe(
-      Flag.withDescription("Save the new token as the local CLI credential"),
-      Flag.withDefault(false),
-    ),
-    approval: Calls.approval,
-  },
-  ({ name, grants, expiresAt, store, approval }) =>
-    Effect.gen(function* () {
-      const connection = yield* Credentials.resolve;
-      const created = yield* Calls.send(approval, (api, headers) =>
-        api.access.mintToken({
-          headers,
-          payload: { name, grants, ...Args.some("expiresAt", expiresAt) },
-        }),
-      );
-      if (store) {
-        yield* Credentials.write({
-          server: connection.server.origin,
-          credential: { kind: "token", secret: created.secret },
-        });
-      }
-      yield* showMinted(created);
-    }),
-).pipe(
-  Command.withDescription("Mint an agent token within your permissions (secret is shown once)"),
-);
-
-const tokensList = Command.make("list", {}, () =>
-  Calls.read((api) => api.access.listTokens(), showTokens),
-).pipe(Command.withDescription("List your agent tokens"));
-
-const showToken = Render.answer(Access.AgentToken, (token) => [
-  `${token.id} (${token.name}): ${grantsText(token.grants)}`,
-]);
-
-const tokensUpdate = Command.make(
-  "update",
-  {
-    token: tokenId,
-    name: Args.name("New token label").pipe(Flag.optional),
-    grants: grantsFlag(0, "Replace every grant with these"),
-    approval: Calls.approval,
-  },
-  ({ token, name, grants, approval }) =>
-    Effect.gen(function* () {
-      if (Option.isNone(name) && grants.length === 0) {
-        return yield* usage("pass --name, --grant, or both");
-      }
-      const updated = yield* Calls.send(approval, (api, headers) =>
-        api.access.updateToken({
-          params: { tokenId: token },
-          headers,
-          payload: { ...Args.some("name", name), ...(grants.length === 0 ? {} : { grants }) },
-        }),
-      );
-      yield* showToken(updated);
-    }),
-).pipe(Command.withDescription("Rename a live token or replace all its grants"));
-
-const tokensRevoke = Command.make(
-  "revoke",
-  { token: tokenId, approval: Calls.approval },
-  ({ token, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.access.revokeToken({ params: { tokenId: token }, headers }),
-    ).pipe(Effect.andThen(Render.done(`revoked ${token}`, { tokenId: token }))),
-).pipe(Command.withDescription("Revoke an agent token and any tokens it minted"));
-
-const tokens = Command.make("tokens").pipe(
-  Command.withDescription("Manage your agent tokens"),
-  Command.withSubcommands([tokensList, tokensMint, tokensUpdate, tokensRevoke]),
-);
-
 export const auth = Command.make("auth").pipe(
-  Command.withDescription("Sign in and manage sessions and agent tokens"),
-  Command.withSubcommands([login, logout, whoami, sessions, tokens]),
-);
-
-const showRequests = Render.answer(Access.RequestList, (list) =>
-  Render.table(
-    ["REQUEST", "TOKEN", "ACTION", "STATE", "EXPIRES"],
-    Arr.map(list.requests, (request) => [
-      request.id,
-      request.tokenName,
-      request.action,
-      request.state,
-      Render.when(request.expiresAt),
-    ]),
-  ),
-);
-
-const approvalList = Command.make("list", {}, () =>
-  Calls.read((api) => api.access.listRequests(), showRequests),
-).pipe(Command.withDescription("List pending approval requests for your tokens"));
-
-const showDecided = Render.answer(Access.ApprovalRequest, (request) => [
-  `${request.id}: ${request.state}${request.allowedFor === null ? "" : ` (${request.allowedFor})`}`,
-]);
-
-const approvalDecide = Command.make(
-  "decide",
-  {
-    request: Args.argument("request", Ids.RequestId, "Approval request ID (req_...)"),
-    decision: Args.argument(
-      "decision",
-      Access.RequestDecision,
-      "Decision: allow_once, allow_session, or reject",
-    ),
-    approval: Calls.approval,
-  },
-  ({ request, decision, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.access.decideRequest({
-        params: { requestId: request },
-        headers,
-        payload: { decision },
-      }),
-    ).pipe(Effect.flatMap(showDecided)),
-).pipe(Command.withDescription("Approve or reject a token's approval request"));
-
-const showAllowances = Render.answer(Access.AllowanceList, (list) =>
-  Render.table(
-    ["ALLOWANCE", "TOKEN", "ACTION", "REQUEST", "EXPIRES"],
-    Arr.map(list.allowances, (allowance) => [
-      allowance.id,
-      allowance.tokenId,
-      allowance.action,
-      allowance.requestId,
-      Render.when(allowance.expiresAt),
-    ]),
-  ),
-);
-
-const approvalAllowances = Command.make("allowances", {}, () =>
-  Calls.read((api) => api.access.listAllowances(), showAllowances),
-).pipe(Command.withDescription("List the session allowances your tokens hold from allow_session"));
-
-export const approval = Command.make("approval").pipe(
-  Command.withDescription("Manage approval requests from agent tokens"),
-  Command.withSubcommands([approvalList, approvalDecide, approvalAllowances]),
+  Command.withDescription("Sign in and manage your sessions"),
+  Command.withSubcommands([login, logout, whoami, sessions]),
 );
 
 const target = <T>(name: string, schema: Schema.Codec<T, unknown>) =>
@@ -416,15 +172,22 @@ const showDecision = Render.answer(Access.CheckResult, (result) =>
   Arr.flatMap(result.decisions, (decision) => [
     `${decision.status}${decision.reason === null ? "" : `: ${decision.reason}`}`,
     ...Arr.map(decision.missing, (right) => `  missing: ${Calls.describeRight(right)}`),
+    ...(decision.extendUrl === null
+      ? []
+      : ["  the token's owner can add it at:", decision.extendUrl]),
   ]),
 );
 
-const DECISION_EXIT = { allow: EXIT.ok, ask: EXIT.approvalPending, deny: EXIT.denied } as const;
+const DECISION_EXIT = { allow: EXIT.ok, deny: EXIT.denied } as const;
 
 export const check = Command.make(
   "check",
   {
-    action: Args.argument("action", Access.Action, "Action name (e.g. power.restart, files.write)"),
+    action: Args.argument(
+      "action",
+      Access.Action,
+      "Action name (e.g. power.restart, files.write, gateway.reconcile)",
+    ),
     org: target("org", Ids.OrgId),
     project: target("project", Ids.ProjectId),
     unit: target("unit", Ids.UnitId),
@@ -450,6 +213,6 @@ export const check = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Check whether you can run an action without running it (exits 0 allow, 6 ask, 3 deny)",
+    "Check whether you can run an action without running it (exits 0 allow, 3 deny). A token is allowed only what both it and its owner hold; denied what its owner holds, it is given the link its owner opens to add it.",
   ),
 );

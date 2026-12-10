@@ -2,15 +2,7 @@ import { infiniteQueryOptions, queryOptions, useQuery } from "@tanstack/react-qu
 
 import { showing } from "../navigation/router.ts";
 import { useCapability } from "./capabilities.ts";
-import {
-  api,
-  dropListed,
-  isApprovalPending,
-  read,
-  send,
-  useAction,
-  type Schemas,
-} from "./client.ts";
+import { api, dropListed, read, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import type { Based, SeenRevision } from "./seen.ts";
 
@@ -163,16 +155,15 @@ export const useUpdateUnit = (unit: Pick<Schemas["Unit"], "id" | "projectId">) =
   );
 
 /**
- * Deletes a server and suppresses further reads immediately. Invokes leave after deletion (not on
- * 202 approval) if the user is still on its page.
+ * Deletes a server and suppresses further reads immediately. Invokes leave after deletion if the
+ * user is still on its page.
  */
 export const useDeleteUnit = (unit: string, leave: () => void) =>
   useAction(() => send(api.DELETE("/v1/units/{unitId}", { params: { path: { unitId: unit } } })), {
     inline: true,
     deletes: () => unit,
     invalidates: () => [roots.unitLists, roots.operations],
-    leave: (answer, _, client) => {
-      if (isApprovalPending(answer)) return;
+    leave: (_answer, _, client) => {
       dropListed(client, roots.unitLists, "units", unit);
       if (showing(unit)) leave();
     },

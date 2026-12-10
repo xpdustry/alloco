@@ -40,6 +40,9 @@ const committed = Effect.fn("committed")(function* (
     .pipe(Effect.catch((error) => Effect.succeed(String(error))));
 });
 
+/** A sweep's listing cut, small so a test fills a directory past it quickly. */
+const LISTED = 50;
+
 layer(TestStore.platform, { buildPerTest: true })("builds/BuildDisks", (it) => {
   it.effect("gives each build directory the lowest free id from 2^30, freed only with it", () =>
     world(({ org }) =>
@@ -162,8 +165,8 @@ layer(TestStore.platform, { buildPerTest: true })("builds/BuildDisks", (it) => {
         const disks = yield* BuildDisks;
         const host = yield* FakeHostControl;
         const scratch = `${VOLUMES}/.builds/scratch`;
-        // Past the listing's 10 000 entries, a finished build's scratch and its id.
-        const names = Arr.map(Arr.range(1, 10_001), (n) => `bld_${String(n).padStart(5, "0")}`);
+        // Past the listing's entries, a finished build's scratch and its id.
+        const names = Arr.map(Arr.range(1, LISTED + 1), (n) => `bld_${String(n).padStart(5, "0")}`);
         yield* host.addDirectory(`${VOLUMES}/.builds`);
         yield* host.addDirectory(scratch);
         for (const name of names) yield* host.addDirectory(`${scratch}/${name}`);
@@ -180,7 +183,11 @@ layer(TestStore.platform, { buildPerTest: true })("builds/BuildDisks", (it) => {
         assert.isUndefined(gone);
         const released = yield* idOf(last);
         assert.isUndefined(released);
-      }),
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(layerOf({ volumesDir: VOLUMES, usernsRemapOffset: 0, listed: LISTED })),
+        ),
+      ),
     ),
   );
 

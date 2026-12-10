@@ -56,7 +56,6 @@ const DELETED_ROOTS = new Map<string, QueryKey>([
   ["rcp", roots.recipes],
   ["mfl", roots.managedFiles],
   ["op", roots.operations],
-  ["req", keys.requests],
   ["tok", keys.tokens],
 ]);
 
@@ -252,9 +251,9 @@ const HANDLERS: {
   "history.appended": invalidating((event) =>
     event.scope === "node" ? [roots.history, roots.people, roots.system] : [roots.history],
   ),
-  "request.changed": invalidating(() => [keys.requests, keys.allowances]),
   "domain.changed": invalidating(() => [roots.domains]),
   "backup.changed": invalidating(() => [roots.backups]),
+  "alert.changed": invalidating(() => [roots.alerts]),
   "resource.changed": (client, event) => invalidate(client, RESOURCE_ROOTS[event.data.kind]),
   "resource.deleted": (client, event) => forget(client, event.resourceId),
   "capabilities.invalidated": refetchAll,

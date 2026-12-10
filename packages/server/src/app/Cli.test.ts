@@ -7,6 +7,7 @@ import * as NodeNet from "node:net";
 
 import { Access, Catalog, System, VERSION } from "@alloco/contract";
 import { FileMode } from "@alloco/contract";
+import { TokenExtension } from "@alloco/contract/pure";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, layer } from "@effect/vitest";
@@ -25,7 +26,6 @@ import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 
-import { CHEAP_PASSWORD_HASH } from "#access/TestAccess.ts";
 import { capturing, exitCode } from "#cli/api/TestOutput.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -51,9 +51,7 @@ const node = Layer.effect(
   Effect.gen(function* () {
     const port = yield* freePort;
     const dataDir = yield* FakeNode.tempDataDir;
-    yield* Layer.build(
-      FakeNode.layer({ port, dataDir, panelDir: dataDir, passwordHash: CHEAP_PASSWORD_HASH }),
-    );
+    yield* Layer.build(FakeNode.layer({ port, dataDir, panelDir: dataDir }));
     return `http://127.0.0.1:${port}`;
   }),
 ).pipe(Layer.provide(TestStore.platform));
@@ -125,13 +123,6 @@ const environment = Effect.fn("environment")(function* () {
   return env;
 });
 
-const ApprovalJson = Schema.Struct({
-  status: Schema.Literal("approval_required"),
-  requestId: Schema.String,
-  expiresAt: Schema.NullOr(Schema.String),
-});
-const decodeApproval = Schema.decodeEffect(Schema.fromJsonString(ApprovalJson));
-const Minted = Schema.Struct({ secret: Schema.String });
 const Accepted = Schema.Struct({ operationId: Schema.String });
 const decodeUtf8Read = Schema.decodeUnknownEffect(
   Schema.Struct({ encoding: Schema.Literal("utf8"), content: Schema.String }),
@@ -140,8 +131,7 @@ const decodeUtf8Read = Schema.decodeUnknownEffect(
 const orgs = answer(Access.OrganisationList);
 const projects = answer(Catalog.ProjectList);
 const units = answer(Catalog.UnitList);
-const minted = answer(Minted);
-const requests = answer(Access.RequestList);
+const minted = answer(Access.AgentTokenCreated);
 const people = answer(System.PersonList);
 const person = answer(System.Person);
 
@@ -161,17 +151,24 @@ const signedIn = Effect.fn("signedIn")(function* (env: Readonly<Record<string, s
   return { project: project.id, org: project.organisationId, paper: paper.value.id };
 });
 
-/** A Viewer token on `project`: it may read, and every change it makes asks the admin first. */
-const viewerToken = Effect.fn("viewerToken")(function* (
-  env: Readonly<Record<string, string>>,
-  project: string,
-) {
-  const token = yield* minted(
-    ["auth", "tokens", "mint", "--name", "agent", "--grant", `project:${project}=viewer`],
-    env,
-  );
-  return token.secret;
-});
+/** A Viewer token on `project`: it may read, and every change it makes is refused. */
+const viewerToken = (env: Readonly<Record<string, string>>, project: string) =>
+  minted(["token", "mint", "--name", "agent", "--grant", `project:${project}=viewer`], env);
+
+/** The additions a grant-extension link asks for, once it names `token`. */
+const extensionOf = (link: string, token: string) => {
+  const url = new URL(link, "http://link.invalid");
+  const extension = TokenExtension.parse(url.pathname, url.search);
+  assert.strictEqual(extension?.tokenId, token, link);
+  return Arr.map(extension?.add ?? [], TokenExtension.formatAddition);
+};
+
+/** The extension link a refusal printed on stderr. */
+const linkIn = (err: string) => {
+  const link = /^\S*\/account\/tokens\/\S+$/mu.exec(err)?.[0];
+  assert.isDefined(link, err);
+  return link ?? "";
+};
 
 const MISSING_UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
 
@@ -218,11 +215,11 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           const whoami = yield* expect(0, ["auth", "whoami"], env);
           assert.match(whoami.out, /person: +admin/u);
           const table = yield* expect(0, ["unit", "list", "--project", seeded.project], env);
-          assert.match(table.out, /^UNIT +NAME +KIND +STATE +LIMITS$/mu);
+          assert.match(table.out, /^UNIT +NAME +KIND +STATE +READY +LIMITS$/mu);
           // Limits as the table writes them: another row edits paper's on the file's shared node.
           assert.match(
             table.out,
-            /paper +game +running \(wants running\) +\d+ mCPU, \d+ [MG]iB$/mu,
+            /paper +game +running \(wants running\) +(?:yes|no) +\d+ mCPU, \d+ [MG]iB$/mu,
           );
           const volumes = yield* expect(0, ["volume", "list", "--project", seeded.project], env);
           assert.match(volumes.out, /world +2 GiB +1000:1000 +paper/u);
@@ -305,35 +302,116 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           }).pipe(Effect.scoped),
       );
 
-      it.effect("a token's change waits for approval, then runs once under it", () =>
+      it.effect("refuses a token what it lacks with a link, and runs once its owner adds it", () =>
         Effect.gen(function* () {
           const env = yield* environment();
           const { project, paper } = yield* signedIn(env);
-          const token = yield* viewerToken(env, project);
-          const asToken = { ...env, ALLOCO_TOKEN: token };
+          const { token, secret } = yield* viewerToken(env, project);
+          const asToken = { ...env, ALLOCO_TOKEN: secret };
 
           const read = yield* expect(0, ["unit", "get", paper], asToken);
           assert.include(read.out, "name:     paper");
 
-          const pending = yield* expect(6, ["unit", "restart", paper, "--json"], asToken);
-          const approval = yield* decodeApproval(pending.out);
-
-          const asked = yield* requests(["approval", "list"], env);
-          const filed = Arr.findFirst(
-            asked.requests,
-            (request) => request.id === approval.requestId,
-          );
-          assert.isTrue(filed._tag === "Some" && filed.value.action === "power.restart");
-          yield* expect(0, ["approval", "decide", approval.requestId, "allow_once"], env);
-
-          const retried = yield* expect(
+          const refused = yield* expect(3, ["unit", "restart", paper], asToken);
+          assert.include(refused.err, `  missing: power write on unit:${paper}`);
+          assert.include(refused.err, "  the token's owner can add it at:");
+          assert.deepStrictEqual(extensionOf(linkIn(refused.err), token.id), [
+            `power:write:${paper}`,
+          ]);
+          const wire = yield* expect(3, ["unit", "restart", paper, "--json"], asToken);
+          const problem = yield* decodeJson(wire.out);
+          assert.containSubset(problem, {
+            error: {
+              status: 403,
+              missing: [
+                { kind: "level", category: "power", level: "write", scope: `unit:${paper}` },
+              ],
+            },
+          });
+          const asked = yield* expect(
             0,
-            ["unit", "restart", paper, "--approval", approval.requestId],
+            ["token", "extend-url", "--add", `power:write:${paper}`, "--reason", "restart it"],
             asToken,
           );
-          assert.match(retried.out, /^restart: /u);
-          yield* expect(3, ["unit", "restart", paper, "--approval", approval.requestId], asToken);
+          assert.deepStrictEqual(extensionOf(asked.out, token.id), [`power:write:${paper}`]);
+          assert.include(asked.out, "reason=restart+it");
+
+          const widened = yield* expect(
+            0,
+            [
+              "token",
+              "update",
+              token.id,
+              "--grant",
+              `project:${project}=viewer`,
+              "--grant",
+              `power:write:${paper}`,
+            ],
+            env,
+          );
+          assert.include(widened.out, `project:${project}=viewer, power:write:${paper}`);
+          const restarted = yield* expect(0, ["unit", "restart", paper], asToken);
+          assert.match(restarted.out, /^restart: /u);
+
+          const shown = yield* expect(0, ["token", "show", token.id], env);
+          assert.include(shown.out, `power:write:${paper}`);
+          const mints = yield* expect(
+            3,
+            ["token", "mint", "--name", "wider", "--grant", `project:${project}=viewer`],
+            asToken,
+          );
+          assert.include(mints.err, "missing: a signed-in user (not an agent token)");
+          yield* expect(0, ["token", "revoke", token.id], env);
+          const revoked = yield* expect(3, ["unit", "get", paper], asToken);
+          assert.match(revoked.err, /\(401\)/u);
         }).pipe(Effect.scoped),
+      );
+
+      it.effect(
+        "reads the full node report on a node:read grant, and points others at status",
+        () =>
+          Effect.gen(function* () {
+            const env = yield* environment();
+            const { project } = yield* signedIn(env);
+            const tenant = yield* viewerToken(env, project);
+            const asTenant = { ...env, ALLOCO_TOKEN: tenant.secret };
+            const refused = yield* expect(3, ["health", "node"], asTenant);
+            assert.include(refused.err, "missing: node read on the node");
+            assert.include(refused.err, "alloco health status");
+            assert.deepStrictEqual(extensionOf(linkIn(refused.err), tenant.token.id), [
+              "node:read",
+            ]);
+            const status = yield* expect(0, ["health", "status"], asTenant);
+            assert.include(status.out, "engine:      up");
+
+            const reader = yield* minted(
+              ["token", "mint", "--name", "ops", "--grant", "node:read"],
+              env,
+            );
+            assert.deepStrictEqual(reader.token.grants, [
+              { scope: Access.NODE_SCOPE, category: "node", level: "read" },
+            ]);
+            const asReader = { ...env, ALLOCO_TOKEN: reader.secret };
+            const report = yield* expect(0, ["health", "node"], asReader);
+            assert.include(report.out, "readiness");
+            const org = yield* expect(
+              3,
+              [
+                "org",
+                "create",
+                "--name",
+                "friends",
+                "--cpu-millis",
+                "unlimited",
+                "--memory-mib",
+                "unlimited",
+                "--disk-mib",
+                "unlimited",
+              ],
+              asReader,
+            );
+            assert.include(org.err, "missing: node write on the node");
+          }).pipe(Effect.scoped),
       );
 
       it.effect("manages people, never echoing a password, and keeps the last node admin", () =>
@@ -363,8 +441,16 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           const admin = Arr.findFirst(listed.people, (person) => person.username === "admin");
           if (admin._tag === "None") return assert.fail("the fake node seeds its admin");
           const adminId = admin.value.id;
-          const demoted = yield* expect(5, ["people", "update", adminId, "--no-admin"], env);
+          const adminRole = admin.value.nodeMembership;
+          assert.strictEqual(adminRole?.roleId, Access.NODE_ADMIN_ROLE_ID);
+          const demoted = yield* expect(
+            5,
+            ["member", "update", adminRole?.id ?? "", "--role", "node viewer"],
+            env,
+          );
           assert.match(demoted.err, /code: last_node_admin/u);
+          const disabled = yield* expect(5, ["people", "update", adminId, "--disable"], env);
+          assert.match(disabled.err, /code: last_node_admin/u);
           yield* expect(2, ["people", "update", adminId], env);
 
           const created = yield* quietly(
@@ -372,32 +458,40 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             env,
             PASSWORD,
           );
-          assert.match(
-            created.out,
-            /^PERSON +USERNAME +NODE ADMIN +DISABLED +SESSIONS +CREATED$/mu,
-          );
-          assert.match(created.out, /^per_\S+ +bob +no +no +0 /mu);
+          assert.match(created.out, /^PERSON +USERNAME +NODE ROLE +DISABLED +SESSIONS +CREATED$/mu);
+          assert.match(created.out, /^per_\S+ +bob +- +no +0 /mu);
           yield* expect(
             2,
             ["people", "create", "--username", "carol", "--password", "shortsecret"],
             env,
           );
           const carol = yield* person(
-            ["people", "create", "--username", "carol", "--password", PASSWORD, "--admin"],
+            ["people", "create", "--username", "carol", "--password", PASSWORD],
             env,
           );
-          assert.deepInclude(carol, { username: "carol", nodeAdmin: true, disabled: false });
+          assert.deepInclude(carol, { username: "carol", nodeMembership: null, disabled: false });
 
           const all = yield* people(["people", "list"], env);
           const bob = Arr.findFirst(all.people, (each) => each.username === "bob");
           if (bob._tag === "None") return assert.fail("bob was created");
           const bobId = bob.value.id;
-          const promoted = yield* person(["people", "update", bobId, "--admin"], env);
-          assert.isTrue(promoted.nodeAdmin);
-          const off = yield* person(["people", "update", bobId, "--no-admin", "--disable"], env);
-          assert.deepInclude(off, { nodeAdmin: false, disabled: true });
+          const granted = yield* answer(Access.Membership)(
+            ["member", "grant", bobId, "node admin", "--node"],
+            env,
+          );
+          assert.deepInclude(granted, { scope: "node", roleId: Access.NODE_ADMIN_ROLE_ID });
+          const promoted = yield* people(["people", "list"], env);
+          assert.isTrue(
+            promoted.people.some(
+              (each) =>
+                each.id === bobId && each.nodeMembership?.roleId === Access.NODE_ADMIN_ROLE_ID,
+            ),
+          );
+          const off = yield* person(["people", "update", bobId, "--disable"], env);
+          assert.isTrue(off.disabled, "another active node admin remains");
           const on = yield* person(["people", "update", bobId, "--enable"], env);
           assert.isFalse(on.disabled);
+          yield* expect(0, ["member", "remove", granted.id], env);
 
           yield* expect(
             2,
@@ -423,7 +517,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           yield* expect(3, ["auth", "whoami"], asBob);
           yield* expect(0, ["auth", "login", "--username", "bob", "--password", NEXT], asBob);
           const notAdmin = yield* expect(3, ["people", "list"], asBob);
-          assert.match(notAdmin.err, /missing: node admin/u);
+          assert.include(notAdmin.err, "missing: access read on the node");
         }).pipe(Effect.scoped),
       );
 
@@ -455,6 +549,35 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           const deleted = yield* expect(0, ["system", "backups", "delete", made.id], env);
           assert.strictEqual(deleted.out, `deleted ${made.id}`);
           yield* expect(4, ["system", "backups", "delete", made.id], env);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("reads alerts and the start settings, and changes the settings once", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          yield* expect(3, ["alert", "list"], env);
+          yield* signedIn(env);
+
+          const none = yield* expect(0, ["alert", "list"], env);
+          assert.strictEqual(none.out.trim(), "no open alerts");
+          yield* expect(4, ["alert", "resolve", "alr_01m83gn9e8ef7bz15dxksj99sv"], env);
+
+          const starts = yield* expect(0, ["system", "starts", "get"], env);
+          assert.match(starts.out, /^max concurrent starts: +4$/mu);
+          assert.match(starts.out, /^ready timeout: +5m$/mu);
+          const set = yield* expect(
+            0,
+            ["system", "starts", "set", "--max-concurrent-starts", "2", "--ready-timeout", "10m"],
+            env,
+          );
+          assert.match(set.out, /^max concurrent starts: +2$/mu);
+          assert.match(set.out, /^revision: +2$/mu);
+          const read = yield* answer(System.RevisedStartSettings)(["system", "starts", "get"], env);
+          assert.deepStrictEqual(read, {
+            maxConcurrentStarts: 2,
+            readyTimeoutSeconds: 600,
+            revision: 2,
+          });
         }).pipe(Effect.scoped),
       );
 
@@ -539,11 +662,19 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
         Schema.Struct({ status: Schema.Int, hint: Schema.String }),
       );
       const decodeProblem = Schema.decodeUnknownEffect(Problem);
-      const Changed = Schema.Struct({
-        status: Schema.Literals(["done", "approval_required"]),
-        requestId: Schema.optionalKey(Schema.String),
-      });
-      const decodeChanged = Schema.decodeUnknownEffect(Changed);
+      const Denied = Schema.fromJsonString(
+        Schema.Struct({
+          status: Schema.Int,
+          hint: Schema.String,
+          missing: Schema.Array(Access.MissingRight),
+          extendUrl: Schema.String,
+        }),
+      );
+      const decodeDenied = Schema.decodeUnknownEffect(Denied);
+      const decodeUrl = Schema.decodeUnknownEffect(Schema.Struct({ url: Schema.String }));
+      const decodeChanged = Schema.decodeUnknownEffect(
+        Schema.Struct({ result: Schema.Unknown, next: Schema.optionalKey(Schema.String) }),
+      );
 
       /** `alloco mcp` on a pipe: lines in, lines out, until stdin closes. */
       const session = Effect.fn("session")(function* (
@@ -601,8 +732,8 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
         Effect.gen(function* () {
           const env = yield* environment();
           const { project, paper } = yield* signedIn(env);
-          const token = yield* viewerToken(env, project);
-          const mcp = yield* session({ ...env, ALLOCO_TOKEN: token });
+          const { secret } = yield* viewerToken(env, project);
+          const mcp = yield* session({ ...env, ALLOCO_TOKEN: secret });
 
           const tools = yield* mcp.request("tools/list");
           const listed = yield* decodeToolList(tools.result);
@@ -612,10 +743,11 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             "alloco_unit_power",
             "alloco_unit_create",
             "alloco_capabilities_check",
+            "alloco_token_extend_url",
           ]);
-          assert.strictEqual(names.length, 40);
+          assert.strictEqual(names.length, 58);
           const changing = Arr.filter(listed.tools, (tool) => !tool.annotations.readOnlyHint);
-          assert.isTrue(Arr.every(changing, (tool) => tool.description.includes("`approval`")));
+          assert.isFalse(Arr.some(listed.tools, (tool) => /approv/iu.test(tool.description)));
           assert.includeMembers(
             Arr.map(changing, (tool) => tool.name),
             ["alloco_unit_power", "alloco_files_write", "alloco_unit_edit"],
@@ -627,6 +759,13 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
 
           const unit = yield* mcp.call("alloco_unit_get", { unitId: paper });
           assert.include(unit.text, '"containerPort":25565');
+
+          const status = yield* mcp.call("alloco_node_status", {});
+          assert.notStrictEqual(status.isError, true);
+          assert.include(status.text, '"engineUp":true');
+          const report = yield* mcp.call("alloco_node_health", {});
+          assert.isTrue(report.isError);
+          assert.include((yield* decodeProblem(report.text)).hint, "alloco_node_status");
 
           const hidden = yield* mcp.call("alloco_unit_get", { unitId: MISSING_UNIT });
           assert.isTrue(hidden.isError);
@@ -658,49 +797,66 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
         }).pipe(Effect.scoped),
       );
 
-      it.effect("MCP files_write preserves approval_required and UTF-8 BOM round trips", () =>
-        Effect.gen(function* () {
-          const env = yield* environment();
-          const { project, paper } = yield* signedIn(env);
-          const token = yield* viewerToken(env, project);
-          const mcp = yield* session({ ...env, ALLOCO_TOKEN: token });
+      it.effect(
+        "MCP files_write is refused with a link, then writes a UTF-8 BOM that round trips",
+        () =>
+          Effect.gen(function* () {
+            const env = yield* environment();
+            const { project, paper } = yield* signedIn(env);
+            const { token, secret } = yield* viewerToken(env, project);
+            const mcp = yield* session({ ...env, ALLOCO_TOKEN: secret });
 
-          const bomContent = "\uFEFFhello-bom\n";
-          const asked = yield* mcp.call("alloco_files_write", {
-            unitId: paper,
-            path: "/data/bom.txt",
-            version: "new",
-            content: bomContent,
-          });
-          assert.notStrictEqual(asked.isError, true);
-          const pending = yield* decodeChanged(asked.structuredContent);
-          assert.strictEqual(pending.status, "approval_required");
-          assert.isDefined(pending.requestId);
+            const bomContent = "\uFEFFhello-bom\n";
+            const write = {
+              unitId: paper,
+              path: "/data/bom.txt",
+              version: "new",
+              content: bomContent,
+            };
+            const asked = yield* mcp.call("alloco_files_write", write);
+            assert.isTrue(asked.isError);
+            const denied = yield* decodeDenied(asked.text);
+            assert.strictEqual(denied.status, 403);
+            assert.include(denied.hint, "extendUrl");
+            const additions = extensionOf(denied.extendUrl, token.id);
+            assert.isNotEmpty(additions);
 
-          yield* expect(0, ["approval", "decide", pending.requestId ?? "", "allow_once"], env);
+            const built = yield* mcp.call("alloco_token_extend_url", {
+              add: additions,
+              reason: "write bom.txt",
+            });
+            assert.notStrictEqual(built.isError, true);
+            const { url } = yield* decodeUrl(built.structuredContent);
+            assert.deepStrictEqual(extensionOf(url, token.id), additions);
 
-          const retried = yield* mcp.call("alloco_files_write", {
-            unitId: paper,
-            path: "/data/bom.txt",
-            version: "new",
-            content: bomContent,
-            approval: pending.requestId,
-          });
-          const done = yield* decodeChanged(retried.structuredContent);
-          assert.strictEqual(done.status, "done");
+            yield* expect(
+              0,
+              [
+                "token",
+                "update",
+                token.id,
+                "--grant",
+                `project:${project}=viewer`,
+                ...Arr.flatMap(additions, (addition) => ["--grant", addition]),
+              ],
+              env,
+            );
+            const retried = yield* mcp.call("alloco_files_write", write);
+            assert.notStrictEqual(retried.isError, true, retried.text);
+            yield* decodeChanged(retried.structuredContent);
 
-          const readBack = yield* mcp.call("alloco_files_read", {
-            unitId: paper,
-            path: "/data/bom.txt",
-          });
-          assert.notStrictEqual(readBack.isError, true);
-          const decoded = yield* decodeUtf8Read(readBack.structuredContent);
-          assert.strictEqual(decoded.content, bomContent);
+            const readBack = yield* mcp.call("alloco_files_read", {
+              unitId: paper,
+              path: "/data/bom.txt",
+            });
+            assert.notStrictEqual(readBack.isError, true);
+            const decoded = yield* decodeUtf8Read(readBack.structuredContent);
+            assert.strictEqual(decoded.content, bomContent);
 
-          const ran = yield* mcp.close;
-          assert.strictEqual(ran.code, 0);
-          assert.strictEqual(ran.out, "");
-        }).pipe(Effect.scoped),
+            const ran = yield* mcp.close;
+            assert.strictEqual(ran.code, 0);
+            assert.strictEqual(ran.out, "");
+          }).pipe(Effect.scoped),
       );
 
       it.effect("serves an agent token only, unless a person session is opted into loudly", () =>
@@ -716,7 +872,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           assert.strictEqual(refused.code, 3);
           assert.strictEqual(refused.out, "");
           assert.include(refused.err, "refuses to serve on your person session");
-          assert.include(refused.err, "alloco auth tokens mint");
+          assert.include(refused.err, "alloco token mint --name agent");
           assert.include(refused.err, "--unsafe-person-session");
 
           const mcp = yield* session(env, ["mcp", "--unsafe-person-session"]);

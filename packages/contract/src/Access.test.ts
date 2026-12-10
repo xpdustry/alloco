@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 
 import * as Access from "./Access.ts";
 import * as Ids from "./Ids.ts";
+import * as TokenExtension from "./pure/TokenExtension.ts";
 
 const org = Ids.OrgId.make("org_01h455vb4pex5vsknk084sn02q");
 const project = Ids.ProjectId.make("prj_01h455vb4pex5vsknk084sn02q");
@@ -14,9 +15,15 @@ const isCheckRequest = Schema.is(Access.CheckRequest);
 
 describe("Access", () => {
   it("spells a scope as its kind and id, and reads it back", () => {
-    const scopes = [Access.orgScope(org), Access.projectScope(project), Access.unitScope(unit)];
-    assert.deepStrictEqual(scopes, [`org:${org}`, `project:${project}`, `unit:${unit}`]);
+    const scopes: ReadonlyArray<Access.Scope> = [
+      Access.NODE_SCOPE,
+      Access.orgScope(org),
+      Access.projectScope(project),
+      Access.unitScope(unit),
+    ];
+    assert.deepStrictEqual(scopes, ["node", `org:${org}`, `project:${project}`, `unit:${unit}`]);
     assert.deepStrictEqual(Arr.map(scopes, Access.parseScope), [
+      { kind: "node" },
       { kind: "org", id: org },
       { kind: "project", id: project },
       { kind: "unit", id: unit },
@@ -24,9 +31,26 @@ describe("Access", () => {
     assert.isTrue(Arr.every(scopes, isScope));
   });
 
+  it("keeps the Node category to the node roles, and every built-in role within its caps", () => {
+    const node = Arr.filter(Access.BUILT_IN_ROLES, ({ levels }) => levels.node !== "none");
+    assert.deepStrictEqual(
+      Arr.map(node, ({ id, levels }) => [id, levels.node]),
+      [
+        [Access.NODE_ADMIN_ROLE_ID, "full"],
+        [Access.NODE_OPERATOR_ROLE_ID, "write"],
+        [Access.NODE_VIEWER_ROLE_ID, "read"],
+      ],
+    );
+    assert.deepStrictEqual(TokenExtension.CATEGORIES, Access.Category.literals);
+    assert.deepStrictEqual(TokenExtension.LEVELS, Access.GrantedLevel.literals);
+  });
+
   it("edits a token's name, its grants, or both, never nothing", () => {
     const isTokenUpdate = Schema.is(Access.TokenUpdate);
-    const grants = [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }];
+    const grants = [
+      { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
+      { scope: Access.NODE_SCOPE, category: "node", level: "write" },
+    ];
     assert.deepStrictEqual(
       Arr.map([{ name: "agent" }, { grants }, { name: "agent", grants: [] }, {}], isTokenUpdate),
       [true, true, true, false],
@@ -36,7 +60,7 @@ describe("Access", () => {
   it("refuses a scope whose kind and id disagree", () => {
     assert.deepStrictEqual(
       Arr.map(
-        [`unit:${org}`, `org:${unit}`, `node`, `person:${org}`, `org:`, `project:${project}x`],
+        [`unit:${org}`, `org:${unit}`, `node:`, `person:${org}`, `org:`, `project:${project}x`],
         isScope,
       ),
       [false, false, false, false, false, false],

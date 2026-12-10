@@ -73,6 +73,10 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "access.duplicateRole": CREATES,
   "access.updateRole": REVISION,
   "access.deleteRole": REMOVES,
+  "access.createNodeRole": CREATES,
+  "access.duplicateNodeRole": CREATES,
+  "access.updateNodeRole": REVISION,
+  "access.deleteNodeRole": REMOVES,
   "access.grantMembership": CREATES,
   "access.updateMembership": ONE_FIELD,
   "access.removeMembership": REMOVES,
@@ -81,7 +85,6 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "access.mintToken": CREATES,
   "access.updateToken": OWN,
   "access.revokeToken": OWN,
-  "access.decideRequest": { none: "refused once the request is no longer pending" },
   "access.createShare": CREATES,
   "access.revokeShare": REMOVES,
   "access.check": READS,
@@ -121,6 +124,8 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "operations.recoverOperation": {
     none: "refused once the operation no longer waits on a decision",
   },
+  "alerts.acknowledgeAlert": ACTS,
+  "alerts.resolveAlert": ACTS,
   "console.sendConsoleCommand": ACTS,
   "gateway.createIntegration": CREATES,
   "gateway.updateIntegration": { base: ["body.revision"] },
@@ -131,6 +136,10 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   },
   "gateway.releaseDomain": REMOVES,
   "gateway.retryDomain": ACTS,
+  "gateway.verifyDomain": ACTS,
+  "gateway.setOrgDomainVerification": REVISION,
+  "gateway.revokeProvenZone": REMOVES,
+  "gateway.updateDomainSettings": REVISION,
   "gateway.setPanelHostname": {
     none: "sets the panel hostname, and the DNS integration and origin lock asked; ones left out stay",
   },
@@ -160,6 +169,7 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "system.resetPassword": ONE_FIELD,
   "system.revokePersonSessions": ACTS,
   "system.updateBuildSettings": REVISION,
+  "system.updateStartSettings": REVISION,
   "system.createSystemBackup": ACTS,
   "system.checkSystemUpdate": READS,
   "system.startSystemUpdate": {
@@ -460,7 +470,32 @@ const LEVELS = {
   config: "read",
   network: "read",
   access: "none",
+  node: "none",
 } as const;
+
+/** A custom role in `roles` that someone else renamed after it was read. */
+const staleRole = Effect.fn("Preconditions.staleRole")(function* (
+  stage: Stage,
+  roles: string,
+  levels: Access.Levels,
+) {
+  const made = yield* theirs(
+    stage,
+    roles,
+    { method: "POST", json: { name: "Helper", levels } },
+    Access.Role,
+  );
+  const url = `${roles}/${made.id}`;
+  const edit = (name: string): Request => ({
+    method: "PATCH",
+    json: { name, levels, revision: made.revision },
+  });
+  yield* theirs(stage, url, edit("Theirs"), Access.Role);
+  const read = reading(stage, roles, Access.RoleList, (list) =>
+    list.roles.filter((role) => role.id === made.id),
+  );
+  return { read, url, request: edit("Mine"), code: "stale_revision" } satisfies Stale;
+});
 
 /** Two of the organisation's backup policies. */
 const policies = Effect.fn("Preconditions.policies")(function* (stage: Stage, prefix: string) {
@@ -511,25 +546,9 @@ const STALE: Readonly<
     { recipesOnly: true, allowedRecipeIds: null },
     { recipesOnly: false, allowedRecipeIds: [] },
   ),
-  "access.updateRole": Effect.fn("Preconditions.staleUpdateRole")(function* (stage: Stage) {
-    const roles = `/v1/orgs/${stage.org}/roles`;
-    const made = yield* theirs(
-      stage,
-      roles,
-      { method: "POST", json: { name: "Helper", levels: LEVELS } },
-      Access.Role,
-    );
-    const url = `${roles}/${made.id}`;
-    const edit = (name: string): Request => ({
-      method: "PATCH",
-      json: { name, levels: LEVELS, revision: made.revision },
-    });
-    yield* theirs(stage, url, edit("Theirs"), Access.Role);
-    const read = reading(stage, roles, Access.RoleList, (list) =>
-      list.roles.filter((role) => role.id === made.id),
-    );
-    return { read, url, request: edit("Mine"), code: "stale_revision" } satisfies Stale;
-  }),
+  "access.updateRole": (stage: Stage) => staleRole(stage, `/v1/orgs/${stage.org}/roles`, LEVELS),
+  "access.updateNodeRole": (stage: Stage) =>
+    staleRole(stage, "/v1/node/roles", { ...LEVELS, node: "read" }),
   "catalog.updateProject": Effect.fn("Preconditions.staleUpdateProject")(function* (stage: Stage) {
     const url = `/v1/projects/${stage.project.id}`;
     const rename = (name: string): Request => ({
@@ -775,6 +794,35 @@ const STALE: Readonly<
       code: "already_exists",
     } satisfies Stale;
   }),
+  "gateway.setOrgDomainVerification": Effect.fn("Preconditions.staleOrgDomainVerification")(
+    function* (stage: Stage) {
+      const url = `/v1/orgs/${stage.org}/domain-verification`;
+      const read = reading(stage, url, Gateway.OrgDomainVerification, (verification) => ({
+        exempt: verification.exempt,
+        revision: verification.revision,
+      }));
+      const { revision } = yield* read;
+      const save = (exempt: "all" | "none"): Request => ({
+        method: "PUT",
+        json: { exempt, revision },
+      });
+      yield* theirs(stage, url, save("all"), Gateway.OrgDomainVerification);
+      return { read, url, request: save("none"), code: "stale_revision" } satisfies Stale;
+    },
+  ),
+  "gateway.updateDomainSettings": Effect.fn("Preconditions.staleUpdateDomainSettings")(function* (
+    stage: Stage,
+  ) {
+    const url = "/v1/node/gateway/domains";
+    const read = reading(stage, url, Gateway.DomainSettings, (settings) => settings);
+    const { revision } = yield* read;
+    const save = (dnsResolvers: ReadonlyArray<string>): Request => ({
+      method: "PUT",
+      json: { dnsResolvers, revision },
+    });
+    yield* theirs(stage, url, save(["9.9.9.9"]), Gateway.DomainSettings);
+    return { read, url, request: save(["8.8.4.4"]), code: "stale_revision" } satisfies Stale;
+  }),
   "system.updateBuildSettings": Effect.fn("Preconditions.staleUpdateBuildSettings")(function* (
     stage: Stage,
   ) {
@@ -787,6 +835,19 @@ const STALE: Readonly<
     });
     yield* theirs(stage, url, save(10), System.RevisedBuildSettings);
     return { read, url, request: save(20), code: "stale_revision" } satisfies Stale;
+  }),
+  "system.updateStartSettings": Effect.fn("Preconditions.staleUpdateStartSettings")(function* (
+    stage: Stage,
+  ) {
+    const url = "/v1/system/starts";
+    const read = reading(stage, url, System.RevisedStartSettings, (settings) => settings);
+    const before = yield* read;
+    const save = (maxConcurrentStarts: number): Request => ({
+      method: "PUT",
+      json: { ...before, maxConcurrentStarts },
+    });
+    yield* theirs(stage, url, save(2), System.RevisedStartSettings);
+    return { read, url, request: save(8), code: "stale_revision" } satisfies Stale;
   }),
 };
 

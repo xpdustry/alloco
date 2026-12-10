@@ -5,6 +5,8 @@ export const UNIT = {
   resolve: "lifecycle.unit.resolve",
   commitEdit: "lifecycle.unit.commitEdit",
   limits: "lifecycle.unit.limits",
+  repin: "lifecycle.unit.repin",
+  repinned: "lifecycle.unit.repinned",
   delete: "lifecycle.unit.delete",
   restart: "lifecycle.unit.restart",
 } as const;

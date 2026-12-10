@@ -5,7 +5,9 @@
  * pass at a time creates what is missing, updates tracked records whose content drifted (the
  * periodic sweep reads each one at Cloudflare by id), and deletes tracked records nobody wants.
  * It only ever updates or deletes records by the ids it stored, and never touches a record it did
- * not create.
+ * not create. A `direct` claim that does not hold its hostname yet (see `DomainDirect`) is left
+ * as it is: nothing is written for it, nothing it already has is deleted, and `Domains` says where
+ * it stands.
  */
 import * as NodeNet from "node:net";
 
@@ -100,6 +102,7 @@ const OwnerRow = Schema.Struct({
   verification_token: Schema.NullOr(Schema.String),
   integration_id: Ids.IntegrationId,
   proxied: Schema.Literals([0, 1]),
+  waiting: Schema.Literals([0, 1]),
   dns_state: DnsStateSchema,
   dns_detail: Schema.NullOr(Schema.String),
 });
@@ -142,6 +145,8 @@ interface Owner {
   /** The settings its records were read with: its hostname and token never change. */
   readonly integration: Ids.IntegrationId;
   readonly proxied: boolean;
+  /** A `direct` claim whose zone Cloudflare has not been seen to call active: its records wait. */
+  readonly waiting: boolean;
   readonly state: DnsState;
   readonly detail: string | null;
   readonly wanted: ReadonlyArray<Wanted>;
@@ -198,6 +203,7 @@ const ownerOf = (row: typeof OwnerRow.Type, addresses: Addresses): Owner => {
     unit: row.unit_id,
     integration: row.integration_id,
     proxied: row.proxied === 1,
+    waiting: row.waiting === 1,
     state: row.dns_state,
     detail: row.dns_detail,
     wanted: [
@@ -233,7 +239,8 @@ const load = Effect.fn("DnsRecords.load")(function* (addresses: Addresses) {
   const sql = yield* SqlClient.SqlClient;
   const owners = yield* sql`
       SELECT d.id, p.unit_id, d.hostname, d.verification_token,
-        d.dns_integration_id AS integration_id, d.dns_proxied AS proxied, d.dns_state, d.dns_detail
+        d.dns_integration_id AS integration_id, d.dns_proxied AS proxied,
+        (d.kind = 'direct' AND d.held_at IS NULL) AS waiting, d.dns_state, d.dns_detail
       FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
       WHERE d.dns_provision = 1
       ORDER BY d.id
@@ -409,8 +416,14 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
     const ours = new Set(
       Arr.flatMap(snapshot.tracked, (row) => (row.record_id === null ? [] : [row.record_id])),
     );
-    const wanted = Arr.flatMap(snapshot.owners, (owner) => owner.wanted);
-    const wantedKeys = new Set(Arr.map(wanted, keyOf));
+    const settling = Arr.filter(snapshot.owners, (owner) => !owner.waiting);
+    const wanted = Arr.flatMap(settling, (owner) => owner.wanted);
+    const wantedKeys = new Set(
+      Arr.map(
+        Arr.flatMap(snapshot.owners, (owner) => owner.wanted),
+        keyOf,
+      ),
+    );
 
     const integrationOf = (id: Ids.IntegrationId) => {
       const found = snapshot.integrations.get(id);
@@ -611,7 +624,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
       if (!attempted.has(key)) refusals.delete(key);
     }
 
-    for (const owner of snapshot.owners) {
+    for (const owner of settling) {
       const settled = settle(owner, outcomes.get(owner.id) ?? []);
       if (settled === undefined) continue;
       if (settled.state === owner.state && settled.detail === owner.detail) continue;

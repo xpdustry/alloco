@@ -1362,9 +1362,68 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         assert.deepStrictEqual(after.entries, []);
         const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
         assert.deepStrictEqual(locks, []);
+        const alerts = TestAccess.select`
+          SELECT kind, scope, subject, occurrences, resolved_at IS NOT NULL, summary FROM alert
+        `;
+        const raised = [
+          "backup_failed",
+          `project:${scene.project.id}`,
+          `volume:${scene.volume.id}`,
+        ];
+        const summary = "The backup of world failed.";
+        const once = yield* alerts;
+        assert.deepStrictEqual(once, [[...raised, 1, 0, summary]]);
+        // Failing again is the same alert; the volume's next stored backup ends it.
+        yield* ran(backups.backup(scene.admin, scene.volume.id));
+        const twice = yield* alerts;
+        assert.deepStrictEqual(twice, [[...raised, 2, 0, summary]]);
         yield* Ref.set(scene.script.archive, VOLUME_ARCHIVE);
         const useful = yield* ran(backups.backup(scene.admin, scene.volume.id));
         assert.strictEqual(useful.state, "done");
+        const ended = yield* alerts;
+        assert.deepStrictEqual(ended, [[...raised, 2, 1, summary]]);
+      }),
+    ),
+  );
+
+  it.effect("alerts once for a backup whose copy runs out of disk, and not for a restore's", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const backups = yield* Backups;
+        const alerts = TestAccess.select`
+          SELECT kind, scope, subject, occurrences, resolved_at IS NOT NULL, summary, detail_json
+          FROM alert
+        `;
+        yield* ran(backups.backup(scene.admin, scene.volume.id));
+        const record = yield* firstRecord(scene.admin, scene.project.id);
+        yield* Ref.set(scene.script.copyExit, AllocoWorker.EXIT_DISK_FULL);
+        yield* Ref.set(scene.script.copyResult, {
+          status: "disk_full",
+          detail: "/out/archive.tar.zst: write /out/archive.tar.zst: no space left on device",
+        });
+        // A restore's safety copy failing is the restore's own failure, told by its operation.
+        const restore = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: true }));
+        assert.strictEqual(restore.state, "failed");
+        const none = yield* alerts;
+        assert.deepStrictEqual(none, []);
+
+        const failed = yield* ran(backups.backup(scene.admin, scene.volume.id));
+        assert.strictEqual(failed.state, "failed");
+        const raised = [
+          "backup_failed",
+          `project:${scene.project.id}`,
+          `volume:${scene.volume.id}`,
+        ];
+        const summary = "The backup of world failed.";
+        const detail = `{"volume":"world","kind":"manual","operation":"${failed.id}"}`;
+        const open = yield* alerts;
+        assert.deepStrictEqual(open, [[...raised, 1, 0, summary, detail]]);
+        yield* Ref.set(scene.script.copyExit, 0);
+        yield* Ref.set(scene.script.copyResult, undefined);
+        const stored = yield* ran(backups.backup(scene.admin, scene.volume.id));
+        assert.strictEqual(stored.state, "done", stored.error ?? "");
+        const ended = yield* alerts;
+        assert.deepStrictEqual(ended, [[...raised, 1, 1, summary, detail]]);
       }),
     ),
   );

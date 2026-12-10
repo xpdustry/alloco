@@ -1,0 +1,214 @@
+/**
+ * Power commands. The node answers a start as soon as it is admitted and goes on in the
+ * background, so `--wait` reads the server until what was asked landed: the run it leads to is
+ * ready, or no run is left at all. `--timeout` counts from before the action is sent, since a stop
+ * or restart is answered only once it stopped.
+ */
+import { type Catalog, type Ids, Runtime } from "@alloco/contract";
+import { Command } from "effect/cli";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+
+import * as Args from "./Args.ts";
+import * as Calls from "./Calls.ts";
+import * as Client from "./Client.ts";
+import { EXIT } from "./Exit.ts";
+import * as Render from "./Render.ts";
+import * as Settings from "./Settings.ts";
+
+type Waited = Exclude<Runtime.PowerAction, "cancel_wait">;
+
+/**
+ * The run a start or restart waits for: `undefined` when the node did not name one (older nodes),
+ * `null` until a start's run opens.
+ */
+type Followed = Ids.RunId | null | undefined;
+
+interface Observed {
+  readonly unit: Catalog.Unit;
+  readonly followed: Followed;
+}
+
+const showPower = Render.answer(Runtime.PowerActionResult, (result) => [
+  `${result.action}: ${result.unitId} is ${Render.orDash(result.state)}`,
+]);
+
+const showLanded = Render.answer(Runtime.PowerActionResult, (result) => [
+  `${result.action}: ${result.unitId} is ${Render.orDash(result.state)}${result.action === "stop" ? "" : ", ready"}`,
+]);
+
+const endpointOf = (api: Client.V1, action: Runtime.PowerAction) =>
+  ({
+    start: api.runtime.startUnit,
+    stop: api.runtime.stopUnit,
+    restart: api.runtime.restartUnit,
+    cancel_wait: api.runtime.cancelUnitWait,
+  })[action];
+
+const AT_REST: ReadonlySet<string> = new Set(["new", "stopped", "halted"]);
+
+const atRest = (unit: Catalog.Unit) =>
+  unit.observedState !== null && AT_REST.has(unit.observedState);
+
+const runOf = (unit: Catalog.Unit) =>
+  unit.observedState === "running" ? unit.runtime.runId : null;
+
+/**
+ * Where a server stands on what was asked of it: there, on its way, somewhere else for good, or
+ * on a later run than the one followed. A start is recorded `starting` as it is admitted, so a
+ * server at rest after one did not start.
+ */
+const standing = (
+  action: Waited,
+  { unit, followed }: Observed,
+): "landed" | "pending" | "missed" | "replaced" => {
+  if (action === "stop") {
+    if (atRest(unit)) return "landed";
+    return unit.wantedState === "running" ? "missed" : "pending";
+  }
+  const run = runOf(unit);
+  // Run IDs are UUIDv7s from one node, so a run opened later sorts after.
+  if (Predicate.isString(followed) && run !== null && run > followed) return "replaced";
+  if (run !== null && (followed === undefined || run === followed) && unit.runtime.ready) {
+    return "landed";
+  }
+  return atRest(unit) || unit.wantedState === "stopped" ? "missed" : "pending";
+};
+
+const GOAL: Readonly<Record<Waited, string>> = {
+  start: "be ready",
+  restart: "be ready again",
+  stop: "stop",
+};
+
+const seen = (unit: Catalog.Unit | null) => {
+  if (unit === null) return "unread";
+  const state = Render.orDash(unit.observedState);
+  return unit.observedState === "running" && !unit.runtime.ready ? `${state}, not ready` : state;
+};
+
+const followUpOf = (unitId: Ids.UnitId) => `read it with: alloco unit get ${unitId}`;
+
+const timedOut = (
+  unitId: Ids.UnitId,
+  action: Waited,
+  last: Catalog.Unit | null,
+): Calls.Refusal => ({
+  code: EXIT.waitTimedOut,
+  wire: {
+    title: "wait timed out",
+    unitId,
+    action,
+    state: last?.observedState ?? null,
+    ready: last?.runtime.ready ?? null,
+  },
+  lines: [
+    `error: stopped waiting; ${unitId} is ${seen(last)} and its ${action} keeps going`,
+    `  ${followUpOf(unitId)}`,
+  ],
+});
+
+const readUnit = (api: Client.V1, unitId: Ids.UnitId) =>
+  Effect.map(api.catalog.getUnit({ params: { unitId } }), (read) => read.unit);
+
+/** How long a timed-out wait reads the server once more to say where it stands. */
+const LAST_LOOK = Duration.seconds(5);
+
+/** `--timeout` passed before the node answered the action: says where the server stands now. */
+const overran = Effect.fn("Power.overran")(function* (
+  api: Client.V1,
+  unitId: Ids.UnitId,
+  action: Waited,
+) {
+  const now = yield* readUnit(api, unitId).pipe(Effect.option, Effect.timeoutOption(LAST_LOOK));
+  return yield* Calls.refuseWith(timedOut(unitId, action, Option.getOrNull(Option.flatten(now))));
+});
+
+const landed = Effect.fn("Power.landed")(function* (
+  api: Client.V1,
+  unitId: Ids.UnitId,
+  action: Waited,
+  asked: Followed,
+) {
+  const followUp = followUpOf(unitId);
+  let followed = asked;
+  const reading = Effect.map(readUnit(api, unitId), (unit): Observed => {
+    // A start named no run yet: it follows the first one that opens.
+    if (followed === null) followed = runOf(unit);
+    return { unit, followed };
+  });
+  const last = yield* Calls.watched(reading, {
+    settled: (read) => standing(action, read) !== "pending",
+    waitingFor: `Waiting for ${unitId} to ${GOAL[action]}…`,
+    keepsGoing: `the ${action} of ${unitId} keeps going`,
+    followUp,
+    timedOut: (read) => timedOut(unitId, action, read?.unit ?? null),
+  });
+  const { unit } = last;
+  const where = standing(action, last);
+  if (where === "landed") return unit;
+  if (where === "replaced") {
+    const detail = `run ${runOf(unit)} took over from ${last.followed} before it was ready`;
+    return yield* Calls.refuseWith({
+      code: EXIT.operationFailed,
+      wire: {
+        title: `${action} failed`,
+        detail,
+        unitId,
+        state: unit.observedState,
+        wantedState: unit.wantedState,
+      },
+      lines: [`error: ${unitId} did not ${action}: ${detail}`, `  ${followUp}`],
+    });
+  }
+  const cause = unit.runtime.cause;
+  return yield* Calls.refuseWith({
+    code: EXIT.operationFailed,
+    wire: {
+      title: `${action} failed`,
+      detail: cause,
+      unitId,
+      state: unit.observedState,
+      wantedState: unit.wantedState,
+    },
+    lines: [
+      `error: ${unitId} did not ${action}: it is ${seen(unit)} (wants ${unit.wantedState})`,
+      ...(cause === null ? [] : [`  detail: ${cause}`]),
+    ],
+  });
+});
+
+export const command = (name: string, description: string, action: Runtime.PowerAction) =>
+  Command.make(name, { unit: Args.unit }, ({ unit }) =>
+    Effect.gen(function* () {
+      const api = yield* Client.connect;
+      const send = Calls.sendOn(api, (client) =>
+        endpointOf(client, action)({ params: { unitId: unit } }),
+      );
+      if (action === "cancel_wait" || !(yield* Calls.waiting)) {
+        return yield* Effect.flatMap(send, showPower);
+      }
+      const limit = yield* Settings.Timeout;
+      const [took, sent] = yield* Effect.timed(
+        Option.match(limit, {
+          onNone: () => Effect.asSome(send),
+          onSome: (duration) => Effect.timeoutOption(send, duration),
+        }),
+      );
+      const left = Option.map(limit, (duration) => Duration.subtract(duration, took));
+      if (Option.isNone(sent) || Option.exists(left, (rest) => !Duration.isPositive(rest))) {
+        return yield* overran(api, unit, action);
+      }
+      const result = sent.value;
+      const read = yield* landed(api, unit, action, result.runId).pipe(
+        Effect.provideService(Settings.Timeout, left),
+      );
+      yield* showLanded({
+        ...result,
+        state: read.observedState,
+        ...(result.runId === undefined ? {} : { runId: runOf(read) }),
+      });
+    }),
+  ).pipe(Command.withDescription(description));

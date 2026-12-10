@@ -4,15 +4,7 @@ import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import * as Gateway from "../Gateway.ts";
 import * as Ids from "../Ids.ts";
 import { Authentication } from "./Authentication.ts";
-import {
-  Approved,
-  OrgParams,
-  Refusals,
-  UnitParams,
-  changed,
-  created,
-  removed,
-} from "./Endpoints.ts";
+import { OrgParams, Refusals, UnitParams, created, removed } from "./Endpoints.ts";
 
 export class GatewayGroup extends HttpApiGroup.make("gateway")
   .add(
@@ -23,21 +15,18 @@ export class GatewayGroup extends HttpApiGroup.make("gateway")
     }),
     HttpApiEndpoint.post("createIntegration", "/orgs/:orgId/integrations", {
       params: OrgParams,
-      headers: Approved,
       payload: Gateway.IntegrationCreate,
       success: created(Gateway.Integration),
       error: Refusals,
     }),
     HttpApiEndpoint.patch("updateIntegration", "/orgs/:orgId/integrations/:integrationId", {
       params: { ...OrgParams, integrationId: Ids.IntegrationId },
-      headers: Approved,
       payload: Gateway.IntegrationUpdate,
-      success: changed(Gateway.Integration),
+      success: Gateway.Integration,
       error: Refusals,
     }),
     HttpApiEndpoint.delete("deleteIntegration", "/orgs/:orgId/integrations/:integrationId", {
       params: { ...OrgParams, integrationId: Ids.IntegrationId },
-      headers: Approved,
       success: removed,
       error: Refusals,
     }),
@@ -48,28 +37,57 @@ export class GatewayGroup extends HttpApiGroup.make("gateway")
     }),
     HttpApiEndpoint.post("claimDomain", "/units/:unitId/domains", {
       params: UnitParams,
-      headers: Approved,
       payload: Gateway.DomainClaim,
       success: created(Gateway.Domain),
       error: Refusals,
     }),
     HttpApiEndpoint.patch("updateDomain", "/units/:unitId/domains/:domainId", {
       params: { ...UnitParams, domainId: Ids.DomainClaimId },
-      headers: Approved,
       payload: Gateway.DomainUpdate,
-      success: changed(Gateway.Domain),
+      success: Gateway.Domain,
       error: Refusals,
     }),
     HttpApiEndpoint.delete("releaseDomain", "/units/:unitId/domains/:domainId", {
       params: { ...UnitParams, domainId: Ids.DomainClaimId },
-      headers: Approved,
       success: removed,
       error: Refusals,
     }),
     HttpApiEndpoint.post("retryDomain", "/units/:unitId/domains/:domainId/retry", {
       params: { ...UnitParams, domainId: Ids.DomainClaimId },
-      headers: Approved,
-      success: changed(Gateway.Domain),
+      success: Gateway.Domain,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.post("verifyDomain", "/units/:unitId/domains/:domainId/verify", {
+      params: { ...UnitParams, domainId: Ids.DomainClaimId },
+      success: Gateway.Domain,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.get("getOrgDomainVerification", "/orgs/:orgId/domain-verification", {
+      params: OrgParams,
+      success: Gateway.OrgDomainVerification,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.put("setOrgDomainVerification", "/orgs/:orgId/domain-verification", {
+      params: OrgParams,
+      payload: Gateway.OrgDomainVerificationUpdate,
+      success: Gateway.OrgDomainVerification,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.delete("revokeProvenZone", "/orgs/:orgId/domain-verification/zones/:zone", {
+      params: {
+        ...OrgParams,
+        zone: Gateway.ZoneName,
+      },
+      success: removed,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.get("getDomainSettings", "/node/gateway/domains", {
+      success: Gateway.DomainSettings,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.put("updateDomainSettings", "/node/gateway/domains", {
+      payload: Gateway.DomainSettingsUpdate,
+      success: Gateway.DomainSettings,
       error: Refusals,
     }),
     HttpApiEndpoint.get("getGateway", "/node/gateway", {
@@ -77,9 +95,8 @@ export class GatewayGroup extends HttpApiGroup.make("gateway")
       error: Refusals,
     }),
     HttpApiEndpoint.put("setPanelHostname", "/node/gateway/panel-hostname", {
-      headers: Approved,
       payload: Gateway.PanelHostname,
-      success: changed(Gateway.GatewayStatus),
+      success: Gateway.GatewayStatus,
       error: Refusals,
     }),
     HttpApiEndpoint.post("reconcileGateway", "/node/gateway/reconcile", {

@@ -1,6 +1,7 @@
 /** Full fake-node harness up through `lifecycle/` (temp SQLite, `FakeEngine`, `FakeHost`, fake Caddy). */
-import { Ownership, Access, Ids } from "@alloco/contract";
+import { Ownership, Access, Ids, type System } from "@alloco/contract";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -57,7 +58,11 @@ import { EngineWatcher } from "./EngineWatcher.ts";
 import * as LifecycleLayer from "./LifecycleLayer.ts";
 import type * as Supervision from "./reconciler/Supervision.ts";
 import * as RunLines from "./RunLines.ts";
+import * as StartSettings from "./StartSettings.ts";
+import * as UnitContainers from "./UnitContainers.ts";
+import * as UnitProbes from "./UnitProbes.ts";
 import { UnitReconciler, type UnitView } from "./UnitReconciler.ts";
+import * as UnitSteps from "./UnitSteps.ts";
 
 const VOLUMES = "/srv/alloco/volumes";
 export const MANAGED = "/srv/alloco/managed";
@@ -79,7 +84,11 @@ export interface Options {
   readonly records?: Map<string, ReadonlyArray<string>>;
   readonly probes?: boolean;
   readonly policy?: Partial<Supervision.Policy>;
+  /** What `tcp` and `http` readiness checks answer; every port accepts unless given. */
+  readonly readiness?: UnitProbes.Probe;
   readonly readOverlay?: CaddySync.CaddySyncOptions["readOverlay"];
+  /** The gateway's periodic pass, off unless a test watches for it. */
+  readonly checkEvery?: CaddySync.CaddySyncOptions["checkEvery"];
 }
 
 const workersOf = (helpers: Helpers | undefined) =>
@@ -95,6 +104,7 @@ const zone = (directory: string, options: Options) => {
     cgroupRoot: "/sys/fs/cgroup",
     ...(options.probes === true ? { workerImage: WORKER } : {}),
     ...(options.policy === undefined ? {} : { policy: options.policy }),
+    probe: options.readiness ?? UnitProbes.accepting,
   };
   const backupsDir = backupsDirOf(directory);
   return Layer.mergeAll(
@@ -112,12 +122,14 @@ const zone = (directory: string, options: Options) => {
           const files = yield* FileSteps.steps;
           const backups = yield* BackupSteps.BackupSteps;
           const builds = yield* BuildSteps.BuildSteps;
+          const units = yield* UnitSteps.UnitSteps;
           return {
             steps: {
               ...provisioner.steps,
               ...files,
               ...backups.steps,
               ...builds.steps,
+              ...units.steps,
               [STUCK]: {
                 destructive: true,
                 run: () => Effect.fail(StepFailed.make({ reason: "stuck" })),
@@ -129,6 +141,8 @@ const zone = (directory: string, options: Options) => {
     ),
     Layer.provideMerge(BackupSteps.layer({ volumesDir: VOLUMES, backupsDir })),
     Layer.provideMerge(BuildSteps.layer({ workerImage: WORKER })),
+    Layer.provideMerge(UnitSteps.layer),
+    Layer.provideMerge(UnitContainers.layer),
     Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES, usernsRemapOffset: 0 })),
     Layer.provideMerge(LifecycleLayer.core(lifecycle)),
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
@@ -141,6 +155,7 @@ const zone = (directory: string, options: Options) => {
         panelPort: PANEL_PORT,
         records: options.records ?? new Map(),
         ...(options.readOverlay === undefined ? {} : { readOverlay: options.readOverlay }),
+        ...(options.checkEvery === undefined ? {} : { checkEvery: options.checkEvery }),
       }),
     ),
     Layer.provideMerge(TestCatalog.zone(directory, options.ring ?? {})),
@@ -155,6 +170,10 @@ export interface World {
   readonly admin: Principal;
   readonly org: Ids.OrgId;
 }
+
+/** Puts `image` in the fake engine, so an edit can pin it. */
+export const addImage = (image: string) =>
+  Effect.flatMap(FakeEngineControl, (control) => control.addImage(image));
 
 const enginePass = Effect.flatMap(EngineWatcher, (watcher) => watcher.onEngineBack);
 
@@ -191,11 +210,18 @@ export const engineUp = (rootless: boolean) =>
     enginePass,
   );
 
+/** Gives the engine's host `cpus` CPUs and `memoryMiB` of memory. */
+export const engineHost = (cpus: number, memoryMiB: number) =>
+  Effect.flatMap(FakeEngineControl, (control) =>
+    control.setCapacity({ ncpu: cpus, memTotalBytes: memoryMiB * 1024 * 1024 }),
+  );
+
 const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(ContainerSpec.UnitSpec));
 
 export const desire = Effect.fn("TestLifecycle.desire")(function* (
   unitId: Ids.UnitId,
   recipeRevision: Ids.RecipeRevisionId | null = null,
+  readiness?: ContainerSpec.UnitSpec["readiness"],
 ) {
   const id = yield* Ids.make("spc");
   const json = yield* Effect.orDie(
@@ -206,6 +232,7 @@ export const desire = Effect.fn("TestLifecycle.desire")(function* (
       workingDir: "/data",
       console: true,
       stopGraceSeconds: 30,
+      ...(readiness === undefined ? {} : { readiness }),
     }),
   );
   const commits = yield* CommitCoordinator;
@@ -228,6 +255,25 @@ export const desire = Effect.fn("TestLifecycle.desire")(function* (
     ),
   );
 });
+
+const startSettings = Effect.fn("TestLifecycle.startSettings")(function* (
+  edit: Partial<System.StartSettings>,
+) {
+  const commits = yield* CommitCoordinator;
+  yield* commits.commit(
+    Effect.gen(function* () {
+      const settings = yield* StartSettings.readRevised;
+      yield* Effect.orDie(StartSettings.write({ ...settings, ...edit }, 0));
+      return { result: undefined };
+    }),
+  );
+});
+
+/** Sets how many automatic starts the node grants at once, as its admin would. */
+export const limitStarts = (maxConcurrentStarts: number) => startSettings({ maxConcurrentStarts });
+
+/** Sets how long a start may take to become ready where its readiness names no wait. */
+export const readyWithin = (readyTimeoutSeconds: number) => startSettings({ readyTimeoutSeconds });
 
 export const engineVolume = (
   volumeId: Ids.VolumeId,
@@ -408,17 +454,33 @@ export const stopNow = (unitId: Ids.UnitId, reason = "Stopped.") =>
     reconciler.stopFor(unitId, { operationId: null, reason, wanted: "stopped" }),
   );
 
-export const recorded = Effect.flatMap(UnitReconciler, (reconciler) =>
-  Effect.andThen(
-    reconciler.reconcileAll,
-    Effect.flatMap(reconciler.views, (views) =>
-      Effect.forEach(views.keys(), (unitId) => reconciler.reconcile(unitId), {
-        concurrency: 1,
-        discard: true,
-      }),
-    ),
-  ),
-);
+const RECORDED_ROUNDS = 12;
+
+/**
+ * Passes over every unit until a round changes nothing: an automatic start takes a pass to queue,
+ * one to start once the node grants it a slot, and its dependents the same after it.
+ */
+export const recorded = Effect.gen(function* () {
+  const reconciler = yield* UnitReconciler;
+  let before = "";
+  for (let round = 0; round < RECORDED_ROUNDS; round += 1) {
+    yield* reconciler.reconcileAll;
+    const views = yield* reconciler.views;
+    yield* Effect.forEach(views.keys(), (unitId) => reconciler.reconcile(unitId), {
+      concurrency: 1,
+      discard: true,
+    });
+    const after = Arr.join(
+      Arr.map(
+        Array.from((yield* reconciler.views).values()),
+        (unit) => `${unit.unitId} ${unit.state} ${unit.cause} ${unit.run?.runId} ${unit.readyAt}`,
+      ),
+      "\n",
+    );
+    if (after === before) return;
+    before = after;
+  }
+});
 
 export const straysNow = Effect.flatMap(UnitReconciler, (reconciler) => reconciler.strays);
 

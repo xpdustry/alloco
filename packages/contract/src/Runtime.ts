@@ -254,10 +254,11 @@ export const PowerActionResult = Schema.Struct({
   unitId: Ids.UnitId,
   action: PowerAction,
   state: Schema.NullOr(UnitState),
+  runId: Schema.optionalKey(Schema.NullOr(Ids.RunId)),
 }).annotate({
   identifier: "PowerActionResult",
   description:
-    "The action was taken. A start is admitted and goes on in the background: follow `unit.state` events.",
+    "The action was taken. A start is admitted and goes on in the background: follow `unit.state` events. `runId`, on a start or restart, names the run it leads to: the run a restart opened, or the one a start found running; `null` when that run opens later. A later run of the unit replaced it.",
 });
 export type PowerActionResult = typeof PowerActionResult.Type;
 
@@ -290,7 +291,6 @@ export const Operation = Schema.Struct({
   id: Ids.OperationId,
   kind: Schema.String,
   actor: Actor,
-  requestId: Schema.NullOr(Ids.RequestId),
   state: OperationState,
   scope: EventScope,
   error: Schema.NullOr(Schema.String),
@@ -302,7 +302,7 @@ export const Operation = Schema.Struct({
 }).annotate({
   identifier: "Operation",
   description:
-    "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `requestId` is the approval it ran under, if any. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any.",
+    "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any.",
 });
 export type Operation = typeof Operation.Type;
 

@@ -257,6 +257,13 @@ describe("organisation page routes", () => {
     expect(parseRoute("/o/org_1/members/rol_1/extra")).toEqual({ page: "not-found" });
   });
 
+  it("opens one token of the account, and nothing deeper", () => {
+    expect(parseRoute("/account")).toEqual({ page: "account" });
+    expect(parseRoute(paths.token("tok_1"))).toEqual({ page: "token", token: "tok_1" });
+    expect(parseRoute("/account/tokens")).toEqual({ page: "not-found" });
+    expect(parseRoute("/account/tokens/tok_1/extra")).toEqual({ page: "not-found" });
+  });
+
   it("reads a malformed percent-encoding as a page that does not exist", () => {
     expect(parseRoute("/%E0%A4%A")).toEqual({ page: "not-found" });
     expect(parseRoute("/%ZZ")).toEqual({ page: "not-found" });
@@ -269,11 +276,12 @@ describe("organisation page routes", () => {
     expect(parseRoute("/o/org_1/servers/unt_1/nope")).toMatchObject({ tab: "overview" });
   });
 
-  it("lands an invite on its organisation, or on its project or server once their organisation is known", () => {
+  it("lands an invite on its organisation, on its project or server once their organisation is known, or at the root for the node", () => {
     expect(homeOf("org:org_1")).toBe("/o/org_1");
     expect(homeOf("unit:unt_1", "org_1")).toBe("/o/org_1/servers/unt_1");
     expect(homeOf("project:prj_1", "org_1")).toBe("/o/org_1/projects/prj_1");
     expect(homeOf("unit:unt_1")).toBe("/");
+    expect(homeOf("node")).toBe("/");
   });
 
   it("opens Shared, but no shared server of its own", () => {

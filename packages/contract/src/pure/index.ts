@@ -1,13 +1,16 @@
 export * as Capabilities from "./Capabilities.ts";
 export * as Archives from "./Archives.ts";
+export * as BuiltInRoles from "./BuiltInRoles.ts";
 export * as Bytes from "./Bytes.ts";
 export * as FileMode from "./FileMode.ts";
 export * as HistoryVerbs from "./HistoryVerbs.ts";
 export * as IdPrefixes from "./IdPrefixes.ts";
 export * as OperationSteps from "./OperationSteps.ts";
+export * as Printable from "./Printable.ts";
 export * as RecipeVariables from "./RecipeVariables.ts";
 export * as Retention from "./Retention.ts";
 export * as Terminal from "./Terminal.ts";
+export * as TokenExtension from "./TokenExtension.ts";
 export * as TestRecipeVariables from "./TestRecipeVariables.ts";
 export * as TestTerminal from "./TestTerminal.ts";
 export * as VariableValues from "./VariableValues.ts";

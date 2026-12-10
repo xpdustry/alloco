@@ -3,6 +3,7 @@
  * Every mutation holds `updater.lock` and `store.lock` so it refuses to run alongside an update
  * or a live node.
  */
+import { Access, Ids } from "@alloco/contract";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -15,6 +16,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
 import * as Credentials from "#access/Credentials.ts";
+import * as Memberships from "#access/Memberships.ts";
 import { appendNodeHistory } from "#access/Users.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
 import { Host } from "#host/Host.ts";
@@ -86,8 +88,8 @@ const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(functi
 });
 
 /** Builds an offline store layer with no event publishers attached. */
-const offlineStore = (dataDir: string) =>
-  Credentials.layer().pipe(
+const offlineStore = (dataDir: string, passwordHash?: Credentials.PasswordHash) =>
+  Credentials.layer({ passwordHash }).pipe(
     Layer.provideMerge(KeyRing.layer({ path: `${dataDir}/${KEY_FILE}`, readOnly: true })),
     Layer.provideMerge(Commit.layer),
     Layer.provideMerge(ReadDb.layer),
@@ -97,19 +99,33 @@ const offlineStore = (dataDir: string) =>
   );
 
 const decodePeople = Schema.decodeUnknownEffect(
-  Schema.Array(Schema.Struct({ id: Schema.String, disabled_at: Schema.NullOr(Schema.Int) })),
+  Schema.Array(
+    Schema.Struct({
+      id: Ids.PersonId,
+      disabled_at: Schema.NullOr(Schema.Int),
+      node_role_id: Schema.NullOr(Schema.String),
+    }),
+  ),
 );
 
 interface PasswordReset {
   readonly personId: string;
   readonly reenabled: boolean;
+  /** Whether the reset made them Node Admin: `false` when they already were. */
+  readonly madeNodeAdmin: boolean;
   readonly sessionsRevoked: number;
 }
 
+/**
+ * Sets a person's password, enables them again, makes them Node Admin on the node, and signs them
+ * out everywhere: what a node's operator runs to get back in.
+ */
 export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (options: {
   readonly dataDir: string;
   readonly username: string;
   readonly password: Redacted.Redacted<string>;
+  /** Argon2id's cost; the node's own unless a test asks for less. */
+  readonly passwordHash?: Credentials.PasswordHash;
 }) {
   const fs = yield* FileSystem.FileSystem;
   if (!(yield* fs.exists(`${options.dataDir}/${DATABASE}`))) {
@@ -119,7 +135,7 @@ export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (opti
     Effect.gen(function* () {
       yield* exclusively(options.dataDir);
       yield* refuseUnsettledUpdate(options.dataDir);
-      const context = yield* Layer.build(offlineStore(options.dataDir));
+      const context = yield* Layer.build(offlineStore(options.dataDir, options.passwordHash));
       const credentials = Context.get(context, Credentials.Credentials);
       const writeDb = Context.get(context, WriteDb);
       const passwordHash = yield* credentials.hashPassword(options.password);
@@ -128,8 +144,9 @@ export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (opti
         Effect.gen(function* () {
           const sql = writeDb.sql;
           const [person] = yield* sql`
-            SELECT id, disabled_at FROM person
-            WHERE username = ${options.username} AND deactivated_at IS NULL
+            SELECT p.id, p.disabled_at, m.role_id AS node_role_id FROM person p
+            LEFT JOIN membership m ON m.person_id = p.id AND m.scope = ${Access.NODE_SCOPE}
+            WHERE p.username = ${options.username} AND p.deactivated_at IS NULL
           `.pipe(Effect.flatMap(decodePeople));
           if (person === undefined) {
             return yield* refuse(`no account is named ${options.username}`);
@@ -140,12 +157,17 @@ export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (opti
               revision = revision + 1, updated_at = ${now}
             WHERE id = ${person.id}
           `;
+          yield* Memberships.put({
+            person: person.id,
+            role: Access.NODE_ADMIN_ROLE_ID,
+            scope: Access.NODE_SCOPE,
+            now,
+          });
           const revoked = yield* sql`
             UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
             WHERE person_id = ${person.id} AND revoked_at IS NULL
             RETURNING id
           `;
-          yield* sql`DELETE FROM session_allowance WHERE person_id = ${person.id}`;
           yield* appendNodeHistory({
             actor: { kind: "system", reason: "recover" },
             verb: "person.passwordReset",
@@ -155,6 +177,7 @@ export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (opti
           const reset: PasswordReset = {
             personId: person.id,
             reenabled: person.disabled_at !== null,
+            madeNodeAdmin: person.node_role_id !== Access.NODE_ADMIN_ROLE_ID,
             sessionsRevoked: revoked.length,
           };
           return reset;

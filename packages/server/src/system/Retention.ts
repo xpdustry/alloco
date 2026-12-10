@@ -49,6 +49,9 @@ const OPERATIONS_DAYS = 30;
 const RUNS_DAYS = 90;
 const HISTORY_DAYS = 365;
 const LAPSED_DAYS = 30;
+const ALERTS_DAYS = 90;
+/** Resolved alerts kept however recent: a condition flapping all season cannot outgrow the node. */
+export const ALERTS_KEPT = 10_000;
 
 export const RULES: ReadonlyArray<Rule> = [
   {
@@ -70,15 +73,15 @@ export const RULES: ReadonlyArray<Rule> = [
     by: "retention",
   },
   {
-    what: "Stop intents",
-    keep: `${LAPSED_DAYS} days after they end`,
-    why: "Only an open one or a recent one explains how a run ended.",
+    what: "Alerts",
+    keep: `${ALERTS_DAYS} days after they are resolved, and only the newest ${ALERTS_KEPT.toLocaleString("en")} resolved ones; never an open one`,
+    why: "A season of what went wrong and when it ended; an open alert is still somebody's to read, and there is at most one per condition on something that still exists.",
     by: "retention",
   },
   {
-    what: "Approval requests and session allowances",
-    keep: `${LAPSED_DAYS} days after they expire; never a request an operation or allowance names`,
-    why: "An expired approval decides nothing; History keeps that it was asked.",
+    what: "Stop intents",
+    keep: `${LAPSED_DAYS} days after they end`,
+    why: "Only an open one or a recent one explains how a run ended.",
     by: "retention",
   },
   {
@@ -292,6 +295,19 @@ const ROW_RULES: ReadonlyArray<RowRule> = [
     remove: deleteFrom("run"),
   },
   {
+    name: "alert",
+    days: ALERTS_DAYS,
+    due: (sql, cutoff, limit) => sql`
+      SELECT id FROM alert
+      WHERE resolved_at < ${cutoff} OR resolved_at < (
+        SELECT resolved_at FROM alert WHERE resolved_at IS NOT NULL
+        ORDER BY resolved_at DESC LIMIT 1 OFFSET ${ALERTS_KEPT - 1}
+      )
+      ORDER BY resolved_at LIMIT ${limit}
+    `,
+    remove: deleteFrom("alert"),
+  },
+  {
     name: "stop_intent",
     days: LAPSED_DAYS,
     due: (sql, cutoff, limit) => sql`
@@ -299,26 +315,6 @@ const ROW_RULES: ReadonlyArray<RowRule> = [
       WHERE ended_at < ${cutoff} ORDER BY ended_at LIMIT ${limit}
     `,
     remove: (sql, ids) => sql`DELETE FROM stop_intent WHERE ${sql.in("id", Arr.map(ids, Number))}`,
-  },
-  {
-    name: "session_allowance",
-    days: LAPSED_DAYS,
-    due: (sql, cutoff, limit) => sql`
-      SELECT id FROM session_allowance WHERE expires_at < ${cutoff} LIMIT ${limit}
-    `,
-    remove: deleteFrom("session_allowance"),
-  },
-  {
-    name: "approval_request",
-    days: LAPSED_DAYS,
-    due: (sql, cutoff, limit) => sql`
-      SELECT q.id FROM approval_request q
-      WHERE q.expires_at < ${cutoff}
-        AND NOT EXISTS (SELECT 1 FROM operation o WHERE o.request_id = q.id)
-        AND NOT EXISTS (SELECT 1 FROM session_allowance a WHERE a.request_id = q.id)
-      ORDER BY q.expires_at LIMIT ${limit}
-    `,
-    remove: deleteFrom("approval_request"),
   },
   {
     name: "session",

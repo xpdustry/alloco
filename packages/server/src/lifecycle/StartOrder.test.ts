@@ -3,7 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 
 import type { Edge } from "#catalog/Deps.ts";
 
-import { startRounds } from "./StartOrder.ts";
+import { startQueue, startRounds } from "./StartOrder.ts";
 
 const unit = (name: string) => Ids.UnitId.make(`unt_01hzzzzzzzzzzzzzzzzzzzzzz${name}`);
 const web = unit("w");
@@ -47,5 +47,40 @@ describe("lifecycle/StartOrder", () => {
       [db, api],
     ];
     assert.deepStrictEqual(startRounds([web, api, db, cache], edges), [[cache], [web, api, db]]);
+  });
+
+  it("gives a start slot to the most depended-on first, counting through others, then by name", () => {
+    const edges: ReadonlyArray<Edge> = [
+      [web, api],
+      [api, db],
+      [outside, cache],
+    ];
+    const queued = [
+      { unitId: web, name: "web" },
+      { unitId: cache, name: "cache" },
+      { unitId: api, name: "api" },
+      { unitId: db, name: "db" },
+    ];
+    // db: api and, through it, web. api and cache: one each, by name. web: none.
+    assert.deepStrictEqual(startQueue(queued, edges), [db, api, cache, web]);
+    assert.deepStrictEqual(startQueue(queued.toReversed(), edges), [db, api, cache, web]);
+  });
+
+  it("orders two servers of one name by id, and counts a loop once", () => {
+    const edges: ReadonlyArray<Edge> = [
+      [api, db],
+      [db, api],
+    ];
+    assert.deepStrictEqual(
+      startQueue(
+        [
+          { unitId: web, name: "same" },
+          { unitId: cache, name: "same" },
+          { unitId: db, name: "zz" },
+        ],
+        edges,
+      ),
+      [db, cache, web],
+    );
   });
 });

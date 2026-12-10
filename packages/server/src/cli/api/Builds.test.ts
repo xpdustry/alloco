@@ -19,7 +19,6 @@ const ORIGIN = "http://127.0.0.1:4180";
 const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
 const BUILD = "bld_01m83gn9e8ef7bz15dxksj99sv";
 const OPERATION = "op_01m83gn9e8ef7bz15dxksj99sv";
-const REQUEST = "req_01m83gn9e8ef7bz15dxksj99sv";
 const INTEGRATION = "int_01m83gn9e8ef7bz15dxksj99sv";
 const REPOSITORY = "https://github.com/acme/app";
 const CURSOR = "boot1:7";
@@ -58,7 +57,6 @@ const SUCCEEDED = wire({
 interface Sent {
   readonly method: string;
   readonly path: string;
-  readonly approval: string | undefined;
   readonly body: unknown;
 }
 
@@ -88,7 +86,6 @@ const node = (script: (sent: Sent) => Answer | undefined) => {
       const one: Sent = {
         method: request.method,
         path: `${url.pathname}${url.search}`,
-        approval: request.headers["x-alloco-approval"],
         body: body === "" ? undefined : yield* parsed(body),
       };
       sent.push(one);
@@ -169,7 +166,7 @@ describe("cli/api/Builds", () => {
     }),
   );
 
-  it.effect("starts a build under its approval and names the build it runs", () =>
+  it.effect("starts a build and names the build it runs", () =>
     Effect.gen(function* () {
       const fake = node(({ method, path }) => {
         if (method === "POST" && path === `/v1/projects/${PROJECT}/builds`) {
@@ -188,8 +185,6 @@ describe("cli/api/Builds", () => {
           "Dockerfile.prod",
           "--integration",
           INTEGRATION,
-          "--approval",
-          REQUEST,
         ],
         fake,
       );
@@ -200,7 +195,6 @@ describe("cli/api/Builds", () => {
       assert.deepStrictEqual(fake.sent[0], {
         method: "POST",
         path: `/v1/projects/${PROJECT}/builds`,
-        approval: REQUEST,
         body: {
           repository: REPOSITORY,
           ref: "v1.2",
@@ -217,75 +211,44 @@ describe("cli/api/Builds", () => {
         buildId: BUILD,
       });
       const posted = Arr.filter(fake.sent, (one) => one.method === "POST");
-      assert.isUndefined(posted[1]?.approval, "no approval when none is given");
       assert.deepStrictEqual(posted[1]?.body, { repository: REPOSITORY, ref: "main" });
     }),
   );
 
-  it.effect("ends 6 with the request to retry under when a create waits on approval", () =>
+  it.effect("cancels a build, and ends each refusal with its status's code", () =>
     Effect.gen(function* () {
-      const fake = node(({ method }) =>
-        method === "POST"
-          ? { status: 202, json: { status: "approval_required", requestId: REQUEST } }
-          : undefined,
-      );
-      const asked = yield* alloco([...CREATE, "--ref", "main"], fake);
-      assert.strictEqual(asked.code, EXIT.approvalPending);
-      assert.deepStrictEqual(asked.out, []);
-      assert.strictEqual(asked.err[0], `approval required: request ${REQUEST}`);
-      assert.include(asked.err[1] ?? "", `retry with --approval ${REQUEST}`);
-      const json = yield* alloco([...CREATE, "--ref", "main", "--json"], fake);
-      assert.strictEqual(json.code, EXIT.approvalPending);
-      const printedJson = yield* parsed(json.out.join("\n"));
-      assert.deepStrictEqual(printedJson, {
-        status: "approval_required",
-        requestId: REQUEST,
-        expiresAt: null,
-      });
-      assert.deepStrictEqual(
-        Arr.filter(fake.sent, (one) => one.path.startsWith("/v1/projects/")).length,
-        2,
-        "a create that ran nothing has no build to look up",
-      );
-    }),
-  );
-
-  it.effect(
-    "cancels a build under its approval, and ends each refusal with its status's code",
-    () =>
-      Effect.gen(function* () {
-        const fake = node(({ method, path }) => {
-          if (method === "POST" && path === `/v1/builds/${BUILD}/cancel`) {
-            return { status: 200, json: wire() };
-          }
-          if (method === "POST" && path === `/v1/projects/${PROJECT}/builds`) {
-            return {
+      const fake = node(({ method, path }) => {
+        if (method === "POST" && path === `/v1/builds/${BUILD}/cancel`) {
+          return { status: 200, json: wire() };
+        }
+        if (method === "POST" && path === `/v1/projects/${PROJECT}/builds`) {
+          return {
+            status: 409,
+            json: {
+              type: "https://alloco.dev/problems/conflict",
+              title: "Conflicts with the current state.",
               status: 409,
-              json: {
-                type: "https://alloco.dev/problems/conflict",
-                title: "Conflicts with the current state.",
-                status: 409,
-                code: "build_busy",
-                detail: "Another build is running on this node. Try again once it finishes.",
-              },
-            };
-          }
-          return undefined;
-        });
-        const cancelled = yield* alloco(["build", "cancel", BUILD, "--approval", REQUEST], fake);
-        assert.strictEqual(cancelled.code, EXIT.ok);
-        assert.include(cancelled.out, `id:          ${BUILD}`);
-        assert.deepInclude(fake.sent[0], { method: "POST", approval: REQUEST });
-        const json = yield* alloco(["build", "cancel", BUILD, "--json"], fake);
-        const printedJson = yield* parsed(json.out.join("\n"));
-        assert.deepStrictEqual(printedJson, wire());
+              code: "build_busy",
+              detail: "Another build is running on this node. Try again once it finishes.",
+            },
+          };
+        }
+        return undefined;
+      });
+      const cancelled = yield* alloco(["build", "cancel", BUILD], fake);
+      assert.strictEqual(cancelled.code, EXIT.ok);
+      assert.include(cancelled.out, `id:          ${BUILD}`);
+      assert.deepInclude(fake.sent[0], { method: "POST", path: `/v1/builds/${BUILD}/cancel` });
+      const json = yield* alloco(["build", "cancel", BUILD, "--json"], fake);
+      const printedJson = yield* parsed(json.out.join("\n"));
+      assert.deepStrictEqual(printedJson, wire());
 
-        const busy = yield* alloco([...CREATE, "--ref", "main"], fake);
-        assert.strictEqual(busy.code, EXIT.conflict);
-        assert.include(busy.err, "  code: build_busy");
-        const missing = yield* alloco(["build", "log", BUILD], fake);
-        assert.strictEqual(missing.code, EXIT.notFound);
-      }),
+      const busy = yield* alloco([...CREATE, "--ref", "main"], fake);
+      assert.strictEqual(busy.code, EXIT.conflict);
+      assert.include(busy.err, "  code: build_busy");
+      const missing = yield* alloco(["build", "log", BUILD], fake);
+      assert.strictEqual(missing.code, EXIT.notFound);
+    }),
   );
 
   it.effect("refuses bad usage before anything is sent", () =>

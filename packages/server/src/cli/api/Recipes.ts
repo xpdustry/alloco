@@ -157,13 +157,11 @@ const recipeCreate = Command.make(
     name: Args.name("Recipe name"),
     shareGroups,
     yaml: yamlFile,
-    approval: Calls.approval,
   },
-  ({ slug, name, shareGroups: groups, yaml, approval }) =>
+  ({ slug, name, shareGroups: groups, yaml }) =>
     Effect.flatMap(Input.text(yaml), (text) =>
-      Calls.send(approval, (api, headers) =>
+      Calls.send((api) =>
         api.catalog.createRecipe({
-          headers,
           payload: {
             slug,
             name,
@@ -173,7 +171,7 @@ const recipeCreate = Command.make(
         }),
       ),
     ).pipe(Effect.flatMap(showRecipeChanged)),
-).pipe(Command.withDescription("Add a recipe from its YAML"));
+).pipe(Command.withDescription("Add a recipe from its YAML (Node write)"));
 
 const recipeUpdate = Command.make(
   "update",
@@ -187,9 +185,8 @@ const recipeUpdate = Command.make(
       Flag.withDefault(false),
     ),
     revision: Args.revision,
-    approval: Calls.approval,
   },
-  ({ recipe, yaml, name, shareGroups: groups, clearShareGroups, revision, approval }) =>
+  ({ recipe, yaml, name, shareGroups: groups, clearShareGroups, revision }) =>
     Effect.gen(function* () {
       if (clearShareGroups && groups.length > 0) {
         return yield* usage("pass --share-group or --clear-share-groups, not both");
@@ -200,17 +197,15 @@ const recipeUpdate = Command.make(
       }
       const text = yield* Effect.transposeOption(Option.map(yaml, Input.text));
       const updated = yield* Calls.revise(
-        approval,
         revision,
         (api) =>
           Effect.map(
             api.catalog.getRecipe({ params: { recipeId: recipe } }),
             (read) => read.recipe.revision,
           ),
-        (api, headers, based) =>
+        (api, based) =>
           api.catalog.updateRecipe({
             params: { recipeId: recipe },
-            headers,
             payload: {
               ...Args.some("name", name),
               ...Args.some("yaml", text),
@@ -222,17 +217,16 @@ const recipeUpdate = Command.make(
       yield* showRecipeChanged(updated);
     }),
 ).pipe(
-  Command.withDescription("Rename a recipe, replace its share groups, or append a YAML revision"),
+  Command.withDescription(
+    "Rename a recipe, replace its share groups, or append a YAML revision (Node write)",
+  ),
 );
 
-const recipeDelete = Command.make(
-  "delete",
-  { recipe: recipeId, approval: Calls.approval },
-  ({ recipe, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.catalog.deleteRecipe({ params: { recipeId: recipe }, headers }),
-    ).pipe(Effect.andThen(Render.done(`deleted ${recipe}`, { recipeId: recipe }))),
-).pipe(Command.withDescription("Delete a recipe"));
+const recipeDelete = Command.make("delete", { recipe: recipeId }, ({ recipe }) =>
+  Calls.send((api) => api.catalog.deleteRecipe({ params: { recipeId: recipe } })).pipe(
+    Effect.andThen(Render.done(`deleted ${recipe}`, { recipeId: recipe })),
+  ),
+).pipe(Command.withDescription("Delete a recipe (Node write)"));
 
 export const recipe = <const Extras extends ReadonlyArray<Command.Command.Any>>(extras: Extras) =>
   Command.make("recipe").pipe(

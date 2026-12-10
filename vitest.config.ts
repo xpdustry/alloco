@@ -17,6 +17,7 @@ const DEEP_PATTERNS = [
   "**/*.crash.test.ts",
   "**/*.crash.*.test.ts",
   "**/*.property.test.ts",
+  "**/*.property.*.test.ts",
   "**/*.model.test.ts",
   "**/Fuzz.test.ts",
 ];

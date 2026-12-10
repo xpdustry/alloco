@@ -10,13 +10,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-  type Seen,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
@@ -84,20 +78,17 @@ interface Shape {
     principal: Principal,
     org: Ids.OrgId,
     input: IntegrationCreate,
-    options?: RunOptions,
   ) => Effect.Effect<Integration, RunFailure<WriteFailure>>;
   readonly update: (
     principal: Principal,
     org: Ids.OrgId,
     id: Ids.IntegrationId,
     input: IntegrationUpdate,
-    options?: RunOptions,
   ) => Effect.Effect<Integration, RunFailure<WriteFailure>>;
   readonly delete: (
     principal: Principal,
     org: Ids.OrgId,
     id: Ids.IntegrationId,
-    options?: RunOptions,
   ) => Effect.Effect<void, RunFailure<NotFound | Conflict>>;
 }
 
@@ -172,7 +163,7 @@ export const requireCloudflareZone = Effect.fn("Integrations.requireCloudflareZo
   }
 });
 
-const orgIn = (scope: Access.Scope) => {
+const orgIn = (scope: Access.TenantScope) => {
   const place = Access.parseScope(scope);
   return place.kind === "org"
     ? Effect.succeed(place.id)
@@ -381,6 +372,12 @@ const credentialOf = (id: Ids.IntegrationId) =>
     ),
   );
 
+/** What Cloudflare called an integration's zone, and when. */
+interface ZoneSeen {
+  readonly status: string;
+  readonly at: number;
+}
+
 /** What a `cloudflare` save changes that its token must be checked against, if anything. */
 interface TokenCheck {
   readonly zone: string;
@@ -394,14 +391,18 @@ const make = Effect.gen(function* () {
   const readDb = yield* ReadDb;
   const cloudflare = yield* CloudflareDns;
 
-  /** Proves the token reads `zone` (`Zone:Read`) and its records, outside any write transaction. */
+  /**
+   * Proves the token reads `zone` (`Zone:Read`) and its records, outside any write transaction, and
+   * returns the status Cloudflare holds the zone in, and when it was asked.
+   */
   const verifyToken = Effect.fn("Integrations.verifyToken")(function* (check: TokenCheck) {
     const token = Redacted.isRedacted(check.token)
       ? check.token
       : yield* Effect.orDie(secrets.decryptVersion(check.token));
     const needs = `The token needs Zone:Read and DNS:Edit on ${check.zone}.`;
-    yield* Effect.flatMap(cloudflare.findZone(token, check.zone), (zoneId) =>
-      cloudflare.listRecords(token, zoneId, check.zone),
+    const at = yield* Clock.currentTimeMillis;
+    const seen = yield* Effect.flatMap(cloudflare.readZone(token, check.zone), (found) =>
+      Effect.as(cloudflare.listRecords(token, found.id, check.zone), found.status),
     ).pipe(
       Effect.catchTags({
         CloudflareDnsError: (error) =>
@@ -414,6 +415,8 @@ const make = Effect.gen(function* () {
           }),
       }),
     );
+    const observed: ZoneSeen = { status: seen, at };
+    return observed;
   });
 
   const changed = (org: Ids.OrgId, integration: Integration, now: number) =>
@@ -487,21 +490,17 @@ const make = Effect.gen(function* () {
     principal: Principal,
     org: Ids.OrgId,
     input: IntegrationCreate,
-    options?: RunOptions,
   ) {
-    const proof = yield* authorizer.authorize(
-      principal,
-      "network.write",
-      { scope: Access.orgScope(org) },
-      input,
-      options,
-    );
-    if (input.kind === "cloudflare") {
-      yield* verifyToken({
-        zone: yield* checkZone(input.address),
-        token: yield* checkCredential(input.credential),
-      });
-    }
+    const proof = yield* authorizer.authorize(principal, "network.write", {
+      scope: Access.orgScope(org),
+    });
+    const seen =
+      input.kind === "cloudflare"
+        ? yield* verifyToken({
+            zone: yield* checkZone(input.address),
+            token: yield* checkCredential(input.credential),
+          })
+        : undefined;
     return yield* authorizer.record(
       proof,
       Effect.fn("Integrations.createCommit")(function* (proof) {
@@ -518,9 +517,9 @@ const make = Effect.gen(function* () {
         yield* sql`
           INSERT INTO integration
             (id, organisation_id, name, kind, address, access_key_id, credential_secret_version_id,
-              created_at, updated_at)
+              zone_status, zone_status_at, created_at, updated_at)
           VALUES (${id}, ${target}, ${name}, ${input.kind}, ${address}, ${accessKeyId}, ${sealed},
-            ${now}, ${now})
+            ${seen?.status ?? null}, ${seen?.at ?? null}, ${now}, ${now})
         `;
         const integration = yield* fetchIntegration(target, id);
         return {
@@ -553,17 +552,12 @@ const make = Effect.gen(function* () {
     org: Ids.OrgId,
     id: Ids.IntegrationId,
     input: IntegrationUpdate,
-    options?: RunOptions,
   ) {
-    const proof = yield* authorizer.authorize(
-      principal,
-      "network.write",
-      { scope: Access.orgScope(org) },
-      { id, ...input },
-      options,
-    );
+    const proof = yield* authorizer.authorize(principal, "network.write", {
+      scope: Access.orgScope(org),
+    });
     const check = yield* tokenCheckOf(org, id, input);
-    if (check !== undefined) yield* verifyToken(check);
+    const seen = check === undefined ? undefined : yield* verifyToken(check);
     return yield* authorizer.record(
       proof,
       Effect.fn("Integrations.updateCommit")(function* (proof) {
@@ -579,6 +573,13 @@ const make = Effect.gen(function* () {
           WHERE id = ${id} AND organisation_id = ${target}
         `;
         const rendered = yield* writeRendered(target, current, input);
+        // A new zone or token starts over: what was said through the old one is about another zone.
+        if (seen !== undefined) {
+          yield* sql`
+            UPDATE integration SET zone_status = ${seen.status}, zone_status_at = ${seen.at}
+            WHERE id = ${id}
+          `;
+        }
         const integration = yield* fetchIntegration(target, id);
         return {
           result: integration,
@@ -589,12 +590,11 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const remove: Shape["delete"] = (principal, org, id, options) =>
+  const remove: Shape["delete"] = (principal, org, id) =>
     authorizer.run(
       principal,
       "network.write",
       { scope: Access.orgScope(org) },
-      { id },
       Effect.fn("Integrations.delete")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const target = yield* orgIn(proof.targets.scope);
@@ -645,7 +645,6 @@ const make = Effect.gen(function* () {
           events: [resourceDeleted({ scope: Access.orgScope(target), resourceId: id, now })],
         };
       }),
-      options,
     );
 
   return Integrations.of({ list, create, update, delete: remove });

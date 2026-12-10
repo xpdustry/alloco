@@ -2,6 +2,7 @@ import { Access, type Catalog, type Console } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -250,6 +251,55 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
       ),
     );
 
+    it.effect("refuses a token beyond its grants, and ends a token's console at its expiry", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const scene = yield* attached(world);
+          const base = `/v1/units/${scene.unit.id}/console`;
+          const mint = (grant: Access.TokenGrant, expiresAt?: string) =>
+            scene
+              .send("/v1/me/tokens", {
+                method: "POST",
+                cookie: scene.cookie,
+                json: {
+                  name: "agent",
+                  grants: [grant],
+                  ...(expiresAt === undefined ? {} : { expiresAt }),
+                },
+              })
+              .pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
+          const viewer = yield* mint({
+            scope: Access.orgScope(world.org),
+            category: "power",
+            level: "read",
+          });
+          const refusedSocket = yield* scene.connect(base, { bearer: viewer.secret });
+          yield* expectRefused(refusedSocket, 403);
+          yield* answersProblem(
+            scene.send(`${base}/commands`, {
+              method: "POST",
+              bearer: viewer.secret,
+              json: { command: "list" },
+            }),
+            403,
+          );
+
+          const now = yield* Clock.currentTimeMillis;
+          const operator = yield* mint(
+            { scope: Access.orgScope(world.org), roleId: Access.OPERATOR_ROLE_ID },
+            DateTime.formatIso(DateTime.makeUnsafe(now + 15 * 60_000)),
+          );
+          const client = yield* open(scene, base, { bearer: operator.secret });
+          yield* expectNext(client, { type: "ready", latestSeq: 0 });
+          yield* client.say({ type: "command", line: "op bob" });
+          yield* take(client, 2);
+          yield* expectStdin(scene, "op bob\n");
+          yield* TestClock.adjust("15 minutes");
+          yield* expectClosed(client, 1008, "expired");
+        }),
+      ),
+    );
+
     it.effect("fails closed when its event subscription overflows", () =>
       TestLifecycle.world(
         (world) =>
@@ -279,6 +329,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
         revision: null,
         data: {},
       },
+      commit: 0,
     });
 
     /** A session served straight over an in-memory socket, its signals and standing in hand. */
@@ -286,12 +337,12 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
       scene: Effect.Success<ReturnType<typeof attached>>,
       options: {
         readonly pending?: ReadonlyArray<Signal>;
-        readonly standing?: ConsoleSession.Standing;
+        readonly standing?: ConsoleSession.Sending;
         readonly after?: number;
         readonly capacity?: number;
         /** Runs right after the store is first read for a command: what lands while it is in flight. */
         readonly afterFirstRead?: (
-          standing: Ref.Ref<Option.Option<ConsoleSession.Standing>>,
+          standing: Ref.Ref<Option.Option<ConsoleSession.Sending>>,
           signals: Queue.Queue<Signal, never>,
         ) => Effect.Effect<void>;
       } = {},
@@ -318,6 +369,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
           after: options.after,
           first,
           restand,
+          sending: restand,
           signals,
           lines,
           socket,

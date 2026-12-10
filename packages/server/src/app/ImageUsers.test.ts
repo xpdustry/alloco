@@ -274,12 +274,12 @@ layer(TestStore.platform, { buildPerTest: true })("image users and first-mount o
         const node = yield* setUp();
         yield* withImage(NAMED, "appuser");
         const pinned = yield* created(node, app("pinned", NAMED, [], { uid: 3000, gid: 3000 }));
-        const auto = yield* edited(node, pinned.id, { process: { image: NAMED } });
+        const auto = yield* edited(node, pinned.id, { process: { user: null } });
         const runsAs = yield* userOf(node, "pinned");
         assert.deepStrictEqual(runsAs, { uid: 1001, gid: 1001 });
 
         // Its image's user now: naming none again runs nothing.
-        const again = yield* edit(node, auto, { process: { image: NAMED } });
+        const again = yield* edit(node, auto, { process: { image: NAMED, user: null } });
         assert.isNull(again, "an unchanged process starts no operation");
         const resolved = yield* resolveJobs;
         assert.lengthOf(resolved, 1);

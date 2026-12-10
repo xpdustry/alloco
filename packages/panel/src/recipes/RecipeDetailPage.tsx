@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
-import { isApprovalPending, type Schemas } from "../api/client.ts";
+import type { Schemas } from "../api/client.ts";
 import { deleted } from "../api/gone.ts";
 import {
   previousRevisionQuery,
@@ -13,6 +13,7 @@ import {
 } from "../api/orgAdmin.ts";
 import { usePinned } from "../api/seen.ts";
 import { Gone } from "../navigation/Gone.tsx";
+import { holdsOnNode } from "../navigation/me.ts";
 import { navigate, paths, useLeaveGuard } from "../navigation/router.ts";
 import { FormDialog } from "../org/FormDialog.tsx";
 import { Badge } from "../ui/Badge.tsx";
@@ -169,7 +170,7 @@ function YamlCard({
       {
         onSuccess: (data) => {
           // Preserve text typed during the in-flight save as edits against the newly saved revision.
-          if (data === undefined || isApprovalPending(data)) return;
+          if (data === undefined) return;
           onEdit((current) => savedEdit(current, sent.yaml, data));
         },
       },
@@ -327,7 +328,7 @@ function RevertDialog({
             recipe: base.id,
             update: revertOf(revision, over),
           },
-          { onSuccess: (data) => (isApprovalPending(data) ? onClose() : onReverted()) },
+          { onSuccess: onReverted },
         )
       }
     >
@@ -792,7 +793,7 @@ function RecipeDetail({
         </span>
       }
       description={<Header recipe={recipe} />}
-      {...(me.person.nodeAdmin
+      {...(holdsOnNode(me, "node", "write")
         ? {
             actions: (
               <>

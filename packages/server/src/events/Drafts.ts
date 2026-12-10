@@ -28,3 +28,18 @@ export const resourceDeleted = (event: {
   revision: null,
   data: {},
 });
+
+export const alertChanged = (alert: {
+  readonly id: Ids.AlertId;
+  readonly kind: Events.AlertKind;
+  readonly scope: Events.EventScope;
+  readonly state: "open" | "acknowledged" | "resolved";
+  readonly at: number;
+}): Events.EventDraft => ({
+  type: "alert.changed",
+  at: DateTime.makeUnsafe(alert.at),
+  scope: alert.scope,
+  resourceId: alert.id,
+  revision: null,
+  data: { kind: alert.kind, state: alert.state },
+});

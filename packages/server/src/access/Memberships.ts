@@ -19,14 +19,16 @@ import {
   type Authorized,
   Authorizer,
   type ReadFailure,
+  rightsChanged,
   type RunFailure,
-  type RunOptions,
   type Seen,
 } from "./Authorizer.ts";
 import * as Credentials from "./Credentials.ts";
 import { type Forbidden, InviteInvalid } from "./Errors.ts";
+import * as NodeAdmins from "./NodeAdmins.ts";
 import * as PermissionMatrix from "./PermissionMatrix.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
+import * as Roles from "./Roles.ts";
 import type { ActionTargets } from "./Targets.ts";
 import * as Users from "./Users.ts";
 
@@ -39,7 +41,10 @@ type Account =
     };
 
 interface Shape {
-  /** Lists memberships whose scope covers, matches, or lies inside `scope`. */
+  /**
+   * Lists memberships whose scope covers, matches, or lies inside `scope`. Those held on the node
+   * are the node's to list: an organisation's list names none of them.
+   */
   readonly list: (
     principal: PrincipalLoader.Principal,
     scope: Access.Scope,
@@ -49,7 +54,10 @@ interface Shape {
     principal: PrincipalLoader.Principal,
     membership: Ids.MembershipId,
   ) => Effect.Effect<Seen<Access.Membership>, ReadFailure<Forbidden | NotFound>>;
-  /** Grants a role on `scope`; enforces the grant ceiling against the caller's own rights there. */
+  /**
+   * Grants a role on `scope`, the node included; enforces the grant ceiling against the caller's
+   * own rights there.
+   */
   readonly grant: (
     principal: PrincipalLoader.Principal,
     input: {
@@ -57,38 +65,43 @@ interface Shape {
       readonly scope: Access.Scope;
       readonly role: Ids.RoleId;
     },
-    options?: RunOptions,
   ) => Effect.Effect<Access.Membership, RunFailure<Conflict | NotFound>>;
-  /** Updates a membership's role and/or scope; enforces the grant ceiling on the destination scope. */
+  /**
+   * Updates a membership's role and/or scope; enforces the grant ceiling on the destination scope.
+   * Refused as `last_node_admin` when it would leave the node with no admin, as `remove` is.
+   */
   readonly update: (
     principal: PrincipalLoader.Principal,
     membership: Ids.MembershipId,
     change: { readonly scope?: Access.Scope | undefined; readonly role?: Ids.RoleId | undefined },
-    options?: RunOptions,
   ) => Effect.Effect<Access.Membership, RunFailure<Conflict | NotFound>>;
   readonly remove: (
     principal: PrincipalLoader.Principal,
     membership: Ids.MembershipId,
-    options?: RunOptions,
-  ) => Effect.Effect<void, RunFailure<NotFound>>;
+  ) => Effect.Effect<void, RunFailure<Conflict | NotFound>>;
+  /** Lists the invites to places inside an organisation, or those to the node itself. */
   readonly invites: (
     principal: PrincipalLoader.Principal,
-    org: Ids.OrgId,
+    home: Roles.Home,
   ) => Effect.Effect<Seen<ReadonlyArray<Access.Invite>>, ReadFailure<Forbidden | NotFound>>;
-  /** Creates a single-use invite link valid for seven days. */
+  /**
+   * Creates a single-use invite link valid for seven days, to a place inside an organisation or
+   * to the node itself; enforces the grant ceiling as `grant` does.
+   */
   readonly createInvite: (
     principal: PrincipalLoader.Principal,
     input: { readonly scope: Access.Scope; readonly role: Ids.RoleId },
-    options?: RunOptions,
   ) => Effect.Effect<Access.InviteCreated, RunFailure<NotFound>>;
   readonly previewInvite: (
     code: Redacted.Redacted<string>,
   ) => Effect.Effect<Access.InvitePreview, InviteInvalid | StoreFailure>;
-  /** Accepts an invite for an existing session or creates a new account; `options` applies only to existing accounts. */
+  /**
+   * Accepts an invite for an existing session or creates a new account. Refused as
+   * `last_node_admin` when the role it brings replaces the one the node's last admin held there.
+   */
   readonly acceptInvite: (
     code: Redacted.Redacted<string>,
     account: Account,
-    options?: RunOptions,
   ) => Effect.Effect<
     Access.Membership,
     RunFailure<InviteInvalid | Conflict | NotFound> | CommitFailure
@@ -96,7 +109,6 @@ interface Shape {
   readonly withdrawInvite: (
     principal: PrincipalLoader.Principal,
     invite: Ids.InviteId,
-    options?: RunOptions,
   ) => Effect.Effect<void, RunFailure<NotFound>>;
 }
 
@@ -116,7 +128,7 @@ const MembershipRow = Schema.Struct({
 const HeldRow = Schema.Struct({ scope: Access.Scope, role_id: Ids.RoleId });
 const InviteRow = Schema.Struct({
   id: Ids.InviteId,
-  organisation_id: Ids.OrgId,
+  organisation_id: Schema.NullOr(Ids.OrgId),
   role_id: Ids.RoleId,
   scope: Access.Scope,
   created_by_person_id: Ids.PersonId,
@@ -131,7 +143,7 @@ const OfferRow = Schema.Struct({
   scope: Access.Scope,
   created_by_person_id: Ids.PersonId,
   expires_at: Schema.Int,
-  organisation_name: Schema.String,
+  organisation_name: Schema.NullOr(Schema.String),
   role_name: Schema.String,
   scope_name: Schema.NullOr(Schema.String),
   ...PrincipalLoader.LEVEL_COLUMNS,
@@ -155,7 +167,7 @@ const membershipOf = (row: typeof MembershipRow.Type): Access.Membership => ({
 const fetch = (where: (sql: SqlClient.SqlClient) => Statement.Fragment) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      SELECT m.id, m.role_id, m.scope, m.created_at, p.id AS person_id, p.username, p.node_admin
+      SELECT m.id, m.role_id, m.scope, m.created_at, p.id AS person_id, p.username
       FROM membership m JOIN person p ON p.id = m.person_id
       WHERE ${where(sql)} ORDER BY p.username, m.scope
     `,
@@ -217,9 +229,9 @@ const offer = (invite: string, now: number) =>
     (sql) => sql`
       SELECT i.code_hash, i.role_id, i.scope, i.created_by_person_id, i.expires_at,
         o.name AS organisation_name, r.name AS role_name,
-        r.console_level, r.power_level, r.data_level, r.configuration_level,
-        r.network_level, r.access_level,
+        ${sql.literal(PrincipalLoader.levelColumns("r"))},
         CASE
+          WHEN i.scope = ${Access.NODE_SCOPE} THEN NULL
           WHEN i.scope GLOB 'org:*' THEN o.name
           WHEN i.scope GLOB 'project:*' THEN (
             SELECT o.name || ' / ' || p.name FROM project p
@@ -232,12 +244,27 @@ const offer = (invite: string, now: number) =>
           )
         END AS scope_name
       FROM invite i
-      JOIN organisation o ON o.id = i.organisation_id AND o.deleted_at IS NULL
+      LEFT JOIN organisation o ON o.id = i.organisation_id AND o.deleted_at IS NULL
       JOIN role r ON r.id = i.role_id AND r.deleted_at IS NULL
       WHERE i.id = ${invite} AND i.used_at IS NULL AND i.withdrawn_at IS NULL
-        AND i.expires_at > ${now}
+        AND i.expires_at > ${now} AND (i.scope = ${Access.NODE_SCOPE} OR o.id IS NOT NULL)
     `,
   ).pipe(Rows.oneOption(OfferRow), Effect.map(Option.getOrUndefined));
+
+/**
+ * Emits `rights.changed` on every affected scope and, when node membership changes, on the
+ * member's own person stream so their `me` and org streams invalidate immediately.
+ */
+const notifyRights = (
+  scopes: ReadonlyArray<Access.Scope>,
+  person: Ids.PersonId,
+  resourceId: Ids.MembershipId,
+) =>
+  Effect.forEach(
+    scopes.includes(Access.NODE_SCOPE) ? [...scopes, `person:${person}`] : scopes,
+    (scope) => rightsChanged({ scope, resourceId }),
+    { concurrency: 1 },
+  );
 
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
@@ -269,19 +296,19 @@ const make = Effect.gen(function* () {
         const target = places.get(scope);
         return Arr.filter(all, (membership) => {
           const held = places.get(membership.scope);
-          return (
-            target !== undefined && held !== undefined && PermissionMatrix.touches(held, target)
-          );
+          if (target === undefined || held === undefined) return false;
+          return held.kind === "node"
+            ? target.kind === "node"
+            : PermissionMatrix.touches(held, target);
         });
       }),
     );
 
-  const grant: Shape["grant"] = (principal, input, options) =>
+  const grant: Shape["grant"] = (principal, input) =>
     authorizer.run(
       principal,
       "member.grant",
       { scope: input.scope, role: input.role, resource: input.person },
-      {},
       Effect.fn("Memberships.grant")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const { resource: person, role, scope } = proof.targets;
@@ -299,17 +326,12 @@ const make = Effect.gen(function* () {
           });
         }
         const id = yield* put({ person, role, scope, now });
-        const rights = yield* authorizer.invalidateAllowances({
-          scope,
-          resourceId: id,
-          personId: person,
-        });
+        const rights = yield* notifyRights([scope], person, id);
         return {
           result: yield* fetchOne(id),
-          events: [rights],
+          events: rights,
         };
       }),
-      options,
     );
 
   const move = Effect.fn("Memberships.move")(function* (
@@ -322,31 +344,33 @@ const make = Effect.gen(function* () {
     `.pipe(Rows.oneOr(HeldRow, () => NotFound.make({ resource: membership })));
     const scope = proof.targets.scope ?? held.scope;
     const role = proof.targets.role ?? held.role_id;
-    const moved = yield* sql`
-      UPDATE membership SET scope = ${scope}, role_id = ${role}
-      WHERE id = ${membership}
-        AND NOT EXISTS (
-          SELECT 1 FROM membership other
-          WHERE other.person_id = membership.person_id AND other.scope = ${scope}
-            AND other.id <> membership.id
-        )
-      RETURNING id, person_id
-    `.pipe(Rows.oneOption(MembershipIdRow));
+    const moved = yield* NodeAdmins.kept(
+      sql`
+        UPDATE membership SET scope = ${scope}, role_id = ${role}
+        WHERE id = ${membership}
+          AND NOT EXISTS (
+            SELECT 1 FROM membership other
+            WHERE other.person_id = membership.person_id AND other.scope = ${scope}
+              AND other.id <> membership.id
+          )
+        RETURNING id, person_id
+      `.pipe(Rows.oneOption(MembershipIdRow)),
+    );
     if (Option.isNone(moved)) {
       return yield* Conflict.make({
         code: "already_exists",
         detail: `${`${membership} on ${scope}`} already exists.`,
       });
     }
-    const rights = yield* authorizer.invalidateAllowances({
-      scope,
-      resourceId: membership,
-      personId: moved.value.person_id,
-    });
-    return { result: yield* fetchOne(membership), events: [rights] };
+    const rights = yield* notifyRights(
+      held.scope === scope ? [scope] : [held.scope, scope],
+      moved.value.person_id,
+      membership,
+    );
+    return { result: yield* fetchOne(membership), events: rights };
   });
 
-  const update: Shape["update"] = (principal, membership, change, options) =>
+  const update: Shape["update"] = (principal, membership, change) =>
     authorizer.run(
       principal,
       "member.update",
@@ -355,55 +379,52 @@ const make = Effect.gen(function* () {
         ...(change.scope === undefined ? {} : { scope: change.scope }),
         ...(change.role === undefined ? {} : { role: change.role }),
       },
-      {},
       (proof) => move(proof),
-      options,
     );
 
-  const remove: Shape["remove"] = (principal, membership, options) =>
+  const remove: Shape["remove"] = (principal, membership) =>
     authorizer.run(
       principal,
       "member.remove",
       { resource: membership },
-      {},
       Effect.fn("Memberships.remove")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const { resource } = proof.targets;
-        const removed = yield* sql`
-          DELETE FROM membership WHERE id = ${resource}
-          RETURNING id, person_id, scope
-        `.pipe(Rows.oneOr(RemovedMembershipRow, () => NotFound.make({ resource })));
-        const rights = yield* authorizer.invalidateAllowances({
-          scope: removed.scope,
-          resourceId: resource,
-          personId: removed.person_id,
-        });
-        return { result: undefined, events: [rights] };
+        const removed = yield* NodeAdmins.kept(
+          sql`
+            DELETE FROM membership WHERE id = ${resource}
+            RETURNING id, person_id, scope
+          `.pipe(Rows.oneOr(RemovedMembershipRow, () => NotFound.make({ resource }))),
+        );
+        const rights = yield* notifyRights([removed.scope], removed.person_id, resource);
+        return { result: undefined, events: rights };
       }),
-      options,
     );
 
-  const invites: Shape["invites"] = (principal, org) =>
+  const invites: Shape["invites"] = (principal, home) =>
     authorizer.read(
       principal,
       Effect.fn("Memberships.invites")(function* (viewer) {
         const sql = yield* SqlClient.SqlClient;
-        yield* viewer.require("invite.list", { org });
+        yield* viewer.require("invite.list", Roles.targetOf(home));
         const now = yield* Clock.currentTimeMillis;
+        const held =
+          home === Access.NODE_SCOPE
+            ? sql`organisation_id IS NULL`
+            : sql`organisation_id = ${home}`;
         const rows = yield* sql`
           SELECT ${sql.literal(INVITE_COLUMNS)} FROM invite
-          WHERE organisation_id = ${org} ORDER BY created_at DESC, id DESC
+          WHERE ${held} ORDER BY created_at DESC, id DESC
         `.pipe(Rows.all(InviteRow));
         return Arr.map(rows, (row) => inviteOf(row, now));
       }),
     );
 
-  const createInvite: Shape["createInvite"] = (principal, input, options) =>
+  const createInvite: Shape["createInvite"] = (principal, input) =>
     authorizer.run(
       principal,
       "invite.create",
       input,
-      {},
       Effect.fn("Memberships.createInvite")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const { role, scope } = proof.targets;
@@ -418,7 +439,8 @@ const make = Effect.gen(function* () {
           INSERT INTO invite
             (id, organisation_id, role_id, scope, code_hash, created_by_person_id, created_at,
               expires_at)
-          VALUES (${id}, ${place.org}, ${role}, ${scope}, ${minted.hash},
+          VALUES (${id}, ${place.kind === "node" ? null : place.org}, ${role}, ${scope},
+            ${minted.hash},
             ${proof.actor.personId}, ${now}, ${now + INVITE_TTL_MS})
           RETURNING ${sql.literal(INVITE_COLUMNS)}
         `.pipe(Rows.one(InviteRow));
@@ -428,7 +450,6 @@ const make = Effect.gen(function* () {
         };
         return { result: created };
       }),
-      options,
     );
 
   const previewInvite: Shape["previewInvite"] = Effect.fn("Memberships.previewInvite")(
@@ -483,20 +504,17 @@ const make = Effect.gen(function* () {
       UPDATE invite SET used_at = ${now}, used_by_person_id = ${person}
       WHERE id = ${invite} AND used_at IS NULL
     `;
-    const id = yield* put({ person, role: row.role_id, scope: row.scope, now });
-    const rights = yield* authorizer.invalidateAllowances({
-      scope: row.scope,
-      resourceId: id,
-      personId: person,
-    });
+    // The role an invite brings replaces the one already held there, the last node admin's too.
+    const id = yield* NodeAdmins.kept(put({ person, role: row.role_id, scope: row.scope, now }));
+    const rights = yield* notifyRights([row.scope], person, id);
     return {
       result: yield* fetchOne(id),
-      events: [rights],
+      events: rights,
     };
   });
 
   const acceptInvite: Shape["acceptInvite"] = Effect.fn("Memberships.acceptInvite")(
-    function* (code, account, options) {
+    function* (code, account) {
       const invite = Credentials.idOf(code);
       if (!isInviteId(invite)) {
         return yield* InviteInvalid.make({});
@@ -506,12 +524,10 @@ const make = Effect.gen(function* () {
           account.principal,
           "invite.accept",
           { resource: invite },
-          {},
           (proof) =>
             Effect.flatMap(verifyInvite(proof.targets.resource, code), (row) =>
               spend(proof.targets.resource, row, proof.actor.personId),
             ),
-          options,
         );
       }
       // Reject invalid invite codes before running Argon2id or probing username availability.
@@ -529,7 +545,6 @@ const make = Effect.gen(function* () {
             id: person,
             username: account.username,
             passwordHash,
-            nodeAdmin: false,
             now,
           });
           return yield* spend(proof.targets.resource, row, person);
@@ -538,12 +553,11 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const withdrawInvite: Shape["withdrawInvite"] = (principal, invite, options) =>
+  const withdrawInvite: Shape["withdrawInvite"] = (principal, invite) =>
     authorizer.run(
       principal,
       "invite.withdraw",
       { resource: invite },
-      {},
       Effect.fn("Memberships.withdrawInvite")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const now = yield* Clock.currentTimeMillis;
@@ -554,7 +568,6 @@ const make = Effect.gen(function* () {
         `.pipe(Rows.orNotFound(proof.targets.resource));
         return { result: undefined };
       }),
-      options,
     );
 
   return Memberships.of({

@@ -53,8 +53,8 @@ interface Scene {
 }
 
 /**
- * One way a secret reaches the node, and the answer it gets: kept sealed, filed as a token's
- * request for its owner, or refused before anything is stored.
+ * One way a secret reaches the node, and the answer it gets: kept sealed, or refused before
+ * anything is stored, a token's refusal included.
  */
 interface Entry {
   readonly name: string;
@@ -110,7 +110,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
     status: 201,
   },
   {
-    name: "an agent's new server with a secret variable, asked of its owner",
+    name: "an agent's new server with a secret variable, refused",
     as: "agent",
     call: ({ project }) => [
       `/v1/projects/${project}/units`,
@@ -123,10 +123,10 @@ const ENTRIES: ReadonlyArray<Entry> = [
         },
       },
     ],
-    status: 202,
+    status: 403,
   },
   {
-    name: "an agent's secret variable, asked of its owner",
+    name: "an agent's secret variable, refused",
     as: "agent",
     call: ({ unit }) => [
       `/v1/units/${unit}/variables`,
@@ -137,7 +137,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
         },
       },
     ],
-    status: 202,
+    status: 403,
   },
   {
     name: "an integration's credential",
@@ -152,7 +152,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
     status: 201,
   },
   {
-    name: "an agent's integration credential, asked of its owner",
+    name: "an agent's integration credential, refused",
     as: "agent",
     call: ({ org }) => [
       `/v1/orgs/${org}/integrations`,
@@ -161,7 +161,7 @@ const ENTRIES: ReadonlyArray<Entry> = [
         json: { name: "asked", kind: "cloudflare", address: "example.org", credential: MARKER },
       },
     ],
-    status: 202,
+    status: 403,
   },
   {
     name: "a new recipe's secret default",

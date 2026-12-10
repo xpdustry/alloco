@@ -27,21 +27,30 @@ import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { NameDialog } from "../ui/NameDialog.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
-import { Spinner } from "../ui/shadcn/spinner.tsx";
 import {
-  BUILT_IN_ROLES,
-  CATEGORIES,
+  builtInRolesOf,
+  type Category,
+  categoriesOf,
   FULL_MEANS,
   inRoleOrder,
   LEVEL_LABELS,
   LEVELS,
+  type Level,
   LOWEST,
+  matrixRows,
+  homeScope,
+  homeTargets,
+  NODE_HOME,
+  type RoleHome,
   roleSummaryOf,
   withLevel,
 } from "./grid.ts";
-import { LevelSteps } from "./LevelSteps.tsx";
+import { PermissionMatrix, useMatrixGates } from "./PermissionMatrix.tsx";
 
 type Role = Schemas["Role"];
+
+const holdersPath = (home: RoleHome, role: string) =>
+  home === NODE_HOME ? paths.node("people") : paths.org(home, "members", role);
 
 const levelsOf = (role: Role) => role.levels;
 
@@ -55,11 +64,11 @@ const deletable = (gate: Capability, role: Role): Capability =>
     : gate;
 
 function Holders({
-  org,
+  home,
   role,
   members,
 }: {
-  readonly org: string;
+  readonly home: RoleHome;
   readonly role: Role;
   readonly members: number | undefined;
 }) {
@@ -70,7 +79,7 @@ function Holders({
     <>
       {members > 0 ? (
         <Link
-          to={paths.org(org, "members", role.id)}
+          to={holdersPath(home, role.id)}
           className="flex items-center gap-1.5 text-muted-foreground hover:text-foreground hover:underline"
         >
           <Icon name="users" />
@@ -106,25 +115,35 @@ const entryOf = (
 });
 
 function CardActions({
-  org,
+  home,
   role,
   onAsk,
 }: {
-  readonly org: string;
+  readonly home: RoleHome;
   readonly role: Role;
   readonly onAsk: (asking: Asking) => void;
 }) {
-  const duplicate = useCapability({ action: "role.create", targets: { org } });
-  const rename = useCapability({ action: "role.update", targets: { org, role: role.id } });
-  const remove = useCapability({ action: "role.delete", targets: { org, role: role.id } });
+  const at = homeTargets(home);
+  const duplicate = useCapability({ action: "role.create", targets: at });
+  const rename = useCapability({ action: "role.update", targets: { ...at, role: role.id } });
+  const remove = useCapability({ action: "role.delete", targets: { ...at, role: role.id } });
+  if (role.builtIn) {
+    return (
+      <GatedButton
+        gate={duplicate}
+        size="xs"
+        className="ml-auto"
+        onClick={() => onAsk("duplicate")}
+      >
+        <Icon name="copy" />
+        Duplicate
+      </GatedButton>
+    );
+  }
   const entries = [
     entryOf("duplicate", "Duplicate", duplicate, onAsk),
-    ...(role.builtIn
-      ? []
-      : [
-          entryOf("rename", "Rename", rename, onAsk),
-          entryOf("delete", "Delete", deletable(remove, role), onAsk),
-        ]),
+    entryOf("rename", "Rename", rename, onAsk),
+    entryOf("delete", "Delete", deletable(remove, role), onAsk),
   ];
   return (
     <Menu label={`Actions for ${role.name}`} align="end" className="ml-auto" entries={entries} />
@@ -132,90 +151,81 @@ function CardActions({
 }
 
 function RoleCard({
-  org,
+  home,
   role,
   members,
   onAsk,
 }: {
-  readonly org: string;
+  readonly home: RoleHome;
   readonly role: Role;
   readonly members: number | undefined;
   readonly onAsk: (asking: Asking) => void;
 }) {
-  const update = useUpdateRole(org);
+  const update = useUpdateRole(home);
   // Follows the live role directly; each step saves one change immediately.
   const shown = useEdit(role, levelsOf);
   /** Locks all category controls while a level change is in flight because each save advances the role revision. */
-  const [saving, setSaving] = useState<string | null>(null);
+  const [saving, setSaving] = useState<Category | null>(null);
   const busy = update.isPending;
   const summary = role.builtIn ? roleSummaryOf(role.id) : null;
+  const rows = matrixRows({ atNode: home === NODE_HOME, nodeRow: home === NODE_HOME });
+  const gateOf = useMatrixGates(
+    rows,
+    role.builtIn
+      ? null
+      : (category, level) => ({
+          action: "role.update",
+          targets: {
+            ...homeTargets(home),
+            role: role.id,
+            levels: withLevel(shown.value, category, level),
+          },
+        }),
+  );
   return (
     <Card className="flex flex-col">
-      <header className="flex min-h-14 items-center gap-2 border-b border-border px-4 py-3">
+      <header className="flex min-h-14 flex-wrap items-center gap-2 border-b border-border px-4 py-3">
         <h3 className="min-w-0 text-sm font-medium break-words md:truncate">{role.name}</h3>
         {role.builtIn ? <Badge tone="outline">Built-in</Badge> : null}
-        <CardActions org={org} role={role} onAsk={onAsk} />
+        <CardActions home={home} role={role} onAsk={onAsk} />
       </header>
       {summary === null ? null : (
-        <p className="border-b border-border px-4 py-2.5 text-xs text-muted-foreground">
-          {summary}
-        </p>
+        <p className="px-4 pt-3 text-xs text-muted-foreground">{summary}</p>
       )}
-      <fieldset disabled={busy} aria-busy={busy || undefined} className="min-w-0">
-        <ul className="divide-y divide-border/60">
-          {CATEGORIES.map((category) => (
-            <li key={category.id} className="flex h-11 items-center justify-between gap-3 px-4">
-              <span className="flex min-w-0 items-center gap-2 text-sm">
-                {busy && saving === category.id ? (
-                  <Spinner className="shrink-0 text-muted-foreground" />
-                ) : (
-                  <Icon name={category.icon} className="shrink-0 text-muted-foreground" />
-                )}
-                <span className="truncate">{category.label}</span>
-              </span>
-              <LevelSteps
-                means={category.means}
-                warns={category.warns}
-                value={shown.value[category.id]}
-                label={`${category.label} for ${role.name}`}
-                {...(role.builtIn
-                  ? {}
-                  : {
-                      checkOf: (level) => ({
-                        action: "role.update",
-                        targets: {
-                          org,
-                          role: role.id,
-                          levels: withLevel(shown.value, category.id, level),
-                        },
-                      }),
-                      onChange: (level) => {
-                        if (busy) return;
-                        setSaving(category.id);
-                        update.mutate({
-                          role: role.id,
-                          update: {
-                            name: shown.base.name,
-                            levels: withLevel(shown.value, category.id, level),
-                            revision: shown.revision,
-                          },
-                        });
-                      },
-                    })}
-              />
-            </li>
-          ))}
-        </ul>
-      </fieldset>
-      <ProblemBanner error={update.error} className="mx-4 mt-3" />
+      <div className="p-4 pb-3">
+        <PermissionMatrix
+          label={`Permissions for ${role.name}`}
+          rows={rows}
+          levels={shown.value}
+          busy={busy ? saving : null}
+          {...(role.builtIn
+            ? {}
+            : {
+                gateOf,
+                onChange: (category: Category, level: Level) => {
+                  if (busy) return;
+                  setSaving(category);
+                  update.mutate({
+                    role: role.id,
+                    update: {
+                      name: shown.base.name,
+                      levels: withLevel(shown.value, category, level),
+                      revision: shown.revision,
+                    },
+                  });
+                },
+              })}
+        />
+      </div>
+      <ProblemBanner error={update.error} className="mx-4 mb-3" />
       <footer className="mt-auto flex flex-wrap gap-x-4 gap-y-1 border-t border-border px-4 py-3 text-sm">
-        <Holders org={org} role={role} members={members} />
+        <Holders home={home} role={role} members={members} />
       </footer>
     </Card>
   );
 }
 
-function LevelsInfo({ onClose }: { readonly onClose: () => void }) {
+function LevelsInfo({ home, onClose }: { readonly home: RoleHome; readonly onClose: () => void }) {
   const builtIns = useId();
   return (
     <Dialog
@@ -226,7 +236,7 @@ function LevelsInfo({ onClose }: { readonly onClose: () => void }) {
       description={`Each level includes all permissions from the levels below it. Full: ${FULL_MEANS}`}
     >
       <Table columns={["Category", ...LEVELS.map((level) => LEVEL_LABELS[level])]}>
-        {CATEGORIES.map((category) => (
+        {categoriesOf(home).map((category) => (
           <Tr key={category.id}>
             <Td className="font-medium whitespace-nowrap">
               <span className="flex items-center gap-2">
@@ -250,9 +260,9 @@ function LevelsInfo({ onClose }: { readonly onClose: () => void }) {
           Built-in roles
         </h3>
         <dl className="flex flex-col gap-1.5 text-sm">
-          {BUILT_IN_ROLES.map((role) => (
+          {builtInRolesOf(home).map((role) => (
             <div key={role.id} className="flex flex-col sm:flex-row sm:gap-4">
-              <dt className="shrink-0 font-medium sm:w-20">{role.name}</dt>
+              <dt className="shrink-0 font-medium sm:w-28">{role.name}</dt>
               <dd className="text-muted-foreground">{role.summary}</dd>
             </div>
           ))}
@@ -263,13 +273,13 @@ function LevelsInfo({ onClose }: { readonly onClose: () => void }) {
 }
 
 function CreateRoleDialog({
-  org,
+  home,
   onClose,
 }: {
-  readonly org: string;
+  readonly home: RoleHome;
   readonly onClose: () => void;
 }) {
-  const create = useCreateRole(org);
+  const create = useCreateRole(home);
   return (
     <NameDialog
       title="New role"
@@ -284,13 +294,13 @@ function CreateRoleDialog({
 }
 
 interface AskProps {
-  readonly org: string;
+  readonly home: RoleHome;
   readonly role: Role;
   readonly onClose: () => void;
 }
 
-function DuplicateDialog({ org, role, onClose }: AskProps) {
-  const duplicate = useDuplicateRole(org);
+function DuplicateDialog({ home, role, onClose }: AskProps) {
+  const duplicate = useDuplicateRole(home);
   return (
     <NameDialog
       title={`Duplicate ${role.name}`}
@@ -304,8 +314,8 @@ function DuplicateDialog({ org, role, onClose }: AskProps) {
   );
 }
 
-function RenameDialog({ org, role, onClose }: AskProps) {
-  const update = useUpdateRole(org);
+function RenameDialog({ home, role, onClose }: AskProps) {
+  const update = useUpdateRole(home);
   const pinned = usePinned(role);
   return (
     <NameDialog
@@ -328,8 +338,8 @@ function RenameDialog({ org, role, onClose }: AskProps) {
   );
 }
 
-function DeleteRoleDialog({ org, role, onClose }: AskProps) {
-  const remove = useDeleteRole(org);
+function DeleteRoleDialog({ home, role, onClose }: AskProps) {
+  const remove = useDeleteRole(home);
   return (
     <ConfirmDialog
       title={`Delete ${role.name}?`}
@@ -355,8 +365,8 @@ function AskDialog({ asking, ...props }: AskProps & { readonly asking: Asking })
   return <Asked {...props} />;
 }
 
-const useMemberCounts = (org: string) => {
-  const list = useQuery(membershipsQuery(`org:${org}`)).data?.memberships;
+const useMemberCounts = (home: RoleHome) => {
+  const list = useQuery(membershipsQuery(homeScope(home))).data?.memberships;
   if (list === undefined) return undefined;
   const counts = new Map<string, number>();
   for (const membership of list) {
@@ -366,19 +376,22 @@ const useMemberCounts = (org: string) => {
 };
 
 function RoleCards({
-  org,
+  home,
   roles,
   find,
   onAsk,
 }: {
-  readonly org: string;
+  readonly home: RoleHome;
   readonly roles: ReadonlyArray<Role>;
   readonly find: string;
   readonly onAsk: (role: Role, asking: Asking) => void;
 }) {
-  const counts = useMemberCounts(org);
+  const counts = useMemberCounts(home);
   const needle = find.trim().toLowerCase();
-  const shownRoles = inRoleOrder(roles.filter((role) => role.name.toLowerCase().includes(needle)));
+  const shownRoles = inRoleOrder(
+    roles.filter((role) => role.name.toLowerCase().includes(needle)),
+    home,
+  );
   if (shownRoles.length === 0) {
     return <p className="text-sm text-muted-foreground">No roles match your search.</p>;
   }
@@ -387,7 +400,7 @@ function RoleCards({
       {shownRoles.map((role) => (
         <RoleCard
           key={role.id}
-          org={org}
+          home={home}
           role={role}
           members={counts === undefined ? undefined : (counts.get(role.id) ?? 0)}
           onAsk={(asking) => onAsk(role, asking)}
@@ -397,9 +410,10 @@ function RoleCards({
   );
 }
 
-export function RolesTab({ org }: { readonly org: string }) {
-  const roles = useQuery(rolesQuery(org));
-  const create = useCapability({ action: "role.create", targets: { org } });
+/** The roles of `home`: an organisation's id, or `"node"` for the node's own roles. */
+export function RolesTab({ home }: { readonly home: RoleHome }) {
+  const roles = useQuery(rolesQuery(home));
+  const create = useCapability({ action: "role.create", targets: homeTargets(home) });
   const [find, setFind] = useState("");
   const [dialog, setDialog] = useState<"create" | "levels" | null>(null);
   const [asking, setAsking] = useState<{ readonly role: Role; readonly asking: Asking } | null>(
@@ -437,18 +451,23 @@ export function RolesTab({ org }: { readonly org: string }) {
       <Loaded query={roles}>
         {({ roles: list }) => (
           <RoleCards
-            org={org}
+            home={home}
             roles={list}
             find={find}
             onAsk={(role, next) => setAsking({ role, asking: next })}
           />
         )}
       </Loaded>
-      {dialog === "create" ? <CreateRoleDialog org={org} onClose={() => setDialog(null)} /> : null}
-      {dialog === "levels" ? <LevelsInfo onClose={() => setDialog(null)} /> : null}
+      <p className="text-xs text-muted-foreground">
+        Built-in roles are read-only. Duplicate one to customise.
+      </p>
+      {dialog === "create" ? (
+        <CreateRoleDialog home={home} onClose={() => setDialog(null)} />
+      ) : null}
+      {dialog === "levels" ? <LevelsInfo home={home} onClose={() => setDialog(null)} /> : null}
       {asking === null ? null : (
         <AskDialog
-          org={org}
+          home={home}
           role={asking.role}
           asking={asking.asking}
           onClose={() => setAsking(null)}

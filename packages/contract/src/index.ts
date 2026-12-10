@@ -1,7 +1,9 @@
 export * as Access from "./Access.ts";
+export * as Alerts from "./Alerts.ts";
 export {
   Api,
   AccessGroup,
+  AlertsGroup,
   AuthGroup,
   Authentication,
   BackupsGroup,
@@ -13,6 +15,8 @@ export {
   GatewayGroup,
   HealthGroup,
   Healthz,
+  type NodeStatus,
+  NodeStatusSnapshot,
   NotReady,
   Readiness,
   ReadinessCheck,
@@ -38,6 +42,7 @@ export * as History from "./History.ts";
 export * as Ids from "./Ids.ts";
 export * as Ownership from "./pure/Ownership.ts";
 export * as Refusals from "./Refusals.ts";
+export * as Resources from "./Resources.ts";
 export * as Runtime from "./Runtime.ts";
 export * as System from "./System.ts";
 export { BUILDER_IMAGE, VERSION } from "./Version.ts";

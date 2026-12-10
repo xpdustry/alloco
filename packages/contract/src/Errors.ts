@@ -2,7 +2,7 @@
  * RFC 9457 wire errors. Domain zones fail with `Schema.TaggedError`, and `api/` maps them onto
  * these problems. Clients discriminate on `type`, so generated types keep `type` and extension fields required.
  */
-import { HttpApiError, HttpApiSchema } from "effect/http-api";
+import { HttpApiError } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
 import { MissingRight } from "./Access.ts";
@@ -19,17 +19,13 @@ export class Unauthenticated extends HttpApiError.Problem<Unauthenticated>()("Un
 export class Forbidden extends HttpApiError.Problem<Forbidden>()(
   "Forbidden",
   { type: `${TYPE_BASE}/forbidden`, status: 403, title: "Permission denied" },
-  { missing: Schema.Array(MissingRight) },
-) {}
-
-export class ApprovalRejected extends HttpApiError.Problem<ApprovalRejected>()(
-  "ApprovalRejected",
   {
-    type: `${TYPE_BASE}/approval-rejected`,
-    status: 403,
-    title: "Request rejected by the token owner",
+    missing: Schema.Array(MissingRight),
+    extendUrl: Schema.String.pipe(Schema.optionalKey).annotate({
+      description:
+        "Sent to a token denied what its owner may do: the page where the owner adds what `missing` names to the token. Absolute when the node knows its public address.",
+    }),
   },
-  { requestId: Ids.RequestId },
 ) {}
 
 export class NotFound extends HttpApiError.Problem<NotFound>()(
@@ -40,7 +36,6 @@ export class NotFound extends HttpApiError.Problem<NotFound>()(
 
 export const ConflictCode = Schema.Literals([
   "already_exists",
-  "approval_stale",
   "backup_destination_invalid",
   "backup_in_use",
   "backup_limit",
@@ -55,6 +50,7 @@ export const ConflictCode = Schema.Literals([
   "console_write_failed",
   "disk_limit_exceeded",
   "hostname_taken",
+  "image_unresolved",
   "integration_in_use",
   "key_patch_conflict",
   "last_node_admin",
@@ -71,7 +67,6 @@ export const ConflictCode = Schema.Literals([
   "project_not_empty",
   "recipe_in_use",
   "recipe_not_allowed",
-  "request_not_pending",
   "restore_refused",
   "role_in_use",
   "slug_taken",
@@ -90,7 +85,7 @@ export const ConflictCode = Schema.Literals([
 ]).annotate({
   identifier: "ConflictCode",
   description:
-    "Reason for a conflict. For `stale_revision`, read the latest value before retrying. For `approval_stale`, retry without the approval to request a new one. `budget_exceeded` and `disk_limit_exceeded` include `capacity`.",
+    "Reason for a conflict. For `stale_revision`, read the latest value before retrying. `budget_exceeded` and `disk_limit_exceeded` include `capacity`. `image_unresolved`: the image's registry did not give its digest, so nothing was changed.",
 });
 export type ConflictCode = typeof ConflictCode.Type;
 
@@ -212,15 +207,3 @@ export class Unavailable extends HttpApiError.Problem<Unavailable>()(
     }),
   },
 ) {}
-
-export const ApprovalPending = Schema.Struct({
-  status: Schema.Literal("approval_required"),
-  requestId: Ids.RequestId,
-})
-  .pipe(HttpApiSchema.status(202))
-  .annotate({
-    identifier: "ApprovalPending",
-    description:
-      "A token asked beyond its grants: nothing ran. Once its owner allows the request once, repeat the identical call with `X-Alloco-Approval: <requestId>`; once they allow it for the session, repeat it as it was.",
-  });
-export type ApprovalPending = typeof ApprovalPending.Type;

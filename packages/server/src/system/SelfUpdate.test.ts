@@ -615,18 +615,14 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
     ),
   );
 
-  it.effect("refuses anyone but a node admin, and never asks for a token", () =>
+  it.effect("refuses a person or token without node rights", () =>
     updating(({ admin }) =>
       Effect.gen(function* () {
         const updates = yield* SelfUpdate;
         const users = yield* Users;
         const authenticator = yield* Authenticator;
         yield* updates.check(admin);
-        yield* users.create(admin, {
-          username: "eve",
-          password: TestAccess.PASSWORD,
-          nodeAdmin: false,
-        });
+        yield* users.create(admin, { username: "eve", password: TestAccess.PASSWORD });
         const { principal: eve } = yield* authenticator.login("eve", TestAccess.PASSWORD);
         const token = yield* TestAccess.agent(admin, []);
         for (const caller of [eve, token]) {

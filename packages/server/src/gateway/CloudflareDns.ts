@@ -38,12 +38,23 @@ export interface FoundRecord {
   readonly comment: string | null;
 }
 
+/** A zone as Cloudflare holds it. Only an `active` one is delegated to Cloudflare: anyone may add any name as a `pending` zone. */
+interface ZoneState {
+  readonly id: string;
+  readonly status: string;
+}
+
 interface Shape {
   /** Resolves the zone's id; needs `Zone:Read`. Fails with status 404 when the token sees no such zone. */
   readonly findZone: (
     token: Redacted.Redacted<string>,
     zone: string,
   ) => Effect.Effect<string, CloudflareDnsError>;
+  /** Like `findZone`, with the zone's status. */
+  readonly readZone: (
+    token: Redacted.Redacted<string>,
+    zone: string,
+  ) => Effect.Effect<ZoneState, CloudflareDnsError>;
   /** Lists every record named exactly `name`, of any type. */
   readonly listRecords: (
     token: Redacted.Redacted<string>,
@@ -91,7 +102,13 @@ const Envelope = Schema.Struct({
   result: Schema.optionalKey(Schema.Unknown),
 });
 
-const Zones = Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String }));
+const Zones = Schema.Array(
+  Schema.Struct({
+    id: Schema.String,
+    name: Schema.String,
+    status: Schema.optionalKey(Schema.String),
+  }),
+);
 const Records = Schema.Array(
   Schema.Struct({
     id: Schema.String,
@@ -169,7 +186,7 @@ const make = Effect.fn("CloudflareDns.make")(function* (options: CloudflareDnsOp
   const recordUrl = (zoneId: string, id: string) =>
     `${recordsUrl(zoneId)}/${encodeURIComponent(id)}`;
 
-  const findZone: Shape["findZone"] = (token, zone) =>
+  const readZone: Shape["readZone"] = (token, zone) =>
     Effect.flatMap(
       call(
         "findZone",
@@ -189,9 +206,12 @@ const make = Effect.fn("CloudflareDns.make")(function* (options: CloudflareDnsOp
                 detail: `the token sees no zone named ${zone}`,
               }),
             )
-          : Effect.succeed(found.id);
+          : Effect.succeed({ id: found.id, status: found.status ?? "unknown" });
       },
     );
+
+  const findZone: Shape["findZone"] = (token, zone) =>
+    Effect.map(readZone(token, zone), (found) => found.id);
 
   const listRecords: Shape["listRecords"] = (token, zoneId, name) =>
     Effect.map(
@@ -265,6 +285,7 @@ const make = Effect.fn("CloudflareDns.make")(function* (options: CloudflareDnsOp
 
   return CloudflareDns.of({
     findZone,
+    readZone,
     listRecords,
     readRecord,
     createRecord,

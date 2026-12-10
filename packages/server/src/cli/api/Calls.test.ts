@@ -8,12 +8,17 @@ import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/h
 import * as Calls from "./Calls.ts";
 import { EXIT } from "./Exit.ts";
 import * as Settings from "./Settings.ts";
+import { parsed } from "./TestNode.ts";
 import { capturing, exitCode } from "./TestOutput.ts";
 
 /** What a refused call printed, and the code it ended with. */
-const refused = Effect.fn("refused")(function* (error: object, json = false) {
+const refused = Effect.fn("refused")(function* (
+  error: object,
+  json = false,
+  hints: Calls.Hints = {},
+) {
   const printed = capturing();
-  const exit = yield* Calls.call(Effect.fail(error)).pipe(
+  const exit = yield* Calls.call(Effect.fail(error), hints).pipe(
     Effect.provideService(Console.Console, printed.console),
     Effect.provideService(Settings.Json, json),
     Effect.exit,
@@ -43,7 +48,8 @@ describe("cli/api/Calls", () => {
         Errors.Forbidden.make({
           missing: [
             { kind: "level", category: "power", level: "write", scope: `unit:${UNIT}` },
-            { kind: "nodeAdmin" },
+            { kind: "level", category: "node", level: "full", scope: "node" },
+            { kind: "membership", scope: "node" },
             { kind: "person" },
           ],
         }),
@@ -53,12 +59,50 @@ describe("cli/api/Calls", () => {
       assert.deepStrictEqual(forbidden.err, [
         "error: Permission denied (403)",
         `  missing: power write on unit:${UNIT}`,
-        "  missing: node admin",
+        "  missing: node full on the node",
+        "  missing: membership in the node",
         "  missing: a signed-in user (not an agent token)",
       ]);
       const busy = yield* refused(Errors.Busy.make({ locks: ["unit:unt_x", "vol:vol_y"] }));
       assert.strictEqual(busy.code, EXIT.conflict);
       assert.include(busy.err, "  held by: unit:unt_x, vol:vol_y");
+    }),
+  );
+
+  it.effect("adds the caller's hint for a status, on both outputs", () =>
+    Effect.gen(function* () {
+      const hints = { 403: "read the redacted status instead" };
+      const forbidden = yield* refused(Errors.Forbidden.make({ missing: [] }), false, hints);
+      assert.deepStrictEqual(forbidden.err, [
+        "error: Permission denied (403)",
+        "  hint: read the redacted status instead",
+      ]);
+      const json = yield* refused(Errors.Forbidden.make({ missing: [] }), true, hints);
+      assert.include(json.out[0] ?? "", '"hint": "read the redacted status instead"');
+      const other = yield* refused(Errors.Busy.make({ locks: [] }), false, hints);
+      assert.notInclude(other.err.join("\n"), "hint");
+    }),
+  );
+
+  it.effect("ends a token's refusal with the link its owner opens to add what is missing", () =>
+    Effect.gen(function* () {
+      const extendUrl = `http://127.0.0.1:4180/account/tokens/tok_01m83gn9e8ef7bz15dxksj99sv?add=power%3Awrite%3A${UNIT}`;
+      const problem = Errors.Forbidden.make({
+        missing: [{ kind: "level", category: "power", level: "write", scope: `unit:${UNIT}` }],
+        extendUrl,
+      });
+      const human = yield* refused(problem);
+      assert.strictEqual(human.code, EXIT.denied);
+      assert.deepStrictEqual(human.err, [
+        "error: Permission denied (403)",
+        `  missing: power write on unit:${UNIT}`,
+        "  the token's owner can add it at:",
+        extendUrl,
+      ]);
+      const json = yield* refused(problem, true);
+      assert.strictEqual(json.code, EXIT.denied);
+      const printed = yield* parsed(json.out[0]);
+      assert.nestedPropertyVal(printed, "error.extendUrl", extendUrl);
     }),
   );
 

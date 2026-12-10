@@ -5,9 +5,6 @@
  * and archives run in contained workers (`files/WorkerChanges.ts`); chunked uploads stage under
  * `files/Uploads.ts`. Every direct save and upload checks the volume cap serially before writing
  * because alloco runs with `CAP_SYS_RESOURCE`, which bypasses ext4 hard project quotas.
- *
- * Mutations pin paths, sizes, and SHA-256 digests into the authorizer so single-use approvals and
- * temporary grants apply only to the exact approved targets.
  */
 import { FileMode, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
@@ -19,12 +16,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import type * as Stream from "effect/Stream";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import type { FileUnreadable, HostFsError, SymlinkRefused } from "#host/Errors.ts";
@@ -48,7 +40,6 @@ import * as Managed from "./files/Managed.ts";
 import * as PathAccess from "./files/PathAccess.ts";
 import {
   ANY_VERSION,
-  bytesOf,
   DEFAULT_READ_BYTES,
   FILE,
   fileInTheWay,
@@ -56,7 +47,6 @@ import {
   type Located,
   type Measure,
   notRoot,
-  pinned,
   refused,
   resolve,
   versionOf,
@@ -169,14 +159,12 @@ interface Shape {
     unit: Ids.UnitId,
     path: string,
     content: Uint8Array,
-    options?: RunOptions,
     write?: WriteBase,
   ) => Effect.Effect<void, FilesWriteFailure>;
   readonly mkdir: (
     principal: Principal,
     unit: Ids.UnitId,
     path: string,
-    options?: RunOptions,
   ) => Effect.Effect<void, FilesWriteFailure>;
   /**
    * Moves `from` to `to`; its operation fails with `already_exists` if `to` already exists. This
@@ -187,13 +175,11 @@ interface Shape {
     unit: Ids.UnitId,
     from: string,
     to: string,
-    options?: RunOptions,
   ) => Effect.Effect<Ids.OperationId, FilesWriteFailure>;
   readonly remove: (
     principal: Principal,
     unit: Ids.UnitId,
     path: string,
-    options?: RunOptions,
   ) => Effect.Effect<Ids.OperationId, FilesWriteFailure>;
   /**
    * Extracts a tar or zip archive into a directory, rejecting entries that escape it. Its
@@ -205,7 +191,6 @@ interface Shape {
     archive: string,
     into: string,
     replace: boolean,
-    options?: RunOptions,
   ) => Effect.Effect<Ids.OperationId, FilesWriteFailure>;
   /**
    * Packs a file or directory into an archive whose format matches its extension. Fails with
@@ -217,7 +202,6 @@ interface Shape {
     source: string,
     archive: string,
     replace: boolean,
-    options?: RunOptions,
   ) => Effect.Effect<Ids.OperationId, FilesWriteFailure>;
   /**
    * Starts a resumable upload. Enforces `write` preconditions both at creation and again under the
@@ -228,7 +212,6 @@ interface Shape {
     unit: Ids.UnitId,
     path: string,
     totalBytes: number,
-    options?: RunOptions,
     write?: WriteBase,
   ) => Effect.Effect<Uploads.Upload, FilesWriteFailure>;
   readonly appendChunk: (
@@ -236,18 +219,15 @@ interface Shape {
     upload: Ids.UploadId,
     offset: number,
     chunk: Uint8Array,
-    options?: RunOptions,
   ) => Effect.Effect<Uploads.Upload, FilesWriteFailure>;
   /** Checks the upload is whole, then answers with the operation landing it. */
   readonly completeUpload: (
     principal: Principal,
     upload: Ids.UploadId,
-    options?: RunOptions,
   ) => Effect.Effect<Ids.OperationId, FilesWriteFailure>;
   readonly abortUpload: (
     principal: Principal,
     upload: Ids.UploadId,
-    options?: RunOptions,
   ) => Effect.Effect<void, FilesWriteFailure>;
   readonly pruneExpiredUploads: Effect.Effect<ReadonlyArray<Ids.UploadId>, FilesWriteFailure>;
 }
@@ -324,10 +304,7 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
   const directWrite = Effect.fn("Files.directWrite")(function* <E, R>(
     principal: Principal,
     unit: Ids.UnitId,
-    op: "write" | "mkdir",
     path: string,
-    request: unknown,
-    runOptions: RunOptions | undefined,
     write: (located: Located) => Effect.Effect<unknown, E, R>,
   ) {
     const [located] = yield* locate(principal, unit, [path]);
@@ -335,10 +312,7 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
     yield* notRoot(located);
     yield* writes.direct(
       located.volume.id,
-      Effect.andThen(
-        authorizeAt(principal, located, request, pinned(runOptions, { op, path })),
-        write(located),
-      ),
+      Effect.andThen(authorizeAt(principal, located), write(located)),
       { serial: true },
     );
   });
@@ -422,18 +396,10 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
     unit,
     path,
     content,
-    runOptions,
     write = { ifMatch: ANY_VERSION },
   ) {
     const createOnly = "createOnly" in write;
-    const ifMatch = "ifMatch" in write ? write.ifMatch : undefined;
-    const request = {
-      op: "write",
-      path,
-      ...bytesOf(content),
-      ...(createOnly ? { createOnly } : { ifMatch }),
-    };
-    yield* directWrite(principal, unit, "write", path, request, runOptions, (located) =>
+    yield* directWrite(principal, unit, path, (located) =>
       Effect.gen(function* () {
         yield* checkParent(located);
         yield* checkBase(located, write);
@@ -465,45 +431,36 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
     );
   });
 
-  const mkdir: Shape["mkdir"] = Effect.fn("Files.mkdir")(
-    function* (principal, unit, path, runOptions) {
-      yield* directWrite(
-        principal,
-        unit,
-        "mkdir",
-        path,
-        { op: "mkdir", path },
-        runOptions,
-        (located) =>
-          Effect.gen(function* () {
-            const check = yield* host.verifyNoSymlinkPath(located.directory, located.relPath).pipe(
-              fileInTheWay(located, () =>
-                Conflict.make({
-                  code: "already_exists",
-                  detail: `${path} already exists and is not a folder.`,
-                }),
-              ),
-            );
-            const missing = check.missing.length;
-            if (missing > 0) {
-              const staged = yield* uploads.stagedFor(located.volume.id, null);
-              yield* checkRoom(
-                located.volume,
-                staged.bytes + missing * DIRECTORY_BLOCK,
-                0,
-                staged.inodes + missing,
-              );
-            }
-            yield* capped(
-              located.volume,
-              Math.max(1, missing) * DIRECTORY_BLOCK,
-              host.ensureNestedDir(located.directory, located.relPath, directoryOwnerOf(located)),
-            );
-            if (missing > 0) yield* host.invalidateDiskUsageCache(located.directory);
-          }),
-      );
-    },
-  );
+  const mkdir: Shape["mkdir"] = Effect.fn("Files.mkdir")(function* (principal, unit, path) {
+    yield* directWrite(principal, unit, path, (located) =>
+      Effect.gen(function* () {
+        const check = yield* host.verifyNoSymlinkPath(located.directory, located.relPath).pipe(
+          fileInTheWay(located, () =>
+            Conflict.make({
+              code: "already_exists",
+              detail: `${path} already exists and is not a folder.`,
+            }),
+          ),
+        );
+        const missing = check.missing.length;
+        if (missing > 0) {
+          const staged = yield* uploads.stagedFor(located.volume.id, null);
+          yield* checkRoom(
+            located.volume,
+            staged.bytes + missing * DIRECTORY_BLOCK,
+            0,
+            staged.inodes + missing,
+          );
+        }
+        yield* capped(
+          located.volume,
+          Math.max(1, missing) * DIRECTORY_BLOCK,
+          host.ensureNestedDir(located.directory, located.relPath, directoryOwnerOf(located)),
+        );
+        if (missing > 0) yield* host.invalidateDiskUsageCache(located.directory);
+      }),
+    );
+  });
 
   return Files.of({
     listRoots,
@@ -511,26 +468,18 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
     readFile: (principal, unit, path, maxBytes) =>
       readFile(principal, unit, path, maxBytes).pipe(inPlace(path)),
     download: (principal, unit, path) => download(principal, unit, path).pipe(inPlace(path)),
-    writeFile: (principal, unit, path, content, runOptions, write) =>
-      writeFile(principal, unit, path, content, runOptions, write).pipe(inPlace(path)),
-    mkdir: (principal, unit, path, runOptions) =>
-      mkdir(principal, unit, path, runOptions).pipe(inPlace(path)),
-    rename: (principal, unit, from, to, runOptions) =>
-      changes.rename(principal, unit, from, to, runOptions).pipe(inPlace(from)),
-    remove: (principal, unit, path, runOptions) =>
-      changes.remove(principal, unit, path, runOptions).pipe(inPlace(path)),
-    extractArchive: (principal, unit, archive, into, replace, runOptions) =>
-      changes
-        .extractArchive(principal, unit, archive, into, replace, runOptions)
-        .pipe(inPlace(archive)),
-    compressArchive: (principal, unit, source, archive, replace, runOptions) =>
-      changes
-        .compressArchive(principal, unit, source, archive, replace, runOptions)
-        .pipe(inPlace(source)),
-    createUpload: (principal, unit, path, totalBytes, runOptions, write) =>
-      uploads
-        .createUpload(principal, unit, path, totalBytes, runOptions, write)
-        .pipe(inPlace(path)),
+    writeFile: (principal, unit, path, content, write) =>
+      writeFile(principal, unit, path, content, write).pipe(inPlace(path)),
+    mkdir: (principal, unit, path) => mkdir(principal, unit, path).pipe(inPlace(path)),
+    rename: (principal, unit, from, to) =>
+      changes.rename(principal, unit, from, to).pipe(inPlace(from)),
+    remove: (principal, unit, path) => changes.remove(principal, unit, path).pipe(inPlace(path)),
+    extractArchive: (principal, unit, archive, into, replace) =>
+      changes.extractArchive(principal, unit, archive, into, replace).pipe(inPlace(archive)),
+    compressArchive: (principal, unit, source, archive, replace) =>
+      changes.compressArchive(principal, unit, source, archive, replace).pipe(inPlace(source)),
+    createUpload: (principal, unit, path, totalBytes, write) =>
+      uploads.createUpload(principal, unit, path, totalBytes, write).pipe(inPlace(path)),
     appendChunk: uploads.appendChunk,
     completeUpload: uploads.completeUpload,
     abortUpload: uploads.abortUpload,

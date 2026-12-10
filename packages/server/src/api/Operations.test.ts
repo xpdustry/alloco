@@ -70,7 +70,6 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
           assert.deepStrictEqual(kinds, ["test", "volume.prepare"]);
           for (const operation of all.operations) {
             assert.match(operation.actor, /^person:per_/u);
-            assert.strictEqual(operation.requestId, null);
           }
 
           const page = yield* list(`scope=${Access.orgScope(org)}&limit=1`);
@@ -275,6 +274,50 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
           assert.isTrue(Arr.every(seenByBob.entries, (entry) => entry.unitId === second.id));
           assert.lengthOf((yield* history("scope=node", bob)).entries, 0);
           yield* answersProblem(send("/v1/history", { cookie }), 400);
+        }),
+      ),
+    );
+
+    it.effect("keeps the node's own history to node admin persons, a status read apart", () =>
+      withOperations(({ send, cookie, org }) =>
+        Effect.gen(function* () {
+          const made = yield* send("/v1/people", {
+            method: "POST",
+            cookie,
+            json: { username: "nina", password: "correct horse battery staple" },
+          });
+          assert.strictEqual(made.status, 201);
+          const nodeHistory = (who: { readonly cookie?: string; readonly bearer?: string }) =>
+            send("/v1/history?scope=node", who).pipe(
+              Effect.flatMap((sent) => decodeHistory(sent.json)),
+            );
+          assert.isAbove((yield* nodeHistory({ cookie })).entries.length, 0);
+
+          yield* inviteBob(send, cookie, Access.orgScope(org), Access.OWNER_ROLE_ID);
+          const bob = yield* signIn(send, "bob");
+          const tokenOf = (owner: string) =>
+            send("/v1/me/tokens", {
+              method: "POST",
+              cookie: owner,
+              json: {
+                name: "agent",
+                grants: [{ scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID }],
+              },
+            }).pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
+          const others = [
+            { cookie: bob },
+            { bearer: (yield* tokenOf(bob)).secret },
+            { bearer: (yield* tokenOf(cookie)).secret },
+          ];
+          for (const who of others) {
+            // Each reads the node's status, which shows nothing of what the node did.
+            assert.strictEqual((yield* send("/v1/node/status", who)).status, 200);
+            assert.lengthOf((yield* nodeHistory(who)).entries, 0);
+            const operations = yield* send("/v1/operations?scope=node", who).pipe(
+              Effect.flatMap((sent) => decodeList(sent.json)),
+            );
+            assert.lengthOf(operations.operations, 0);
+          }
         }),
       ),
     );

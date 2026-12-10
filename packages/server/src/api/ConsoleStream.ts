@@ -20,7 +20,7 @@ import * as ConsoleSession from "./ConsoleSession.ts";
 import { concealed, problems } from "./ProblemMap.ts";
 import { CONSOLE_PATH } from "./RouteNames.ts";
 import { problemResponse } from "./Security.ts";
-import { authenticate, expiryOf, queryOf } from "./StreamAdmission.ts";
+import { authenticate, queryOf } from "./StreamAdmission.ts";
 import { strayKeys } from "./Undeclared.ts";
 
 const decodeUnit = Schema.decodeUnknownOption(Ids.UnitId);
@@ -39,19 +39,22 @@ export const layer = HttpRouter.use(
 
     const stand = (principal: Principal, unit: Ids.UnitId) =>
       Effect.map(
-        authorizer.read(principal, (viewer) =>
-          Effect.all(
-            {
-              read: viewer.require("console.read", { unit }),
-              write: viewer.decide({ action: "console.write", targets: { unit } }),
-              expiresAt: expiryOf(principal),
-            },
-            { concurrency: 1 },
+        authorizer.watch(principal, (viewer) => viewer.require("console.read", { unit })),
+        ({ expiresAt }): ConsoleSession.Standing => ({ expiresAt }),
+      );
+
+    /** Console write is weighed as each command is sent, against the rights held then. */
+    const sending = (principal: Principal, unit: Ids.UnitId) =>
+      Effect.map(
+        authorizer.watch(principal, (viewer) =>
+          Effect.andThen(
+            viewer.require("console.read", { unit }),
+            viewer.decide({ action: "console.write", targets: { unit } }),
           ),
         ),
-        ({ value }): ConsoleSession.Standing => ({
-          write: value.write.status === "allow",
-          expiresAt: value.expiresAt,
+        ({ expiresAt, value }): ConsoleSession.Sending => ({
+          write: value.status === "allow",
+          expiresAt,
         }),
       );
 
@@ -88,6 +91,7 @@ export const layer = HttpRouter.use(
         after: Option.getOrUndefined(after),
         first,
         restand: Effect.option(stand(principal, unit)),
+        sending: Effect.option(sending(principal, unit)),
         signals,
         lines,
         socket,

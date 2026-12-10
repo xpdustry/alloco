@@ -46,27 +46,23 @@ const SAMPLES: { readonly [T in WireProblem["type"]]: Sample<T> } = {
     status: 404,
     title: "This resource was not found, or you don't have access to it.",
   },
-  "https://alloco.dev/problems/approval-rejected": {
-    body: { type: "https://alloco.dev/problems/approval-rejected", requestId: "req_01" },
-    status: 403,
-    title: "The token's owner rejected this request.",
-  },
   "https://alloco.dev/problems/forbidden": {
     body: {
       type: "https://alloco.dev/problems/forbidden",
       missing: [
         { kind: "level", category: "power", level: "write", scope: "unit:unt_01" },
         { kind: "membership", scope: "project:prj_01" },
-        { kind: "nodeAdmin" },
+        { kind: "level", category: "node", level: "full", scope: "node" },
         { kind: "person" },
       ],
+      extendUrl: "/account/tokens/tok_01?add=node:full",
     },
     status: 403,
     title: "You don't have permission to perform this action.",
     points: [
       "Requires Power write permission on the server.",
       "Requires membership in the project.",
-      "Requires node admin access.",
+      "Requires Node full permission on the node.",
       "Only user accounts can do this, not agent tokens.",
     ],
   },
@@ -125,11 +121,6 @@ describe("ProblemError", () => {
     expect(conflict.capacity).toHaveLength(1);
     const forbidden = new ProblemError(SAMPLES["https://alloco.dev/problems/forbidden"].body, 403);
     expect(forbidden.missing).toHaveLength(4);
-    const rejected = new ProblemError(
-      SAMPLES["https://alloco.dev/problems/approval-rejected"].body,
-      403,
-    );
-    expect(rejected.requestId).toBe("req_01");
   });
 
   it("reads a refusal no right would lift as its own reason", () => {

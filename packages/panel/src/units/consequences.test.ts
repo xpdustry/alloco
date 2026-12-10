@@ -17,6 +17,8 @@ const paper = {
     process: null,
     pinnedRecipeRevisionId: null,
     pendingRestart: false,
+    pendingRestartReasons: [],
+    restartNotes: [],
     mounts: [mount("vol_world", "world"), mount("vol_maps", "maps", true)],
   },
 };

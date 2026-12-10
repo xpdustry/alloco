@@ -7,17 +7,14 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
-import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
-import { ApprovalRequired } from "#access/Errors.ts";
 import { Organisations } from "#access/Organisations.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Tokens } from "#access/Tokens.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 import { Engine } from "#engine/Engine.ts";
 import { EngineConflict, EngineError, EngineOffline } from "#engine/Errors.ts";
@@ -51,8 +48,6 @@ import {
   VOLUMES,
   world,
 } from "./TestBuilds.ts";
-
-const isApprovalRequired = Schema.is(ApprovalRequired);
 
 /** An integration row of `org`, as the catalog stores one, its token sealed when it has one. */
 const integration = Effect.fn("integration")(function* (
@@ -1125,38 +1120,42 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
       ),
   );
 
-  it.effect("asks for a token beyond its grants, pinning the source, and builds once allowed", () =>
-    world(({ admin, org }) =>
-      Effect.gen(function* () {
-        const builds = yield* Builds;
-        const tokens = yield* Tokens;
-        const project = yield* TestAccess.project(org, "web");
-        const agent = yield* TestAccess.agent(admin, [
-          { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
-        ]);
-        const asked = yield* Effect.flip(builds.create(agent, project, source));
-        assert.isTrue(isApprovalRequired(asked));
-        if (!isApprovalRequired(asked)) return;
-        const approval = { approval: asked.requestId };
-        const none = yield* TestAccess.select`SELECT count(*) FROM build`;
-        assert.deepStrictEqual(none, [[0]]);
-        yield* tokens.decide(admin, asked.requestId, "allow_once");
-        const otherRef = yield* TestAccess.refusal(
-          builds.create(agent, project, { ...source, ref: "evil" }, approval),
-        );
-        assert.strictEqual(otherRef, "Forbidden");
-        const { operationId: operation } = yield* builds.create(agent, project, source, approval);
-        const ended = yield* settled(operation);
-        assert.strictEqual(ended.state, "done");
-        const spent = yield* TestAccess.refusal(builds.create(agent, project, source, approval));
-        assert.strictEqual(spent, "Forbidden");
-        const listed = yield* builds.list(admin, project);
-        assert.deepStrictEqual(
-          Arr.map(listed.value, (build) => [build.state, build.actor]),
-          [["succeeded", `token:${agent.kind === "token" ? agent.id : ""}`]],
-        );
-      }),
-    ),
+  it.effect(
+    "refuses a token beyond its grants, offering to extend it, and builds for one within",
+    () =>
+      world(({ admin, org }) =>
+        Effect.gen(function* () {
+          const builds = yield* Builds;
+          const project = yield* TestAccess.project(org, "web");
+          const viewing = yield* TestAccess.agent(admin, [
+            { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
+          ]);
+          const refused = yield* Effect.flip(builds.create(viewing, project, source));
+          if (refused._tag !== "Forbidden") return assert.fail(`refused with ${refused._tag}`);
+          assert.deepStrictEqual(refused.missing, [
+            {
+              kind: "level",
+              category: "config",
+              level: "full",
+              scope: Access.projectScope(project),
+            },
+          ]);
+          assert.isNotNull(refused.extendUrl, "its owner holds what it lacks");
+          const none = yield* TestAccess.select`SELECT count(*) FROM build`;
+          assert.deepStrictEqual(none, [[0]]);
+          const agent = yield* TestAccess.agent(admin, [
+            { scope: Access.projectScope(project), category: "config", level: "full" },
+          ]);
+          const { operationId: operation } = yield* builds.create(agent, project, source);
+          const ended = yield* settled(operation);
+          assert.strictEqual(ended.state, "done");
+          const listed = yield* builds.list(admin, project);
+          assert.deepStrictEqual(
+            Arr.map(listed.value, (build) => [build.state, build.actor]),
+            [["succeeded", `token:${agent.kind === "token" ? agent.id : ""}`]],
+          );
+        }),
+      ),
   );
 
   it.effect(

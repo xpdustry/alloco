@@ -1,0 +1,306 @@
+/**
+ * Every `/v1` endpoint says how the CLI and MCP reach it, or why one of them does not. A new
+ * endpoint fails here until it has an entry in {@link PARITY}, keyed `group.endpoint`: the command
+ * as typed after `alloco`, and the tool's name, or `{ excluded: reason }` in either place.
+ */
+import { Api } from "@alloco/contract";
+import { assert, describe, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import type { Command } from "effect/cli";
+import { HttpApi } from "effect/http-api";
+import * as Predicate from "effect/Predicate";
+import * as Record from "effect/Record";
+
+import { tools } from "#mcp/Tools.ts";
+
+import { command } from "./Cli.ts";
+
+type Coverage = string | { readonly excluded: string };
+
+const not = (excluded: string) => ({ excluded });
+
+const ACCOUNT = not("A person's own sign-in; an agent acts on its token.");
+const ACCESS = not("People decide who may do what: agents manage no accounts, roles or grants.");
+const TOKENS = not(
+  "Only a signed-in person lists, mints or changes tokens: an agent asks for more with alloco_token_extend_url.",
+);
+const PROBE = not("An unauthenticated probe; alloco_node_health reports the node's checks.");
+const BINARY = not("Binary transfers stay in the CLI.");
+const SETUP = not("First-run and sign-up flows belong to the panel.");
+const NODE = not("No tool yet: node administration stays in the CLI and panel.");
+const HOUSEKEEPING = not("No tool yet: renaming and deleting these stays in the CLI and panel.");
+const SETTINGS = not("No tool yet: set in the CLI or panel.");
+
+const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Coverage }>> = {
+  "alerts.listAlerts": { cli: "alert list", mcp: "alloco_alerts_list" },
+  "alerts.acknowledgeAlert": { cli: "alert acknowledge", mcp: "alloco_alert_update" },
+  "alerts.resolveAlert": { cli: "alert resolve", mcp: "alloco_alert_update" },
+
+  "health.healthz": { cli: "health", mcp: PROBE },
+  "health.readyz": { cli: "health ready", mcp: PROBE },
+  "health.nodeStatus": { cli: "health status", mcp: "alloco_node_status" },
+
+  "auth.logout": { cli: "auth logout", mcp: ACCOUNT },
+  "auth.me": { cli: "auth whoami", mcp: ACCOUNT },
+  "auth.listSessions": { cli: "auth sessions list", mcp: ACCOUNT },
+  "auth.revokeSession": { cli: "auth sessions revoke", mcp: ACCOUNT },
+  "auth.acceptInvite": { cli: "invite accept", mcp: ACCOUNT },
+  "auth.bootstrap": { cli: SETUP, mcp: SETUP },
+  "auth.login": { cli: "auth login", mcp: ACCOUNT },
+  "auth.previewInvite": { cli: "invite preview", mcp: ACCOUNT },
+  "auth.signUp": { cli: SETUP, mcp: SETUP },
+
+  "access.listOrganisations": { cli: "org list", mcp: "alloco_overview" },
+  "access.createOrganisation": { cli: "org create", mcp: "alloco_org_create" },
+  "access.getOrganisation": { cli: "org get", mcp: "alloco_port_ranges_list" },
+  "access.updateOrganisation": { cli: "org rename", mcp: HOUSEKEEPING },
+  "access.deleteOrganisation": { cli: "org delete", mcp: HOUSEKEEPING },
+  "access.setBudget": { cli: "org budget", mcp: "alloco_org_budget" },
+  "access.setRecipePolicy": { cli: "org recipe-policy", mcp: SETTINGS },
+  "access.addPortRange": {
+    cli: "org port-range add",
+    mcp: not("alloco_port_ranges_set replaces the whole list."),
+  },
+  "access.setPortRanges": { cli: "org port-range set", mcp: "alloco_port_ranges_set" },
+  "access.releasePortRange": {
+    cli: "org port-range release",
+    mcp: not("alloco_port_ranges_set replaces the whole list."),
+  },
+  "access.listRoles": { cli: "role list", mcp: ACCESS },
+  "access.createRole": { cli: "role create", mcp: ACCESS },
+  "access.duplicateRole": { cli: "role duplicate", mcp: ACCESS },
+  "access.updateRole": { cli: "role update", mcp: ACCESS },
+  "access.deleteRole": { cli: "role delete", mcp: ACCESS },
+  "access.listMemberships": { cli: "member list", mcp: ACCESS },
+  "access.grantMembership": { cli: "member grant", mcp: ACCESS },
+  "access.updateMembership": { cli: "member update", mcp: ACCESS },
+  "access.removeMembership": { cli: "member remove", mcp: ACCESS },
+  "access.listInvites": { cli: "invite list", mcp: ACCESS },
+  "access.listNodeInvites": { cli: "invite list", mcp: ACCESS },
+  "access.createInvite": { cli: "invite create", mcp: ACCESS },
+  "access.withdrawInvite": { cli: "invite withdraw", mcp: ACCESS },
+  "access.listNodeRoles": { cli: "role list", mcp: ACCESS },
+  "access.createNodeRole": { cli: "role create", mcp: ACCESS },
+  "access.duplicateNodeRole": { cli: "role duplicate", mcp: ACCESS },
+  "access.updateNodeRole": { cli: "role update", mcp: ACCESS },
+  "access.deleteNodeRole": { cli: "role delete", mcp: ACCESS },
+  "access.listTokens": { cli: "token list", mcp: TOKENS },
+  "access.mintToken": { cli: "token mint", mcp: TOKENS },
+  "access.updateToken": { cli: "token update", mcp: TOKENS },
+  "access.revokeToken": { cli: "token revoke", mcp: TOKENS },
+  "access.listShares": { cli: "share list", mcp: ACCESS },
+  "access.createShare": { cli: "share create", mcp: ACCESS },
+  "access.revokeShare": { cli: "share revoke", mcp: ACCESS },
+  "access.check": { cli: "check", mcp: "alloco_capabilities_check" },
+
+  "catalog.listProjects": { cli: "project list", mcp: "alloco_overview" },
+  "catalog.createProject": { cli: "project create", mcp: "alloco_project_create" },
+  "catalog.getProject": { cli: "project get", mcp: not("alloco_overview lists every project.") },
+  "catalog.updateProject": { cli: "project rename", mcp: HOUSEKEEPING },
+  "catalog.deleteProject": { cli: "project delete", mcp: HOUSEKEEPING },
+  "catalog.listUnits": { cli: "unit list", mcp: "alloco_overview" },
+  "catalog.createUnit": { cli: "unit create", mcp: "alloco_unit_create" },
+  "catalog.getUnit": { cli: "unit get", mcp: "alloco_unit_get" },
+  "catalog.updateUnit": { cli: "unit edit", mcp: "alloco_unit_edit" },
+  "catalog.deleteUnit": { cli: "unit delete", mcp: "alloco_unit_delete" },
+  "catalog.listPorts": { cli: "port list", mcp: "alloco_unit_get" },
+  "catalog.addPort": { cli: "port add", mcp: "alloco_ports_edit" },
+  "catalog.updatePort": { cli: "port edit", mcp: "alloco_ports_edit" },
+  "catalog.removePort": { cli: "port remove", mcp: "alloco_ports_edit" },
+  "catalog.listProjectVariables": { cli: "variable list", mcp: "alloco_variables_list" },
+  "catalog.editProjectVariables": { cli: "variable set", mcp: "alloco_variables_edit" },
+  "catalog.revealProjectSecret": {
+    cli: "variable reveal",
+    mcp: not("Secret values never leave through a tool."),
+  },
+  "catalog.listUnitVariables": { cli: "variable list", mcp: "alloco_variables_list" },
+  "catalog.editUnitVariables": { cli: "variable set", mcp: "alloco_variables_edit" },
+  "catalog.revealUnitSecret": {
+    cli: "variable reveal",
+    mcp: not("Secret values never leave through a tool."),
+  },
+  "catalog.listRecipes": { cli: "recipe list", mcp: "alloco_recipes_list" },
+  "catalog.createRecipe": { cli: "recipe create", mcp: NODE },
+  "catalog.getRecipe": { cli: "recipe get", mcp: "alloco_recipe_get" },
+  "catalog.listRecipeRevisions": {
+    cli: "recipe revisions",
+    mcp: not("alloco_recipe_get reads the latest revision, or one by ID."),
+  },
+  "catalog.getRecipeRevision": { cli: "recipe yaml", mcp: "alloco_recipe_get" },
+  "catalog.updateRecipe": { cli: "recipe update", mcp: NODE },
+  "catalog.deleteRecipe": { cli: "recipe delete", mcp: NODE },
+  "catalog.getResourceParent": {
+    cli: "port edit",
+    mcp: not("Tools take the parent's ID, which the read tools give."),
+  },
+  "catalog.getNode": { cli: "system node", mcp: NODE },
+  "catalog.getNodeHealth": { cli: "health node", mcp: "alloco_node_health" },
+
+  "storage.listVolumes": { cli: "volume list", mcp: "alloco_volumes_list" },
+  "storage.createVolume": { cli: "volume create", mcp: "alloco_volume_edit" },
+  "storage.getVolume": { cli: "volume get", mcp: "alloco_volumes_list" },
+  "storage.updateVolumeCap": { cli: "volume cap", mcp: "alloco_volume_edit" },
+  "storage.deleteVolume": { cli: "volume delete", mcp: "alloco_volume_edit" },
+  "storage.setVolumeBackupPolicy": { cli: "volume backup-policy", mcp: SETTINGS },
+  "storage.getVolumeUsage": { cli: "volume usage", mcp: SETTINGS },
+  "storage.listManagedFiles": { cli: "managed-file list", mcp: SETTINGS },
+  "storage.createManagedFile": { cli: "managed-file create", mcp: SETTINGS },
+  "storage.updateManagedFile": { cli: "managed-file edit", mcp: SETTINGS },
+  "storage.deleteManagedFile": { cli: "managed-file delete", mcp: SETTINGS },
+  "storage.listKeyPatches": { cli: "key-patch list", mcp: SETTINGS },
+  "storage.setKeyPatch": { cli: "key-patch set", mcp: SETTINGS },
+  "storage.deleteKeyPatch": { cli: "key-patch delete", mcp: SETTINGS },
+
+  "runtime.startUnit": { cli: "unit start", mcp: "alloco_unit_power" },
+  "runtime.stopUnit": { cli: "unit stop", mcp: "alloco_unit_power" },
+  "runtime.restartUnit": { cli: "unit restart", mcp: "alloco_unit_power" },
+  "runtime.runInstall": { cli: "unit install", mcp: "alloco_unit_recipe" },
+  "runtime.runUpdate": { cli: "unit update", mcp: "alloco_unit_recipe" },
+  "runtime.runReinstall": { cli: "unit reinstall", mcp: "alloco_unit_recipe" },
+  "runtime.cancelUnitWait": { cli: "unit cancel-wait", mcp: "alloco_unit_power" },
+  "runtime.getUnitMetrics": { cli: "unit metrics", mcp: "alloco_unit_metrics" },
+  "runtime.listUnitRuns": { cli: "unit run list", mcp: "alloco_unit_runs" },
+  "runtime.readRunLogs": { cli: "unit run logs", mcp: "alloco_run_logs" },
+  "runtime.getOrganisationUsage": { cli: "org usage", mcp: SETTINGS },
+  "runtime.recheckNodeHealth": { cli: "health recheck", mcp: NODE },
+
+  "operations.listOperations": { cli: "operation list", mcp: "alloco_operations_list" },
+  "operations.getOperation": { cli: "operation get", mcp: "alloco_operation_get" },
+  "operations.readOperationLog": { cli: "operation log", mcp: "alloco_operation_get" },
+  "operations.recoverOperation": { cli: "operation recover", mcp: "alloco_operation_recover" },
+
+  "history.listHistory": { cli: "history list", mcp: "alloco_history_list" },
+
+  "console.sendConsoleCommand": { cli: "unit console send", mcp: "alloco_console_send" },
+  "console.readConsoleOutput": { cli: "unit console output", mcp: "alloco_console_output" },
+
+  "gateway.listIntegrations": { cli: "integration list", mcp: "alloco_integrations_list" },
+  "gateway.createIntegration": { cli: "integration create", mcp: "alloco_integrations_edit" },
+  "gateway.updateIntegration": { cli: "integration update", mcp: "alloco_integrations_edit" },
+  "gateway.deleteIntegration": { cli: "integration delete", mcp: "alloco_integrations_edit" },
+  "gateway.listDomains": { cli: "domain list", mcp: "alloco_unit_get" },
+  "gateway.claimDomain": { cli: "domain claim", mcp: "alloco_domains_edit" },
+  "gateway.updateDomain": { cli: "domain update", mcp: "alloco_domains_edit" },
+  "gateway.releaseDomain": { cli: "domain release", mcp: "alloco_domains_edit" },
+  "gateway.retryDomain": { cli: "domain retry", mcp: "alloco_domains_edit" },
+  "gateway.verifyDomain": { cli: "domain verify", mcp: "alloco_domains_edit" },
+  "gateway.getOrgDomainVerification": {
+    cli: "org domain-verification show",
+    mcp: "alloco_domain_verification_get",
+  },
+  "gateway.setOrgDomainVerification": {
+    cli: "org domain-verification set",
+    mcp: "alloco_domain_verification_edit",
+  },
+  "gateway.revokeProvenZone": {
+    cli: "org domain-verification revoke-zone",
+    mcp: "alloco_domain_verification_edit",
+  },
+  "gateway.getDomainSettings": {
+    cli: "gateway domain-settings get",
+    mcp: "alloco_system_domains_get",
+  },
+  "gateway.updateDomainSettings": {
+    cli: "gateway domain-settings set",
+    mcp: "alloco_system_domains_set",
+  },
+  "gateway.getGateway": { cli: "gateway status", mcp: NODE },
+  "gateway.setPanelHostname": { cli: "gateway panel-hostname", mcp: NODE },
+  "gateway.reconcileGateway": { cli: "gateway reconcile", mcp: NODE },
+
+  "files.listFileRoots": { cli: "file roots", mcp: not("alloco_unit_get lists the mounts.") },
+  "files.listFiles": { cli: "file list", mcp: "alloco_files_list" },
+  "files.readFile": { cli: "file read", mcp: "alloco_files_read" },
+  "files.downloadFile": { cli: "file download", mcp: BINARY },
+  "files.writeFile": { cli: "file write", mcp: "alloco_files_write" },
+  "files.makeDirectory": { cli: "file mkdir", mcp: "alloco_files_edit" },
+  "files.renameFile": { cli: "file rename", mcp: "alloco_files_edit" },
+  "files.deleteFile": { cli: "file delete", mcp: "alloco_files_edit" },
+  "files.extractArchive": { cli: "file extract", mcp: "alloco_files_edit" },
+  "files.compressArchive": { cli: "file compress", mcp: "alloco_files_edit" },
+  "files.createUpload": { cli: "file upload", mcp: BINARY },
+  "files.appendUploadChunk": { cli: "file upload", mcp: BINARY },
+  "files.completeUpload": { cli: "file upload", mcp: BINARY },
+  "files.abortUpload": { cli: "file upload", mcp: BINARY },
+
+  "backups.listBackupPolicies": { cli: "backup policy list", mcp: SETTINGS },
+  "backups.createBackupPolicy": { cli: "backup policy create", mcp: SETTINGS },
+  "backups.updateBackupPolicy": { cli: "backup policy update", mcp: SETTINGS },
+  "backups.deleteBackupPolicy": { cli: "backup policy delete", mcp: SETTINGS },
+  "backups.listBackups": { cli: "backup list", mcp: "alloco_backups_list" },
+  "backups.getBackup": { cli: "backup get", mcp: "alloco_backups_list" },
+  "backups.deleteBackup": { cli: "backup delete", mcp: "alloco_backup_delete" },
+  "backups.backUpVolume": { cli: "backup create", mcp: "alloco_backup_create" },
+  "backups.downloadBackup": { cli: "backup download", mcp: BINARY },
+  "backups.restoreBackup": { cli: "backup restore", mcp: "alloco_backup_restore" },
+
+  "builds.listBuilds": { cli: "build list", mcp: "alloco_builds_list" },
+  "builds.createBuild": { cli: "build create", mcp: "alloco_build_create" },
+  "builds.getBuild": { cli: "build get", mcp: "alloco_build_get" },
+  "builds.readBuildLog": { cli: "build log", mcp: "alloco_build_log" },
+  "builds.cancelBuild": { cli: "build cancel", mcp: "alloco_build_cancel" },
+
+  "system.listPeople": { cli: "people list", mcp: ACCESS },
+  "system.createPerson": { cli: "people create", mcp: ACCESS },
+  "system.updatePerson": { cli: "people update", mcp: ACCESS },
+  "system.resetPassword": { cli: "people reset-password", mcp: ACCESS },
+  "system.revokePersonSessions": { cli: "people revoke-sessions", mcp: ACCESS },
+  "system.getSystem": { cli: "system status", mcp: NODE },
+  "system.getSystemUpdate": { cli: "system update status", mcp: NODE },
+  "system.checkSystemUpdate": { cli: "system update check", mcp: NODE },
+  "system.startSystemUpdate": { cli: "system update start", mcp: NODE },
+  "system.readSystemLogs": { cli: "system logs", mcp: NODE },
+  "system.getBuildSettings": { cli: "build settings get", mcp: "alloco_system_builds_get" },
+  "system.updateBuildSettings": { cli: "build settings set", mcp: "alloco_system_builds_set" },
+  "system.getStartSettings": { cli: "system starts get", mcp: "alloco_system_starts_get" },
+  "system.updateStartSettings": { cli: "system starts set", mcp: "alloco_system_starts_set" },
+  "system.listSystemBackups": { cli: "system backups list", mcp: NODE },
+  "system.createSystemBackup": { cli: "system backups create", mcp: NODE },
+  "system.deleteSystemBackup": { cli: "system backups delete", mcp: NODE },
+};
+
+const endpoints = () => {
+  const found: Array<string> = [];
+  HttpApi.reflect(Api, {
+    onGroup: () => undefined,
+    onEndpoint: ({ group, endpoint }) => {
+      found.push(`${group.identifier}.${endpoint.identifier}`);
+    },
+  });
+  return found;
+};
+
+/** Groups that also run on their own, which the command tree does not tell apart. */
+const RUNNABLE_GROUPS = ["health"];
+
+const leaves = (parent: Command.Command.Any, prefix: string): ReadonlyArray<string> => {
+  const children: ReadonlyArray<Command.Command.Any> = Arr.flatMap(
+    parent.subcommands,
+    (group) => group.commands,
+  );
+  return Arr.flatMap(children, (child) => {
+    const path = `${prefix}${child.name}`;
+    return child.subcommands.length === 0 ? [path] : leaves(child, `${path} `);
+  });
+};
+
+/** The entries whose `surface` names something `known` lacks. */
+const unknown = (surface: "cli" | "mcp", known: ReadonlyArray<string>) =>
+  Arr.flatMap(Record.toEntries(PARITY), ([endpoint, entry]) => {
+    const named = entry[surface];
+    return Predicate.isString(named) && !known.includes(named) ? [`${endpoint}: ${named}`] : [];
+  });
+
+describe("CLI and MCP parity with /v1", () => {
+  it("classifies every endpoint, and nothing else", () => {
+    assert.deepStrictEqual(Object.keys(PARITY).toSorted(), endpoints().toSorted());
+  });
+
+  it("names only commands that exist", () => {
+    assert.deepStrictEqual(unknown("cli", [...leaves(command, ""), ...RUNNABLE_GROUPS]), []);
+  });
+
+  it("names only tools that exist", () => {
+    assert.deepStrictEqual(unknown("mcp", Object.keys(tools.tools)), []);
+  });
+});

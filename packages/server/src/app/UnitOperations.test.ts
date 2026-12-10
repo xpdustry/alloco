@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as TestAccess from "#access/TestAccess.ts";
 import { as, jsonText } from "#api/TestHttp.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
+import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -14,6 +15,7 @@ import {
   created,
   decodeAccepted,
   done,
+  edited,
   IMAGE,
   type Node,
   restoreOf,
@@ -89,6 +91,75 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit operations", (it) =>
         assert.deepStrictEqual(locks, []);
       }),
     ),
+  );
+
+  it.effect(
+    "saves a readiness check as asked, refuses one that cannot be made, and reports each run's",
+    () =>
+      booted(
+        Effect.gen(function* () {
+          const node = yield* setUp();
+          const image = { image: IMAGE, user: { uid: 1000, gid: 1000 }, cmd: ["serve"] };
+          const db = yield* created(node, {
+            name: "db",
+            kind: "app",
+            process: { ...image, readiness: { type: "tcp", port: 5432 } },
+            start: true,
+          });
+          assert.deepStrictEqual(db.config?.process?.readiness, { type: "tcp", port: 5432 });
+          // The check is asked as the start's own pass ends: the run is ready by its answer.
+          yield* TestLifecycle.recorded;
+          const first = yield* unitOf(node, db.id);
+          assert.isTrue(first.runtime.ready);
+          assert.isNotNull(first.runtime.readyAt);
+          assert.deepInclude(first.runtime.readinessProbe, {
+            ok: true,
+            detail: "Port 5432 accepts connections.",
+          });
+
+          const http: Catalog.UnitReadiness = {
+            type: "http",
+            port: 8080,
+            path: "/healthz?deep=1",
+            expectedStatus: 204,
+            intervalSeconds: 5,
+            probeTimeoutSeconds: 3,
+            timeoutSeconds: 600,
+          };
+          yield* edited(node, db.id, { process: { ...image, readiness: http } });
+          const saved = yield* unitOf(node, db.id);
+          assert.deepStrictEqual(saved.config?.process?.readiness, http);
+          assert.isTrue(saved.config?.pendingRestart, "it applies from the next start");
+
+          for (const readiness of [
+            { type: "tcp", port: 0 },
+            { type: "tcp", port: 5432, intervalSeconds: 0 },
+            { type: "http", port: 80, path: "healthz" },
+            { type: "http", port: 80, path: "/a b" },
+            { type: "http", port: 80, path: "/", expectedStatus: 99 },
+            // An interim 1xx never reaches the check: only a final status can be waited for.
+            { type: "http", port: 80, path: "/", expectedStatus: 102 },
+            { type: "http", port: 80, path: "/", expectedStatus: 600 },
+            { type: "docker", timeoutSeconds: 4 },
+            { type: "console", doneLine: "" },
+            { type: "exec", command: ["true"] },
+          ]) {
+            const sent = yield* node.send(`/v1/units/${db.id}`, {
+              method: "PATCH",
+              cookie: node.cookie,
+              json: { revision: saved.revision, process: { ...image, readiness } },
+            });
+            assert.strictEqual(sent.status, 400, `a ${readiness.type} check was saved`);
+          }
+          const kept = yield* unitOf(node, db.id);
+          assert.deepStrictEqual(kept.config?.process?.readiness, http);
+
+          // `null`, like leaving it out, is ready as soon as it runs.
+          yield* edited(node, db.id, { process: { ...image, readiness: null } });
+          const cleared = yield* unitOf(node, db.id);
+          assert.deepStrictEqual(cleared.config?.process?.readiness, { type: "running" });
+        }),
+      ),
   );
 
   it.effect("holds a resize the engine failed until it answers, the record written once", () =>

@@ -26,8 +26,12 @@ import { untilExpiry } from "./StreamAdmission.ts";
 import { MAX_INBOUND_BYTES } from "./WebSocketTransport.ts";
 
 export interface Standing {
-  readonly write: boolean;
+  /** When the session's credential ends by the clock; `null` for never. */
   readonly expiresAt: number | null;
+}
+
+export interface Sending extends Standing {
+  readonly write: boolean;
 }
 
 export interface Session {
@@ -37,6 +41,8 @@ export interface Session {
   readonly first: Standing;
   /** Re-evaluates the caller's standing against the store; returns `None` if `console.read` was lost. */
   readonly restand: Effect.Effect<Option.Option<Standing>>;
+  /** As `restand`, weighing `console.write` too: run only for a command about to be sent. */
+  readonly sending: Effect.Effect<Option.Option<Sending>>;
   readonly signals: Queue.Dequeue<Signal, Cause.Done>;
   readonly lines: Stream.Stream<Ring.ConsoleLine>;
   readonly socket: Socket.Socket;
@@ -182,10 +188,10 @@ export const serve = Effect.fn("ConsoleSession.serve")(function* (
     }
   });
 
-  const mayWrite = Effect.flatMap(session.restand, (fresh) =>
+  const mayWrite = Effect.flatMap(session.sending, (fresh) =>
     Option.match(fresh, {
       onNone: () => Effect.as(end("revoked"), false),
-      onSome: (next) => Effect.as(Ref.set(standing, next), next.write),
+      onSome: ({ write, ...next }) => Effect.as(Ref.set(standing, next), write),
     }),
   );
 

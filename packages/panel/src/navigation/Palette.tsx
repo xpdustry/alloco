@@ -8,7 +8,6 @@ import {
   Gamepad2,
   History,
   House,
-  Inbox,
   Logs,
   ScrollText,
   Settings,
@@ -32,6 +31,7 @@ import {
   CommandList,
   CommandSeparator,
 } from "../ui/shadcn/command.tsx";
+import { useHoldsOnNode } from "./me.ts";
 import { setPalette, togglePalette, usePaletteOpen } from "./palette.ts";
 import { navigate, paths } from "./router.ts";
 
@@ -172,7 +172,9 @@ function Unloaded({ failure }: { readonly failure: Failure | null }) {
   );
 }
 
-export function Palette({ org, admin }: { readonly org: string | null; readonly admin: boolean }) {
+export function Palette({ org }: { readonly org: string | null }) {
+  const node = useHoldsOnNode("node", "read");
+  const access = useHoldsOnNode("access", "read");
   const open = usePaletteOpen();
   useShortcut();
   const { found, failure } = useFindables(open);
@@ -243,13 +245,9 @@ export function Palette({ org, admin }: { readonly org: string | null; readonly 
                 </CommandItem>
               </>
             )}
-            <CommandItem value="page requests approvals inbox" onSelect={go(paths.approvals)}>
-              <Inbox />
-              Requests
-            </CommandItem>
             <CommandItem value="page agents tokens account" onSelect={go(paths.account)}>
               <Bot />
-              Account and agent tokens
+              Account & tokens
             </CommandItem>
             <CommandItem value="page all organisations orgs" onSelect={go(paths.orgs)}>
               <Building2 />
@@ -265,12 +263,12 @@ export function Palette({ org, admin }: { readonly org: string | null; readonly 
               </CommandItem>
             )}
             {org === null ? null : <OrgPages org={org} />}
-            {admin ? (
+            <CommandItem value="page recipes" onSelect={go(paths.recipes)}>
+              <ScrollText />
+              Recipes
+            </CommandItem>
+            {node ? (
               <>
-                <CommandItem value="page recipes" onSelect={go(paths.recipes)}>
-                  <ScrollText />
-                  Recipes
-                </CommandItem>
                 <CommandItem value="page node admin health" onSelect={go(paths.node())}>
                   <Activity />
                   Node
@@ -285,8 +283,17 @@ export function Palette({ org, admin }: { readonly org: string | null; readonly 
                 </CommandItem>
               </>
             ) : null}
+            {access && !node ? (
+              <CommandItem
+                value="page node people roles access"
+                onSelect={go(paths.node("people"))}
+              >
+                <Activity />
+                Node
+              </CommandItem>
+            ) : null}
           </CommandGroup>
-          {admin ? <RecipeItems open={open} /> : null}
+          <RecipeItems open={open} />
           {many ? (
             <>
               <CommandSeparator />

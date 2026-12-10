@@ -4,15 +4,14 @@ import * as Schema from "effect/Schema";
 
 import * as Console from "../Console.ts";
 import { Authentication } from "./Authentication.ts";
-import { Approved, Query, Refusals, UnitParams, changed } from "./Endpoints.ts";
+import { Query, Refusals, UnitParams } from "./Endpoints.ts";
 
 export class ConsoleGroup extends HttpApiGroup.make("console")
   .add(
     HttpApiEndpoint.post("sendConsoleCommand", "/units/:unitId/console/commands", {
       params: UnitParams,
-      headers: Approved,
       payload: Console.ConsoleCommand,
-      success: changed(Console.ConsoleCommandSent),
+      success: Console.ConsoleCommandSent,
       error: Refusals,
     }),
     HttpApiEndpoint.get("readConsoleOutput", "/units/:unitId/console/output", {

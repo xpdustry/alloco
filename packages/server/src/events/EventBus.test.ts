@@ -61,6 +61,7 @@ describe("events/EventBus", () => {
       assert.deepStrictEqual(signal, {
         _tag: "event",
         event: { ...sequenced(1).draft, id: `${events.bootEpoch}:1` },
+        commit: 1,
       });
     }).pipe(bus()),
   );

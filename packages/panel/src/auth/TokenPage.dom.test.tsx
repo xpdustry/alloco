@@ -1,0 +1,204 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { Schemas } from "../api/client.ts";
+import { createQueryClient } from "../api/queryClient.ts";
+import { MeContext } from "../navigation/me.ts";
+import { navigate } from "../navigation/router.ts";
+import { TokenPage } from "./TokenPage.tsx";
+
+const TOKEN = "tok_01kbx6z1yq8wqz3y3m2v9n4t5e";
+const UNIT = "unt_01kbx6z1yq8wqz3y3m2v9n4t5d";
+
+const NONE: Schemas["Levels"] = {
+  console: "none",
+  power: "none",
+  data: "none",
+  config: "none",
+  network: "none",
+  access: "none",
+  node: "none",
+};
+
+const ME: Schemas["Me"] = {
+  cursor: "c1",
+  person: { id: "per_01kbx6z1yq8wqz3y3m2v9n4t5f", username: "ada" },
+  sessionId: "ses_01kbx6z1yq8wqz3y3m2v9n4t5g",
+  tokenId: null,
+  node: NONE,
+};
+
+const DEPLOY: Schemas["AgentToken"] = {
+  id: TOKEN,
+  name: "Deploy bot",
+  ownerId: ME.person.id,
+  grants: [
+    { scope: `unit:${UNIT}`, category: "data", level: "read" },
+    { scope: `unit:${UNIT}`, category: "config", level: "write" },
+  ],
+  createdAt: "2026-12-01T00:00:00.000Z",
+  lastUsedAt: null,
+  expiresAt: null,
+  revokedAt: null,
+};
+
+interface Check {
+  readonly targets: { readonly grants?: ReadonlyArray<{ readonly category: string }> };
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+const until = (seen: () => void) =>
+  act(async () => {
+    await vi.waitFor(seen);
+  });
+
+/**
+ * Opens `url` on a node holding the person's one token. The owner holds nothing of the Node
+ * category, so a check that would hand one out is denied; the PATCH is answered with `patched`.
+ */
+const open = async (url: string, patched: (body: unknown) => Response = () => json(DEPLOY)) => {
+  navigate(url, { replace: true });
+  const sent: Array<unknown> = [];
+  vi.stubGlobal("fetch", async (request: Request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/v1/me/tokens") return json({ cursor: "c1", tokens: [DEPLOY] });
+    if (path === `/v1/me/tokens/${TOKEN}` && request.method === "PATCH") {
+      const body: unknown = await request.json();
+      sent.push(body);
+      return patched(body);
+    }
+    if (path === "/v1/orgs") return json({ cursor: "c1", organisations: [] });
+    if (path === "/v1/checks") {
+      const body: { readonly checks: ReadonlyArray<Check> } = await request.json();
+      return json({
+        cursor: "c1",
+        decisions: body.checks.map((check) =>
+          check.targets.grants?.some((grant) => grant.category === "node") === true
+            ? { status: "deny", reason: "Above your access.", missing: [], extendUrl: null }
+            : { status: "allow", reason: null, missing: [], extendUrl: null },
+        ),
+      });
+    }
+    return json({}, 404);
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
+        <MeContext value={ME}>
+          <TokenPage token={new URL(url, "http://node").pathname.split("/").at(-1) ?? ""} />
+        </MeContext>
+      </QueryClientProvider>,
+    );
+  });
+  const button = (name: string | RegExp) =>
+    [...host.querySelectorAll("button")].find((each) =>
+      typeof name === "string" ? each.textContent?.trim() === name : name.test(each.textContent),
+    );
+  const box = (label: string) =>
+    host.querySelector<HTMLElement>(`[role=checkbox][aria-label="${label}"]`);
+  return {
+    host,
+    sent,
+    button,
+    box,
+    unmount: async () => {
+      await act(async () => root.unmount());
+      host.remove();
+    },
+  };
+};
+
+const link = (adds: ReadonlyArray<string>, reason?: string) =>
+  `/account/tokens/${TOKEN}?${[
+    ...adds.map((add) => `add=${add}`),
+    ...(reason === undefined ? [] : [`reason=${encodeURIComponent(reason)}`]),
+  ].join("&")}`;
+
+describe("TokenPage", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sets the link's note apart as plain text and adds only the ticked permissions", async () => {
+    const page = await open(
+      link([`data:write:${UNIT}`, `power:write:${UNIT}`], "<b>Deploy</b> the fix"),
+    );
+    await until(() => expect(page.button("Add 2 permissions")).toBeDefined());
+    expect(page.host.textContent).toContain("Add permissions to Deploy bot?");
+    expect(page.host.textContent).toContain("Owner ada");
+    const note = page.host.querySelector("figure");
+    expect(note?.textContent).toContain("Note from link");
+    expect(note?.textContent).toContain("Not written by alloco");
+    expect(note?.querySelector("blockquote")?.textContent).toBe("“<b>Deploy</b> the fix”");
+    expect(note?.querySelector("b")).toBeNull();
+    expect(page.host.textContent).toContain("Read→Write");
+    expect(page.host.textContent).toContain("None→Write");
+    expect(page.host.textContent).toContain("2 selected");
+
+    await act(async () => page.box("Power write on Unknown server")?.click());
+    expect(page.button("Add 1 permission")).toBeDefined();
+    expect(page.host.textContent).toContain("1 selected");
+    await act(async () => page.box("Data write on Unknown server")?.click());
+    expect(page.button("Add permissions")?.disabled).toBe(true);
+    await act(async () => page.box("Data write on Unknown server")?.click());
+
+    await act(async () => page.button("Add 1 permission")?.click());
+    await until(() => expect(globalThis.location.search).toBe(""));
+    expect(globalThis.location.pathname).toBe(`/account/tokens/${TOKEN}`);
+    expect(page.sent).toEqual([
+      {
+        grants: [
+          { scope: `unit:${UNIT}`, category: "config", level: "write" },
+          { scope: `unit:${UNIT}`, category: "data", level: "write" },
+        ],
+      },
+    ]);
+    await page.unmount();
+  });
+
+  it("marks what the token already holds and locks what the owner cannot give", async () => {
+    const page = await open(link([`config:read:${UNIT}`, "node:read", `data:write:${UNIT}`]));
+    await until(() => expect(page.host.textContent).toContain("Above your access"));
+    expect(page.host.textContent).toContain("Already granted");
+    expect(page.host.textContent).toContain("Your account doesn't have this permission.");
+    expect(page.box("Node read on Node (all orgs)")?.getAttribute("aria-disabled")).toBe("true");
+    expect(page.box("Config read on Unknown server")?.getAttribute("aria-disabled")).toBe("true");
+    expect(page.button("Add 1 permission")).toBeDefined();
+    expect(page.host.textContent).toContain("Current permissions");
+    await page.unmount();
+  });
+
+  it("says plainly when the node refuses what was picked", async () => {
+    const page = await open(link([`data:write:${UNIT}`]), () =>
+      json(
+        {
+          type: "https://alloco.dev/problems/forbidden",
+          missing: [{ kind: "level", category: "data", level: "write", scope: `unit:${UNIT}` }],
+        },
+        403,
+      ),
+    );
+    await until(() => expect(page.button("Add 1 permission")).toBeDefined());
+    await act(async () => page.button("Add 1 permission")?.click());
+    await until(() => expect(page.host.textContent).toContain("Requires Data write permission"));
+    expect(globalThis.location.search).not.toBe("");
+    await page.unmount();
+  });
+
+  it("refuses a malformed link and a token that is not the person's", async () => {
+    const bad = await open(`/account/tokens/${TOKEN}?add=nonsense`);
+    await until(() => expect(bad.host.textContent).toContain("This permission link isn't valid"));
+    await bad.unmount();
+    const theirs = await open("/account/tokens/tok_01kbx6z1yq8wqz3y3m2v9n4t5z?add=node:read");
+    await until(() => expect(theirs.host.textContent).toContain("Token not found"));
+    expect(theirs.button(/^Add/u)).toBeUndefined();
+    await theirs.unmount();
+  });
+});

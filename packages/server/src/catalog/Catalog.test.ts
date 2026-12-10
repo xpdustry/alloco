@@ -10,12 +10,13 @@ import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 import * as Str from "effect/String";
 
+import { Authenticator } from "#access/Authenticator.ts";
 import { Authorizer } from "#access/Authorizer.ts";
 import { Organisations } from "#access/Organisations.ts";
 import { Shares } from "#access/Shares.ts";
 import { join, NOWHERE, refusal, select, volume } from "#access/TestAccess.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import { Tokens } from "#access/Tokens.ts";
+import { Users } from "#access/Users.ts";
 import { recipeYaml } from "#catalog/TestRecipes.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { Secrets } from "#store/Secrets.ts";
@@ -39,6 +40,10 @@ const refused = <A, E extends { readonly _tag: string }, R>(
 
 const decodeVersion = Schema.decodeUnknownEffect(Ids.SecretVersionId);
 const isUnitLimits = Schema.is(Catalog.UnitLimits);
+
+const encodeChecks = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Array(Catalog.NodeHealthCheck)),
+);
 
 /** Rows of zones built later, written as they will be. */
 const writeRows = Effect.fn("writeRows")(function* (
@@ -1047,7 +1052,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
       ),
     );
 
-    it.effect("refuses Viewers, Operators and every agent token, approved or not", () =>
+    it.effect("reveals to a token holding config: write, and to no one holding less", () =>
       world(({ admin, org }) =>
         Effect.gen(function* () {
           const projects = yield* Projects;
@@ -1069,68 +1074,25 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
             Access.unitScope(app.id),
             Access.OWNER_ROLE_ID,
           );
-          const agent = yield* TestAccess.agent(admin, [{ scope, roleId: Access.OWNER_ROLE_ID }]);
-          const reveal = (principal: Parameters<typeof variables.reveal>[0]) =>
-            refusal(variables.reveal(principal, own, "POSTGRES_PASSWORD"));
-
-          const byViewer = yield* reveal(viewer.principal);
-          const byOperator = yield* reveal(operator.principal);
-          const byAppOwner = yield* reveal(appOwner.principal);
-          const byAgent = yield* reveal(agent);
-          assert.strictEqual(byViewer, "Forbidden");
-          assert.strictEqual(byOperator, "Forbidden");
-          assert.strictEqual(
-            byAppOwner,
-            "NotFound",
-            "Owner of another server does not see this one",
-          );
-          assert.strictEqual(byAgent, "Forbidden");
-          const asked = yield* select`SELECT id FROM approval_request`;
-          assert.deepStrictEqual(asked, [], "a token is refused, never asks");
-          const recorded = yield* select`
-            SELECT id FROM history_entry WHERE verb = 'secret.revealed'
-          `;
-          assert.deepStrictEqual(recorded, [], "a refused reveal records nothing");
-        }),
-      ),
-    );
-  });
-
-  describe("catalog/Variables approvals", () => {
-    it.effect("runs an allowed secret edit once, and refuses a changed secret", () =>
-      world(({ admin, org }) =>
-        Effect.gen(function* () {
-          const projects = yield* Projects;
-          const variables = yield* Variables;
-          const tokens = yield* Tokens;
-          const project = yield* projects.create(admin, org, { name: "main" });
-          const owner = { kind: "project", id: project.id } as const;
-          const agent = yield* TestAccess.agent(admin, [
-            { scope: Access.projectScope(project.id), roleId: Access.VIEWER_ROLE_ID },
+          const operating = yield* TestAccess.agent(admin, [
+            { scope, roleId: Access.OPERATOR_ROLE_ID },
           ]);
-          const set = (secret: string) =>
-            [{ op: "set", key: "TOKEN", kind: "secret", value: secret }] as const;
+          const owning = yield* TestAccess.agent(admin, [{ scope, roleId: Access.OWNER_ROLE_ID }]);
+          const reveal = (principal: Parameters<typeof variables.reveal>[0]) =>
+            variables.reveal(principal, own, "POSTGRES_PASSWORD");
+          const recorded = select`SELECT id FROM history_entry WHERE verb = 'secret.revealed'`;
 
-          const asked = yield* Effect.flip(variables.edit(agent, owner, set("first-secret")));
-          assert.strictEqual(asked._tag, "ApprovalRequired");
-          if (asked._tag !== "ApprovalRequired") return;
-          const approval = { approval: asked.requestId };
-          const stored = yield* select`SELECT payload_digest FROM approval_request`;
-          const beforeApproval = yield* refusal(
-            variables.edit(agent, owner, set("other"), approval),
-          );
-          yield* tokens.decide(admin, asked.requestId, "allow_once");
-          const afterApproval = yield* refusal(
-            variables.edit(agent, owner, set("other"), approval),
-          );
-          yield* variables.edit(agent, owner, set("first-secret"), approval);
-          const spent = yield* refusal(variables.edit(agent, owner, set("first-secret"), approval));
-
-          assert.strictEqual(beforeApproval, "Forbidden");
-          assert.strictEqual(afterApproval, "Forbidden");
-          assert.strictEqual(spent, "Forbidden");
-          assert.notInclude(String(stored), "first-secret");
-          assert.match(String(stored[0]?.[0]), /^[0-9a-f]{64}$/u, "a keyed digest");
+          yield* refused(reveal(viewer.principal), "Forbidden");
+          yield* refused(reveal(operator.principal), "Forbidden");
+          // The Owner of another server does not see this one.
+          yield* refused(reveal(appOwner.principal), "NotFound");
+          yield* refused(reveal(operating), "Forbidden");
+          const none = yield* recorded;
+          assert.deepStrictEqual(none, [], "a refused reveal records nothing");
+          const revealed = yield* reveal(owning);
+          assert.strictEqual(revealed.value, "hunter2-but-longer");
+          const one = yield* recorded;
+          assert.lengthOf(one, 1);
         }),
       ),
     );
@@ -1162,11 +1124,44 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
               },
             ],
           };
-          yield* health.write(admin, report);
+          const json = yield* encodeChecks(report.checks);
+          yield* writeRows(
+            SqlClient.SqlClient.use(
+              (sql) =>
+                sql`UPDATE installation SET health_checks_json = ${json} WHERE singleton = 1`,
+            ),
+          );
           const stored = yield* health.read(admin);
           assert.deepStrictEqual(stored.value, { checks: [...report.checks, live] });
           const bob = yield* join(admin, "bob", Access.orgScope(org), Access.OWNER_ROLE_ID);
           yield* refused(health.read(bob.principal), "Forbidden");
+          const reader = yield* TestAccess.agent(admin, [
+            { scope: Access.NODE_SCOPE, category: "node", level: "read" },
+          ]);
+          const read = yield* health.read(reader);
+          assert.deepStrictEqual(read.value, stored.value);
+        }),
+      ),
+    );
+
+    it.effect("tells its status to whoever holds a role on the node, and no one else", () =>
+      world(({ admin, org }) =>
+        Effect.gen(function* () {
+          const health = yield* NodeHealth;
+          const users = yield* Users;
+          const authenticator = yield* Authenticator;
+          const bob = yield* join(admin, "bob", Access.orgScope(org), Access.VIEWER_ROLE_ID);
+          const bobs = yield* TestAccess.agent(bob.principal, [
+            { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
+          ]);
+          yield* users.create(admin, { username: "loner", password: TestAccess.PASSWORD });
+          const loner = yield* authenticator.login("loner", TestAccess.PASSWORD);
+
+          for (const caller of [admin, bob.principal, bobs]) {
+            const summary = yield* health.summary(caller);
+            assert.isFalse(summary.value.degraded);
+          }
+          yield* refused(health.summary(loner.principal), "Forbidden");
         }),
       ),
     );

@@ -185,7 +185,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
         assert.strictEqual(results.filter(({ status }) => status === 201).length, 1);
         assert.strictEqual(results.filter(({ status }) => status >= 400 && status < 500).length, 1);
         const persons = yield* select`SELECT count(*) FROM person`;
-        const memberships = yield* select`SELECT count(*) FROM membership`;
+        const memberships = yield* select`SELECT count(*) FROM membership WHERE scope <> 'node'`;
         assert.deepStrictEqual([persons, memberships], [[[2]], [[2]]]);
       }),
     ),
@@ -239,6 +239,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
             return yield* Effect.die("no container received the marker");
           const { Env: _environment, ...metadata } = withSecret.body;
 
+          yield* (yield* FakeEngineControl).addImage("alpine:3.20");
           const created = yield* send(`/v1/projects/${project.id}/units`, {
             method: "POST",
             cookie,
@@ -274,7 +275,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
           const api = yield* HttpApiClient.make(Api, { baseUrl: ORIGIN }).pipe(
             Effect.provideService(HttpClient.HttpClient, http),
           );
-          const kit = yield* tools.pipe(Effect.provide(McpHandlers.layer(api)));
+          const kit = yield* tools.pipe(Effect.provide(McpHandlers.layer(api, ORIGIN)));
           const unitTool = yield* kit.handle("alloco_unit_get", { unitId: first.id });
           const historyTool = yield* kit.handle("alloco_history_list", {
             scope: Access.unitScope(first.id),

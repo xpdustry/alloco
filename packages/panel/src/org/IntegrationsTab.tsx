@@ -12,6 +12,7 @@ import {
 import { ProblemError } from "../api/problem.ts";
 import { useEdit } from "../api/seen.ts";
 import { PasswordInput } from "../auth/PasswordInput.tsx";
+import { Badge } from "../ui/Badge.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
@@ -21,6 +22,7 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu } from "../ui/Menu.tsx";
+import { StatusDot } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { FormDialog } from "./FormDialog.tsx";
 import {
@@ -37,6 +39,7 @@ import {
   MAX_SECRET,
   updateOf,
 } from "./integrationDraft.ts";
+import { PLANNED, type Provider, PROVIDERS, providerState } from "./providers.ts";
 
 type Integration = Schemas["Integration"];
 
@@ -218,13 +221,15 @@ function IntegrationFields({
 
 function CreateIntegrationDialog({
   org,
+  kind,
   onClose,
 }: {
   readonly org: string;
+  readonly kind: Kind;
   readonly onClose: () => void;
 }) {
   const create = useCreateIntegration(org);
-  const [draft, setDraft] = useState<Draft>(blankDraft("cloudflare"));
+  const [draft, setDraft] = useState<Draft>(blankDraft(kind));
   return (
     <FormDialog
       title="Add integration"
@@ -386,7 +391,7 @@ function IntegrationItem({
 }
 
 type Asking =
-  | { readonly kind: "create" }
+  | { readonly kind: "create"; readonly provider: Kind }
   | { readonly kind: "edit" | "remove"; readonly integration: string };
 
 /** Resolves the open dialog by ID against the live list so SSE updates reach open edits and trigger stale-edit notices. */
@@ -401,7 +406,9 @@ function AskDialog({
   readonly list: ReadonlyArray<Integration> | undefined;
   readonly onClose: () => void;
 }) {
-  if (asking.kind === "create") return <CreateIntegrationDialog org={org} onClose={onClose} />;
+  if (asking.kind === "create") {
+    return <CreateIntegrationDialog org={org} kind={asking.provider} onClose={onClose} />;
+  }
   const integration = list?.find((each) => each.id === asking.integration);
   if (integration === undefined) return null;
   return asking.kind === "edit" ? (
@@ -411,60 +418,132 @@ function AskDialog({
   );
 }
 
+function ProviderCard({
+  provider,
+  list,
+  gate,
+  onConnect,
+}: {
+  readonly provider: Provider;
+  readonly list: ReadonlyArray<Integration> | undefined;
+  readonly gate: Capability;
+  readonly onConnect: () => void;
+}) {
+  const state = list === undefined ? null : providerState(provider, list);
+  return (
+    <section
+      aria-label={provider.name}
+      className="flex min-h-36 flex-col gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10"
+    >
+      <span className="flex size-8 items-center justify-center rounded-md bg-muted text-muted-foreground">
+        <Icon name={KIND_ICONS[provider.kind]} />
+      </span>
+      <div className="min-w-0">
+        <h3 className="truncate text-sm font-medium">{provider.name}</h3>
+        <p className="truncate text-xs text-muted-foreground">{provider.purpose}</p>
+      </div>
+      <div className="mt-auto flex min-h-7 items-center gap-2 text-xs">
+        {state === null ? null : (
+          <>
+            <StatusDot tone={state.tone} />
+            <span className="min-w-0 flex-1 truncate text-muted-foreground">{state.label}</span>
+            <GatedButton gate={gate} size="xs" variant="outline" onClick={onConnect}>
+              {state.connected === 0 ? "Connect" : "Add"}
+            </GatedButton>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function PlannedCard({ name, purpose }: { readonly name: string; readonly purpose: string }) {
+  return (
+    <section
+      aria-label={`${name}, planned`}
+      className="flex min-h-36 flex-col gap-3 rounded-xl border border-dashed p-4 text-muted-foreground"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <span className="flex size-8 items-center justify-center rounded-md bg-muted/50">
+          <Icon name={name.startsWith("OIDC") ? "key" : "archive"} />
+        </span>
+        <Badge tone="outline">Planned</Badge>
+      </div>
+      <div className="min-w-0">
+        <h3 className="truncate text-sm font-medium">{name}</h3>
+        <p className="truncate text-xs">{purpose}</p>
+      </div>
+      <p className="mt-auto flex min-h-7 items-center text-xs">Not available yet</p>
+    </section>
+  );
+}
+
 export function IntegrationsTab({ org }: { readonly org: string }) {
   const integrations = useQuery(integrationsQuery(org));
   const gate = useCapability({ action: "network.write", targets: { scope: `org:${org}` } });
   const [asking, setAsking] = useState<Asking | null>(null);
+  const list = integrations.data?.integrations;
   return (
-    <Card>
-      <CardHeader
-        title="Integrations"
-        count={integrations.data?.integrations.length}
-        stack
-        description="Connect external providers for DNS-01 TLS certificates (Cloudflare), private Git repositories for builds, and remote volume backups (S3-compatible storage). Credentials are stored encrypted and never displayed again."
-        actions={
-          <GatedButton
+    <>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {PROVIDERS.map((provider) => (
+          <ProviderCard
+            key={provider.kind}
+            provider={provider}
+            list={list}
             gate={gate}
-            size="sm"
-            variant="outline"
-            onClick={() => setAsking({ kind: "create" })}
-          >
-            <Icon name="plus" />
-            Add integration
-          </GatedButton>
-        }
-      />
-      <Loaded query={integrations} className="m-4">
-        {({ integrations: list }) =>
-          list.length === 0 ? (
-            <EmptyState icon="globe" title="No integrations yet">
-              Standard domains can still use HTTP certificates, while wildcard domains require
-              Cloudflare DNS. Builds fetch only public repositories until you add Git, and backups
-              remain local until you add S3 storage.
-            </EmptyState>
-          ) : (
-            <ul className="divide-y divide-border/60">
-              {list.map((integration) => (
-                <IntegrationItem
-                  key={integration.id}
-                  integration={integration}
-                  gate={gate}
-                  onEdit={() => setAsking({ kind: "edit", integration: integration.id })}
-                  onRemove={() => setAsking({ kind: "remove", integration: integration.id })}
-                />
-              ))}
-            </ul>
-          )
-        }
-      </Loaded>
-      {asking === null ? null : (
-        <AskDialog
-          org={org}
-          asking={asking}
-          list={integrations.data?.integrations}
-          onClose={() => setAsking(null)}
+            onConnect={() => setAsking({ kind: "create", provider: provider.kind })}
+          />
+        ))}
+        {PLANNED.map((planned) => (
+          <PlannedCard key={planned.name} name={planned.name} purpose={planned.purpose} />
+        ))}
+      </div>
+      <Card>
+        <CardHeader
+          title="Integrations"
+          count={list?.length}
+          stack
+          description="Connect external services for DNS, Git builds, and backups. Credentials are stored encrypted and never shown again."
+          actions={
+            <GatedButton
+              gate={gate}
+              size="sm"
+              variant="outline"
+              onClick={() => setAsking({ kind: "create", provider: "cloudflare" })}
+            >
+              <Icon name="plus" />
+              Add integration
+            </GatedButton>
+          }
         />
-      )}
-    </Card>
+        <Loaded query={integrations} className="m-4">
+          {({ integrations: loaded }) =>
+            loaded.length === 0 ? (
+              <EmptyState icon="globe" title="No integrations yet">
+                Standard domains can still use HTTP certificates, while wildcard domains require
+                Cloudflare DNS. Builds fetch only public repositories until you add Git, and backups
+                remain local until you add S3 storage.
+              </EmptyState>
+            ) : (
+              <ul className="divide-y divide-border/60">
+                {loaded.map((integration) => (
+                  <IntegrationItem
+                    key={integration.id}
+                    integration={integration}
+                    gate={gate}
+                    onEdit={() => setAsking({ kind: "edit", integration: integration.id })}
+                    onRemove={() => setAsking({ kind: "remove", integration: integration.id })}
+                  />
+                ))}
+              </ul>
+            )
+          }
+        </Loaded>
+        {asking === null ? null : (
+          <AskDialog org={org} asking={asking} list={list} onClose={() => setAsking(null)} />
+        )}
+      </Card>
+    </>
   );
 }

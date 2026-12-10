@@ -35,6 +35,7 @@ import * as FakeHost from "#host/FakeHost.ts";
 import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
 import * as FakeHelpers from "#lifecycle/FakeHelpers.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import * as UnitProbes from "#lifecycle/UnitProbes.ts";
 import { silent } from "#observability/Logger.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
@@ -187,6 +188,7 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
       buildKit: FakeBuildKit.layer,
       selfContainers: FakeSelfContainers.layer,
       releases: TestSystem.releaseFeed(TestSystem.RELEASE),
+      probe: UnitProbes.accepting,
     },
   );
   const node = Assembly.background.pipe(

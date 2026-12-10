@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 import * as TxScope from "#locks/TxScope.ts";
 
 import { Caddy, type CertificateSeen } from "./Caddy.ts";
+import { logFilesOf } from "./Config.ts";
 import { CaddyError, CaddyOffline, CaddyRejected } from "./Errors.ts";
 
 interface Attempt {
@@ -41,7 +42,13 @@ interface Shape {
   /** Simulates a container restart with `--resume` (restores the last config it autosaved). */
   readonly resume: Effect.Effect<void>;
   readonly restarts: Effect.Effect<number>;
-  /** Overwrites the running config out-of-band. */
+  /**
+   * The log files Caddy holds open and the policy each was opened with, as Caddy's writer pool
+   * keeps them: a reload reuses a file's open writer, whatever the new config asks of it, and
+   * only a config that no longer names the file closes it.
+   */
+  readonly openLogs: Effect.Effect<ReadonlyMap<string, string>>;
+  /** Overwrites the running config out-of-band, as if Caddy had started with it. */
   readonly tamper: (config: string) => Effect.Effect<void>;
   readonly rejectWhen: (rejection: Rejection | undefined) => Effect.Effect<void>;
   readonly failWhen: (failure: Rejection | undefined) => Effect.Effect<void>;
@@ -78,6 +85,9 @@ export interface FakeCaddyOptions {
 
 const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
   const running = yield* Ref.make<string | undefined>(undefined);
+  const pool = yield* Ref.make<
+    ReadonlyMap<string, { readonly policy: string; readonly refs: number }>
+  >(new Map());
   const autosaved = yield* Ref.make<string | undefined>(undefined);
   const applied = yield* Ref.make<ReadonlyArray<unknown>>([]);
   const attempts = yield* Ref.make(0);
@@ -101,6 +111,36 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
     Effect.sleep(CLIENT_TIMEOUT).pipe(
       Effect.andThen(
         CaddyOffline.make({ operation, cause: `no answer in ${Duration.format(CLIENT_TIMEOUT)}` }),
+      ),
+    );
+
+  /** Caddy opens the new config's writers, then closes the old one's: a file in both stays as it was. */
+  const swapLogs = (before: string | undefined, after: string) =>
+    Ref.update(pool, (held) => {
+      const next = new Map(held);
+      for (const [file, policy] of logFilesOf(after)) {
+        next.set(file, {
+          policy: next.get(file)?.policy ?? policy,
+          refs: (next.get(file)?.refs ?? 0) + 1,
+        });
+      }
+      for (const [file] of before === undefined ? [] : logFilesOf(before)) {
+        const open = next.get(file);
+        if (open === undefined) continue;
+        if (open.refs <= 1) next.delete(file);
+        else next.set(file, { ...open, refs: open.refs - 1 });
+      }
+      return next;
+    });
+
+  /** Caddy started with `config`: every writer is new. */
+  const startLogs = (config: string | undefined) =>
+    Ref.set(
+      pool,
+      new Map(
+        (config === undefined ? [] : logFilesOf(config)).map(
+          ([file, policy]) => [file, { policy, refs: 1 }] as const,
+        ),
       ),
     );
 
@@ -131,7 +171,9 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
         error: CaddyRejected.make({ operation: "load", status: 400, detail: reason }),
       };
     }
-    if ((yield* Ref.get(running)) === config) return { outcome: "unchanged" as const };
+    const before = yield* Ref.get(running);
+    if (before === config) return { outcome: "unchanged" as const };
+    yield* swapLogs(before, config);
     yield* Ref.set(running, config);
     // Caddy autosaves a loaded config unless its `admin.config.persist` is false.
     const persisted = Option.match(parsed, {
@@ -195,6 +237,7 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
     yield* Ref.set(deafToLoads, false);
     const saved = yield* Ref.get(autosaved);
     yield* Ref.set(running, autosave ? saved : undefined);
+    yield* startLogs(autosave ? saved : undefined);
   });
 
   const control: Shape = {
@@ -209,7 +252,11 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
     restart: restartWith(false),
     resume: restartWith(true),
     restarts: Ref.get(restarts),
-    tamper: (config) => Ref.set(running, config),
+    openLogs: Effect.map(
+      Ref.get(pool),
+      (held) => new Map([...held].map(([file, { policy }]) => [file, policy])),
+    ),
+    tamper: (config) => Effect.andThen(Ref.set(running, config), startLogs(config)),
     rejectWhen: (value) => Ref.set(rejection, value),
     failWhen: (value) => Ref.set(failure, value),
     loseReplyWhen: (value) => Ref.set(losing, value),

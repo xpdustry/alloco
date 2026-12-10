@@ -11,6 +11,7 @@ import * as Calls from "./Calls.ts";
 import type * as Client from "./Client.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
+import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
 
 const yesOrDash = (value: boolean) => (value ? "yes" : "-");
@@ -50,6 +51,19 @@ const managedFile = (api: Client.V1, unit: Ids.UnitId, file: Ids.ManagedFileId) 
     ),
   );
 
+/** The file's unit, and the revision a change to it is based on. */
+const basis = Effect.fn("Managed.basis")(function* (
+  api: Client.V1,
+  file: Ids.ManagedFileId,
+  revision: Option.Option<number>,
+) {
+  const unitId = yield* Parents.unitOf(api, file);
+  const based = Option.isSome(revision)
+    ? revision.value
+    : (yield* managedFile(api, unitId, file)).revision;
+  return { unitId, based };
+});
+
 const toggle = (name: string, on: string) =>
   Flag.Boolean(name).pipe(Flag.withDescription(`${on} (--no-${name} to undo)`), Flag.optional);
 
@@ -58,12 +72,15 @@ const flags = {
   templated: toggle("templated", "Render it as a template before each start"),
 };
 
-const fileList = Command.make("list", { unit: Args.unit }, ({ unit }) =>
+const fileList = Command.make("list", { unit: Args.unitFlag }, ({ unit }) =>
   Calls.read((api) => api.storage.listManagedFiles({ params: { unitId: unit } }), showFiles),
 ).pipe(Command.withDescription("List the files alloco writes into a unit before every start"));
 
-const fileShow = Command.make("show", { unit: Args.unit, file: fileId }, ({ unit, file }) =>
-  Calls.read((api) => managedFile(api, unit, file), showContent),
+const fileShow = Command.make("show", { file: fileId }, ({ file }) =>
+  Calls.read(
+    (api) => Effect.flatMap(Parents.unitOf(api, file), (unit) => managedFile(api, unit, file)),
+    showContent,
+  ),
 ).pipe(
   Command.withDescription(
     "Print a managed file's content: its template or text, never a rendering",
@@ -73,7 +90,7 @@ const fileShow = Command.make("show", { unit: Args.unit, file: fileId }, ({ unit
 const fileCreate = Command.make(
   "create",
   {
-    unit: Args.unit,
+    unit: Args.unitFlag,
     target: Args.argument(
       "target",
       Runtime.ManagedFileCreate.fields.target,
@@ -81,14 +98,12 @@ const fileCreate = Command.make(
     ),
     content: Input.fileArgument("content", "Local file holding the content"),
     ...flags,
-    approval: Calls.approval,
   },
-  ({ unit, target, content, executable, templated, approval }) =>
+  ({ unit, target, content, executable, templated }) =>
     Effect.flatMap(Input.text(content), (text) =>
-      Calls.send(approval, (api, headers) =>
+      Calls.send((api) =>
         api.storage.createManagedFile({
           params: { unitId: unit },
-          headers,
           payload: {
             target,
             content: text,
@@ -103,29 +118,23 @@ const fileCreate = Command.make(
 const fileEdit = Command.make(
   "edit",
   {
-    unit: Args.unit,
     file: fileId,
     content: Input.fileArgument("content", "Local file holding the new content").pipe(
       Argument.optional,
     ),
     ...flags,
     revision: Args.revision,
-    approval: Calls.approval,
   },
-  ({ unit, file, content, executable, templated, revision, approval }) =>
+  ({ file, content, executable, templated, revision }) =>
     Effect.gen(function* () {
       if (Option.isNone(content) && Option.isNone(executable) && Option.isNone(templated)) {
         return yield* usage("pass new content, --executable, or --templated");
       }
       const text = yield* Effect.transposeOption(Option.map(content, Input.text));
-      const edited = yield* Calls.revise(
-        approval,
-        revision,
-        (api) => Effect.map(managedFile(api, unit, file), (read) => read.revision),
-        (api, headers, based) =>
+      const edited = yield* Calls.send((api) =>
+        Effect.flatMap(basis(api, file, revision), ({ unitId, based }) =>
           api.storage.updateManagedFile({
-            params: { unitId: unit, fileId: file },
-            headers,
+            params: { unitId, fileId: file },
             payload: {
               ...Args.some("content", text),
               ...Args.some("executable", executable),
@@ -133,6 +142,7 @@ const fileEdit = Command.make(
               revision: based,
             },
           }),
+        ),
       );
       yield* showFile(edited);
     }),
@@ -140,18 +150,15 @@ const fileEdit = Command.make(
 
 const fileDelete = Command.make(
   "delete",
-  { unit: Args.unit, file: fileId, revision: Args.revision, approval: Calls.approval },
-  ({ unit, file, revision, approval }) =>
-    Calls.revise(
-      approval,
-      revision,
-      (api) => Effect.map(managedFile(api, unit, file), (read) => read.revision),
-      (api, headers, based) =>
+  { file: fileId, revision: Args.revision },
+  ({ file, revision }) =>
+    Calls.send((api) =>
+      Effect.flatMap(basis(api, file, revision), ({ unitId, based }) =>
         api.storage.deleteManagedFile({
-          params: { unitId: unit, fileId: file },
+          params: { unitId, fileId: file },
           query: { revision: based },
-          headers,
         }),
+      ),
     ).pipe(Effect.andThen(Render.done(`deleted ${file}`, { fileId: file }))),
 ).pipe(Command.withDescription("Stop writing a managed file"));
 
@@ -223,24 +230,23 @@ const patchRevision = (api: Client.V1, unit: Ids.UnitId, target: string) =>
     ),
   );
 
-const patchList = Command.make("list", { unit: Args.unit }, ({ unit }) =>
+const patchList = Command.make("list", { unit: Args.unitFlag }, ({ unit }) =>
   Calls.read((api) => api.storage.listKeyPatches({ params: { unitId: unit } }), showPatches),
 ).pipe(Command.withDescription("List the keys alloco keeps set in a unit's files"));
 
 const patchSet = Command.make(
   "set",
   {
-    unit: Args.unit,
+    unit: Args.unitFlag,
     target: patchTarget,
     format: Flag.Literals("format", Runtime.PatchFormat.literals).pipe(
       Flag.withDescription("How the file is written"),
     ),
     entries,
     revision: Args.revision,
-    approval: Calls.approval,
   },
-  ({ unit, target, format, entries: kept, revision, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ unit, target, format, entries: kept, revision }) =>
+    Calls.send((api) =>
       Effect.flatMap(
         Option.match(revision, {
           onNone: () => patchRevision(api, unit, target),
@@ -249,7 +255,6 @@ const patchSet = Command.make(
         (based) =>
           api.storage.setKeyPatch({
             params: { unitId: unit },
-            headers,
             payload: { target, format, entries: kept, revision: based },
           }),
       ),
@@ -262,9 +267,13 @@ const patchSet = Command.make(
 
 const patchDelete = Command.make(
   "delete",
-  { unit: Args.unit, target: patchTarget, revision: Args.revision, approval: Calls.approval },
-  ({ unit, target, revision, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  {
+    unit: Args.unitFlag,
+    target: patchTarget,
+    revision: Args.revision,
+  },
+  ({ unit, target, revision }) =>
+    Calls.send((api) =>
       Option.match(revision, {
         onNone: () =>
           Effect.flatMap(patchRevision(api, unit, target), (based) =>
@@ -278,7 +287,6 @@ const patchDelete = Command.make(
           api.storage.deleteKeyPatch({
             params: { unitId: unit },
             query: { target, revision: based },
-            headers,
           }),
         ),
       ),

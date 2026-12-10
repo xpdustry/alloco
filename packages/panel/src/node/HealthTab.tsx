@@ -1,6 +1,7 @@
 import { Collapsible } from "@base-ui/react/collapsible";
 import { useQuery } from "@tanstack/react-query";
 
+import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import {
   gatewayQuery,
@@ -13,11 +14,13 @@ import {
 import { systemStatusQuery } from "../api/system.ts";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
+import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { DomainPolicy } from "./DomainPolicy.tsx";
 import { PanelHostname } from "./PanelHostname.tsx";
 
 type Check = Schemas["NodeHealthCheck"];
@@ -272,6 +275,7 @@ function Detached() {
 
 function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
   const reconcile = useReconcileGateway();
+  const gate = useCapability({ action: "gateway.reconcile", targets: {} });
   const container = useQuery(systemStatusQuery).data?.gateway.container;
   const detached = detachedOf(gateway, container);
   return (
@@ -280,10 +284,15 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
         title="Gateway"
         description="Caddy continues serving its last valid configuration while an update is pending or fails."
         actions={
-          <Button size="sm" loading={reconcile.isPending} onClick={() => reconcile.mutate()}>
+          <GatedButton
+            gate={gate}
+            size="sm"
+            loading={reconcile.isPending}
+            onClick={() => reconcile.mutate()}
+          >
             <Icon name="refresh" />
             Sync gateway
-          </Button>
+          </GatedButton>
         }
       />
       <CardBody className="flex flex-col gap-5">
@@ -332,6 +341,7 @@ export function HealthTab() {
       <Loaded query={health}>{({ report }) => <Health report={report} />}</Loaded>
       <Loaded query={identity}>{({ node }) => <Identity node={node} />}</Loaded>
       <Loaded query={gateway}>{(status) => <Gateway gateway={status} />}</Loaded>
+      <DomainPolicy />
     </>
   );
 }

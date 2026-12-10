@@ -2,7 +2,6 @@ import { Builds as Wire, Ids, System } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Command, Flag } from "effect/cli";
-import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -57,9 +56,14 @@ const buildLines = (build: Wire.Build) =>
 const showBuild = Render.answer(Wire.BuildSnapshot, (snapshot) => buildLines(snapshot.build));
 const showCancelled = Render.answer(Wire.Build, buildLines);
 
-const showStarted = Render.answer(Wire.BuildAccepted, ({ operationId, buildId }) => [
+const showQueued = Render.answer(Wire.BuildAccepted, ({ operationId, buildId }) => [
   `started ${buildId} (${operationId}); stream logs with: alloco build log ${buildId} --follow`,
 ]);
+const showBuilt = Render.answer(Wire.BuildAccepted, ({ operationId, buildId }) => [
+  `built ${buildId} (${operationId})`,
+]);
+const showStarted = (accepted: Wire.BuildAccepted) =>
+  Effect.flatMap(Calls.waiting, (waited) => (waited ? showBuilt : showQueued)(accepted));
 
 const buildId = Args.argument("build", Ids.BuildId, "Build ID (bld_...)");
 
@@ -92,13 +96,11 @@ const buildCreate = Command.make(
       Ids.IntegrationId,
       "Git integration ID (int_...) for private repositories",
     ).pipe(Flag.optional),
-    approval: Calls.approval,
   },
-  ({ project, repository, ref, context, dockerfile, integration, approval }) =>
-    Calls.send(approval, (api, headers) =>
+  ({ project, repository, ref, context, dockerfile, integration }) =>
+    Calls.send((api) =>
       api.builds.createBuild({
         params: { projectId: project },
-        headers,
         payload: {
           repository,
           ref,
@@ -145,15 +147,16 @@ const follow = Effect.fn("Builds.follow")(function* (
       }
     } else {
       if (log.reset) {
-        yield* Console.error(`== log renumbered for ${id}; replaying from the start`);
+        yield* Render.err(`== log renumbered for ${id}; replaying from the start`);
       }
-      for (const entry of log.entries) yield* printed(Console.log(entry.text), entry.seq);
+      for (const entry of log.entries)
+        yield* printed(Render.out(Render.program(entry.text)), entry.seq);
     }
     yield* Ref.set(next, Option.some(log.next));
     return log;
   });
   const stopped = Effect.flatMap(Ref.get(next), (at) =>
-    Console.error(
+    Render.err(
       `stopped following ${id}${Option.match(at, {
         onNone: () => "",
         onSome: (seq) => `; resume with: alloco build log ${id} --after ${seq}`,
@@ -168,9 +171,7 @@ const follow = Effect.fn("Builds.follow")(function* (
     }
     const { build: ended } = yield* Calls.call(api.builds.getBuild({ params: { buildId: id } }));
     if (!json) {
-      yield* Console.log(
-        `== ${id} ${ended.state}${ended.error === null ? "" : `: ${ended.error}`}`,
-      );
+      yield* Render.out(`== ${id} ${ended.state}${ended.error === null ? "" : `: ${ended.error}`}`);
     }
     if (ended.state !== "succeeded") return yield* CliExit.make({ code: EXIT.failed });
   }).pipe(
@@ -204,13 +205,12 @@ const buildLog = Command.make(
         ),
 ).pipe(Command.withDescription("Show build logs (or stream live with --follow)"));
 
-const buildCancel = Command.make(
-  "cancel",
-  { id: buildId, approval: Calls.approval },
-  ({ id, approval }) =>
-    Calls.send(approval, (api, headers) =>
-      api.builds.cancelBuild({ params: { buildId: id }, headers }),
-    ).pipe(Effect.flatMap(showCancelled)),
+const buildCancel = Command.make("cancel", { id: buildId }, ({ id }) =>
+  Calls.send((api) => api.builds.cancelBuild({ params: { buildId: id } }), {
+    until: "stopped",
+    reread: (api) =>
+      Effect.map(api.builds.getBuild({ params: { buildId: id } }), (read) => read.build),
+  }).pipe(Effect.flatMap(showCancelled)),
 ).pipe(Command.withDescription("Cancel a running build"));
 
 const showSettings = Render.answer(System.RevisedBuildSettings, (settings) =>
@@ -225,7 +225,7 @@ const showSettings = Render.answer(System.RevisedBuildSettings, (settings) =>
 
 const settingsGet = Command.make("get", {}, () =>
   Calls.read((api) => api.system.getBuildSettings(), showSettings),
-).pipe(Command.withDescription("Show what each build gets (node admin)"));
+).pipe(Command.withDescription("Show what each build gets (Node read)"));
 
 const mib = (name: string, description: string) =>
   Args.count(name, description).pipe(
@@ -244,18 +244,16 @@ const settingsSet = Command.make(
     ),
     timeoutMinutes: Args.count("timeout-minutes", "Time a build may run").pipe(Flag.optional),
     revision: Args.revision,
-    approval: Calls.approval,
   },
-  ({ revision, approval, ...changed }) =>
+  ({ revision, ...changed }) =>
     Effect.gen(function* () {
       if (Arr.every(Object.values(changed), Option.isNone)) {
         return yield* usage("pass at least one setting to change");
       }
       const api = yield* Client.connect;
       const current = yield* Calls.call(api.system.getBuildSettings());
-      const saved = yield* Calls.sendOn(api, approval, (client, headers) =>
+      const saved = yield* Calls.sendOn(api, (client) =>
         client.system.updateBuildSettings({
-          headers,
           payload: {
             cpuMillis: Option.getOrElse(changed.cpuMillis, () => current.cpuMillis),
             memoryBytes: Option.getOrElse(changed.memoryBytes, () => current.memoryBytes),
@@ -268,11 +266,13 @@ const settingsSet = Command.make(
       yield* showSettings(saved);
     }),
 ).pipe(
-  Command.withDescription("Change what each build gets; unset flags keep their value (node admin)"),
+  Command.withDescription("Change what each build gets; unset flags keep their value (Node write)"),
 );
 
 const settings = Command.make("settings").pipe(
-  Command.withDescription("Read and change node-wide build limits (node admin)"),
+  Command.withDescription(
+    "Read and change node-wide build limits (Node read, Node write to change)",
+  ),
   Command.withSubcommands([settingsGet, settingsSet]),
 );
 

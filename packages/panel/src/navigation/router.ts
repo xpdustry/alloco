@@ -9,9 +9,10 @@
  *   /o/:org/members[/:role]               the organisation's page: Members, one role's holders
  *   /o/:org/roles|budget|integrations|settings   …and its other tabs
  *   /o/:org/shared                        what it shares and what is shared with it
- *   /approvals  /account                  person pages
+ *   /account                              the person's own page
+ *   /account/tokens/:token[?add=…]        one of their tokens, or a link asking to extend it
  *   /orgs                                 every organisation the person sees
- *   /node[/:tab]                          the node admin's page and its history
+ *   /node[/:tab]                          the node's page: health, people, roles, logs, history
  *   /recipes                              the node's recipes
  *   /node/recipes/:recipe                 one recipe: its YAML and every revision
  *   /bootstrap  /invite?code=…            ways in, shown signed out too
@@ -43,7 +44,7 @@ export const PROJECT_TABS = [
 ] as const;
 export type ProjectTab = (typeof PROJECT_TABS)[number];
 
-export const NODE_TABS = ["health", "people", "system", "logs", "history"] as const;
+export const NODE_TABS = ["health", "people", "roles", "system", "logs", "history"] as const;
 export type NodeTab = (typeof NODE_TABS)[number];
 
 export const ORG_TABS = ["members", "roles", "budget", "integrations", "settings"] as const;
@@ -74,8 +75,8 @@ export type Route =
       readonly role: string | null;
     }
   | { readonly page: "shared"; readonly org: string }
-  | { readonly page: "approvals" }
   | { readonly page: "account" }
+  | { readonly page: "token"; readonly token: string }
   | { readonly page: "orgs" }
   | { readonly page: "node"; readonly tab: NodeTab }
   | { readonly page: "recipes" }
@@ -155,11 +156,17 @@ const parseNode = ([tab = "health", ...extra]: Parts): Route => {
   return isNodeTab(tab) && extra.length === 0 ? { page: "node", tab } : NOT_FOUND;
 };
 
+const parseAccount = ([section, token, ...extra]: Parts): Route => {
+  if (section === undefined) return { page: "account" };
+  return section === "tokens" && token !== undefined && extra.length === 0
+    ? { page: "token", token }
+    : NOT_FOUND;
+};
+
 const PAGES = new Map<string, (rest: Parts) => Route>([
   ["", alone({ page: "root" })],
   ["o", parseOrg],
-  ["approvals", alone({ page: "approvals" })],
-  ["account", alone({ page: "account" })],
+  ["account", parseAccount],
   ["orgs", alone({ page: "orgs" })],
   ["node", parseNode],
   ["recipes", alone({ page: "recipes" })],
@@ -200,8 +207,8 @@ export const paths = {
   org: (org: string, tab: OrgTab, role: string | null = null) =>
     `/o/${segment(org)}/${tab}${role === null ? "" : `/${segment(role)}`}`,
   shared: (org: string) => `/o/${segment(org)}/shared`,
-  approvals: "/approvals",
   account: "/account",
+  token: (token: string) => `/account/tokens/${segment(token)}`,
   orgs: "/orgs",
   node: (tab: NodeTab = "health") => (tab === "health" ? "/node" : `/node/${tab}`),
   recipes: "/recipes",
@@ -430,6 +437,8 @@ const useRouteLocation = (): string => useSyncExternalStore(subscribeBrowser, sn
 export const useRoutePath = (): string => pathOf(useRouteLocation());
 
 export const useRoute = (): Route => parseRoute(useRoutePath());
+
+export const useRouteSearch = (): string => searchOf(useRouteLocation());
 
 export const useSearchParam = (name: string): string | null =>
   new URLSearchParams(searchOf(useRouteLocation())).get(name);

@@ -1,7 +1,7 @@
 import { Ids } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 
-import { ENDED_CAUSE, HALTED_CAUSE } from "./Causes.ts";
+import { ENDED_CAUSE, HALTED_CAUSE, QUEUED_CAUSE, WAITING_CAUSE } from "./Causes.ts";
 import * as Decisions from "./Decisions.ts";
 import * as Supervision from "./Supervision.ts";
 
@@ -21,9 +21,31 @@ const open: Decisions.OpenRun = {
   generation: 1,
   engineStartedAt: STARTED,
   startedAt: 2_000_000,
+  readyAt: 2_000_000,
+  probe: null,
+  readyBy: null,
 };
 
+const READY_WAIT_MS = 300_000;
+/** A run whose start got its turn at `NOW`. */
+const unready: Decisions.OpenRun = { ...open, readyAt: null, readyBy: NOW.wall + READY_WAIT_MS };
+const RUNNING: Decisions.Readiness = { kind: "running", intervalMs: 0, timeoutMs: READY_WAIT_MS };
+const PROBED: Decisions.Readiness = { kind: "probe", intervalMs: 2000, timeoutMs: READY_WAIT_MS };
+const HEALTH: Decisions.Readiness = { kind: "docker", intervalMs: 5000, timeoutMs: READY_WAIT_MS };
+const DATABASE = Ids.UnitId.make("unt_01hzzzzzzzzzzzzzzzzzzzzzzd");
+const CACHE = Ids.UnitId.make("unt_01hzzzzzzzzzzzzzzzzzzzzzzc");
+/** A start somebody asked for, and an automatic one the node gave a start slot. */
+const ASKED: Supervision.Memory = { ...Supervision.EMPTY, manual: true };
+const GRANTED: Supervision.Memory = {
+  ...Supervision.EMPTY,
+  slot: "held",
+  readyBy: NOW.mono + READY_WAIT_MS,
+};
+const at = (mono: number): Decisions.Now => ({ wall: NOW.wall, mono });
+
+/** Rows of a unit whose saved process is the applied one, unless `savedReadiness` says otherwise. */
 const rows = (overrides: Partial<Decisions.Rows> = {}): Decisions.Rows => ({
+  savedReadiness: overrides.readiness ?? RUNNING,
   unitId: UNIT,
   wanted: "running",
   state: "running",
@@ -33,7 +55,9 @@ const rows = (overrides: Partial<Decisions.Rows> = {}): Decisions.Rows => ({
   generation: 1,
   intent: null,
   held: false,
-  dependenciesRunning: true,
+  readiness: RUNNING,
+  blockers: [],
+  dependencyWaitMs: READY_WAIT_MS,
   configPending: false,
   ...overrides,
 });
@@ -48,6 +72,7 @@ const runningSeen = (
   finishedAt: null,
   exitCode: null,
   oomKilled: false,
+  health: null,
   ...overrides,
 });
 
@@ -262,6 +287,8 @@ describe("lifecycle/reconciler/Decisions table", () => {
       containerId: CONTAINER,
       engineStartedAt: STARTED,
       generation: 5,
+      ready: true,
+      readyBy: null,
     });
     assert.deepStrictEqual(plan.state, { state: "running", cause: null });
   });
@@ -299,31 +326,45 @@ describe("lifecycle/reconciler/Decisions table", () => {
     assert.isTrue(Decisions.isQuiet(plan));
   });
 
-  it("waitingOnDependencies: waits up to two minutes, then starts anyway", () => {
-    const waiting = rows({ openRun: null, state: "stopped", dependenciesRunning: false });
-    const first = decide(waiting, null);
-    assert.strictEqual(first.row, "waitingOnDependencies");
-    assert.deepStrictEqual(first.state, {
-      state: "waiting",
-      cause: "Waiting for its dependencies.",
+  it("waitingOnDependencies: a dependency that is not starting is waited for five minutes", () => {
+    const waiting = rows({
+      openRun: null,
+      state: "stopped",
+      blockers: [{ _tag: "idle", unitId: DATABASE }],
     });
-    assert.strictEqual(first.wakeAt, NOW.mono + Decisions.DEPENDENCY_WAIT_MS);
-    const later = { wall: NOW.wall, mono: NOW.mono + Decisions.DEPENDENCY_WAIT_MS };
-    assert.strictEqual(decide(waiting, null, first.memory, WATCHING, later).row, "start");
+    const first = decide(waiting, null, ASKED);
+    assert.strictEqual(first.row, "waitingOnDependencies");
+    assert.deepStrictEqual(first.state, { state: "waiting", cause: WAITING_CAUSE });
+    assert.strictEqual(first.wakeAt, NOW.mono + READY_WAIT_MS);
+    assert.strictEqual(first.memory.slot, "none", "a unit waiting on others holds no start slot");
+    const later = decide(waiting, null, first.memory, WATCHING, at(NOW.mono + READY_WAIT_MS));
+    assert.strictEqual(later.row, "start");
+    assert.deepStrictEqual(later.waitedOutFor, [DATABASE], "and says whom it gave up on");
+    assert.isFalse(later.startAnyway);
   });
 
   it("startAnyway: a person's start ahead of its dependencies goes, once", () => {
-    const waiting = rows({ openRun: null, state: "waiting", dependenciesRunning: false });
+    const waiting = rows({
+      openRun: null,
+      state: "waiting",
+      blockers: [{ _tag: "idle", unitId: DATABASE }],
+    });
     const asked = { ...Supervision.EMPTY, startAnyway: "person:alice", waitingSince: NOW.mono };
     const plan = decide(waiting, null, asked);
     assert.strictEqual(plan.row, "start");
     assert.isTrue(plan.startAnyway);
+    assert.deepStrictEqual(plan.waitedOutFor, [], "nobody timed out: somebody decided");
     assert.isNull(plan.memory.startAnyway, "for this start only");
   });
 
   it("start: a fresh start after a person's start, a reuse after a crash", () => {
-    const fresh = decide(rows({ openRun: null, state: "starting" }), null);
+    const fresh = decide(rows({ openRun: null, state: "starting" }), null, ASKED);
     assert.deepStrictEqual(fresh.action, { _tag: "start", reuse: false, applies: false });
+    assert.strictEqual(
+      fresh.memory.readyBy,
+      NOW.mono + READY_WAIT_MS,
+      "its readiness wait is timed from here",
+    );
     assert.isNull(fresh.state);
     const crashed = decide(
       rows({
@@ -333,9 +374,10 @@ describe("lifecycle/reconciler/Decisions table", () => {
         lastRun: { exitedAt: 2_060_000, cause: "crash" },
       }),
       exited(1),
-      { ...Supervision.EMPTY, streak: 1, due: NOW.mono },
+      { ...GRANTED, streak: 1, due: NOW.mono },
     );
     assert.deepStrictEqual(crashed.action, { _tag: "start", reuse: true, applies: false });
+    assert.strictEqual(crashed.memory.slot, "held", "its slot is kept until the run is ready");
     assert.isNull(crashed.state, "a crash restart keeps saying why");
   });
 
@@ -347,7 +389,7 @@ describe("lifecycle/reconciler/Decisions table", () => {
       lastRun: { exitedAt: 2_060_000, cause: "crash" },
       configPending: true,
     });
-    const memory = { ...Supervision.EMPTY, streak: 1, due: NOW.mono };
+    const memory = { ...GRANTED, streak: 1, due: NOW.mono };
     const applied = decide(pending, exited(1), memory);
     assert.deepStrictEqual(
       applied.action,
@@ -366,6 +408,409 @@ describe("lifecycle/reconciler/Decisions table", () => {
       "nothing pending: the container as it was",
     );
   });
+
+  it("start: a start is given the wait of the process it starts, not of the one applied", () => {
+    const LONGER = 10 * READY_WAIT_MS;
+    const edited = rows({
+      openRun: null,
+      state: "stopped",
+      readiness: PROBED,
+      savedReadiness: { ...PROBED, timeoutMs: LONGER },
+      configPending: true,
+    });
+    const queued = decide(edited, null);
+    assert.strictEqual(queued.row, "queued");
+    assert.strictEqual(queued.memory.readyWithinMs, LONGER);
+    const asked = decide(edited, null, ASKED);
+    assert.strictEqual(asked.action?._tag, "start");
+    assert.strictEqual(asked.memory.readyBy, NOW.mono + LONGER);
+
+    const crashed = {
+      ...edited,
+      state: "starting" as const,
+      cause: "Crashed.",
+      lastRun: { exitedAt: 2_060_000, cause: "crash" as const },
+    };
+    const memory = { ...ASKED, streak: 1, due: NOW.mono };
+    const fresh = decide(crashed, exited(1), memory);
+    assert.deepStrictEqual(fresh.action, { _tag: "start", reuse: false, applies: true });
+    assert.strictEqual(fresh.memory.readyBy, NOW.mono + LONGER);
+    const reused = Decisions.decide(crashed, exited(1), WATCHING, memory, NOW, {
+      ...Supervision.POLICY,
+      crashRestartWithPendingConfig: "reuse",
+    });
+    assert.deepStrictEqual(reused.action, { _tag: "start", reuse: true, applies: false });
+    assert.strictEqual(
+      reused.memory.readyBy,
+      NOW.mono + READY_WAIT_MS,
+      "the container as it was keeps the wait it was made with",
+    );
+  });
+});
+
+describe("lifecycle/reconciler/Decisions start queue", () => {
+  const stopped = rows({ openRun: null, state: "stopped" });
+
+  it("queued: an automatic start waits for a slot, and records why", () => {
+    const plan = decide(stopped, null);
+    assert.strictEqual(plan.row, "queued");
+    assert.deepStrictEqual(plan.state, { state: "waiting", cause: QUEUED_CAUSE });
+    assert.deepStrictEqual(plan.action, { _tag: "none" });
+    assert.strictEqual(plan.memory.slot, "queued");
+    assert.strictEqual(plan.memory.readyWithinMs, READY_WAIT_MS, "what its grant will give it");
+    assert.isNull(plan.memory.readyBy, "no clock runs while it is queued");
+    assert.isNull(plan.wakeAt, "the grant wakes it");
+    const again = decide({ ...stopped, state: "waiting", cause: QUEUED_CAUSE }, null, plan.memory);
+    assert.isTrue(Decisions.isQuiet(again), "queued passes write nothing");
+  });
+
+  it("queued: a granted slot starts the unit and stays its own", () => {
+    const granted = Supervision.granted(decide(stopped, null).memory, NOW.mono - 1000);
+    const plan = decide(stopped, null, granted);
+    assert.strictEqual(plan.row, "start");
+    assert.strictEqual(plan.memory.slot, "held");
+    assert.strictEqual(
+      plan.memory.readyBy,
+      NOW.mono - 1000 + READY_WAIT_MS,
+      "its deadline is the one its grant set, not moved by the pass that starts it",
+    );
+  });
+
+  it("queued: a slot past its deadline is no longer the unit's, which queues again", () => {
+    const overdue = { ...GRANTED, readyBy: NOW.mono };
+    const plan = decide({ ...stopped, state: "waiting", cause: QUEUED_CAUSE }, null, overdue);
+    assert.strictEqual(plan.row, "queued");
+    assert.strictEqual(plan.memory.slot, "queued");
+    assert.isNull(plan.memory.readyBy);
+  });
+
+  it("queued: a start somebody asked for jumps the queue and holds no slot", () => {
+    const plan = decide(stopped, null, { ...ASKED, slot: "queued" });
+    assert.strictEqual(plan.row, "start");
+    assert.strictEqual(plan.memory.slot, "none");
+  });
+
+  it("queued: a start asked of a unit that runs is used up, so its crash restart queues", () => {
+    const asked = Supervision.admitted(Supervision.EMPTY);
+    const steady = decide(rows(), runningSeen(), asked);
+    assert.strictEqual(steady.row, "steady");
+    assert.isFalse(steady.memory.manual, "nothing was left to start");
+    const crashed = decide(rows(), exited(1), {
+      ...steady.memory,
+      events: [die(1)],
+    });
+    assert.strictEqual(crashed.row, "backingOff");
+    const due = crashed.memory.due ?? 0;
+    const restart = decide(
+      rows({ openRun: null, state: "starting", lastRun: { exitedAt: 2_060_000, cause: "crash" } }),
+      null,
+      crashed.memory,
+      WATCHING,
+      at(due),
+    );
+    assert.strictEqual(restart.row, "queued");
+  });
+
+  it("queued: a start asked of a unit held by an operation is used up once it runs", () => {
+    const plan = decide(rows({ held: true }), runningSeen(), ASKED);
+    assert.strictEqual(plan.row, "held");
+    assert.isFalse(plan.memory.manual);
+    const waiting = decide(rows({ held: true, openRun: null }), null, ASKED);
+    assert.isTrue(waiting.memory.manual, "it has not started yet");
+  });
+
+  it("queued: start anyway jumps the queue too", () => {
+    const asked = { ...Supervision.EMPTY, slot: "queued" as const, startAnyway: "person:alice" };
+    const plan = decide({ ...stopped, state: "waiting", cause: QUEUED_CAUSE }, null, asked);
+    assert.strictEqual(plan.row, "start");
+    assert.isFalse(plan.startAnyway, "it waited for a slot, not for a dependency");
+  });
+
+  it("queued: a unit waiting on others gives its place back", () => {
+    const blocked = { ...stopped, blockers: [{ _tag: "queued" as const, unitId: DATABASE }] };
+    const plan = decide(blocked, null, GRANTED);
+    assert.strictEqual(plan.row, "waitingOnDependencies");
+    assert.strictEqual(plan.memory.slot, "none");
+    assert.isNull(plan.wakeAt, "a queued dependency runs no clock");
+  });
+
+  it("a stop takes the unit out of the queue and frees its slot", () => {
+    for (const slot of ["queued", "held"] as const) {
+      const plan = decide(rows({ openRun: null, wanted: "stopped", state: "stopped" }), null, {
+        ...Supervision.EMPTY,
+        slot,
+        readyWithinMs: slot === "queued" ? READY_WAIT_MS : null,
+        readyBy: slot === "held" ? NOW.mono + READY_WAIT_MS : null,
+      });
+      assert.strictEqual(plan.row, "stopped");
+      assert.strictEqual(plan.memory.slot, "none");
+      assert.isNull(plan.memory.readyWithinMs);
+      assert.isNull(plan.memory.readyBy);
+    }
+  });
+
+  it("queued: what ran keeps its place in the budget while it waits, a start from stopped asks", () => {
+    // Recorded running, its run closed, nothing runs: the node came back from a reboot.
+    const rebooted = decide(rows({ openRun: null, state: "running" }), null);
+    assert.strictEqual(rebooted.row, "queued");
+    assert.isTrue(rebooted.memory.admitted, "a lowered budget never evicts what ran");
+    const waited = decide(rows({ openRun: null, state: "waiting" }), null, rebooted.memory);
+    assert.isTrue(waited.memory.admitted, "and it stays so while queued");
+    const granted = decide(
+      rows({ openRun: null, state: "waiting" }),
+      null,
+      Supervision.granted(waited.memory, NOW.mono),
+    );
+    assert.strictEqual(granted.row, "start");
+    assert.isTrue(granted.memory.admitted, "the start does not ask again");
+
+    assert.isFalse(decide(stopped, null).memory.admitted, "the pass admits it as it queues");
+    const blocked = { ...stopped, blockers: [{ _tag: "queued" as const, unitId: DATABASE }] };
+    const kept = decide(blocked, null, { ...Supervision.EMPTY, admitted: true });
+    assert.strictEqual(kept.row, "waitingOnDependencies");
+    assert.isTrue(kept.memory.admitted);
+    const off = decide(rows({ openRun: null, wanted: "stopped", state: "waiting" }), null, {
+      ...Supervision.EMPTY,
+      admitted: true,
+    });
+    assert.isFalse(off.memory.admitted, "a start that is off holds nothing");
+  });
+
+  it("adopt: a container found running takes no slot", () => {
+    const plan = decide(rows({ openRun: null, state: "starting" }), runningSeen(), {
+      ...Supervision.EMPTY,
+      slot: "queued",
+    });
+    assert.strictEqual(plan.row, "adopt");
+    assert.strictEqual(plan.memory.slot, "none");
+  });
+
+  it("a crash gives the slot back before the restart queues", () => {
+    const crashed = decide(rows(), exited(1), { ...GRANTED, events: [die(1)] });
+    assert.strictEqual(crashed.row, "backingOff");
+    assert.strictEqual(crashed.memory.slot, "none");
+    assert.isNull(crashed.memory.readyBy);
+  });
+});
+
+describe("lifecycle/reconciler/Decisions dependencies", () => {
+  const blocked = (...blockers: ReadonlyArray<Decisions.Blocker>) =>
+    rows({ openRun: null, state: "stopped", blockers });
+
+  it("a dependency that has its turn is given until its own readiness wait ends", () => {
+    const readyBy = NOW.mono + 40_000;
+    const waiting = blocked({ _tag: "starting", unitId: DATABASE, readyBy });
+    const first = decide(waiting, null, ASKED);
+    assert.strictEqual(first.row, "waitingOnDependencies");
+    assert.strictEqual(first.wakeAt, readyBy);
+    assert.isNull(first.memory.waitingSince, "the dependent's own clock does not run");
+    const before = decide(waiting, null, first.memory, WATCHING, at(readyBy - 1));
+    assert.strictEqual(before.row, "waitingOnDependencies");
+    const after = decide(waiting, null, first.memory, WATCHING, at(readyBy));
+    assert.strictEqual(after.row, "start");
+    assert.deepStrictEqual(after.waitedOutFor, [DATABASE]);
+  });
+
+  it("no clock runs while the dependency is queued, however long", () => {
+    const waiting = blocked({ _tag: "queued", unitId: DATABASE });
+    const first = decide(waiting, null, ASKED);
+    const muchLater = decide(waiting, null, first.memory, WATCHING, at(NOW.mono + 86_400_000));
+    assert.strictEqual(muchLater.row, "waitingOnDependencies");
+    assert.isNull(muchLater.wakeAt);
+    assert.isTrue(
+      Decisions.isQuiet(
+        decide(
+          { ...waiting, state: "waiting", cause: WAITING_CAUSE },
+          null,
+          first.memory,
+          WATCHING,
+          at(NOW.mono + 86_400_000),
+        ),
+      ),
+    );
+  });
+
+  it("the clock starts when the dependency gets its slot, not when the dependent began to wait", () => {
+    const queued = blocked({ _tag: "queued", unitId: DATABASE });
+    const first = decide(queued, null, ASKED);
+    const slotted = NOW.mono + 2 * READY_WAIT_MS;
+    const starting = blocked({
+      _tag: "starting",
+      unitId: DATABASE,
+      readyBy: slotted + READY_WAIT_MS,
+    });
+    const plan = decide(starting, null, first.memory, WATCHING, at(slotted + 1000));
+    assert.strictEqual(plan.row, "waitingOnDependencies");
+    assert.strictEqual(plan.wakeAt, slotted + READY_WAIT_MS);
+  });
+
+  it("waits for the slowest, and names only those that were late", () => {
+    const waiting = blocked(
+      { _tag: "starting", unitId: DATABASE, readyBy: NOW.mono + 10_000 },
+      { _tag: "starting", unitId: CACHE, readyBy: NOW.mono + 30_000 },
+    );
+    const first = decide(waiting, null, ASKED);
+    assert.strictEqual(first.wakeAt, NOW.mono + 10_000);
+    const between = decide(waiting, null, first.memory, WATCHING, at(NOW.mono + 10_000));
+    assert.strictEqual(between.row, "waitingOnDependencies");
+    assert.strictEqual(between.wakeAt, NOW.mono + 30_000);
+    // The database became ready meanwhile: only the cache is still a blocker.
+    const late = blocked({ _tag: "starting", unitId: CACHE, readyBy: NOW.mono + 30_000 });
+    const plan = decide(late, null, between.memory, WATCHING, at(NOW.mono + 30_000));
+    assert.strictEqual(plan.row, "start");
+    assert.deepStrictEqual(plan.waitedOutFor, [CACHE]);
+  });
+
+  it("an automatic start that waited out its dependencies still queues for a slot", () => {
+    const waiting = blocked({ _tag: "starting", unitId: DATABASE, readyBy: NOW.mono });
+    const queued = decide(waiting, null);
+    assert.strictEqual(queued.row, "queued");
+    assert.deepStrictEqual(queued.waitedOutFor, [], "nothing is said until it starts");
+    const started = decide(waiting, null, Supervision.granted(queued.memory, NOW.mono));
+    assert.strictEqual(started.row, "start");
+    assert.deepStrictEqual(started.waitedOutFor, [DATABASE]);
+  });
+
+  it("a running unit is left alone whatever its dependencies do", () => {
+    const plan = decide(rows({ blockers: [{ _tag: "idle", unitId: DATABASE }] }), runningSeen());
+    assert.strictEqual(plan.row, "steady");
+    assert.isTrue(Decisions.isQuiet(plan));
+  });
+});
+
+describe("lifecycle/reconciler/Decisions readiness", () => {
+  const started = GRANTED;
+  const probed = rows({ openRun: unready, readiness: PROBED });
+
+  it("running: a recorded run without a readiness check is ready as it is seen", () => {
+    const plan = decide(rows({ openRun: unready }), runningSeen(), started);
+    assert.isTrue(plan.ready);
+    assert.strictEqual(plan.memory.slot, "none", "and its start slot is free");
+    assert.isFalse(Decisions.isQuiet(plan), "the pass records it");
+  });
+
+  it("probe: an unready run is probed at its interval and keeps its slot", () => {
+    const first = decide(probed, runningSeen(), started);
+    assert.deepStrictEqual(first.action, { _tag: "probe" });
+    assert.isFalse(first.ready);
+    assert.strictEqual(first.memory.slot, "held");
+    assert.strictEqual(first.wakeAt, NOW.mono + 2000);
+    assert.isTrue(Decisions.isQuiet(first), "a probing pass writes nothing itself");
+    const early = decide(probed, runningSeen(), first.memory, WATCHING, at(NOW.mono + 500));
+    assert.deepStrictEqual(early.action, { _tag: "none" }, "an event in between does not probe");
+    assert.strictEqual(early.wakeAt, NOW.mono + 2000);
+    const due = decide(probed, runningSeen(), early.memory, WATCHING, at(NOW.mono + 2000));
+    assert.deepStrictEqual(due.action, { _tag: "probe" });
+  });
+
+  it("probe: the wait running out frees the slot, says so once, and keeps probing slowly", () => {
+    const deadline = NOW.mono + READY_WAIT_MS;
+    const before = decide(probed, runningSeen(), started, WATCHING, at(deadline - 1));
+    assert.isFalse(before.readyLate);
+    assert.strictEqual(before.memory.slot, "held");
+    assert.strictEqual(before.wakeAt, deadline - 1 + 2000 > deadline ? deadline : null);
+    const late = decide(probed, runningSeen(), before.memory, WATCHING, at(deadline));
+    assert.isTrue(late.readyLate);
+    assert.strictEqual(late.memory.slot, "none");
+    assert.isFalse(Decisions.isQuiet(late), "History is told");
+    const after = decide(probed, runningSeen(), late.memory, WATCHING, at(deadline + 30_000));
+    assert.isFalse(after.readyLate, "once");
+    assert.deepStrictEqual(after.action, { _tag: "probe" }, "it may still become ready");
+    assert.strictEqual(after.wakeAt, deadline + 60_000);
+  });
+
+  it("probe: a ready run is not probed again", () => {
+    const plan = decide(rows({ readiness: PROBED }), runningSeen(), started);
+    assert.deepStrictEqual(plan.action, { _tag: "none" });
+    assert.isFalse(plan.ready);
+    assert.strictEqual(plan.memory.slot, "none");
+  });
+
+  it("docker: ready once the image's HEALTHCHECK reports healthy", () => {
+    const checked = rows({ openRun: unready, readiness: HEALTH });
+    const starting = decide(checked, runningSeen({ health: "starting" }), started);
+    assert.isFalse(starting.ready);
+    assert.deepStrictEqual(starting.action, { _tag: "none" }, "docker inspect is the check");
+    assert.deepStrictEqual(starting.probe, {
+      ok: false,
+      detail: "The image's HEALTHCHECK reports starting.",
+    });
+    assert.strictEqual(starting.wakeAt, NOW.mono + 5000);
+    const same = decide(
+      rows({ openRun: { ...unready, probe: starting.probe }, readiness: HEALTH }),
+      runningSeen({ health: "starting" }),
+      starting.memory,
+      WATCHING,
+      at(NOW.mono + 5000),
+    );
+    assert.isNull(same.probe, "the same answer is not recorded twice");
+    assert.isTrue(Decisions.isQuiet(same));
+    const healthy = decide(checked, runningSeen({ health: "healthy" }), starting.memory);
+    assert.isTrue(healthy.ready);
+    assert.strictEqual(healthy.memory.slot, "none");
+  });
+
+  it("docker: an image without a HEALTHCHECK never becomes ready, and says why", () => {
+    const plan = decide(rows({ openRun: unready, readiness: HEALTH }), runningSeen(), started);
+    assert.isFalse(plan.ready);
+    assert.deepStrictEqual(plan.probe, { ok: false, detail: "The image has no HEALTHCHECK." });
+  });
+
+  it("adopt: an adopted run is ready only if running is all its readiness asks", () => {
+    const adopted = decide(
+      rows({ openRun: null, state: "starting", readiness: PROBED }),
+      runningSeen(),
+    );
+    assert.strictEqual(adopted.adopt?.ready, false);
+    assert.strictEqual(adopted.wakeAt, NOW.mono, "the next pass checks it");
+    assert.strictEqual(adopted.memory.readyBy, NOW.mono + READY_WAIT_MS);
+    assert.strictEqual(adopted.adopt?.readyBy, NOW.wall + READY_WAIT_MS, "kept on its run row");
+    assert.strictEqual(adopted.memory.slot, "none");
+  });
+
+  it("probe: the deadline a start was given does not move when its wait is changed", () => {
+    const longer = { ...probed, readiness: { ...PROBED, timeoutMs: 10 * READY_WAIT_MS } };
+    const late = decide(longer, runningSeen(), started, WATCHING, at(NOW.mono + READY_WAIT_MS));
+    assert.isTrue(late.readyLate);
+    assert.strictEqual(late.memory.slot, "none");
+  });
+
+  it("probe: a run this process has no memory of keeps the deadline its row recorded", () => {
+    const left = 30_000;
+    const recorded = rows({
+      openRun: { ...unready, readyBy: NOW.wall + left },
+      readiness: PROBED,
+    });
+    const first = decide(recorded, runningSeen(), Supervision.EMPTY);
+    assert.strictEqual(first.memory.readyBy, NOW.mono + left, "on this process's clock");
+    assert.isFalse(first.readyLate);
+    const late = decide(recorded, runningSeen(), first.memory, WATCHING, {
+      wall: NOW.wall + left,
+      mono: NOW.mono + left,
+    });
+    assert.isTrue(late.readyLate, "not a whole wait more");
+  });
+
+  it("a restart resets readiness: the new run is judged from its own start", () => {
+    const crashed = decide(probed, exited(1), { ...started, events: [die(1)], probedAt: 5 });
+    assert.isNull(crashed.memory.readyBy);
+    assert.isNull(crashed.memory.probedAt);
+    assert.isFalse(crashed.memory.readyLate);
+  });
+
+  it("healthy: a run that lasted says so once", () => {
+    const seen = { containerId: CONTAINER, startedAt: STARTED, at: NOW.mono };
+    const memory = { ...Supervision.EMPTY, runSeen: seen };
+    const young = decide(rows(), runningSeen(), memory);
+    assert.isFalse(young.healthy);
+    assert.strictEqual(young.wakeAt, NOW.mono + Supervision.POLICY.healthyRunMs);
+    const lasted = at(NOW.mono + Supervision.POLICY.healthyRunMs);
+    const old = decide(rows(), runningSeen(), young.memory, WATCHING, lasted);
+    assert.isTrue(old.healthy);
+    const again = decide(rows(), runningSeen(), old.memory, WATCHING, lasted);
+    assert.isFalse(again.healthy);
+    assert.isNull(again.wakeAt);
+  });
 });
 
 describe("lifecycle/reconciler/Decisions judge", () => {
@@ -376,7 +821,7 @@ describe("lifecycle/reconciler/Decisions judge", () => {
       exited(137, { startedAt: old.engineStartedAt, finishedAt: DAEMON - SECOND }),
     );
     assert.strictEqual(plan.close?.rule, "engineRestart");
-    assert.strictEqual(plan.row, "start", "and the unit starts again");
+    assert.strictEqual(plan.row, "queued", "and the unit queues to start again");
   });
 
   it("engineRestart: an end heard as a stop, the daemon starting right after, is the engine's", () => {
@@ -392,7 +837,7 @@ describe("lifecycle/reconciler/Decisions judge", () => {
     const later = { wall: NOW.wall, mono: NOW.mono + 3000 };
     const plan = decide(rows({ openRun: old }), seen, memory, WATCHING, later);
     assert.strictEqual(plan.close?.rule, "engineRestart");
-    assert.strictEqual(plan.row, "start");
+    assert.strictEqual(plan.row, "queued");
   });
 
   it("unwatched: no stream across its end is an unknown end, and the unit starts again", () => {
@@ -402,7 +847,7 @@ describe("lifecycle/reconciler/Decisions judge", () => {
     });
     assert.strictEqual(plan.close?.rule, "unwatched");
     assert.strictEqual(plan.close?.cause, "unknown");
-    assert.strictEqual(plan.row, "start");
+    assert.strictEqual(plan.row, "queued");
   });
 
   it("dieMissing: waits for the die a second at a time, then names the end unknown", () => {
@@ -537,7 +982,7 @@ describe("lifecycle/reconciler/Supervision", () => {
         Decisions.rowNumber("stoppedOutside"),
         Decisions.rowNumber("start"),
       ],
-      [1, 5, 14],
+      [1, 5, 15],
     );
   });
 
@@ -598,6 +1043,16 @@ describe("lifecycle/reconciler/Supervision", () => {
       [admitted.crashes, admitted.streak, admitted.due, admitted.retries],
       [[], 0, null, 0],
     );
+  });
+
+  it("gives back the slot of an automatic start that a person's start takes over", () => {
+    const deadline = { readyBy: 9000, readyWithinMs: null };
+    for (const slot of ["queued", "held"] as const) {
+      const admitted = Supervision.admitted({ ...Supervision.EMPTY, slot, ...deadline });
+      assert.strictEqual(admitted.slot, "none");
+      assert.isFalse(Supervision.holdsSlot(admitted, 0));
+      assert.strictEqual(admitted.readyBy, 9000, "a run already up keeps its deadline");
+    }
   });
 
   it("paces drift stops of one episode: at once, then 1 s, 2 s, doubling", () => {

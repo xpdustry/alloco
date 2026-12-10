@@ -23,24 +23,17 @@ const listOf = (api: Client.V1, holder: Holder) =>
     ? Calls.call(api.catalog.listProjectVariables({ params: { projectId: holder.projectId } }))
     : Calls.call(api.catalog.listUnitVariables({ params: { unitId: holder.unitId } }));
 
-const editOf = (
-  api: Client.V1,
-  holder: Holder,
-  headers: Calls.Approved,
-  edits: ReadonlyArray<Catalog.VariableEdit>,
-) =>
+const editOf = (api: Client.V1, holder: Holder, edits: ReadonlyArray<Catalog.VariableEdit>) =>
   holder.kind === "project"
     ? Calls.call(
         api.catalog.editProjectVariables({
           params: { projectId: holder.projectId },
-          headers,
           payload: { edits },
         }),
       )
     : Calls.call(
         api.catalog.editUnitVariables({
           params: { unitId: holder.unitId },
-          headers,
           payload: { edits },
         }),
       );
@@ -144,15 +137,14 @@ const variableSet = Command.make(
       Flag.withDefault(false),
     ),
     revision: Args.revision,
-    approval: Calls.approval,
   },
-  ({ project, unit, key: name, value, file, env, secret, revision, approval }) =>
+  ({ project, unit, key: name, value, file, env, secret, revision }) =>
     Effect.gen(function* () {
       const holder = yield* holderOf({ project, unit });
       const written = yield* valueOf(value, { file, env }, secret);
-      const edited = yield* Calls.send(approval, (api, headers) =>
+      const edited = yield* Calls.send((api) =>
         Effect.flatMap(revisionOf(api, holder, name, revision), (based) =>
-          editOf(api, holder, headers, [
+          editOf(api, holder, [
             {
               op: "set",
               key: name,
@@ -169,15 +161,15 @@ const variableSet = Command.make(
 
 const variableDelete = Command.make(
   "delete",
-  { ...holderFlags, key, revision: Args.revision, approval: Calls.approval },
-  ({ project, unit, key: name, revision, approval }) =>
+  { ...holderFlags, key, revision: Args.revision },
+  ({ project, unit, key: name, revision }) =>
     Effect.gen(function* () {
       const holder = yield* holderOf({ project, unit });
-      const edited = yield* Calls.send(approval, (api, headers) =>
+      const edited = yield* Calls.send((api) =>
         Effect.flatMap(revisionOf(api, holder, name, revision), (based) =>
           based === null
             ? stop(EXIT.notFound, `error: no variable ${name}`)
-            : editOf(api, holder, headers, [{ op: "remove", key: name, revision: based }]),
+            : editOf(api, holder, [{ op: "remove", key: name, revision: based }]),
         ),
       );
       yield* showEdited(edited);
@@ -190,12 +182,14 @@ const variableReveal = Command.make(
   "reveal",
   { ...holderFlags, key },
   ({ project, unit, key: name }) =>
-    Effect.flatMap(holderOf({ project, unit }), (holder) =>
-      Calls.read((api) => revealOf(api, holder, name), showRevealed),
-    ),
+    Effect.gen(function* () {
+      const holder = yield* holderOf({ project, unit });
+      const revealed = yield* Calls.send((api) => revealOf(api, holder, name));
+      yield* showRevealed(revealed);
+    }),
 ).pipe(
   Command.withDescription(
-    "Print a secret's value; recorded in History, and only for a signed-in person, never a token",
+    "Print a secret's value; recorded in History (Config write where it is set)",
   ),
 );
 

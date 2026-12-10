@@ -1,33 +1,39 @@
 /** MCP tool handlers call `/v1` through the typed HTTP client and never invoke domain services directly. */
 import {
+  Access,
   type Api,
   type Backups,
   type Catalog,
-  Errors,
   type Gateway,
-  type Ids,
+  Ids,
   Refusals,
-  type Runtime,
+  Runtime,
 } from "@alloco/contract";
+import { Printable, TokenExtension } from "@alloco/contract/pure";
 import type { Tool } from "effect/ai";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { Base64 } from "effect/encoding";
+import * as Exit from "effect/Exit";
 import type { HttpApiClient } from "effect/http-api";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import {
+  ALERT_PAGE,
   BUILD_PAGE,
+  CHECK_BOUNDS,
   MAX_LOG_LINES,
   MAX_TEXT_CHARS,
   METRIC_POINTS,
   tools,
   type Refused,
+  WAIT_MS,
 } from "./Tools.ts";
 
 export type V1 = HttpApiClient.ForApi<typeof Api>;
@@ -37,7 +43,7 @@ type Params<N extends keyof Tools> = Tool.Parameters<Tools[N]>;
 const HINTS: Readonly<Record<number, string>> = {
   400: "Malformed request: check arguments against the tool schema.",
   401: "Credential missing, expired, or revoked: configure a valid token.",
-  403: "Missing required permission (see problem.missing), or the approval request was rejected.",
+  403: "Refused (see problem.detail).",
   404: "Resource not found or not visible: verify IDs with alloco_overview.",
   409: "State conflict (see problem.code): re-read current state before retrying.",
   413: "Too large for one tool result.",
@@ -49,10 +55,13 @@ const STALE_HINT =
   "This changed since you read it. Read it again and review your change before retrying.";
 
 const RECIPE_HINT =
-  "This organisation does not run that recipe: pick one alloco_recipes_list returns for its `organisationId`, or ask the node admin to allow it.";
+  "This organisation does not run that recipe: pick one alloco_recipes_list returns for its `organisationId`, or ask someone holding Node write on the node to allow it.";
+
+const REPORT_HINT =
+  "alloco_node_status still says whether the engine and gateway are up and how much room the node has.";
 
 const RECIPES_ONLY_HINT =
-  "This organisation only runs recipe servers: create it from a `recipeRevisionId` alloco_recipes_list returns for its `organisationId`, not from an image, process or build. Only the node admin can change that.";
+  "This organisation only runs recipe servers: create it from a `recipeRevisionId` alloco_recipes_list returns for its `organisationId`, not from an image, process or build. Only someone holding Node write on the node can change that.";
 
 /** The node's reason for refusing a custom workload in an organisation that only runs recipes. */
 const RECIPES_ONLY = "This organisation only runs recipes.";
@@ -67,8 +76,49 @@ const hintOf = (status: number, problem: Readonly<Record<string, unknown>>) => {
   );
 };
 
+const decodeMissing = Schema.decodeUnknownOption(Schema.Array(Access.MissingRight));
+
+const rightOf = (right: Access.MissingRight) => {
+  switch (right.kind) {
+    case "level":
+      return `${right.category}:${right.level} on ${right.scope}`;
+    case "membership":
+      return `a membership on ${right.scope}`;
+    case "person":
+      return "a person signed in";
+  }
+};
+
+/** What a 403 that names missing rights tells the agent to do about them. */
+const missingHint = (
+  missing: ReadonlyArray<Access.MissingRight>,
+  extendUrl: string | undefined,
+) => {
+  const lacks = `Missing ${missing.map(rightOf).join(", ")}.`;
+  if (extendUrl !== undefined) {
+    return `${lacks} Hand \`extendUrl\` to the token's owner: opening it adds exactly these grants. Retrying before they have is pointless.`;
+  }
+  if (missing.some((right) => right.kind === "person")) {
+    return `${lacks} Only a person signed in may do this, so no link can help: ask the token's owner to do it.`;
+  }
+  return `${lacks} The token's owner lacks it too, so no link can help: someone with Access there must grant the owner first.`;
+};
+
 const refused = (status: number, title: string, problem: Readonly<Record<string, unknown>>) => {
-  const answer: Refused = { status, title, hint: hintOf(status, problem), problem };
+  const missing = status === 403 ? decodeMissing(problem["missing"]) : Option.none();
+  if (Option.isNone(missing) || missing.value.length === 0) {
+    const answer: Refused = { status, title, hint: hintOf(status, problem), problem };
+    return answer;
+  }
+  const extendUrl = Predicate.isString(problem["extendUrl"]) ? problem["extendUrl"] : undefined;
+  const answer: Refused = {
+    status,
+    title,
+    hint: missingHint(missing.value, extendUrl),
+    missing: missing.value,
+    ...(extendUrl === undefined ? {} : { extendUrl }),
+    problem: Struct.omit(problem, ["missing", "extendUrl"]),
+  };
   return answer;
 };
 
@@ -94,8 +144,6 @@ const refusalOf = Effect.fn("Handlers.refusalOf")(function* (error: unknown) {
 const call = <A, E, R>(request: Effect.Effect<A, E, R>) =>
   Effect.catch(request, (error) => Effect.flatMap(refusalOf(error), Effect.fail));
 
-const isApproval = Schema.is(Errors.ApprovalPending);
-
 /** `None` when the node refuses the caller this read; any other failure stays one. */
 const ifReadable = <A, E, R>(request: Effect.Effect<A, E, R>) =>
   Effect.catchIf(
@@ -104,23 +152,99 @@ const ifReadable = <A, E, R>(request: Effect.Effect<A, E, R>) =>
     () => Effect.succeedNone,
   );
 
-interface Approved {
-  readonly "x-alloco-approval"?: Ids.RequestId;
+const change = <A, E, R>(request: Effect.Effect<A, E, R>) =>
+  Effect.map(call(request), (result) => ({ result }));
+
+const FINISHED: ReadonlySet<string> = new Set(["done", "failed", "cancelled", "needs_attention"]);
+
+/**
+ * The operation as last read, once it ended or `waitMs` passed, whatever the reads took: `None`
+ * when the deadline came before the first. A read failing mid-wait, as when the node restarts,
+ * leaves the last one; the first failing fails.
+ */
+const operationWithin = Effect.fn("Handlers.operationWithin")(function* (
+  api: V1,
+  operationId: Ids.OperationId,
+  waitMs: number,
+) {
+  const last = yield* Ref.make(Option.none<Runtime.Operation>());
+  const read = api.operations.getOperation({ params: { operationId } }).pipe(
+    Effect.map((snapshot) => snapshot.operation),
+    Effect.tap((operation) => Ref.set(last, Option.some(operation))),
+  );
+  const follow = Effect.gen(function* () {
+    let delay = 200;
+    let operation = yield* read;
+    while (!FINISHED.has(operation.state)) {
+      yield* Effect.sleep(delay);
+      delay = Math.min(delay * 2, 1000);
+      operation = yield* read;
+    }
+  });
+  const exit = yield* Effect.exit(Effect.timeoutOption(follow, waitMs));
+  const seen = yield* Ref.get(last);
+  if (Option.isNone(seen) && Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause);
+  return seen;
+});
+
+const isOperationId = Schema.is(Ids.OperationId);
+
+/** The operation a result names: its `operationId`, or its own `id` when it is one. */
+const operationNamed = (result: unknown) => {
+  if (Predicate.hasProperty(result, "operationId") && isOperationId(result.operationId)) {
+    return Option.some(result.operationId);
+  }
+  return Predicate.hasProperty(result, "id") && isOperationId(result.id)
+    ? Option.some(result.id)
+    : Option.none();
+};
+
+const unread = (operationId: Ids.OperationId) =>
+  `The request was accepted, but operation ${operationId} could not be read: check it with alloco_operation_get, and do not send the request again.`;
+
+const stillRunning = (id: Ids.OperationId) =>
+  `Operation ${id} is still running: check it with alloco_operation_get; do not send the request again.`;
+
+const NEXT: Readonly<Record<string, (operationId: Ids.OperationId) => string>> = {
+  running: stillRunning,
+  needs_attention: (id) =>
+    `Operation ${id} needs attention: read it with alloco_operation_get, then alloco_operation_recover.`,
+  failed: (id) =>
+    `Operation ${id} failed: see \`operation.problem\` and \`operation.error\`, and alloco_operation_get for its output.`,
+  cancelled: (id) => `Operation ${id} was cancelled: see \`operation.error\`.`,
+};
+
+interface Follow<A, E, R> {
+  /** What to answer after the wait, for a result that described the state before. */
+  readonly reread?: (result: A, operation: Runtime.Operation) => Effect.Effect<A, E, R>;
+  /** The change asked the operation to stop, so ending short of `done` needs no advice. */
+  readonly stops?: boolean;
 }
 
-const change = Effect.fn("Handlers.change")(function* <A, E, R>(
-  approval: Ids.RequestId | undefined,
-  send: (headers: Approved) => Effect.Effect<A | Errors.ApprovalPending, E, R>,
+/** {@link change}, then waits up to `waitMs` for the operation its result names. */
+const awaited = Effect.fn("Handlers.awaited")(function* <A, E, R, E2 = never, R2 = never>(
+  api: V1,
+  waitMs: number | undefined = WAIT_MS.default,
+  request: Effect.Effect<A, E, R>,
+  follow: Follow<A, E2, R2> = {},
 ) {
-  const answered = yield* call(
-    send(approval === undefined ? {} : { "x-alloco-approval": approval }),
-  );
-  if (!isApproval(answered)) return { status: "done" as const, result: answered };
-  return {
-    status: "approval_required" as const,
-    requestId: answered.requestId,
-    next: `No action was taken. Ask the token owner to approve ${answered.requestId}, then retry this tool with identical arguments and approval "${answered.requestId}".`,
-  };
+  const answered = yield* change(request);
+  if (waitMs === 0) return answered;
+  const named = operationNamed(answered.result);
+  if (Option.isNone(named)) return answered;
+  const waited = yield* Effect.result(operationWithin(api, named.value, waitMs));
+  if (Result.isFailure(waited)) return { ...answered, next: unread(named.value) };
+  // No read came back in time: the request was accepted, and its operation is the node's to finish.
+  if (Option.isNone(waited.success)) return { ...answered, next: stillRunning(named.value) };
+  const operation = waited.success.value;
+  const result =
+    follow.reread === undefined
+      ? answered.result
+      : yield* follow
+          .reread(answered.result, operation)
+          .pipe(Effect.orElseSucceed(() => answered.result));
+  const advice = follow.stops === true ? undefined : NEXT[operation.state]?.(named.value);
+  return { result, operation, ...(advice === undefined ? {} : { next: advice }) };
 });
 
 /** How a `/v1` call on `endpoint` fails. */
@@ -128,17 +252,15 @@ type Failure<Endpoint extends (...args: never) => Effect.Effect<unknown, unknown
   ReturnType<Endpoint>
 >;
 
-/** What one change sends: its answer, or the approval it waits for. */
+/** What one change sends. */
 type Sent<A, Endpoint extends (...args: never) => Effect.Effect<unknown, unknown>> = Effect.Effect<
-  A | Errors.ApprovalPending,
+  A,
   Failure<Endpoint>
 >;
 
-/** An empty `204` answers `null`, so `done` always carries a `result`. */
-const emptied = <E, R>(
-  request: Effect.Effect<Errors.ApprovalPending | void, E, R>,
-): Effect.Effect<Errors.ApprovalPending | null, E, R> =>
-  Effect.map(request, (answered) => (isApproval(answered) ? answered : null));
+/** An empty `204` answers `null`, so a change always carries a `result`. */
+const emptied = <E, R>(request: Effect.Effect<void, E, R>): Effect.Effect<null, E, R> =>
+  Effect.as(request, null);
 
 const overview = Effect.fn("Handlers.overview")(function* (api: V1) {
   const orgs = yield* api.access.listOrganisations();
@@ -169,6 +291,7 @@ const overview = Effect.fn("Handlers.overview")(function* (api: V1) {
       return {
         id: org.id,
         name: org.name,
+        revision: org.revision,
         budget: org.budget,
         recipePolicy: org.recipePolicy,
         dnsIntegrations: Option.getOrNull(
@@ -193,10 +316,20 @@ const overview = Effect.fn("Handlers.overview")(function* (api: V1) {
     query: { state: "needs_attention" },
   });
   const running = yield* api.operations.listOperations({ query: { state: "running" } });
+  const open = yield* ifReadable(
+    api.alerts.listAlerts({ query: { state: "open", limit: Runtime.MAX_PAGE_LIMIT } }),
+  );
   return {
     organisations,
     needsAttention: needsAttention.operations,
     running: running.operations,
+    openAlerts: Option.getOrNull(
+      Option.map(open, (list) => ({
+        count: list.alerts.length,
+        critical: Arr.filter(list.alerts, (alert) => alert.severity === "critical").length,
+        more: list.nextBefore !== null,
+      })),
+    ),
   };
 });
 
@@ -278,6 +411,66 @@ const readFile = Effect.fn("Handlers.readFile")(function* (
   };
 });
 
+/**
+ * What DNS or a provider said, short enough for a tool result and with nothing in it that would
+ * steer the terminal a client shows the result on.
+ */
+const clipped = (heard: string) => {
+  const text = Printable.escape(heard);
+  return text.length <= CHECK_BOUNDS.chars ? text : `${text.slice(0, CHECK_BOUNDS.chars)}…`;
+};
+
+const clippedOrNull = (heard: string | null) => (heard === null ? null : clipped(heard));
+
+const boundedCheck = (check: Gateway.DomainCheck): Gateway.DomainCheck => ({
+  ...check,
+  expected: Arr.map(Arr.take(check.expected, CHECK_BOUNDS.records), clipped),
+  found: Arr.map(Arr.take(check.found, CHECK_BOUNDS.records), (record) => ({
+    ...record,
+    value: clipped(record.value),
+  })),
+  omitted: check.omitted + Math.max(0, check.found.length - CHECK_BOUNDS.records),
+  resolver:
+    check.resolver === null
+      ? null
+      : {
+          ...check.resolver,
+          name: clippedOrNull(check.resolver.name),
+          reason: clippedOrNull(check.resolver.reason),
+        },
+  error: clippedOrNull(check.error),
+});
+
+/** A domain whose DNS check holds few enough records, and short enough, for one tool result. */
+const boundedDomain = (domain: Gateway.Domain): Gateway.Domain =>
+  domain.kind === "direct" || domain.lastCheck === null
+    ? domain
+    : {
+        ...domain,
+        lastCheck: {
+          ...domain.lastCheck,
+          summary: Printable.escape(domain.lastCheck.summary),
+          checks: Arr.map(domain.lastCheck.checks, boundedCheck),
+          warnings: Arr.map(domain.lastCheck.warnings, (warning) => ({
+            ...warning,
+            detail: Printable.escape(warning.detail),
+          })),
+        },
+      };
+
+/** What an HTTP domain that is not verified yet waits for, and what to do about it. */
+const unverifiedAdvice = (domain: Gateway.Domain | null) => {
+  if (domain === null || domain.kind === "direct" || domain.verification.verifiedAt !== null) {
+    return undefined;
+  }
+  const { name, value, zoneRecord } = domain.verification;
+  const zone =
+    zoneRecord === null
+      ? ""
+      : `, or TXT ${zoneRecord.name} = ${zoneRecord.value} to prove its whole zone`;
+  return `${domain.hostname} is not verified: ${domain.lastCheck?.summary ?? "no DNS check yet."} Publish TXT ${name} = ${value}${zone}, then retry; someone holding Node full can also verify it.`;
+};
+
 const unitDetail = Effect.fn("Handlers.unitDetail")(function* (api: V1, unitId: Ids.UnitId) {
   const { unit } = yield* api.catalog.getUnit({ params: { unitId } });
   const ports = yield* ifReadable(api.catalog.listPorts({ params: { unitId } }));
@@ -285,7 +478,7 @@ const unitDetail = Effect.fn("Handlers.unitDetail")(function* (api: V1, unitId: 
   return {
     unit,
     ports: Option.getOrNull(Option.map(ports, (list) => list.ports)),
-    domains: Option.getOrNull(Option.map(domains, (list) => list.domains)),
+    domains: Option.getOrNull(Option.map(domains, (list) => Arr.map(list.domains, boundedDomain))),
   };
 });
 
@@ -386,38 +579,31 @@ const listVariables = (api: V1, scope: Scope) =>
     ? api.catalog.listUnitVariables({ params: { unitId: scope.unitId } })
     : api.catalog.listProjectVariables({ params: { projectId: scope.projectId } });
 
-const editVariables = (api: V1, scope: Scope, headers: Approved, payload: Catalog.VariableEdits) =>
+const editVariables = (api: V1, scope: Scope, payload: Catalog.VariableEdits) =>
   Effect.map(
     scope.projectId === undefined
-      ? api.catalog.editUnitVariables({ params: { unitId: scope.unitId }, headers, payload })
-      : api.catalog.editProjectVariables({
-          params: { projectId: scope.projectId },
-          headers,
-          payload,
-        }),
-    (answered) => (isApproval(answered) ? answered : withoutSecrets(answered)),
+      ? api.catalog.editUnitVariables({ params: { unitId: scope.unitId }, payload })
+      : api.catalog.editProjectVariables({ params: { projectId: scope.projectId }, payload }),
+    withoutSecrets,
   );
 
 const filesEdit = (
   api: V1,
   unitId: Ids.UnitId,
   edit: Params<"alloco_files_edit">["edit"],
-  headers: Approved,
 ): Sent<Backups.OperationAccepted | null, V1["files"]["renameFile"]> => {
   const params = { unitId };
   switch (edit.op) {
     case "mkdir":
-      return emptied(
-        api.files.makeDirectory({ params, headers, payload: Struct.omit(edit, ["op"]) }),
-      );
+      return emptied(api.files.makeDirectory({ params, payload: Struct.omit(edit, ["op"]) }));
     case "rename":
-      return api.files.renameFile({ params, headers, payload: Struct.omit(edit, ["op"]) });
+      return api.files.renameFile({ params, payload: Struct.omit(edit, ["op"]) });
     case "delete":
-      return api.files.deleteFile({ params, headers, payload: Struct.omit(edit, ["op"]) });
+      return api.files.deleteFile({ params, payload: Struct.omit(edit, ["op"]) });
     case "extract":
-      return api.files.extractArchive({ params, headers, payload: Struct.omit(edit, ["op"]) });
+      return api.files.extractArchive({ params, payload: Struct.omit(edit, ["op"]) });
     case "compress":
-      return api.files.compressArchive({ params, headers, payload: Struct.omit(edit, ["op"]) });
+      return api.files.compressArchive({ params, payload: Struct.omit(edit, ["op"]) });
   }
 };
 
@@ -425,23 +611,20 @@ const portsEdit = (
   api: V1,
   unitId: Ids.UnitId,
   edit: Params<"alloco_ports_edit">["edit"],
-  headers: Approved,
 ): Sent<Catalog.UnitPort | null, V1["catalog"]["addPort"]> => {
   switch (edit.op) {
     case "add":
       return api.catalog.addPort({
         params: { unitId },
-        headers,
         payload: Struct.omit(edit, ["op"]),
       });
     case "update":
       return api.catalog.updatePort({
         params: { unitId, portId: edit.portId },
-        headers,
         payload: Struct.omit(edit, ["op", "portId"]),
       });
     case "remove":
-      return emptied(api.catalog.removePort({ params: { unitId, portId: edit.portId }, headers }));
+      return emptied(api.catalog.removePort({ params: { unitId, portId: edit.portId } }));
   }
 };
 
@@ -449,26 +632,72 @@ const domainsEdit = (
   api: V1,
   unitId: Ids.UnitId,
   edit: Params<"alloco_domains_edit">["edit"],
-  headers: Approved,
 ): Sent<Gateway.Domain | null, V1["gateway"]["claimDomain"]> => {
   switch (edit.op) {
     case "claim":
       return api.gateway.claimDomain({
         params: { unitId },
-        headers,
         payload: Struct.omit(edit, ["op"]),
       });
     case "update":
       return api.gateway.updateDomain({
         params: { unitId, domainId: edit.domainId },
-        headers,
         payload: Struct.omit(edit, ["op", "domainId"]),
       });
     case "retry":
-      return api.gateway.retryDomain({ params: { unitId, domainId: edit.domainId }, headers });
+      return api.gateway.retryDomain({ params: { unitId, domainId: edit.domainId } });
+    case "verify":
+      return api.gateway.verifyDomain({ params: { unitId, domainId: edit.domainId } });
     case "release":
+      return emptied(api.gateway.releaseDomain({ params: { unitId, domainId: edit.domainId } }));
+  }
+};
+
+/** {@link change} of a domain: its answer bounded, and `next` saying what it still waits for. */
+const domainChange = (request: ReturnType<typeof domainsEdit>) =>
+  Effect.map(change(request), ({ result: answered }) => {
+    const result = answered === null ? null : boundedDomain(answered);
+    const next = unverifiedAdvice(result);
+    return { result, ...(next === undefined ? {} : { next }) };
+  });
+
+const domainVerificationEdit = (
+  api: V1,
+  orgId: Ids.OrgId,
+  edit: Params<"alloco_domain_verification_edit">["edit"],
+): Sent<Gateway.OrgDomainVerification | null, V1["gateway"]["setOrgDomainVerification"]> => {
+  switch (edit.op) {
+    case "set":
+      return api.gateway.setOrgDomainVerification({
+        params: { orgId },
+        payload: Struct.omit(edit, ["op"]),
+      });
+    case "revoke_zone":
+      return emptied(api.gateway.revokeProvenZone({ params: { orgId, zone: edit.zone } }));
+  }
+};
+
+const integrationsEdit = (
+  api: V1,
+  orgId: Ids.OrgId,
+  edit: Params<"alloco_integrations_edit">["edit"],
+): Sent<Gateway.Integration | null, V1["gateway"]["updateIntegration"]> => {
+  switch (edit.op) {
+    case "create":
+      return api.gateway.createIntegration({
+        params: { orgId },
+        payload: Struct.omit(edit, ["op"]),
+      });
+    case "update":
+      return api.gateway.updateIntegration({
+        params: { orgId, integrationId: edit.integrationId },
+        payload: Struct.omit(edit, ["op", "integrationId"]),
+      });
+    case "delete":
       return emptied(
-        api.gateway.releaseDomain({ params: { unitId, domainId: edit.domainId }, headers }),
+        api.gateway.deleteIntegration({
+          params: { orgId, integrationId: edit.integrationId },
+        }),
       );
   }
 };
@@ -476,26 +705,22 @@ const domainsEdit = (
 const volumeEdit = (
   api: V1,
   edit: Params<"alloco_volume_edit">["edit"],
-  headers: Approved,
 ): Sent<Runtime.Volume | null, V1["storage"]["deleteVolume"]> => {
   switch (edit.op) {
     case "create":
       return api.storage.createVolume({
         params: { projectId: edit.projectId },
-        headers,
         payload: Struct.omit(edit, ["op", "projectId"]),
       });
     case "cap":
       return api.storage.updateVolumeCap({
         params: { volumeId: edit.volumeId },
-        headers,
         payload: Struct.omit(edit, ["op", "volumeId"]),
       });
     case "delete":
       return emptied(
         api.storage.deleteVolume({
           params: { volumeId: edit.volumeId },
-          headers,
           query: edit.deleteBackups === undefined ? {} : { deleteBackups: edit.deleteBackups },
         }),
       );
@@ -517,7 +742,66 @@ const recipeOf = (api: V1, phase: "install" | "update" | "reinstall") =>
     reinstall: api.runtime.runReinstall,
   })[phase];
 
-export const layer = (api: V1) =>
+/** A unit change answers with the server as it was; after the wait, as it is. */
+const unitAfter = (api: V1) => (answered: Catalog.UnitChange) =>
+  Effect.map(api.catalog.getUnit({ params: { unitId: answered.unit.id } }), ({ unit }) => ({
+    ...answered,
+    unit,
+  }));
+
+const additionsOf = (texts: ReadonlyArray<string>) =>
+  Effect.forEach(
+    texts,
+    (text) => {
+      const addition = TokenExtension.parseAddition(text);
+      return addition === undefined
+        ? Effect.fail(
+            refused(400, `Invalid grant \`${Printable.escape(text)}\`.`, {
+              detail:
+                "Each grant is `<category>:<level>[:<id>]`: a category of console, power, data, config, network, access or node, a level of read, write or full, and an org_, prj_ or unt_ ID, or none for the whole node. The node category is only asked on the whole node.",
+            }),
+          )
+        : Effect.succeed(addition);
+    },
+    { concurrency: 1 },
+  );
+
+/** The calling credential's own token, unless the agent named one. */
+const tokenOf = (api: V1, tokenId: Ids.TokenId | undefined) =>
+  tokenId === undefined
+    ? Effect.flatMap(call(api.auth.me()), (me) =>
+        me.tokenId === null
+          ? Effect.fail(
+              refused(400, "This MCP server runs on a person's session, not a token.", {
+                detail: "Pass the `tokenId` of the token to extend.",
+              }),
+            )
+          : Effect.succeed(me.tokenId),
+      )
+    : Effect.succeed(tokenId);
+
+const extendUrl = Effect.fn("Handlers.extendUrl")(function* (
+  api: V1,
+  origin: string,
+  { add, reason, tokenId }: Params<"alloco_token_extend_url">,
+) {
+  const additions = yield* additionsOf(add);
+  const token = yield* tokenOf(api, tokenId);
+  const url = TokenExtension.build(
+    { tokenId: token, add: additions, reason: reason ?? null },
+    origin,
+  );
+  if (url === undefined) {
+    return yield* Effect.fail(refused(400, "These grants make no valid link.", {}));
+  }
+  return {
+    url,
+    next: "Ask the token's owner to open this link to add the grants, then retry once they have.",
+  };
+});
+
+/** The tools over `api`, a client of the node at `origin`. */
+export const layer = (api: V1, origin: string) =>
   tools.toLayer({
     alloco_overview: () => call(overview(api)),
     alloco_recipes_list: (query) =>
@@ -527,17 +811,24 @@ export const layer = (api: V1) =>
         })),
       ),
     alloco_recipe_get: ({ recipeId, revisionId }) => call(recipeDetail(api, recipeId, revisionId)),
-    alloco_project_create: ({ orgId, approval, ...payload }) =>
-      change(approval, (headers) =>
-        api.catalog.createProject({ params: { orgId }, headers, payload }),
+    alloco_project_create: ({ orgId, ...payload }) =>
+      change(api.catalog.createProject({ params: { orgId }, payload })),
+    alloco_org_create: (payload) => change(api.access.createOrganisation({ payload })),
+    alloco_org_budget: ({ orgId, ...payload }) =>
+      change(api.access.setBudget({ params: { orgId }, payload })),
+    alloco_port_ranges_list: ({ orgId }) =>
+      call(
+        Effect.map(api.access.getOrganisation({ params: { orgId } }), ({ organisation }) => ({
+          ranges: organisation.portRanges,
+          revision: organisation.revision,
+        })),
       ),
+    alloco_port_ranges_set: ({ orgId, ...payload }) =>
+      change(api.access.setPortRanges({ params: { orgId }, payload })),
     alloco_unit_get: ({ unitId }) => call(unitDetail(api, unitId)),
-    alloco_unit_power: ({ unitId, action, approval }) =>
-      change(approval, (headers) => powerOf(api, action)({ params: { unitId }, headers })),
-    alloco_console_send: ({ unitId, command, approval }) =>
-      change(approval, (headers) =>
-        api.console.sendConsoleCommand({ params: { unitId }, headers, payload: { command } }),
-      ),
+    alloco_unit_power: ({ unitId, action }) => change(powerOf(api, action)({ params: { unitId } })),
+    alloco_console_send: ({ unitId, command }) =>
+      change(api.console.sendConsoleCommand({ params: { unitId }, payload: { command } })),
     alloco_console_output: (params) => call(consoleOf(api, params)),
     alloco_unit_runs: ({ unitId, ...query }) =>
       call(api.runtime.listUnitRuns({ params: { unitId }, query })),
@@ -546,38 +837,35 @@ export const layer = (api: V1) =>
     alloco_files_list: ({ unitId, path }) =>
       call(api.files.listFiles({ params: { unitId }, query: { path } })),
     alloco_files_read: ({ unitId, path }) => readFile(api, unitId, path),
-    alloco_files_write: ({ unitId, path, version, content, encoding, approval }) =>
+    alloco_files_write: ({ unitId, path, version, content, encoding }) =>
       Effect.flatMap(bytesOf(content, encoding), (bytes) =>
-        change(approval, (headers) =>
+        change(
           Effect.map(
             api.files.writeFile({
               params: { unitId },
               ...(version === "new"
-                ? { query: { path, createOnly: true }, headers }
-                : { query: { path }, headers: { ...headers, "if-match": version } }),
+                ? { query: { path, createOnly: true }, headers: {} }
+                : { query: { path }, headers: { "if-match": version } }),
               payload: bytes,
             }),
-            (answered) =>
-              isApproval(answered)
-                ? answered
-                : { path, bytes: bytes.length, version: answered.version },
+            (written) => ({ path, bytes: bytes.length, version: written.version }),
           ),
         ),
       ),
-    alloco_files_edit: ({ unitId, edit, approval }) =>
-      change(approval, (headers) => filesEdit(api, unitId, edit, headers)),
-    alloco_unit_create: ({ projectId, approval, ...payload }) =>
-      change(approval, (headers) =>
-        api.catalog.createUnit({ params: { projectId }, headers, payload }),
-      ),
-    alloco_unit_edit: ({ unitId, approval, ...payload }) =>
-      change(approval, (headers) =>
-        api.catalog.updateUnit({ params: { unitId }, headers, payload }),
-      ),
-    alloco_unit_delete: ({ unitId, approval }) =>
-      change(approval, (headers) => api.catalog.deleteUnit({ params: { unitId }, headers })),
-    alloco_unit_recipe: ({ unitId, phase, approval }) =>
-      change(approval, (headers) => recipeOf(api, phase)({ params: { unitId }, headers })),
+    alloco_files_edit: ({ unitId, edit, waitMs }) =>
+      awaited(api, waitMs, filesEdit(api, unitId, edit)),
+    alloco_unit_create: ({ projectId, waitMs, ...payload }) =>
+      awaited(api, waitMs, api.catalog.createUnit({ params: { projectId }, payload }), {
+        reread: unitAfter(api),
+      }),
+    alloco_unit_edit: ({ unitId, waitMs, ...payload }) =>
+      awaited(api, waitMs, api.catalog.updateUnit({ params: { unitId }, payload }), {
+        reread: unitAfter(api),
+      }),
+    alloco_unit_delete: ({ unitId, waitMs }) =>
+      awaited(api, waitMs, api.catalog.deleteUnit({ params: { unitId } })),
+    alloco_unit_recipe: ({ unitId, phase, waitMs }) =>
+      awaited(api, waitMs, recipeOf(api, phase)({ params: { unitId } })),
     alloco_variables_list: (scope) =>
       Effect.flatMap(scopeOf(scope), (resolved) =>
         call(
@@ -586,22 +874,30 @@ export const layer = (api: V1) =>
           })),
         ),
       ),
-    alloco_variables_edit: ({ projectId, unitId, approval, edits }) =>
+    alloco_variables_edit: ({ projectId, unitId, edits }) =>
       Effect.flatMap(scopeOf({ projectId, unitId }), (resolved) =>
-        change(approval, (headers) => editVariables(api, resolved, headers, { edits })),
+        change(editVariables(api, resolved, { edits })),
       ),
-    alloco_ports_edit: ({ unitId, edit, approval }) =>
-      change(approval, (headers) => portsEdit(api, unitId, edit, headers)),
-    alloco_domains_edit: ({ unitId, edit, approval }) =>
-      change(approval, (headers) => domainsEdit(api, unitId, edit, headers)),
+    alloco_ports_edit: ({ unitId, edit }) => change(portsEdit(api, unitId, edit)),
+    alloco_domains_edit: ({ unitId, edit }) => domainChange(domainsEdit(api, unitId, edit)),
+    alloco_domain_verification_get: ({ orgId }) =>
+      call(api.gateway.getOrgDomainVerification({ params: { orgId } })),
+    alloco_domain_verification_edit: ({ orgId, edit }) =>
+      change(domainVerificationEdit(api, orgId, edit)),
+    alloco_integrations_list: ({ orgId }) =>
+      call(
+        Effect.map(api.gateway.listIntegrations({ params: { orgId } }), (list) => ({
+          integrations: list.integrations,
+        })),
+      ),
+    alloco_integrations_edit: ({ orgId, edit }) => change(integrationsEdit(api, orgId, edit)),
     alloco_volumes_list: ({ projectId }) =>
       call(
         Effect.map(api.storage.listVolumes({ params: { projectId } }), (list) => ({
           volumes: list.volumes,
         })),
       ),
-    alloco_volume_edit: ({ edit, approval }) =>
-      change(approval, (headers) => volumeEdit(api, edit, headers)),
+    alloco_volume_edit: ({ edit }) => change(volumeEdit(api, edit)),
     alloco_operations_list: (query) => call(api.operations.listOperations({ query })),
     alloco_operation_get: ({ operationId, logAfter }) =>
       call(
@@ -622,38 +918,66 @@ export const layer = (api: V1) =>
           { concurrency: 2 },
         ),
       ),
-    alloco_operation_recover: ({ operationId, decision, approval }) =>
-      change(approval, (headers) =>
-        api.operations.recoverOperation({
-          params: { operationId },
-          headers,
-          payload: { decision },
-        }),
+    alloco_operation_recover: ({ operationId, decision, waitMs }) =>
+      awaited(
+        api,
+        waitMs,
+        api.operations.recoverOperation({ params: { operationId }, payload: { decision } }),
+        {
+          reread: (_recovered, operation) => Effect.succeed(operation),
+          stops: decision === "abandon",
+        },
       ),
     alloco_backups_list: ({ projectId }) =>
       call(api.backups.listBackups({ params: { projectId } })),
-    alloco_backup_restore: ({ backupId, approval, ...payload }) =>
-      change(approval, (headers) =>
-        api.backups.restoreBackup({ params: { backupId }, headers, payload }),
-      ),
-    alloco_backup_create: ({ volumeId, approval }) =>
-      change(approval, (headers) => api.backups.backUpVolume({ params: { volumeId }, headers })),
-    alloco_backup_delete: ({ backupId, approval }) =>
-      change(approval, (headers) =>
-        emptied(api.backups.deleteBackup({ params: { backupId }, headers })),
-      ),
-    alloco_build_create: ({ projectId, approval, ...payload }) =>
-      change(approval, (headers) =>
-        api.builds.createBuild({ params: { projectId }, headers, payload }),
-      ),
+    alloco_backup_restore: ({ backupId, waitMs, ...payload }) =>
+      awaited(api, waitMs, api.backups.restoreBackup({ params: { backupId }, payload })),
+    alloco_backup_create: ({ volumeId, waitMs }) =>
+      awaited(api, waitMs, api.backups.backUpVolume({ params: { volumeId } })),
+    alloco_backup_delete: ({ backupId }) =>
+      change(emptied(api.backups.deleteBackup({ params: { backupId } }))),
+    alloco_build_create: ({ projectId, waitMs, ...payload }) =>
+      awaited(api, waitMs, api.builds.createBuild({ params: { projectId }, payload })),
     alloco_builds_list: (params) => call(buildsOf(api, params)),
     alloco_build_get: ({ buildId }) =>
       call(Effect.map(api.builds.getBuild({ params: { buildId } }), (snapshot) => snapshot.build)),
     alloco_build_log: (params) => call(buildLogOf(api, params)),
-    alloco_build_cancel: ({ buildId, approval }) =>
-      change(approval, (headers) => api.builds.cancelBuild({ params: { buildId }, headers })),
+    alloco_build_cancel: ({ buildId, waitMs }) =>
+      awaited(api, waitMs, api.builds.cancelBuild({ params: { buildId } }), {
+        reread: () =>
+          Effect.map(api.builds.getBuild({ params: { buildId } }), (read) => read.build),
+        stops: true,
+      }),
     alloco_history_list: (query) => call(api.history.listHistory({ query })),
     alloco_capabilities_check: ({ checks }) => call(api.access.check({ payload: { checks } })),
-    alloco_node_health: ({ approval }) =>
-      change(approval, (headers) => api.catalog.getNodeHealth({ headers })),
+    alloco_token_extend_url: (params) => extendUrl(api, origin, params),
+    alloco_node_status: () => call(api.health.nodeStatus()),
+    alloco_node_health: () =>
+      call(api.catalog.getNodeHealth()).pipe(
+        Effect.mapError((failure) =>
+          failure.status === 403 ? { ...failure, hint: `${failure.hint} ${REPORT_HINT}` } : failure,
+        ),
+      ),
+    alloco_system_builds_get: () => call(api.system.getBuildSettings()),
+    alloco_system_builds_set: (payload) => change(api.system.updateBuildSettings({ payload })),
+    alloco_system_domains_get: () => call(api.gateway.getDomainSettings()),
+    alloco_system_domains_set: (payload) => change(api.gateway.updateDomainSettings({ payload })),
+    alloco_alerts_list: ({ state, limit, ...query }) =>
+      call(
+        api.alerts.listAlerts({
+          query: {
+            ...query,
+            ...(state === "all" ? {} : { state: state ?? "open" }),
+            limit: limit ?? ALERT_PAGE.default,
+          },
+        }),
+      ),
+    alloco_alert_update: ({ alertId, action }) =>
+      change(
+        action === "acknowledge"
+          ? api.alerts.acknowledgeAlert({ params: { alertId } })
+          : api.alerts.resolveAlert({ params: { alertId } }),
+      ),
+    alloco_system_starts_get: () => call(api.system.getStartSettings()),
+    alloco_system_starts_set: (payload) => change(api.system.updateStartSettings({ payload })),
   });

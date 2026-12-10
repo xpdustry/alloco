@@ -5,15 +5,15 @@ import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 
 import type * as IdPrefixes from "./pure/IdPrefixes.ts";
+import { SUFFIX_PATTERN } from "./pure/IdSuffix.ts";
+
+export { SUFFIX_PATTERN };
 
 // ES2025 lib omits Web Crypto's global typing.
 declare const crypto: { getRandomValues<T extends Uint8Array<ArrayBuffer>>(array: T): T };
 
-// TypeID suffix: a UUIDv7 in lowercase Crockford base32, 26 digits holding 2 zero pad bits and
-// 128 UUID bits, so its first 10 digits are exactly the 48-bit millisecond timestamp.
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
 
-export const SUFFIX_PATTERN = "[0-7][0-9a-hjkmnp-tv-z]{25}";
 const SUFFIX = new RegExp(`^${SUFFIX_PATTERN}$`, "u");
 
 const toNumber = (bytes: Uint8Array) => bytes.reduce((value, byte) => value * 256 + byte, 0);
@@ -101,8 +101,8 @@ const id = <const Name extends string>(
     .pipe(Schema.brand<Name>(name))
     .annotate({ identifier: name });
 
-export const AllowanceId = id("als", "AllowanceId");
-export type AllowanceId = typeof AllowanceId.Type;
+export const AlertId = id("alr", "AlertId");
+export type AlertId = typeof AlertId.Type;
 export const HistoryEntryId = id("aud", "HistoryEntryId");
 export type HistoryEntryId = typeof HistoryEntryId.Type;
 export const BackupId = id("bak", "BackupId");
@@ -139,8 +139,6 @@ export const RecipeId = id("rcp", "RecipeId");
 export type RecipeId = typeof RecipeId.Type;
 export const RecipeRevisionId = id("rcv", "RecipeRevisionId");
 export type RecipeRevisionId = typeof RecipeRevisionId.Type;
-export const RequestId = id("req", "RequestId");
-export type RequestId = typeof RequestId.Type;
 export const PortRangeId = id("rng", "PortRangeId");
 export type PortRangeId = typeof PortRangeId.Type;
 export const RoleId = id("rol", "RoleId");
@@ -171,7 +169,7 @@ export const VolumeId = id("vol", "VolumeId");
 export type VolumeId = typeof VolumeId.Type;
 
 const idSchemas = {
-  als: AllowanceId,
+  alr: AlertId,
   aud: HistoryEntryId,
   bak: BackupId,
   bld: BuildId,
@@ -190,7 +188,6 @@ const idSchemas = {
   prt: PortId,
   rcp: RecipeId,
   rcv: RecipeRevisionId,
-  req: RequestId,
   rng: PortRangeId,
   rol: RoleId,
   run: RunId,

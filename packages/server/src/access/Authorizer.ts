@@ -1,32 +1,22 @@
-import type { Access, Events, Ids } from "@alloco/contract";
-import * as Arr from "effect/Array";
+import type { Access, Events } from "@alloco/contract";
+import type * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { SqlClient, type SqlError } from "effect/sql";
+import type { SqlClient, SqlError } from "effect/sql";
 
 import { EventBus } from "#events/EventBus.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
-import type { Conflict, Invalid, StoreFailure, WithoutSqlError, NotFound } from "#store/Errors.ts";
-import { KeyRing } from "#store/KeyRing.ts";
+import type { Invalid, StoreFailure, WithoutSqlError, NotFound } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 
-import * as Allowances from "./Allowances.ts";
-import * as Approvals from "./Approvals.ts";
-import * as CanonicalRequest from "./CanonicalRequest.ts";
-import {
-  type ApprovalRejected,
-  ApprovalRequired,
-  type Forbidden,
-  type GrantCeilingExceeded,
-  type Unauthenticated,
-} from "./Errors.ts";
+import type { Forbidden, GrantCeilingExceeded, Unauthenticated } from "./Errors.ts";
 import * as Policy from "./Policy.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 import * as References from "./References.ts";
 import type { ActionTargets, SystemAction } from "./Targets.ts";
-import * as Versions from "./Versions.ts";
 
 export { type Check, type RecordedCheck, recorded, type Viewer } from "./Policy.ts";
 
@@ -45,8 +35,6 @@ export interface Authorized<
   readonly actor: Who;
   readonly action: A;
   readonly targets: T;
-  /** Approval request ID authorizing this call when a token exceeded its own grants. */
-  readonly requestId?: Ids.RequestId;
 }
 
 interface Mutation<R> {
@@ -55,14 +43,8 @@ interface Mutation<R> {
   readonly hotUpdates?: ReadonlyArray<Effect.Effect<void>> | undefined;
 }
 
-export interface RunOptions {
-  /** Single-use approval request ID to consume on retry. */
-  readonly approval?: Ids.RequestId | undefined;
-  /** Justification displayed to the token owner on an approval request. */
-  readonly reason?: string | undefined;
-  /** Arguments pinned by a one-hour session allowance; later calls must supply identical values. */
-  readonly constraints?: Readonly<Record<string, string | number | boolean>> | undefined;
-  /** Extra policy checks evaluated in the same transaction; any Deny or Ask applies to the entire call. */
+interface RunOptions {
+  /** Extra policy checks evaluated in the same transaction; any denial applies to the entire call. */
   readonly additionalChecks?: ReadonlyArray<Policy.Check | Policy.RecordedCheck> | undefined;
 }
 
@@ -71,12 +53,16 @@ export interface Seen<A> {
   readonly value: A;
 }
 
+interface Watched<A> extends Seen<A> {
+  /** When the credential the body was read with ends by the clock; `null` for never. */
+  readonly expiresAt: number | null;
+}
+
 export type Refusal = Unauthenticated | Forbidden | GrantCeilingExceeded | NotFound;
 
 export type RunFailure<E = never> =
-  | WithoutSqlError<E | Refusal | ApprovalRejected | Conflict | SqlError.SqlError>
-  | CommitFailure
-  | ApprovalRequired;
+  | WithoutSqlError<E | Refusal | SqlError.SqlError>
+  | CommitFailure;
 
 export type ReadFailure<E = never> =
   | WithoutSqlError<E | Unauthenticated | SqlError.SqlError>
@@ -84,27 +70,21 @@ export type ReadFailure<E = never> =
 
 interface Shape {
   /**
-   * Authorizes and executes `body` in one write transaction so standing, grants, and allowances
-   * cannot change between check and mutation. Tokens exceeding their own grants (but within their
-   * owner's) commit an approval request and fail with `ApprovalRequired`.
+   * Authorizes and executes `body` in one write transaction so standing and grants cannot change
+   * between check and mutation. A token runs only what both it and its owner hold.
    */
   readonly run: <A extends Access.Action, R, E>(
     principal: PrincipalLoader.Principal,
     action: A,
     targets: ActionTargets[A],
-    payload: unknown,
     body: Body<A, R, E>,
     options?: RunOptions,
   ) => Effect.Effect<R, RunFailure<E>>;
-  /**
-   * Authorizes a call and spends any approval before external side effects run, returning a proof
-   * for `record`. If the external step fails, the spent approval is not refunded.
-   */
+  /** Authorizes a call before external side effects run, returning a proof for `record`. */
   readonly authorize: <A extends Access.Action>(
     principal: PrincipalLoader.Principal,
     action: A,
     targets: ActionTargets[A],
-    payload: unknown,
     options?: RunOptions,
   ) => Effect.Effect<Authorized<A, ActionTargets[A], PrincipalLoader.Caller>, RunFailure>;
   /** Commits database state for an external change already authorized via `authorize`. */
@@ -127,9 +107,8 @@ interface Shape {
     checks: ReadonlyArray<Access.Check>,
   ) => Effect.Effect<Access.CheckResult, Unauthenticated | StoreFailure>;
   /**
-   * Verifies checks and referenced IDs in a read snapshot without mutating state. Allows calls
-   * that `run` would turn into an approval request, and rejects unseen referenced IDs as
-   * nonexistent.
+   * Verifies checks and referenced IDs in a read snapshot without mutating state, and rejects
+   * unseen referenced IDs as nonexistent.
    */
   readonly admits: (
     principal: PrincipalLoader.Principal,
@@ -141,147 +120,79 @@ interface Shape {
     principal: PrincipalLoader.Principal,
     referenced: ReadonlyArray<References.Reference>,
   ) => Effect.Effect<void, Unauthenticated | NotFound | Invalid | StoreFailure>;
+  /** Reads in one snapshot. */
   readonly read: <A, E>(
     principal: PrincipalLoader.Principal,
     body: (viewer: Policy.Viewer) => Effect.Effect<A, E, SqlClient.SqlClient>,
   ) => Effect.Effect<Seen<A>, ReadFailure<E>>;
-  /**
-   * Deletes invalidated session allowances inside the caller's transaction and returns the
-   * `rights.changed` event to publish on commit.
-   */
-  readonly invalidateAllowances: (
-    change: Allowances.RightsChange,
-  ) => Effect.Effect<Events.EventDraft, SqlError.SqlError, SqlClient.SqlClient>;
+  /** Reads a stream's standing in one snapshot, and says when its credential ends. */
+  readonly watch: <A, E>(
+    principal: PrincipalLoader.Principal,
+    body: (viewer: Policy.Viewer) => Effect.Effect<A, E, SqlClient.SqlClient>,
+  ) => Effect.Effect<Watched<A>, ReadFailure<E>>;
 }
 
 export class Authorizer extends Context.Service<Authorizer, Shape>()("alloco/access/Authorizer") {}
-
-type Settled<R> =
-  | { readonly _tag: "ran"; readonly value: R }
-  | { readonly _tag: "asked"; readonly requestId: Ids.RequestId };
 
 /** Write-transaction callback restricted to `SqlClient` so no external I/O runs while holding the SQLite write lock. */
 type Body<A extends Access.Action, R, E> = (
   proof: Authorized<A, ActionTargets[A], PrincipalLoader.Caller>,
 ) => Effect.Effect<Mutation<R>, E, SqlClient.SqlClient>;
 
-const settle = <R>(settled: Settled<R>): Effect.Effect<R, ApprovalRequired> =>
-  settled._tag === "ran"
-    ? Effect.succeed(settled.value)
-    : Effect.fail(ApprovalRequired.make({ requestId: settled.requestId }));
-
 const mint = <A extends string, T, Who extends PrincipalLoader.Actor>(
   actor: Who,
   action: A,
   targets: T,
-  requestId?: Ids.RequestId,
-): Authorized<A, T, Who> => ({
-  [proof]: action,
-  actor,
-  action,
-  targets,
-  ...(requestId === undefined ? {} : { requestId }),
-});
+): Authorized<A, T, Who> => ({ [proof]: action, actor, action, targets });
 
-const callOf = Effect.fn("Authorizer.callOf")(function* <A extends Access.Action>(
-  principal: PrincipalLoader.Principal,
-  action: A,
-  targets: ActionTargets[A],
-  payload: unknown,
-  options: RunOptions,
-) {
-  const now = yield* Clock.currentTimeMillis;
-  const constraints = options.constraints ?? {};
-  const additionalChecks = options.additionalChecks ?? [];
-  const pinnedConstraints =
-    additionalChecks.length === 0 ? constraints : { ...constraints, _checks: additionalChecks };
-  const call: Approvals.Call<A> = {
-    loaded: yield* PrincipalLoader.loadSubject(principal, now),
-    action,
-    targets,
-    additionalChecks,
-    targetsJson: yield* CanonicalRequest.encode(targets),
-    constraintsJson: yield* CanonicalRequest.encode(pinnedConstraints),
-    canonical: yield* CanonicalRequest.encodeSecret({ action, targets, payload, constraints }),
-    pinned: Versions.targetsOf([{ action, targets }, ...additionalChecks]),
-    approval: options.approval,
-    reason: options.reason,
-    now,
-  };
-  return call;
-});
+export interface RightsChange {
+  readonly scope: Events.EventScope;
+  readonly resourceId: string;
+}
+
+/** The `rights.changed` to publish with a commit that changes what someone may do on `scope`. */
+export const rightsChanged = (change: RightsChange): Effect.Effect<Events.EventDraft> =>
+  Effect.map(Clock.currentTimeMillis, (now) => ({
+    type: "rights.changed",
+    at: DateTime.makeUnsafe(now),
+    scope: change.scope,
+    resourceId: change.resourceId,
+    revision: null,
+    data: {},
+  }));
 
 const decided = Effect.fn("Authorizer.decided")(function* (
   loaded: PrincipalLoader.Loaded,
   now: number,
   checks: Arr.NonEmptyReadonlyArray<Access.Check>,
 ) {
-  const decision = yield* Policy.decideAll(loaded, now, checks);
-  if (decision.status === "deny") {
-    const [{ action, targets }] = checks;
-    const targetsJson = yield* CanonicalRequest.encode(targets);
-    return yield* Policy.refusal(action, targetsJson, decision);
-  }
-  return decision;
+  const { check, decision } = yield* Policy.decideAll(loaded, now, checks);
+  if (decision.status === "deny") return yield* Policy.refuse(loaded.actor, check, decision);
 });
 
 const make = Effect.gen(function* () {
   const commits = yield* CommitCoordinator;
   const readDb = yield* ReadDb;
-  const keyRing = yield* KeyRing;
   const events = yield* EventBus;
-
-  const admit = Effect.fn("Authorizer.admit")(function* (call: Approvals.Call) {
-    const decision = yield* decided(call.loaded, call.now, [
-      { action: call.action, targets: call.targets },
-      ...call.additionalChecks,
-    ]);
-    if (decision.status === "allow") {
-      return { _tag: "admitted" as const, requestId: undefined };
-    }
-    const allowance = yield* Approvals.allowanceFor(call);
-    if (allowance !== undefined) {
-      return { _tag: "admitted" as const, requestId: allowance };
-    }
-    if (call.approval !== undefined) {
-      yield* Approvals.spend(keyRing, call, call.approval);
-      return { _tag: "admitted" as const, requestId: call.approval };
-    }
-    return { _tag: "asked" as const, ...(yield* Approvals.ask(keyRing, call)) };
-  });
 
   const attempt = Effect.fn("Authorizer.attempt")(function* <A extends Access.Action, R, E>(
     principal: PrincipalLoader.Principal,
     action: A,
     targets: ActionTargets[A],
-    payload: unknown,
     body: Body<A, R, E>,
     options: RunOptions,
   ) {
-    const call = yield* callOf(principal, action, targets, payload, options);
-    const admitted = yield* admit(call);
-    if (admitted._tag === "asked") {
-      const asked: Mutation<Settled<R>> = {
-        result: { _tag: "asked", requestId: admitted.requestId },
-        events: [admitted.changed],
-      };
-      return asked;
-    }
-    const mutation = yield* body(mint(call.loaded.actor, action, targets, admitted.requestId));
-    const ran: Mutation<Settled<R>> = {
-      ...mutation,
-      result: { _tag: "ran", value: mutation.result },
-    };
-    return ran;
+    const now = yield* Clock.currentTimeMillis;
+    const loaded = yield* PrincipalLoader.loadSubject(principal, now);
+    yield* decided(loaded, now, [{ action, targets }, ...(options.additionalChecks ?? [])]);
+    return yield* body(mint(loaded.actor, action, targets));
   });
 
-  const run: Shape["run"] = (principal, action, targets, payload, body, options = {}) =>
-    commits
-      .commit(attempt(principal, action, targets, payload, body, options))
-      .pipe(Effect.flatMap(settle));
+  const run: Shape["run"] = (principal, action, targets, body, options = {}) =>
+    commits.commit(attempt(principal, action, targets, body, options));
 
-  const authorize: Shape["authorize"] = (principal, action, targets, payload, options) =>
-    run(principal, action, targets, payload, (proof) => Effect.succeed({ result: proof }), options);
+  const authorize: Shape["authorize"] = (principal, action, targets, options) =>
+    run(principal, action, targets, (proof) => Effect.succeed({ result: proof }), options);
 
   const record: Shape["record"] = (proof, body) => commits.commit(body(proof));
 
@@ -299,10 +210,15 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const read: Shape["read"] = (principal, body) =>
+  const watch: Shape["watch"] = (principal, body) =>
     readAs(principal, (loaded, now) =>
-      Effect.flatMap(Policy.viewerOf(loaded, now), (viewer) => body(viewer)),
-    ).pipe(Effect.map(({ cursor, value }) => ({ cursor, value })));
+      Effect.flatMap(Policy.viewerOf(loaded, now), (viewer) =>
+        Effect.map(body(viewer), (value) => ({ value, expiresAt: loaded.expiresAt })),
+      ),
+    ).pipe(Effect.map(({ cursor, value: seen }) => ({ cursor, ...seen })));
+
+  const read: Shape["read"] = (principal, body) =>
+    Effect.map(watch(principal, body), ({ cursor, value }) => ({ cursor, value }));
 
   const seenBy = (
     loaded: PrincipalLoader.Loaded,
@@ -331,22 +247,15 @@ const make = Effect.gen(function* () {
   const evaluate: Shape["evaluate"] = (principal, checks) =>
     readAs(principal, (loaded, now) => {
       const decide = Policy.decisionOf(loaded, now);
-      return Effect.forEach(checks, (check) => Effect.map(decide(check), Policy.capability), {
-        concurrency: 1,
-      });
+      return Effect.forEach(
+        checks,
+        (check) =>
+          Effect.map(decide(check), (decision) => Policy.capability(loaded.actor, decision)),
+        { concurrency: 1 },
+      );
     }).pipe(Effect.map(({ cursor, value }) => ({ cursor, decisions: value })));
 
-  return Authorizer.of({
-    run,
-    authorize,
-    record,
-    runSystem,
-    admits,
-    sees,
-    evaluate,
-    read,
-    invalidateAllowances: Allowances.invalidate,
-  });
+  return Authorizer.of({ run, authorize, record, runSystem, admits, sees, evaluate, read, watch });
 });
 
 export const layer = Layer.effect(Authorizer, make);

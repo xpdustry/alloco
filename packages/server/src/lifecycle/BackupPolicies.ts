@@ -13,13 +13,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import {
-  Authorizer,
-  type ReadFailure,
-  type RunFailure,
-  type RunOptions,
-  type Seen,
-} from "#access/Authorizer.ts";
+import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as Prune from "#backup-store/Prune.ts";
@@ -69,20 +63,17 @@ interface Shape {
     principal: Principal,
     org: Ids.OrgId,
     input: PolicyInput,
-    options?: RunOptions,
   ) => Effect.Effect<BackupPolicy, RunFailure<WriteFailure>>;
   readonly update: (
     principal: Principal,
     policy: Ids.BackupPolicyId,
     input: PolicyUpdate,
-    options?: RunOptions,
   ) => Effect.Effect<BackupPolicy, RunFailure<WriteFailure> | NotFound>;
   /** Deletes the policy and reassigns its volumes to `replacement` (or `null`) in the same commit. */
   readonly delete: (
     principal: Principal,
     policy: Ids.BackupPolicyId,
     replacement: Ids.BackupPolicyId | null,
-    options?: RunOptions,
   ) => Effect.Effect<
     { readonly reassigned: ReadonlyArray<Ids.VolumeId> },
     RunFailure<WriteFailure> | NotFound
@@ -251,13 +242,12 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const create: Shape["create"] = (principal, org, input, options) =>
+  const create: Shape["create"] = (principal, org, input) =>
     authorizer
       .run(
         principal,
         "org.update",
         { org },
-        input,
         Effect.fn("BackupPolicies.createBody")(function* (proof) {
           const sql = yield* SqlClient.SqlClient;
           yield* checkInput(input);
@@ -279,19 +269,17 @@ const make = Effect.gen(function* () {
             events: [policyChanged(policy, now)],
           };
         }),
-        options,
       )
       .pipe(Effect.catchTags({ PrefixOverlap: explainOverlap(principal) }));
 
   const update: Shape["update"] = Effect.fn("BackupPolicies.update")(
-    function* (principal, policy, input, options) {
+    function* (principal, policy, input) {
       const org = yield* orgOf(policy);
       return yield* authorizer
         .run(
           principal,
-          "org.update",
+          "backupPolicy.update",
           { org },
-          { policy, ...input },
           Effect.fn("BackupPolicies.updateBody")(function* (proof) {
             const sql = yield* SqlClient.SqlClient;
             yield* checkInput(input);
@@ -324,20 +312,18 @@ const make = Effect.gen(function* () {
               events: [policyChanged(updated, now)],
             };
           }),
-          options,
         )
         .pipe(Effect.catchTags({ PrefixOverlap: explainOverlap(principal) }));
     },
   );
 
   const remove: Shape["delete"] = Effect.fn("BackupPolicies.delete")(
-    function* (principal, policy, replacement, options) {
+    function* (principal, policy, replacement) {
       const org = yield* orgOf(policy);
       return yield* authorizer.run(
         principal,
-        "org.update",
+        "backupPolicy.delete",
         { org },
-        { policy, replacement },
         Effect.fn("BackupPolicies.deleteBody")(function* (proof) {
           const sql = yield* SqlClient.SqlClient;
           const current = yield* ownPolicy(proof.targets.org, policy);
@@ -367,7 +353,6 @@ const make = Effect.gen(function* () {
             events: [deleted, ...Arr.map(moved, (volume) => volumeChanged(volume, now))],
           };
         }),
-        options,
       );
     },
   );

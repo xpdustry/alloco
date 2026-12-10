@@ -123,57 +123,28 @@ export const useMintToken = () =>
     invalidates: () => [keys.tokens],
   });
 
-/** Updating grants invalidates the token's existing session allowances. */
 export const useUpdateToken = () =>
   useAction(
     ({ tokenId, update }: { readonly tokenId: string; readonly update: Schemas["TokenUpdate"] }) =>
       send(api.PATCH("/v1/me/tokens/{tokenId}", { params: { path: { tokenId } }, body: update })),
-    { inline: true, success: "Token saved", invalidates: () => [keys.tokens, keys.allowances] },
+    { inline: true, invalidates: () => [keys.tokens] },
   );
 
 export const useRevokeToken = () =>
   useAction(
     (tokenId: string) =>
       send(api.DELETE("/v1/me/tokens/{tokenId}", { params: { path: { tokenId } } })),
-    { inline: true, success: "Token revoked", invalidates: () => [keys.tokens, keys.allowances] },
+    { inline: true, success: "Token revoked", invalidates: () => [keys.tokens] },
   );
 
-export const requestsQuery = queryOptions({
-  queryKey: keys.requests,
-  queryFn: ({ signal }) => read(api.GET("/v1/me/requests", { signal })),
-});
-
-export const allowancesQuery = queryOptions({
-  queryKey: keys.allowances,
-  queryFn: ({ signal }) => read(api.GET("/v1/me/allowances", { signal })),
-});
-
-/** `decided` runs once the node recorded the answer, even after the request's card left the page. */
-export const useDecideRequest = (decided: (decision: Schemas["RequestDecision"]) => void) =>
-  useAction(
-    ({
-      requestId,
-      decision,
-    }: {
-      readonly requestId: string;
-      readonly decision: Schemas["RequestDecision"];
-    }) =>
-      read(
-        api.POST("/v1/requests/{requestId}/decisions", {
-          params: { path: { requestId } },
-          body: { decision },
-        }),
-      ),
-    {
-      detail: true,
-      leave: (_data, { decision }) => decided(decision),
-      invalidates: () => [keys.requests, keys.allowances],
-    },
-  );
-
-export const rolesQuery = (org: string) =>
+/** An organisation's roles, or with `"node"` the node's own. */
+export const rolesQuery = (home: string) =>
   queryOptions({
-    queryKey: keys.roles(org),
+    queryKey: keys.roles(home),
     queryFn: ({ signal }) =>
-      read(api.GET("/v1/orgs/{orgId}/roles", { params: { path: { orgId: org } }, signal })),
+      read(
+        home === "node"
+          ? api.GET("/v1/node/roles", { signal })
+          : api.GET("/v1/orgs/{orgId}/roles", { params: { path: { orgId: home } }, signal }),
+      ),
   });

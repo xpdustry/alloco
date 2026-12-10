@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
 import { useOrgUsageIfReadable } from "../api/catalog.ts";
-import { isApprovalPending, type Schemas } from "../api/client.ts";
+import type { Schemas } from "../api/client.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import { usePinned } from "../api/seen.ts";
 import {
@@ -201,7 +201,7 @@ export function NewVolume({
             { name: name.trim(), capBytes, ...owner },
             {
               onSuccess: (volume) => {
-                if (volume !== undefined && !isApprovalPending(volume)) onCreated?.(volume);
+                if (volume !== undefined) onCreated?.(volume);
                 onClose();
               },
             },
@@ -545,7 +545,10 @@ export function DeleteVolume({
   return (
     <ConfirmDialog
       title={`Delete ${volume.name}?`}
-      confirmLabel={deleteBackups ? "Delete volume and backups" : "Delete volume"}
+      confirmLabel={
+        deleteBackups ? `Delete ${volume.name} and its backups` : `Delete ${volume.name}`
+      }
+      typeToConfirm={volume.name}
       pending={remove.isPending}
       confirmDisabled={undecided}
       error={remove.error}
@@ -556,6 +559,7 @@ export function DeleteVolume({
         All files in <span className="font-mono wrap-anywhere text-foreground">{volume.name}</span>{" "}
         will be deleted. Its disk allocation returns to your organisation’s budget.
       </p>
+      <p className="font-medium text-foreground">This cannot be undone.</p>
       {held !== 0 && (
         <BackupsChoice held={held} checked={deleteBackups} onCheckedChange={setDeleteBackups} />
       )}

@@ -62,12 +62,12 @@ describe("cli/api files", () => {
     }),
   );
 
-  it.live("exits 1 with the operation's error when it failed without a problem", () =>
+  it.live("exits 7 with the operation's error when it failed without a problem", () =>
     Effect.gen(function* () {
       const ran = yield* extracting([
         operationAt(OPERATION, "failed", { error: "the helper container exited 137" }),
       ]);
-      assert.strictEqual(ran.code, EXIT.failed);
+      assert.strictEqual(ran.code, EXIT.operationFailed);
       assert.deepStrictEqual(ran.err, [
         `error: operation ${OPERATION} failed`,
         "  detail: the helper container exited 137",
