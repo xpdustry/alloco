@@ -42,6 +42,8 @@ import {
   type EngineEvent,
   type EngineInfo,
   type EngineShape,
+  type ExecSpec,
+  type ExecState,
   type ImageInspect,
   type Mount,
   NetworkId,
@@ -88,6 +90,20 @@ interface Archive {
   readonly chunks: ReadonlyArray<Uint8Array>;
 }
 
+/** What a scripted `exec` prints, then its exit code; `null` runs until something ends it. */
+export interface FakeExec {
+  readonly output: ReadonlyArray<OutputChunk>;
+  readonly exitCode: number | null;
+  /** Ends, with exit code 137, every started exec in the container whose env holds this entry. */
+  readonly kills?: string;
+  /** Has no process, so no killer finds it, until this many inspects have seen it starting. */
+  readonly startsAfterInspects?: number;
+  /** Reports `running: false` while it has no process, as Docker does before a start begins. */
+  readonly startsIdle?: boolean;
+  /** How long each inspect of it takes. */
+  readonly inspectTakes?: Duration.Input;
+}
+
 interface Shape {
   readonly created: Effect.Effect<ReadonlyArray<CreatedBody>>;
   readonly resourcesOf: (id: ContainerId) => Effect.Effect<Hardening.ResourcesBody>;
@@ -125,6 +141,11 @@ interface Shape {
   readonly appendLogs: (id: ContainerId, chunks: ReadonlyArray<OutputChunk>) => Effect.Effect<void>;
   readonly writeOutput: (id: ContainerId, chunk: OutputChunk) => Effect.Effect<void>;
   readonly stdinOf: (id: ContainerId) => Effect.Effect<ReadonlyArray<Uint8Array>>;
+  /** Decides what each later `exec` prints and how it ends; by default nothing, exit code 0. */
+  readonly scriptExec: (script: (spec: ExecSpec) => FakeExec) => Effect.Effect<void>;
+  readonly execs: Effect.Effect<
+    ReadonlyArray<{ readonly id: ContainerId; readonly spec: ExecSpec; readonly state: ExecState }>
+  >;
   readonly detachNetwork: (id: ContainerId, network: string) => Effect.Effect<void>;
   /** Makes `id` ignore SIGTERM so `stopContainer` waits out its timeout before sending SIGKILL. */
   readonly ignoreStopSignal: (id: ContainerId) => Effect.Effect<void>;
@@ -310,6 +331,13 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
   const imageFiles = new Map<string, string>();
   const created: Array<CreatedBody> = [];
   const calls: Array<string> = [];
+  const execs: Array<{
+    readonly id: ContainerId;
+    readonly spec: ExecSpec;
+    readonly env: ReadonlyArray<string>;
+    state: ExecState;
+  }> = [];
+  let execScript: (spec: ExecSpec) => FakeExec = () => ({ output: [], exitCode: 0 });
   const counter = yield* Ref.make(0);
   const online = yield* Ref.make(true);
   const rootless = yield* Ref.make(false);
@@ -966,6 +994,50 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
         ),
       };
     }),
+    exec: Effect.fn("FakeEngine.exec")(function* (id, spec) {
+      const container = yield* owned("exec", id);
+      if (container.status !== "running") {
+        return yield* EngineConflict.make({
+          operation: "exec",
+          detail: `container ${id} is not running`,
+        });
+      }
+      const run = execScript(spec);
+      const { kills } = run;
+      if (kills !== undefined) {
+        for (const other of execs) {
+          if (other.id === id && other.state.pid !== null && other.env.includes(kills)) {
+            other.state = { running: false, pid: other.state.pid, exitCode: 137 };
+          }
+        }
+      }
+      const pid = execs.length + 1;
+      const began: ExecState = { running: run.exitCode === null, pid, exitCode: run.exitCode };
+      let starting = run.startsAfterInspects ?? 0;
+      const live = {
+        id,
+        spec,
+        env: spec.env ?? [],
+        state:
+          starting > 0 ? { running: run.startsIdle !== true, pid: null, exitCode: null } : began,
+      };
+      execs.push(live);
+      const printed = Stream.fromIterable(run.output);
+      const look = Effect.sync(() => {
+        if (starting > 0) {
+          starting -= 1;
+          if (starting === 0) live.state = began;
+        }
+        return live.state;
+      });
+      return {
+        output: run.exitCode === null ? Stream.concat(printed, Stream.never) : printed,
+        inspect:
+          run.inspectTakes === undefined
+            ? look
+            : Effect.andThen(Effect.sleep(run.inspectTakes), look),
+      };
+    }),
     readArchive: Effect.fn("FakeEngine.readArchive")(function* (id, path) {
       const container = yield* owned("read archive", id);
       const archive = archives.get(`${container.image}\u0000${path}`);
@@ -1067,6 +1139,11 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
         return container.attaches > 0 ? Queue.offer(container.output, chunk) : Effect.void;
       }),
     stdinOf: (id) => Effect.map(existing(id), (container) => [...container.stdin]),
+    scriptExec: (script) =>
+      Effect.sync(() => {
+        execScript = script;
+      }),
+    execs: Effect.sync(() => Arr.map(execs, ({ id, spec, state }) => ({ id, spec, state }))),
     detachNetwork: (id, network) =>
       Effect.map(existing(id), (container) => {
         container.detachedFrom.add(network);

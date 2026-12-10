@@ -803,6 +803,57 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
     };
   });
 
+  /*
+   * Without `Upgrade`, moby answers `/exec/{id}/start` with a plain `200` and no length, then
+   * streams frames until the command's output closes (`postContainerExecStart`). It writes that
+   * `200` before it starts the process, so a started exec may not have a process yet. Startup, from
+   * the container check to that answer, shares one control-call budget.
+   */
+  const exec: EngineShape["exec"] = Effect.fn("Engine.exec")(function* (id, spec) {
+    const secrets = Arr.map(spec.env ?? [], (entry) => entry.slice(entry.indexOf("=") + 1));
+    const { created, response, execTarget } = yield* Effect.gen(function* () {
+      yield* rawContainer("exec", id);
+      const created = yield* post("exec", dockerPath`/containers/${id}/exec`, {
+        target: { kind: "container", id },
+        body: {
+          AttachStdin: false,
+          AttachStdout: true,
+          AttachStderr: true,
+          Tty: false,
+          Cmd: spec.cmd,
+          ...(spec.env === undefined ? {} : { Env: spec.env }),
+          ...(spec.workingDir === undefined ? {} : { WorkingDir: spec.workingDir }),
+        },
+      }).pipe(
+        Effect.flatMap(decoded("exec", Wire.CreatedExec)),
+        Effect.mapError(scrubbed(secrets)),
+      );
+      const execTarget: Target = { kind: "container", id: created.Id };
+      const response = yield* callScoped(
+        "exec",
+        HttpClientRequest.post(dockerPath`/exec/${created.Id}/start`).pipe(
+          HttpClientRequest.bodyJsonUnsafe({ Detach: false, Tty: false }),
+        ),
+        execTarget,
+      );
+      return { created, response, execTarget };
+    }).pipe(bounded("exec"));
+    return {
+      output: bodyStream("exec", response).pipe(Multiplexed.demultiplex("exec")),
+      inspect: get("inspect exec", dockerPath`/exec/${created.Id}/json`, {
+        target: execTarget,
+      }).pipe(
+        Effect.flatMap(decoded("inspect exec", Wire.ExecInspect)),
+        Effect.map((raw) => ({
+          running: raw.Running,
+          pid: raw.Pid === undefined || raw.Pid === 0 ? null : raw.Pid,
+          exitCode: raw.Running ? null : (raw.ExitCode ?? null),
+        })),
+        bounded("inspect exec"),
+      ),
+    };
+  });
+
   const readArchive: EngineShape["readArchive"] = Effect.fn("Engine.readArchive")(
     function* (id, path) {
       yield* rawContainer("read archive", id);
@@ -1096,6 +1147,7 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
         }),
       ),
     attach,
+    exec,
     readArchive,
   } satisfies EngineShape;
 });

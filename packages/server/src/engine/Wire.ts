@@ -154,6 +154,14 @@ export const MountingListItem = Schema.Struct({
   ).pipe(Schema.NullOr, Schema.optionalKey),
 });
 
+export const CreatedExec = Schema.Struct({ Id: Schema.String });
+
+export const ExecInspect = Schema.Struct({
+  Running: Schema.Boolean,
+  Pid: Schema.Int.pipe(Schema.optionalKey),
+  ExitCode: Schema.NullOr(Schema.Int).pipe(Schema.optionalKey),
+});
+
 /** Docker returns HTTP 200 even when a wait fails; check `Error` before trusting `StatusCode`. */
 export const Waited = Schema.Struct({
   StatusCode: Schema.Finite,

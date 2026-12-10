@@ -791,6 +791,37 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("engine/Live", (it) => {
     }),
   );
 
+  it.effect("bounds an exec's startup, from the container check to Docker's answer", () =>
+    Effect.gen(function* () {
+      for (const stalled of ["/v1.54/containers/c1/json", "/v1.54/exec/e1/start"]) {
+        const heard = yield* Deferred.make<void>();
+        const { engine } = yield* against(
+          either(rootful, (call) => {
+            if (call.path === stalled) {
+              Deferred.doneUnsafe(heard, Exit.void);
+              return { hang: true };
+            }
+            if (call.path === "/v1.54/containers/c1/json") return { json: inspectJson() };
+            if (call.path === "/v1.54/containers/c1/exec") {
+              return { status: 201, json: { Id: "e1" } };
+            }
+            return undefined;
+          }),
+        );
+        yield* engine.info;
+        const exec = yield* Effect.scoped(
+          engine.exec(ContainerId.make("c1"), { cmd: ["true"] }),
+        ).pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(heard);
+        yield* TestClock.adjust("29 seconds");
+        assert.isUndefined(exec.pollUnsafe(), stalled);
+        yield* TestClock.adjust("1 second");
+        const failed = yield* Fiber.join(exec);
+        assert.include(failed, { _tag: "EngineOffline", operation: "exec" });
+      }
+    }),
+  );
+
   it.effect("fails a wait whose answer carries Docker's error, whatever its status code", () =>
     Effect.gen(function* () {
       const { engine } = yield* against(

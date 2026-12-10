@@ -83,6 +83,7 @@ export interface HostConfigBody {
     Record<string, ReadonlyArray<{ readonly HostIp: string; readonly HostPort: string }>>
   >;
   readonly RestartPolicy: { readonly Name: "no" | "always" };
+  readonly Init?: true;
   readonly LogConfig:
     | {
         readonly Type: "json-file";
@@ -244,13 +245,21 @@ const hashedLabels = (labels: Labels | undefined): Labels | undefined =>
     ? undefined
     : Record.fromEntries(Object.entries(labels).filter(([key]) => !DISPLAY_LABELS.has(key)));
 
-/** SHA-256 of canonical spec JSON for `alloco.spec`. Hashes secrets by version ID only, never by plaintext, and ignores display-only name labels. */
+// An init reaps what a server's commands leave behind, a killed `unit exec` included.
+const runsInit = (kind: Kind) => kind === "server";
+
+/**
+ * SHA-256 of canonical spec JSON for `alloco.spec`. Hashes secrets by version ID only, never by
+ * plaintext, and ignores display-only name labels. Derived policy joins the hash only for the
+ * kinds it applies to, so adding it recreates just those containers.
+ */
 export const specHash = (spec: ContainerCreateSpec): string =>
   Crypto.sha256Hex(
     canonicalJson({
       ...spec,
       ...(spec.labels === undefined ? {} : { labels: hashedLabels(spec.labels) }),
       tmpfsPolicy: TMPFS_POLICY_VERSION,
+      ...(runsInit(spec.kind) ? { init: true } : {}),
       env: Record.map(spec.env ?? {}, (value) =>
         typeof value === "string" ? value : { secretVersion: value.version },
       ),
@@ -324,6 +333,7 @@ const hostConfigOf = (spec: ContainerCreateSpec, node: NodeContext): HostConfigB
     NetworkMode: networkModeOf(spec.network),
     ...portBindingsOf(spec.ports ?? []),
     RestartPolicy: { Name: restartPolicyOf(spec.kind) },
+    ...(runsInit(spec.kind) ? { Init: true } : {}),
     ...(spec.streamsOutput === true ? { LogConfig: { Type: "none" } } : {}),
   };
 };
