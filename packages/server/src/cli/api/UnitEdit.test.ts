@@ -80,6 +80,9 @@ describe("cli/api unit edit", () => {
       for (const argv of [
         ["--pin-cores", "3-1"],
         ["--pin-cores", "a"],
+        ["--pin-cores", "-1"],
+        ["--pin-cores", "0,1,1"],
+        ["--pin-cores", "0-3,2-5"],
         ["--pin-cores", "0", "--unpin-cores"],
       ]) {
         const refused = yield* run(argv);

@@ -13,10 +13,23 @@ describe("CpuSet.format", () => {
 });
 
 describe("CpuSet.parse", () => {
-  it("reads lists and ranges into sorted, distinct indices", () => {
+  it("reads lists and ranges into sorted indices", () => {
     expect(CpuSet.parse("0,1,4-7")).toEqual({ ok: true, cores: [0, 1, 4, 5, 6, 7] });
-    expect(CpuSet.parse(" 7, 3-4 ,3")).toEqual({ ok: true, cores: [3, 4, 7] });
+    expect(CpuSet.parse(" 7, 3-4 ")).toEqual({ ok: true, cores: [3, 4, 7] });
     expect(CpuSet.parse(CpuSet.format([0, 1, 2, 9]))).toEqual({ ok: true, cores: [0, 1, 2, 9] });
+  });
+
+  it("refuses a core named twice, alone or inside overlapping ranges", () => {
+    for (const repeated of ["0,1,1", "0-3,2", "0-3,3-5", " 7, 3-4 ,3"]) {
+      expect(CpuSet.parse(repeated), repeated).toMatchObject({ ok: false });
+    }
+    expect(CpuSet.parse("0,1,1")).toEqual({ ok: false, reason: "core 1 is named more than once" });
+  });
+
+  it("caps pins, but not a kernel cpulist", () => {
+    expect(CpuSet.parse("0-256").ok).toBe(false);
+    expect(CpuSet.parseList("0-511")).toMatchObject({ ok: true });
+    expect(CpuSet.parseList("0-1,3\n".trim())).toEqual({ ok: true, cores: [0, 1, 3] });
   });
 
   it("refuses what is not a core set", () => {

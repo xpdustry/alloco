@@ -36,9 +36,9 @@ const INDEX = /^\d{1,4}$/u;
 
 const indexOf = (text: string) => (INDEX.test(text) ? Number(text) : undefined);
 
-/** Reads `0,1,4-7` (spaces allowed around parts) into sorted, distinct core indices. */
-export const parse = (text: string): Parsed => {
-  const cores: Array<number> = [];
+/** Reads a kernel cpulist (`0-1,3`), any length, into sorted indices; a core named twice is refused. */
+export const parseList = (text: string): Parsed => {
+  const seen = new Set<number>();
   const parts = text.split(",").map((part) => part.trim());
   if (parts.every((part) => part === "")) return { ok: false, reason: "names no core" };
   for (const part of parts) {
@@ -52,10 +52,18 @@ export const parse = (text: string): Parsed => {
     if (last > MAX_CORE_INDEX) {
       return { ok: false, reason: `core ${last} is above the highest index, ${MAX_CORE_INDEX}` };
     }
-    for (let core = first; core <= last; core++) cores.push(core);
+    for (let core = first; core <= last; core++) {
+      if (seen.has(core)) return { ok: false, reason: `core ${core} is named more than once` };
+      seen.add(core);
+    }
   }
-  const distinct = normalize(cores);
-  return distinct.length > MAX_PINS
-    ? { ok: false, reason: `names ${distinct.length} cores; at most ${MAX_PINS} may be pinned` }
-    : { ok: true, cores: distinct };
+  return { ok: true, cores: normalize(seen) };
+};
+
+/** Reads `0,1,4-7` (spaces allowed around parts) into sorted pins, each core named once. */
+export const parse = (text: string): Parsed => {
+  const parsed = parseList(text);
+  return parsed.ok && parsed.cores.length > MAX_PINS
+    ? { ok: false, reason: `names ${parsed.cores.length} cores; at most ${MAX_PINS} may be pinned` }
+    : parsed;
 };
