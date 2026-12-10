@@ -50,7 +50,11 @@ function ProjectVolumes({ org, project }: { readonly org: string; readonly proje
   );
   return (
     <Card>
-      <CardHeader title="Volumes" count={query.data?.volumes.length} actions={action} />
+      <CardHeader
+        title="Volumes"
+        count={query.data?.volumes.length}
+        actions={query.data?.volumes.length === 0 ? undefined : action}
+      />
       <Loaded query={query} className="m-4">
         {({ volumes: list }) => (
           <VolumesList
@@ -220,7 +224,7 @@ function ServerVolumes({
         title="Volumes"
         count={filtered.data?.volumes.length}
         description={stuck}
-        actions={action}
+        actions={filtered.data?.volumes.length === 0 ? undefined : action}
       />
       <Loaded query={filtered} className="m-4">
         {({ volumes: list }) => (

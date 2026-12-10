@@ -1,5 +1,5 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ChevronDown, Clock, CornerDownLeft, WrapText } from "lucide-react";
+import { ChevronDown, Clock, CornerDownLeft, Eraser, WrapText } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -131,9 +131,9 @@ const CLOSED: Readonly<Record<"expired" | "forbidden", string>> = {
   forbidden: "You no longer have access to this console.",
 };
 
-const STATUSES: { readonly [K in keyof StatusOf]: (status: StatusOf[K]) => StatusView } = {
+const STATUSES: { readonly [K in keyof StatusOf]: (status: StatusOf[K]) => StatusView | null } = {
   connecting: () => ({ tone: "busy", label: "Connecting" }),
-  live: () => ({ tone: "ok", label: "Live" }),
+  live: () => null,
   retrying: (status) => ({ tone: "warn", label: `Reconnecting (attempt ${status.attempt})` }),
   closed: (status) => ({ tone: "danger", label: CLOSED[status.reason] }),
 };
@@ -361,38 +361,59 @@ function ViewToggle({
 function Header({
   view,
   notice,
+  pastRuns,
+  toggles,
   follow,
   onFollow,
   onClear,
-  children,
 }: {
-  readonly view: StatusView;
+  readonly view: StatusView | null;
   readonly notice: string | null;
+  readonly pastRuns: ReactNode;
+  readonly toggles: ReactNode;
   readonly follow: boolean;
   readonly onFollow: (follow: boolean) => void;
   readonly onClear: () => void;
-  readonly children: ReactNode;
 }) {
   return (
-    <div className="flex min-h-14 flex-wrap items-center justify-between gap-2 border-b border-border py-2.5 pr-2 pl-4">
-      <span className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
-        <h2 className="font-medium">Console</h2>
-        <Badge variant={BADGE[view.tone]} className="gap-1">
-          <StatusDot tone={view.tone} className="size-1.5" />
-          {view.label}
-        </Badge>
-        {notice === null ? null : <span className="text-xs text-warning-foreground">{notice}</span>}
-      </span>
-      <span className="flex items-center gap-1">
-        {children}
-        <Button size="sm" variant="ghost" aria-pressed={follow} onClick={() => onFollow(!follow)}>
-          <Icon name="arrowDown" />
-          {follow ? "Following" : "Follow"}
-        </Button>
-        <Button size="sm" variant="ghost" onClick={onClear}>
-          Clear view
-        </Button>
-      </span>
+    <div className="flex flex-col border-b border-border sm:min-h-13 sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:py-2 sm:pr-2 sm:pl-4">
+      <div className="flex min-h-11 items-center justify-between gap-2 px-3 py-2 sm:min-h-0 sm:px-0 sm:py-0">
+        <span className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
+          <h2 className="font-medium">Console</h2>
+          {view === null ? null : (
+            <Badge variant={BADGE[view.tone]} className="gap-1">
+              <StatusDot tone={view.tone} className="size-1.5" />
+              {view.label}
+            </Badge>
+          )}
+          {notice === null ? null : (
+            <span className="text-xs text-warning-foreground">{notice}</span>
+          )}
+        </span>
+        <div className="shrink-0 sm:hidden">{pastRuns}</div>
+      </div>
+      <div className="flex items-center justify-between gap-2 border-t border-border/60 px-2 py-1.5 sm:justify-end sm:border-t-0 sm:p-0">
+        <div className="flex items-center gap-1">
+          <div className="hidden sm:block">{pastRuns}</div>
+          <span aria-hidden className="mx-0.5 hidden h-4 w-px bg-border sm:block" />
+          {toggles}
+        </div>
+        <div className="flex items-center gap-1">
+          <Button
+            size="sm"
+            variant={follow ? "secondary" : "ghost"}
+            aria-pressed={follow}
+            onClick={() => onFollow(!follow)}
+          >
+            <Icon name="arrowDown" />
+            {follow ? "Following" : "Follow"}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={onClear}>
+            <Eraser aria-hidden />
+            Clear
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -453,7 +474,7 @@ function Announcements({
   );
 }
 
-const viewOf = (status: ConsoleStatus, running: boolean): StatusView =>
+const viewOf = (status: ConsoleStatus, running: boolean): StatusView | null =>
   status.kind === "live" && !running
     ? { tone: "idle", label: "Connected (server stopped)" }
     : statusAs(status.kind, status);
@@ -543,21 +564,24 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
       <Header
         view={viewOf(status, running)}
         notice={notice}
+        pastRuns={<PastRunsMenu runs={logs.past} onOpen={logs.open} />}
+        toggles={
+          <>
+            <ViewToggle pressed={look.wrap} label="Wrap long lines" onToggle={look.toggleWrap}>
+              <WrapText />
+            </ViewToggle>
+            <ViewToggle pressed={look.stamps} label="Show timestamps" onToggle={look.toggleStamps}>
+              <Clock />
+            </ViewToggle>
+          </>
+        }
         follow={follow}
         onFollow={setFollow}
         onClear={() => {
           const last = lines.at(-1)?.seq ?? holes.at(-1)?.to;
           setCleared(last === undefined ? null : { stream, seq: last });
         }}
-      >
-        <PastRunsMenu runs={logs.past} onOpen={logs.open} />
-        <ViewToggle pressed={look.wrap} label="Wrap long lines" onToggle={look.toggleWrap}>
-          <WrapText />
-        </ViewToggle>
-        <ViewToggle pressed={look.stamps} label="Show timestamps" onToggle={look.toggleStamps}>
-          <Clock />
-        </ViewToggle>
-      </Header>
+      />
       <Output
         lines={shown}
         holes={shownHoles}

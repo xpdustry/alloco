@@ -201,15 +201,16 @@ function PortRow({
 }) {
   return (
     <Tr>
-      <Td className="font-mono text-xs whitespace-nowrap">
-        {port.containerPort}/{port.protocol}
-        {port.http ? (
-          <Badge tone="web" className="ml-2">
-            HTTP
-          </Badge>
-        ) : null}
+      <Td className="py-1.5 font-mono text-xs">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap">
+          {port.containerPort}/{port.protocol}
+          {port.http ? <Badge tone="web">HTTP</Badge> : null}
+        </span>
+        <span className="block text-muted-foreground sm:hidden">
+          {unit.name}:{port.containerPort}
+        </span>
       </Td>
-      <Td className="font-mono text-xs text-muted-foreground">
+      <Td className="font-mono text-xs text-muted-foreground max-sm:hidden">
         {unit.name}:{port.containerPort}
       </Td>
       <Td>
@@ -263,7 +264,12 @@ function Ports({
             </EmptyState>
           ) : (
             <SortedTable
-              columns={["Port", "Internal address", "Public", { label: "Actions", hidden: true }]}
+              columns={[
+                "Port",
+                { label: "Internal address", wide: true },
+                "Public",
+                { label: "Actions", hidden: true },
+              ]}
               rows={list}
               sortBy={PORT_SORTS}
             >

@@ -91,7 +91,7 @@
 }
 
 @theme inline {
-  /* Busy folders swap their chevron for a spinner only past this grace, so fast listings never blink. */
+  /* Busy controls swap to a spinner only past this grace, so fast fetches and saves never blink. */
   --animate-grace-out: grace-out 0s 120ms forwards;
   --animate-grace-in: grace-in 0s 120ms forwards;
   --animate-grace-spin: grace-in 0s 120ms forwards, spin 1s linear infinite;
@@ -239,16 +239,35 @@
   }
 }
 
+/* Focus is a soft ember halo everywhere: bordered controls add their crisp border-ring on top. */
+@utility focus-ring {
+  @apply outline-none focus-visible:ring-3 focus-visible:ring-ring/35;
+}
+@utility focus-ring-inset {
+  @apply outline-none focus-visible:ring-3 focus-visible:ring-ring/35 focus-visible:ring-inset;
+}
+/* The active page's pip, on a sidebar entry's left edge (used as `before:pip`). */
+@utility pip {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  height: 1rem;
+  width: 2.5px;
+  translate: 0 -50%;
+  border-radius: calc(infinity * 1px);
+  background-color: var(--brand);
+}
+/* A button's label keeps the button's own spacing between its icon and text. */
+@utility gap-inherit {
+  gap: inherit;
+}
+
 /* Home: project tiles of at least 15 rem, and the content beside a 20 rem rail. */
 @utility grid-tiles {
   grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
 }
 @utility grid-rail {
   grid-template-columns: minmax(0, 1fr) 20rem;
-}
-/* A server card's meter row: the label, the bar, the limit. */
-@utility grid-cols-meter {
-  grid-template-columns: 2.25rem minmax(0, 1fr) 4.5rem;
 }
 /* Server cards of at least 18 rem. */
 @utility grid-cards {

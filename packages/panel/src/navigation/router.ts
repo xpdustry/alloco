@@ -3,7 +3,7 @@
  *
  *   /                                     the first organisation's home
  *   /o/:org                               home
- *   /o/:org/projects[/:project[/:tab|/new]]  projects, one project and its tabs, its new-server wizard
+ *   /o/:org/projects[/:project[/:tab|/new]]  home redirect, one project and its tabs, its new-server wizard
  *   /o/:org/servers/:unit[/:tab]          one server
  *   /o/:org/history                       what happened in the organisation
  *   /o/:org/members[/:role]               the organisation's page: Members, one role's holders
@@ -46,6 +46,14 @@ export type ProjectTab = (typeof PROJECT_TABS)[number];
 
 export const NODE_TABS = ["health", "people", "roles", "system", "logs", "history"] as const;
 export type NodeTab = (typeof NODE_TABS)[number];
+export const NODE_TAB_LABELS: Readonly<Record<NodeTab, string>> = {
+  health: "Health & gateway",
+  people: "People",
+  roles: "Roles",
+  system: "System",
+  logs: "Logs",
+  history: "History",
+};
 
 export const ORG_TABS = ["members", "roles", "budget", "integrations", "settings"] as const;
 export type OrgTab = (typeof ORG_TABS)[number];
@@ -53,7 +61,6 @@ export type OrgTab = (typeof ORG_TABS)[number];
 export type Route =
   | { readonly page: "root" }
   | { readonly page: "home"; readonly org: string }
-  | { readonly page: "projects"; readonly org: string }
   | { readonly page: "history"; readonly org: string }
   | {
       readonly page: "project";
@@ -104,7 +111,7 @@ const parseProjects = (
   project: string | undefined,
   extra: string | undefined,
 ): Route => {
-  if (project === undefined) return { page: "projects", org };
+  if (project === undefined) return { page: "home", org };
   if (extra === "new") return { page: "new-server", org, project };
   if (extra === undefined) return { page: "project", org, project, tab: "servers" };
   return isProjectTab(extra) ? { page: "project", org, project, tab: extra } : NOT_FOUND;
@@ -196,7 +203,6 @@ const segment = encodeURIComponent;
 
 export const paths = {
   home: (org: string) => `/o/${segment(org)}`,
-  projects: (org: string) => `/o/${segment(org)}/projects`,
   history: (org: string) => `/o/${segment(org)}/history`,
   project: (org: string, project: string, tab: ProjectTab = "servers") =>
     `/o/${segment(org)}/projects/${segment(project)}${tab === "servers" ? "" : `/${tab}`}`,

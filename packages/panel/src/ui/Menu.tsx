@@ -26,10 +26,7 @@ const triggerOf = (trigger: ReactNode, className: string | undefined) =>
   trigger === undefined ? (
     <Button variant="ghost" size="icon-sm" className={className} />
   ) : (
-    <button
-      type="button"
-      className={cn("outline-none focus-visible:ring-2 focus-visible:ring-ring", className)}
-    />
+    <button type="button" className={cn("focus-ring", className)} />
   );
 
 /** A disabled entry says why on hover and focus (and inline on touch devices where hover is unavailable). */

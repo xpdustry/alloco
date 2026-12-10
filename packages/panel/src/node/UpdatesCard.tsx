@@ -16,7 +16,7 @@ import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
-import { Icon } from "../ui/Icons.tsx";
+import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
@@ -44,12 +44,22 @@ const offered = (status: Status) =>
     ? status.available
     : null;
 
+type NoticeTone = "muted" | "info" | "success" | "warning" | "danger";
+
+const NOTICE_ICONS: Readonly<Record<NoticeTone, IconName>> = {
+  muted: "info",
+  info: "info",
+  success: "check",
+  warning: "alert",
+  danger: "error",
+};
+
 function Notice({
   tone,
   children,
   busy = false,
 }: {
-  readonly tone: "muted" | "info" | "success" | "warning" | "danger";
+  readonly tone: NoticeTone;
   readonly children: ReactNode;
   readonly busy?: boolean;
 }) {
@@ -65,9 +75,10 @@ function Notice({
         tone === "danger" && "border-destructive/30 bg-destructive/10 text-destructive-foreground",
       )}
     >
-      {busy ? (
-        <Spinner aria-hidden role="presentation" className="mt-px size-3.5 shrink-0" />
-      ) : null}
+      <span aria-hidden className="relative mt-px grid size-3.5 shrink-0 place-items-center">
+        <Icon name={NOTICE_ICONS[tone]} className={cn("size-3.5", busy && "animate-grace-out")} />
+        {busy ? <Spinner role="presentation" className="absolute size-3.5" /> : null}
+      </span>
       <div className="min-w-0 break-words">{children}</div>
     </div>
   );

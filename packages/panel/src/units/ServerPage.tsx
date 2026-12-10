@@ -101,7 +101,7 @@ const TABS: Readonly<Record<ServerTab, (props: TabProps) => ReactNode>> = {
   overview: ({ org, unit }) => <Overview org={org} unit={unit} />,
   console: ({ unit }) => <ConsoleTab key={unit.id} unit={unit} />,
   files: ({ unit }) => <FilesTab unit={unit} />,
-  backups: ({ unit }) => <ServerBackups unit={unit} />,
+  backups: ({ org, unit }) => <ServerBackups org={org} unit={unit} />,
   variables: ({ unit }) => (
     <VariablesPanel
       owner={{ kind: "unit", id: unit.id }}

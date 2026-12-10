@@ -74,7 +74,7 @@ function PowerButton({ unit, verb }: { readonly unit: Unit; readonly verb: Power
       disabled={power.locked}
       onClick={power.run}
     >
-      {power.pending ? null : <Icon name={icon} />}
+      <Icon name={icon} />
       {label}
     </GatedButton>
   );

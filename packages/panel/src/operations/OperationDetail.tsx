@@ -245,10 +245,12 @@ function OperationBody({ operation }: { readonly operation: Operation }) {
       <ProblemBanner error={operation.error} />
       <Steps operation={operation} />
       {operation.state === "needs_attention" ? <RecoveryActions operation={operation.id} /> : null}
-      <LogToggle
-        operation={operation.id}
-        opened={operation.state === "failed" || operation.state === "needs_attention"}
-      />
+      {operation.outputCursor === null ? null : (
+        <LogToggle
+          operation={operation.id}
+          opened={operation.state === "failed" || operation.state === "needs_attention"}
+        />
+      )}
     </div>
   );
 }

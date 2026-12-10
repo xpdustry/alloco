@@ -1,5 +1,5 @@
 import { Collapsible } from "@base-ui/react/collapsible";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { cn } from "../ui/cn.ts";
 import { Icon } from "../ui/Icons.tsx";
@@ -8,16 +8,24 @@ export function Advanced({
   summary,
   className,
   defaultOpen = false,
+  invalid = false,
   children,
 }: {
   readonly summary: string;
   readonly className?: string | undefined;
   readonly defaultOpen?: boolean;
+  /** A field inside has an error: the panel stays open so it is never hidden. */
+  readonly invalid?: boolean;
   readonly children: ReactNode;
 }) {
+  const [open, setOpen] = useState(defaultOpen);
   return (
-    <Collapsible.Root defaultOpen={defaultOpen} className={cn("flex flex-col gap-3", className)}>
-      <Collapsible.Trigger className="group flex w-fit items-center gap-2 rounded-md text-left text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+    <Collapsible.Root
+      open={open || invalid}
+      onOpenChange={setOpen}
+      className={cn("flex flex-col gap-3", className)}
+    >
+      <Collapsible.Trigger className="group flex w-fit items-center gap-2 rounded-md text-left text-xs text-muted-foreground focus-ring hover:text-foreground">
         <Icon
           name="chevronRight"
           className="size-3.5 transition-transform group-data-[panel-open]:rotate-90"

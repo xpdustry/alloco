@@ -20,7 +20,6 @@ import { whileFailing } from "../api/queryClient.ts";
 import { Home } from "../home/Home.tsx";
 import { ORG_TAB_LABELS } from "../org/tabs.ts";
 import { ProjectPage } from "../projects/ProjectPage.tsx";
-import { Projects } from "../projects/Projects.tsx";
 import { Announcer } from "../ui/Announcer.tsx";
 import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -40,7 +39,6 @@ import { Kbd } from "../ui/shadcn/kbd.tsx";
 import { Separator } from "../ui/shadcn/separator.tsx";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "../ui/shadcn/sidebar.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
-import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -160,7 +158,6 @@ type RouteOf = { readonly [R in Route as R["page"]]: R };
 const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame) => ReactNode } = {
   root: (_route, { org }) => <Root org={org} />,
   home: (route) => <Home org={route.org} />,
-  projects: (route) => <Projects org={route.org} />,
   history: (route) => <OrgHistory org={route.org} />,
   project: (route) => (
     <ProjectPage key={route.project} org={route.org} project={route.project} tab={route.tab} />
@@ -197,7 +194,6 @@ const screenOf = <P extends keyof RouteOf>(page: P, route: RouteOf[P], frame: Fr
 const SECTIONS: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => string } = {
   root: () => "Home",
   home: () => "Home",
-  projects: () => "Projects",
   history: () => "History",
   project: () => "Projects",
   "new-server": () => "New server",
@@ -410,36 +406,34 @@ export function Shell({ me }: { readonly me: Schemas["Me"] }) {
   }, [shownKey, focusedKey]);
   return (
     <MeContext value={me}>
-      <TooltipProvider>
-        <SidebarProvider defaultOpen={sidebarOpenAtLoad()} className="h-dvh overflow-hidden">
-          <SkipLink />
-          <Stream key="me" scope="me" cursor={me.cursor} />
-          {org === null ? null : <OrgStream key={org} org={org} />}
-          <Sidebar me={me} org={org} route={route} />
-          <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
-            <TopBar route={route} org={org} pending={pending} />
-            <main id="main" tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
-              <ScrollArea
-                className="flex-1"
-                viewportClassName="*:flex *:flex-col"
-                viewportRef={viewport}
+      <SidebarProvider defaultOpen={sidebarOpenAtLoad()} className="h-dvh overflow-hidden">
+        <SkipLink />
+        <Stream key="me" scope="me" cursor={me.cursor} />
+        {org === null ? null : <OrgStream key={org} org={org} />}
+        <Sidebar me={me} org={org} route={route} />
+        <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+          <TopBar route={route} org={org} pending={pending} />
+          <main id="main" tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
+            <ScrollArea
+              className="flex-1"
+              viewportClassName="*:flex *:flex-col"
+              viewportRef={viewport}
+            >
+              <div
+                ref={screen}
+                inert={leaving}
+                className={cn("flex min-w-0 flex-1 flex-col", leaving && "pointer-events-none")}
               >
-                <div
-                  ref={screen}
-                  inert={leaving}
-                  className={cn("flex min-w-0 flex-1 flex-col", leaving && "pointer-events-none")}
-                >
-                  <Suspense fallback={LOADING_SCREEN}>
-                    {screenOf(shown.page, shown, { me, org: shownOrg })}
-                  </Suspense>
-                </div>
-              </ScrollArea>
-            </main>
-          </SidebarInset>
-          <Palette org={org} />
-          <Announcer />
-        </SidebarProvider>
-      </TooltipProvider>
+                <Suspense fallback={LOADING_SCREEN}>
+                  {screenOf(shown.page, shown, { me, org: shownOrg })}
+                </Suspense>
+              </div>
+            </ScrollArea>
+          </main>
+        </SidebarInset>
+        <Palette org={org} />
+        <Announcer />
+      </SidebarProvider>
     </MeContext>
   );
 }

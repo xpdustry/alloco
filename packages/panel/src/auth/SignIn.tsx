@@ -32,7 +32,6 @@ export function SignInForm({ children }: { readonly children?: ReactNode }) {
           <Input
             id={id}
             autoComplete="username"
-            autoFocus
             required
             value={username}
             aria-invalid={refused || undefined}

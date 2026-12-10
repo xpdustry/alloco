@@ -213,7 +213,8 @@ test(
     await setting();
     await confirm.getByRole("button", { name: "Include managed files", exact: true }).click();
     await expect(badge).toBeVisible();
-    const marked = page.getByRole("cell", { name: /Managed files/u });
+    // Count manual backups so a scheduled backup ticking while the toggle is on does not race the count.
+    const marked = page.getByRole("cell", { name: /Manual.*Managed files/u });
     const listed = page
       .getByText("No backups yet")
       .or(page.getByRole("button", { name: "Backup actions", exact: true }).first());
@@ -254,10 +255,8 @@ test("opens the console and sends it a command", { tag: "@mobile" }, async ({ pa
   await openHome(page);
   await openPaper(page);
   await tab(page, "Console");
-  await expect(page.getByRole("main").getByText("Live", { exact: true })).toBeVisible({
-    timeout: 20_000,
-  });
   const command = page.getByLabel("Command");
+  await expect(command).toBeEnabled({ timeout: 20_000 });
   await command.fill("say hello from the smoke");
   await command.press("Enter");
   await expect(command).toHaveValue("");
@@ -969,7 +968,7 @@ const sweep = async (
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-slot="spinner"]')).toHaveCount(0, { timeout: 15_000 });
     if (route.endsWith("/console")) {
-      await expect(page.getByRole("main").getByText("Live", { exact: true })).toBeVisible({
+      await expect(page.getByRole("main").getByText("Connecting", { exact: true })).toHaveCount(0, {
         timeout: 20_000,
       });
     }

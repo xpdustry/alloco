@@ -70,7 +70,7 @@ export function PortMap({ own, sets, names, used, complete, className }: PortMap
                   aria-label={hint(piece)}
                   data-piece={piece.kind}
                   className={cn(
-                    "absolute inset-y-0 min-w-0.75 overflow-hidden border-r border-card outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    "absolute inset-y-0 min-w-0.75 overflow-hidden border-r border-card focus-ring-inset",
                     FILL[piece.kind],
                     LAYER[piece.kind],
                   )}

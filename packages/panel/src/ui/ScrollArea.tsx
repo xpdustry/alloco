@@ -55,7 +55,7 @@ export function ScrollArea({
         tabIndex={tabIndex}
         onScroll={onScroll}
         className={cn(
-          "min-h-0 w-full flex-1 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          "min-h-0 w-full flex-1 focus-ring-inset",
           VIEWPORT_OVERFLOW[axis],
           viewportClassName,
         )}

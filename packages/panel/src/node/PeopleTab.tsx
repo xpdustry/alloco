@@ -328,7 +328,7 @@ const PEOPLE_SORTS = {
 
 function PersonName({ person, me }: { readonly person: Person; readonly me: string }) {
   return (
-    <span className="flex flex-wrap items-center gap-1.5">
+    <span className="flex items-center gap-1.5 whitespace-nowrap">
       <span className="font-medium">{person.username}</span>
       {person.id === me ? <Badge tone="outline">You</Badge> : null}
       {person.disabled ? <Badge tone="danger">Disabled</Badge> : null}
@@ -438,11 +438,12 @@ function PeopleTable({
       columns={[
         "Person",
         "Node role",
+        { label: "Added", wide: true },
         { label: "Sessions", end: true },
-        "Added",
         { label: "Actions", hidden: true },
       ]}
       rows={people}
+      className="max-sm:mb-2"
       sortBy={PEOPLE_SORTS}
     >
       {(person) => (
@@ -457,11 +458,11 @@ function PeopleTable({
               <Badge tone="info">{roleNameOf(roles, person.nodeMembership.roleId)}</Badge>
             )}
           </Td>
+          <Td className="text-xs whitespace-nowrap text-muted-foreground max-sm:hidden">
+            <Time at={person.createdAt} />
+          </Td>
           <Td className="text-right text-xs text-muted-foreground tabular-nums">
             {person.activeSessionCount}
-          </Td>
-          <Td className="text-xs whitespace-nowrap text-muted-foreground">
-            <Time at={person.createdAt} />
           </Td>
           <Td className="text-right">
             <RowActions
@@ -502,6 +503,7 @@ function PeopleCard({ me }: { readonly me: string }) {
       <CardHeader
         title="People"
         description="All accounts on this node, ordered by creation date."
+        stack
         actions={
           powers.manage ? (
             <>

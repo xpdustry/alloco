@@ -100,10 +100,14 @@ function Status({ status }: { readonly status: Schemas["SystemStatus"] }) {
             <ContainerState container={container} />
           </Detail>
           <Detail label="Gateway image" mono>
-            {container.image ?? "–"}
+            {container.image ?? <span className="text-muted-foreground">None</span>}
           </Detail>
           <Detail label="Gateway started">
-            {container.startedAt === null ? "–" : <Time at={container.startedAt} />}
+            {container.startedAt === null ? (
+              <span className="text-muted-foreground">Never</span>
+            ) : (
+              <Time at={container.startedAt} />
+            )}
           </Detail>
           <Detail label="Last backup">
             <LastBackup backup={status.lastBackup} />

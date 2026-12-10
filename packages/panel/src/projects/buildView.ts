@@ -47,22 +47,39 @@ export const EMPTY_BUILD: BuildForm = {
 
 const climbs = (path: string) => path.startsWith("/") || path.includes("..");
 
-export const buildFormProblem = (form: BuildForm): string | null => {
-  const repository = form.repository.trim();
+export type BuildProblems = Readonly<
+  Record<Exclude<keyof BuildForm, "integration">, string | null>
+>;
+
+const repositoryProblem = (repository: string) => {
   if (repository === "") return "Enter a repository URL to build.";
   if (!/^https:\/\/[^/?#@\s]+(?:\/[^?#\s]*)?$/u.test(repository)) {
     return "Use an https:// clone URL without credentials, query strings, or fragments.";
   }
-  const ref = form.ref.trim();
+  return null;
+};
+
+const refProblem = (ref: string) => {
   if (ref === "") return "Enter a branch, tag, or full commit hash.";
   if (/[\s~^:?*[\\]/u.test(ref) || ref.startsWith("-") || ref.includes("..")) {
     return "Enter a valid Git branch, tag, or full commit hash.";
   }
-  if (climbs(form.context.trim()) || climbs(form.dockerfile.trim())) {
-    return "Paths must be relative to the repository root and cannot contain .. segments.";
-  }
   return null;
 };
+
+const pathProblem = (path: string) =>
+  climbs(path) ? "Use a path relative to the repository root, without .. segments." : null;
+
+/** Each field's problem, so the dialog shows it on that field's input. */
+export const buildFormProblems = (form: BuildForm): BuildProblems => ({
+  repository: repositoryProblem(form.repository.trim()),
+  ref: refProblem(form.ref.trim()),
+  context: pathProblem(form.context.trim()),
+  dockerfile: pathProblem(form.dockerfile.trim()),
+});
+
+export const isBuildable = (problems: BuildProblems) =>
+  Object.values(problems).every((problem) => problem === null);
 
 export const buildCreateOf = (form: BuildForm): Schemas["BuildCreate"] => {
   const context = form.context.trim();

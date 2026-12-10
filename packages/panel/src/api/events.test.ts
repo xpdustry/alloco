@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { watchBuild } from "./build.ts";
 import {
+  appendSample,
   applyEvent,
   connect,
   cursorOf,
@@ -735,5 +736,35 @@ describe("a stream that drops", () => {
     stop();
     unsubscribe();
     client.clear();
+  });
+});
+
+describe("a server's recent samples", () => {
+  const sample = (runId: string, second: number) => ({
+    runId,
+    sampledAt: new Date(Date.UTC(2026, 11, 10, 12, 0, second)).toISOString(),
+    intervalMs: 2000,
+    cpuCores: second,
+    memoryBytes: 0,
+    rxBytesTotal: 0,
+    txBytesTotal: 0,
+    readBytesTotal: 0,
+    writtenBytesTotal: 0,
+  });
+
+  it("keeps the last 24 samples of the current run", () => {
+    let history = appendSample([], sample("run_a", 0));
+    for (let second = 1; second < 30; second += 1) {
+      history = appendSample(history, sample("run_a", second));
+    }
+    expect(history.map((each) => each.cpuCores)).toEqual(
+      Array.from({ length: 24 }, (_, index) => index + 6),
+    );
+  });
+
+  it("starts over on a new run and drops replayed samples", () => {
+    const first = appendSample(appendSample([], sample("run_a", 0)), sample("run_a", 2));
+    expect(appendSample(first, sample("run_a", 2))).toBe(first);
+    expect(appendSample(first, sample("run_b", 4))).toEqual([sample("run_b", 4)]);
   });
 });

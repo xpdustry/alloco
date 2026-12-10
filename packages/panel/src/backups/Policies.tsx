@@ -425,7 +425,7 @@ function PolicyRow({
         type="button"
         aria-expanded={open}
         onClick={onToggle}
-        className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="flex w-full items-center gap-3 px-4 py-3 text-left focus-ring-inset transition-colors hover:bg-accent/40"
       >
         <Summary policy={policy} />
         <Icon

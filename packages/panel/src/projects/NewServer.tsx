@@ -76,7 +76,7 @@ type Mark = "current" | "done" | "next";
 
 const MARKS: Readonly<Record<Mark, string>> = {
   current: "border-primary bg-primary text-primary-foreground",
-  done: "border-success bg-success text-white",
+  done: "border-success/40 bg-success/15 text-success-foreground",
   next: "bg-background text-muted-foreground",
 };
 
@@ -96,13 +96,13 @@ function StepItem({
   readonly onPick: () => void;
 }) {
   return (
-    <li className="relative min-w-0 flex-1 md:flex-none md:pb-6 md:last:pb-0">
+    <li className="relative flex min-w-0 items-center gap-2 max-md:flex-1 max-md:last:flex-none md:block md:pb-6 md:last:pb-0">
       {last ? null : (
         <span
           aria-hidden
           className={cn(
-            "absolute top-8 bottom-0 left-3.5 hidden w-px md:block",
-            mark === "done" ? "bg-success" : "bg-border",
+            "h-px flex-1 md:absolute md:top-8 md:bottom-0 md:left-3.5 md:h-auto md:w-px",
+            mark === "done" ? "bg-success/50" : "bg-border",
           )}
         />
       )}
@@ -111,7 +111,7 @@ function StepItem({
         disabled={!open}
         aria-current={mark === "current" ? "step" : undefined}
         onClick={onPick}
-        className="flex w-full min-w-0 items-start gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring enabled:hover:opacity-80 disabled:cursor-default"
+        className="flex min-w-0 items-start gap-3 rounded-md text-left focus-ring enabled:hover:opacity-80 disabled:cursor-default max-md:order-first md:w-full"
       >
         <span
           className={cn(
@@ -151,7 +151,7 @@ function StepBar({
       aria-label="Steps"
       className="border-b bg-muted/30 p-4 md:w-60 md:shrink-0 md:border-r md:border-b-0 md:p-6"
     >
-      <ol className="flex gap-2 md:flex-col md:gap-0">
+      <ol className="flex items-center gap-2 md:flex-col md:items-stretch md:gap-0">
         {steps.map((step, index) => (
           <StepItem
             key={step.id}

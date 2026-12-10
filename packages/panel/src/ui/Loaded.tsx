@@ -8,7 +8,7 @@ import { Spinner } from "./shadcn/spinner.tsx";
 
 function Waiting({ className }: { readonly className?: string | undefined }) {
   return (
-    <div className={cn("grid place-items-center p-6", className)}>
+    <div className={cn("grid place-items-center p-6 text-muted-foreground", className)}>
       <Spinner />
     </div>
   );

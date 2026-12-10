@@ -602,7 +602,7 @@ function RevisionItem({
         type="button"
         aria-pressed={picked}
         className={cn(
-          "flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm transition-colors outline-none hover:bg-muted/50 focus-visible:bg-muted/60",
+          "flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm focus-ring-inset transition-colors hover:bg-muted/50 focus-visible:bg-muted/60",
           picked && "bg-muted",
         )}
         onClick={onPick}

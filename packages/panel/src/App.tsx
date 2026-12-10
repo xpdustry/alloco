@@ -8,6 +8,7 @@ import { useRoute, type Route } from "./navigation/router.ts";
 import { Shell } from "./navigation/Shell.tsx";
 import { ProblemBanner } from "./ui/ProblemBanner.tsx";
 import { Spinner } from "./ui/shadcn/spinner.tsx";
+import { TooltipProvider } from "./ui/shadcn/tooltip.tsx";
 import { Toaster } from "./ui/Toaster.tsx";
 
 const Bootstrap = lazy(() =>
@@ -56,9 +57,9 @@ function Gate() {
 
 export function App() {
   return (
-    <>
+    <TooltipProvider>
       <Gate />
       <Toaster />
-    </>
+    </TooltipProvider>
   );
 }
