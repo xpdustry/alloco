@@ -27,30 +27,44 @@ export const make = (fs: FileSystem.FileSystem, path: Path.Path, root: string) =
 
   const readOptional = (file: string) => fs.readFileString(file).pipe(Effect.option);
 
+  /**
+   * Reads cgroupfs synchronously: its files are kernel memory that never waits on a disk, and the
+   * metrics loop reads eight of them per running unit every two seconds, where async reads cost
+   * ~50 KiB of allocation each round.
+   */
   const readCgroupMetrics: HostShape["readCgroupMetrics"] = Effect.fn("Host.readCgroupMetrics")(
     function* (cgroupPath) {
-      const exists = yield* fs.exists(cgroupPath).pipe(Effect.orElseSucceed(() => false));
-      if (!exists) return yield* CgroupNotFound.make({ path: cgroupPath });
-      const read = <A>(file: string, parse: (text: string) => A) =>
-        readOptional(path.join(cgroupPath, file)).pipe(
-          Effect.map(Option.match({ onNone: () => null, onSome: parse })),
-        );
-      const nullable = <A>(file: string, parse: (text: string) => A | null) =>
-        Effect.map(read(file, parse), (value) => value ?? null);
-      return {
-        cpu: yield* read("cpu.stat", CgroupParse.cpuStat),
-        memory: {
-          current: yield* nullable("memory.current", CgroupParse.counter),
-          max: yield* nullable("memory.max", CgroupParse.limit),
-          swapMax: yield* nullable("memory.swap.max", CgroupParse.limit),
-          events: yield* read("memory.events", CgroupParse.memoryEvents),
-        },
-        io: yield* read("io.stat", CgroupParse.ioStat),
-        pids: {
-          current: yield* nullable("pids.current", CgroupParse.counter),
-          max: yield* nullable("pids.max", CgroupParse.limit),
-        },
+      const textOf = (file: string) => {
+        try {
+          return NodeFS.readFileSync(path.join(cgroupPath, file), "utf8");
+        } catch {
+          return undefined;
+        }
       };
+      const read = <A>(file: string, parse: (text: string) => A | null): A | null => {
+        const text = textOf(file);
+        return text === undefined ? null : parse(text);
+      };
+      const metrics = yield* Effect.sync(() =>
+        NodeFS.existsSync(cgroupPath)
+          ? {
+              cpu: read("cpu.stat", CgroupParse.cpuStat),
+              memory: {
+                current: read("memory.current", CgroupParse.counter),
+                max: read("memory.max", CgroupParse.limit),
+                swapMax: read("memory.swap.max", CgroupParse.limit),
+                events: read("memory.events", CgroupParse.memoryEvents),
+              },
+              io: read("io.stat", CgroupParse.ioStat),
+              pids: {
+                current: read("pids.current", CgroupParse.counter),
+                max: read("pids.max", CgroupParse.limit),
+              },
+            }
+          : undefined,
+      );
+      if (metrics === undefined) return yield* CgroupNotFound.make({ path: cgroupPath });
+      return metrics;
     },
   );
 
