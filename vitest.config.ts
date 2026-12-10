@@ -10,6 +10,7 @@ const FUZZ_ENV = {
   ALLOCO_FUZZ_CASES: "3500",
   ALLOCO_RACE_RUNS: "520",
   ALLOCO_ROUND_TRIPS: "3000",
+  ALLOCO_RESTORE_CASES: "3000",
 };
 
 /** Exhaustive crash sweeps, property tests, model checks, and archive fuzzing (`pnpm test:deep`). */

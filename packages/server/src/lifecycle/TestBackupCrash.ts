@@ -9,6 +9,7 @@ import { Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -20,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
+import * as Stream from "effect/Stream";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
@@ -60,6 +62,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
+import * as AllocoWorker from "#worker/AllocoWorker.ts";
 import * as TestWorker from "#worker/TestWorker.ts";
 
 import * as BackupPoliciesLayer from "./BackupPolicies.ts";
@@ -95,6 +98,8 @@ interface Machine {
 interface Seen {
   restores: number;
   readonly unsafe: Array<string>;
+  /** Whether every restore worker refuses its archive, having changed nothing. */
+  readonly refuse: boolean;
 }
 
 const serversOutside = Effect.fn("serversOutside")(function* (
@@ -134,13 +139,25 @@ const helperOf = (seen: Seen) =>
     }
     const into = mounted("/in");
     if (Option.isSome(into)) {
-      const outside = yield* serversOutside(["exited"], "restore");
-      seen.unsafe.push(...outside);
-      // The worker cannot restore without the archive fetched for it.
+      // A check sees only the archive, while servers may still run; a restore also the volume.
+      const restoring = Option.isSome(mounted("/v"));
+      if (restoring) {
+        const outside = yield* serversOutside(["exited"], "restore");
+        seen.unsafe.push(...outside);
+      }
+      // Neither worker runs without the archive fetched for it.
       const host = yield* FakeHost.FakeHostControl;
       const fetched = yield* host.entry(`${into.value.Source}/restore.archive`);
       if (fetched === undefined) return { exitCode: 1, logs: "restore.archive: ENOENT" };
-      seen.restores += 1;
+      if (restoring) seen.restores += 1;
+      if (restoring && seen.refuse) {
+        const logs = yield* TestWorker.resultLine({
+          status: "refused",
+          detail: "dev: character devices are refused",
+          mutated: false,
+        });
+        return { exitCode: AllocoWorker.EXIT_REFUSED, logs };
+      }
     }
     return { exitCode: 0, logs: "" };
   });
@@ -154,6 +171,10 @@ const runHelper = (decide: ReturnType<typeof helperOf>) =>
     const kind = found.value.body.Labels[Label.kind];
     if (kind !== "helper" && kind !== "installer") return;
     const outcome = yield* decide(found.value.body);
+    if (outcome.logs !== "") {
+      const chunk = new TextEncoder().encode(outcome.logs);
+      yield* control.appendLogs(id, [{ stream: "stderr", chunk }]);
+    }
     yield* TestWorker.exit(id, outcome.exitCode);
   });
 
@@ -163,13 +184,13 @@ const tempDir = Effect.flatMap(FileSystem.FileSystem, (fs) =>
 
 const messageOf = (message: unknown) => Arr.join(Arr.map(Arr.ensure(message), String), " ");
 
-const machine = Effect.gen(function* () {
+const machineFor = Effect.fn("machineFor")(function* (refuse: boolean) {
   const directory = yield* TestStore.dataDir;
   const volumesDir = yield* tempDir;
   const backupsDir = yield* tempDir;
   const outside = yield* Layer.build(Layer.merge(FakeHost.layer, FakeEngine.layer()));
   const starts = yield* Queue.unbounded<ContainerId>();
-  const seen: Seen = { restores: 0, unsafe: [] };
+  const seen: Seen = { restores: 0, unsafe: [], refuse };
   yield* Queue.take(starts).pipe(
     Effect.flatMap(runHelper(helperOf(seen))),
     Effect.forever,
@@ -295,6 +316,8 @@ const run = <A, E>(
       // Wait for the event stream subscription before arming the crash so boot reconciliation doesn't race it.
       Effect.andThen(Deferred.await(watching)),
       Effect.andThen(TestLifecycle.recorded),
+      // As at boot, before anything else runs.
+      Effect.andThen(Effect.flatMap(Backups, (backups) => backups.dropUnfinishedUploads)),
       Effect.andThen(body),
       TestStore.boot(boot(machine, crash, watching)),
       Effect.orDie,
@@ -374,7 +397,7 @@ const arrange = Effect.gen(function* () {
   );
   const backups = yield* Backups;
   const taken = yield* backups.backup(admin, created.id);
-  yield* operationRunner.awaitOperation(taken);
+  yield* operationRunner.awaitOperation(taken.operationId);
   const readDb = yield* ReadDb;
   const [first] = yield* readDb.read(
     SqlClient.SqlClient.use((sql) => sql`SELECT id FROM backup`.pipe(Rows.all(BackupIdRow))),
@@ -389,7 +412,19 @@ const calls = {
   backup: {
     kind: "volume.backup",
     call: (scene: Scene) =>
-      Effect.flatMap(Backups, (backups) => backups.backup(scene.admin, scene.volume)),
+      Effect.flatMap(Backups, (backups) =>
+        Effect.map(backups.backup(scene.admin, scene.volume), (taken) => taken.operationId),
+      ),
+  },
+  export: {
+    kind: "volume.backup",
+    call: (scene: Scene) =>
+      Effect.flatMap(Backups, (backups) =>
+        Effect.map(
+          backups.backup(scene.admin, scene.volume, "export"),
+          (taken) => taken.operationId,
+        ),
+      ),
   },
   restore: {
     kind: "volume.restore",
@@ -398,6 +433,29 @@ const calls = {
         backups.restore(scene.admin, scene.backup, { keepStopped: false }),
       ),
   },
+  import: { kind: "volume.restore", call: (scene: Scene) => importing(scene) },
+  importRefused: { kind: "volume.restore", call: (scene: Scene) => importing(scene) },
+} as const;
+
+/** Uploads the volume's own archive, then restores the volume from it. */
+const importing = (scene: Scene) =>
+  Effect.flatMap(Backups, (backups) =>
+    Effect.flatMap(
+      backups.upload(scene.admin, scene.volume, {
+        declaredBytes: VOLUME_ARCHIVE.byteLength,
+        body: Stream.make(VOLUME_ARCHIVE),
+      }),
+      (uploaded) => backups.restore(scene.admin, uploaded.id, { keepStopped: false }),
+    ),
+  );
+
+/** How each scenario's operation ends, crash or not. */
+const ENDS = {
+  backup: "done",
+  export: "done",
+  restore: "done",
+  import: "done",
+  importRefused: "failed",
 } as const;
 
 type Scenario = keyof typeof calls;
@@ -469,9 +527,17 @@ const helpersLeft = Effect.gen(function* () {
   );
 });
 
+const KEPT = {
+  backup: "manual",
+  export: "export",
+  restore: "safety",
+  import: "safety",
+  importRefused: "safety",
+} as const;
+
 const expectedBackups = (scenario: Scenario, calls: number) => [
   ["manual", "done"],
-  ...Arr.replicate([scenario === "backup" ? "manual" : "safety", "done"], calls),
+  ...Arr.replicate([KEPT[scenario], "done"], calls),
 ];
 
 const converged = Effect.fn("converged")(function* (
@@ -488,14 +554,45 @@ const converged = Effect.fn("converged")(function* (
   assert.deepStrictEqual(states, ["running", "running"]);
   const left = yield* helpersLeft;
   assert.deepStrictEqual(left, []);
-  const backups = yield* TestAccess.select`SELECT kind, state FROM backup ORDER BY created_at, id`;
+  // Uploads are counted on their own: a crash during one leaves another to send.
+  const backups =
+    yield* TestAccess.select`SELECT kind, state FROM backup WHERE kind != 'uploaded' ORDER BY created_at, id`;
   assert.deepStrictEqual(backups, expectedBackups(scenario, calls));
   const [[latest] = []] =
-    yield* TestAccess.select`SELECT object_key FROM backup ORDER BY created_at DESC, id DESC LIMIT 1`;
+    yield* TestAccess.select`SELECT object_key FROM backup WHERE kind != 'uploaded' ORDER BY created_at DESC, id DESC LIMIT 1`;
   const fs = yield* FileSystem.FileSystem;
   const stored = yield* fs.readFile(`${machine.backupsDir}/${String(latest)}`);
   assert.strictEqual(sha256Hex(stored), sha256Hex(VOLUME_ARCHIVE));
-  if (scenario === "restore") assert.strictEqual(machine.restores(), calls);
+  if (scenario === "restore" || scenario === "import") {
+    assert.strictEqual(machine.restores(), calls);
+  }
+  const now = yield* Clock.currentTimeMillis;
+  const arriving =
+    yield* TestAccess.select`SELECT count(*) FROM backup WHERE kind = 'uploaded' AND state != 'done'`;
+  assert.deepStrictEqual(arriving, [[0]], "an upload a crash cut off was left behind");
+  if (scenario === "import") {
+    const kept =
+      yield* TestAccess.select`SELECT count(*) FROM backup WHERE kind = 'uploaded' AND expires_at > ${now}`;
+    assert.deepStrictEqual(
+      kept,
+      [[0]],
+      "a restored upload, or one a later upload replaced, expires",
+    );
+  }
+  if (scenario === "importRefused") {
+    const pinned = yield* TestAccess.select`SELECT restore_safety_id FROM volume`;
+    assert.deepStrictEqual(pinned, [[null]], "a refused restore changed nothing, so pins nothing");
+    const host = yield* Host;
+    const scratch = yield* host.listDir(BackupSteps.scratchRootOf(machine.volumesDir), "", {
+      limit: 100,
+    });
+    assert.deepStrictEqual(scratch._tag === "listed" ? scratch.entries : [], []);
+  }
+  if (scenario === "export") {
+    const kept =
+      yield* TestAccess.select`SELECT count(*) FROM backup WHERE kind = 'export' AND expires_at > ${now}`;
+    assert.deepStrictEqual(kept, [[1]], "a volume keeps only its latest export");
+  }
   assert.deepStrictEqual(machine.unsafe(), []);
   assert.deepStrictEqual(machine.violations(), []);
 });
@@ -506,7 +603,7 @@ interface Shard {
 }
 
 const sweep = Effect.fn("TestBackupCrash.sweep")(function* (scenario: Scenario, shard: Shard) {
-  const { machine: node, loggers } = yield* machine;
+  const { machine: node, loggers } = yield* machineFor(scenario === "importRefused");
   return yield* Effect.gen(function* () {
     const scene = yield* run(node, TestCrash.make(), arrange);
     const counted = Effect.fn("counted")(function* () {
@@ -519,7 +616,7 @@ const sweep = Effect.fn("TestBackupCrash.sweep")(function* (scenario: Scenario, 
           submitted(scenario, scene),
         ),
       );
-      assert.strictEqual(operation.state, "done", operation.error ?? "");
+      assert.strictEqual(operation.state, ENDS[scenario], operation.error ?? "");
       return crash.calls();
     });
     const total = yield* counted();
@@ -536,7 +633,7 @@ const sweep = Effect.fn("TestBackupCrash.sweep")(function* (scenario: Scenario, 
         Effect.gen(function* () {
           if (previous !== undefined) {
             const ended = yield* finished(scenario, scene, known);
-            assert.strictEqual(ended.operation.state, "done", ended.operation.error ?? "");
+            assert.strictEqual(ended.operation.state, ENDS[scenario], ended.operation.error ?? "");
             if (ended.retried) retried.push(previous);
           }
           yield* converged(scenario, scene, node, done + 1);
