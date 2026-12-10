@@ -15,13 +15,16 @@ export type {
 /** Re-exported backup-store faults so `api/` can map backup errors without importing `backup-store/`. */
 export type { BackupDestinationInvalid, BackupStoreError } from "#backup-store/Errors.ts";
 
-/** The registry would not say what a tag names now, so nothing is pinned: no cached copy stands in. */
+/**
+ * The registry would not say what a reference names now, with the organisation's credentials, so
+ * nothing is pinned: no cached copy stands in.
+ */
 export class ImageUnresolved extends Schema.TaggedError<ImageUnresolved>()("ImageUnresolved", {
   image: Schema.String,
   detail: Schema.String,
 }) {
   override get message() {
-    return `Cannot resolve ${this.image} at its registry: ${this.detail}. Retry once the registry answers, or name the image by digest (name@sha256:…).`;
+    return `Cannot resolve ${this.image} at its registry: ${this.detail}. Retry once the registry answers; for a private image, add a registry integration with credentials that can pull it.`;
   }
 }
 

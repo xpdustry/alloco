@@ -16,6 +16,7 @@ import { ipv6NetworkOf } from "#catalog/AddressPool.ts";
 import { primaryDomain } from "#catalog/Domains.ts";
 import * as Environment from "#catalog/Environment.ts";
 import { networkOf } from "#catalog/Projects.ts";
+import { Registries } from "#catalog/Registries.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as Hardening from "#engine/Hardening.ts";
@@ -125,6 +126,7 @@ export const make = Effect.fn("StartContainer.make")(function* (usernsRemapOffse
   const probe = yield* NodeProbe;
   const secrets = yield* Secrets;
   const managed = yield* ManagedFiles;
+  const registries = yield* Registries;
 
   const nodeIpv6 = Effect.flatMap(probe.capabilities, (capabilities) =>
     Option.match(capabilities, {
@@ -261,13 +263,19 @@ export const make = Effect.fn("StartContainer.make")(function* (usernsRemapOffse
     onItsNetwork(container, built.spec) &&
     (container.state.status === "created" || container.state.status === "exited");
 
-  /** Creates the container, pulling its pinned digest first if missing (e.g. after restore or manual prune). */
-  const create = (built: Built) =>
+  /**
+   * Creates the container, pulling its pinned digest first if missing (e.g. after restore or manual
+   * prune) with the project's organisation's registry credentials.
+   */
+  const create = (project: Ids.ProjectId, built: Built) =>
     engine.createContainer(built.spec).pipe(
       Effect.catchTags({
         EngineNotFound: (missing) =>
           missing.kind === "image"
-            ? Effect.andThen(engine.pullImage(built.spec.image), engine.createContainer(built.spec))
+            ? registries.authFor(project, built.spec.image).pipe(
+                Effect.flatMap((auth) => engine.pullImage(built.spec.image, auth)),
+                Effect.andThen(engine.createContainer(built.spec)),
+              )
             : Effect.fail(missing),
       }),
     );
@@ -283,7 +291,7 @@ export const make = Effect.fn("StartContainer.make")(function* (usernsRemapOffse
         .removeContainer(found.value.id)
         .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
     }
-    return yield* create(built);
+    return yield* create(inputs.unit.facts.projectId, built);
   });
 
   const reconcileOnce = Effect.fn("StartContainer.reconcileOnce")(function* (

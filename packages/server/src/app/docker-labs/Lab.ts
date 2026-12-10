@@ -75,7 +75,13 @@ import * as WorkerRunner from "#worker/WorkerRunner.ts";
 
 import * as Assembly from "../Assembly.ts";
 import * as TestNode from "../TestNode.ts";
-import { LAB_DEFAULTS, labImageTag, PROBE_DOCKERFILE, TOOLS_DOCKERFILE } from "./CheckoutImages.ts";
+import {
+  LAB_DEFAULTS,
+  labImageTag,
+  PROBE_DOCKERFILE,
+  REGISTRY_IMAGE,
+  TOOLS_DOCKERFILE,
+} from "./CheckoutImages.ts";
 
 const MiB = 1024 * 1024;
 
@@ -204,6 +210,47 @@ export const toolsImage = Effect.gen(function* () {
   const { toolsImage: given } = yield* settings;
   if (given._tag === "Some") return yield* imageId(given.value);
   return yield* build("alloco-lab/tools", TOOLS_DOCKERFILE);
+});
+
+/** The registry on the lab's engine that its servers pull their images from. */
+const LAB_REGISTRY = { container: "alloco-lab-registry", address: "localhost:5000" } as const;
+
+const registryUp = Effect.gen(function* () {
+  const state = yield* dockerRun([
+    "inspect",
+    "--format",
+    "{{.State.Running}}",
+    LAB_REGISTRY.container,
+  ]);
+  if (state.code === 0 && Str.trim(state.output) === "true") return;
+  yield* state.code === 0
+    ? docker(["start", LAB_REGISTRY.container])
+    : docker([
+        "run",
+        "--detach",
+        "--name",
+        LAB_REGISTRY.container,
+        "--restart",
+        "always",
+        "--publish",
+        "127.0.0.1:5000:5000",
+        REGISTRY_IMAGE,
+      ]);
+});
+
+/**
+ * `image`, a local image, published to the lab's registry as `repository`: alloco pins a server's
+ * image at its registry and refuses image ids, so a lab's own images reach servers this way.
+ */
+export const served = Effect.fn("Lab.served")(function* (image: string, repository: string) {
+  // Labs sharing an engine may race to start the registry: the loser finds it running next time.
+  yield* eventually(registryUp, { within: "30 seconds", every: "500 millis" });
+  const tag = Str.slice(0, 16)(Str.replace(/^sha256:/u, "")(image));
+  const reference = `${LAB_REGISTRY.address}/${repository}:${tag}`;
+  yield* docker(["tag", image, reference]);
+  // A registry just started answers once it listens.
+  yield* eventually(docker(["push", "--quiet", reference]), { within: "30 seconds" });
+  return reference;
 });
 
 /** Alloco's own image, by id: what every contained helper and the contained worker run from. */
@@ -541,7 +588,7 @@ install:
 `;
 
 export interface Scene extends TestNode.Node {
-  /** `toolsImage`: the echo recipe's runtime. */
+  /** `toolsImage` by id: the echo recipe runs it as `served` from the lab's registry. */
   readonly tools: string;
   readonly worker: string;
 }
@@ -555,7 +602,8 @@ export const setUp = Effect.fn("Lab.setUp")(function* (managedTarget: string) {
   const worker = yield* workerImage;
   const signed = yield* TestNode.signedIn("labs");
   const volume = yield* TestNode.volumeIn(signed, signed.project.id, "world", worker);
-  const yaml = echoRecipe(tools, managedTarget);
+  const runtime = yield* served(tools, "alloco-lab/tools");
+  const yaml = echoRecipe(runtime, managedTarget);
   const revision = yield* TestNode.recipeOf(signed, { slug: "echo", name: "Echo", yaml });
   const scene: Scene = { ...signed, volume, revision, tools, worker };
   return scene;
@@ -1027,7 +1075,7 @@ export const probeServer = Effect.fn("Lab.probeServer")(function* (
   scene: TestNode.Node,
   options: ProbeOptions,
 ) {
-  const image = yield* probeImage;
+  const image = yield* Effect.flatMap(probeImage, (id) => served(id, "alloco-lab/probe"));
   const revision = yield* TestNode.recipeOf(scene, {
     slug: options.name,
     name: options.name,

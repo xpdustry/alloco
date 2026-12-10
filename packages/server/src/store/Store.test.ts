@@ -75,6 +75,7 @@ const TABLES = [
 /** Every column that can name a secret version, by `table.column`: what keeps one alive. */
 const SECRET_REF_SCANNED = [
   "effective_spec.spec_json",
+  "installation.docker_hub_secret_version_id",
   "integration.credential_secret_version_id",
   "operation_step.checkpoint_json",
   "operation.input_json",

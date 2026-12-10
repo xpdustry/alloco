@@ -50,6 +50,7 @@ import type {
   LiveMounter,
   NetworkInspect,
   PathStat,
+  RegistryAuth,
   VolumeInspect,
 } from "./Objects.ts";
 import * as Wire from "./Wire.ts";
@@ -100,7 +101,30 @@ interface Send {
   readonly target?: Target | undefined;
   readonly query?: UrlParams.Input | undefined;
   readonly body?: unknown;
+  readonly auth?: RegistryAuth | undefined;
 }
+
+/**
+ * Docker decodes this header with Go's padded `base64.URLEncoding` (moby `authconfig.Decode`), so
+ * Node's unpadded `base64url` would fail for two lengths in three and send the call anonymously.
+ */
+export const registryAuthHeader = (auth: RegistryAuth): string =>
+  Buffer.from(
+    canonicalJson({
+      username: auth.username,
+      password: Redacted.value(auth.password),
+      serveraddress: auth.serveraddress,
+    }),
+  )
+    .toString("base64")
+    .replaceAll("+", "-")
+    .replaceAll("/", "_");
+
+const withAuth =
+  (auth: RegistryAuth | undefined) => (request: HttpClientRequest.HttpClientRequest) =>
+    auth === undefined
+      ? request
+      : HttpClientRequest.setHeader(request, "X-Registry-Auth", registryAuthHeader(auth));
 
 // Node sockets report clean peer close (`end`/`close` without error) as code 1000.
 const isCleanClose = (error: Socket.SocketError) =>
@@ -417,7 +441,9 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
   const send =
     (method: "GET" | "POST" | "DELETE") =>
     (operation: string, path: DockerPath, options: Send = {}) => {
-      const request = HttpClientRequest.make(method)(path, { urlParams: options.query });
+      const request = HttpClientRequest.make(method)(path, { urlParams: options.query }).pipe(
+        withAuth(options.auth),
+      );
       return call(
         operation,
         options.body === undefined
@@ -681,10 +707,11 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
   }, bounded("inspect image"));
 
   const resolveImage: EngineShape["resolveImage"] = Effect.fn("Engine.resolveImage")(
-    function* (ref) {
+    function* (ref, auth) {
       yield* node;
       return yield* get("resolve image", dockerPath`/distribution/${ref}/json`, {
         target: { kind: "image", id: ref },
+        auth,
       }).pipe(
         Effect.flatMap(decoded("resolve image", Wire.Distribution)),
         Effect.map((found) => found.Descriptor.digest),
@@ -705,13 +732,15 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
     },
   );
 
-  const pullImage: EngineShape["pullImage"] = Effect.fn("Engine.pullImage")(function* (ref) {
+  const pullImage: EngineShape["pullImage"] = Effect.fn("Engine.pullImage")(function* (ref, auth) {
     yield* node;
     yield* Effect.scoped(
       Effect.gen(function* () {
         const response = yield* callScoped(
           "pull image",
-          HttpClientRequest.post(dockerPath`/images/create`, { urlParams: { fromImage: ref } }),
+          HttpClientRequest.post(dockerPath`/images/create`, {
+            urlParams: { fromImage: ref },
+          }).pipe(withAuth(auth)),
           { kind: "image", id: ref },
         );
         yield* failOnErrorLine("pull image", response);

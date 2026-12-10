@@ -9,6 +9,7 @@ import * as Redacted from "effect/Redacted";
 import { Authorizer } from "#access/Authorizer.ts";
 import { Users } from "#access/Users.ts";
 import * as BuildSettings from "#builds/BuildSettings.ts";
+import * as Registries from "#catalog/Registries.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import { CaddySync } from "#gateway/CaddySync.ts";
 import * as GatewaySettings from "#gateway/Settings.ts";
@@ -36,6 +37,7 @@ export const layer = HttpApiBuilder.group(
     const logs = yield* SystemLogs;
     const updates = yield* SelfUpdate;
     const reconciler = yield* UnitReconciler;
+    const registries = yield* Registries.Registries;
 
     const statusFor = Effect.fn("System.status")(function* (principal: Principal) {
       const { value: settings } = yield* authorizer.read(principal, (viewer) =>
@@ -140,6 +142,32 @@ export const layer = HttpApiBuilder.group(
                 ),
               )
               .pipe(Effect.tap(() => reconciler.dispatch)),
+          ),
+        ),
+      )
+      .handle("getDockerHubCredential", () =>
+        asCaller((principal) =>
+          problems(
+            authorizer
+              .read(principal, (viewer) =>
+                Effect.andThen(
+                  viewer.require("node.settings.update", {}),
+                  Registries.readDockerHub,
+                ),
+              )
+              .pipe(Effect.map(({ value }) => value)),
+          ),
+        ),
+      )
+      .handle("updateDockerHubCredential", ({ payload }) =>
+        asCaller((principal) =>
+          problems(
+            authorizer.run(principal, "node.settings.update", {}, () =>
+              Clock.currentTimeMillis.pipe(
+                Effect.flatMap((now) => registries.writeDockerHub(payload, now)),
+                Effect.map((saved) => ({ result: saved })),
+              ),
+            ),
           ),
         ),
       )

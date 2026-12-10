@@ -34,9 +34,13 @@ export const LAB_DEFAULTS = {
 
 const ALPINE = "alpine:3.21";
 
+/** The registry labs publish their own images to, as alloco runs servers from a registry only. */
+export const REGISTRY_IMAGE = "registry:3";
+
 /** Upstream images pre-pulled by `Dind.ts` for shared use across labs. */
 export const UPSTREAM_IMAGES = [
   ALPINE,
+  REGISTRY_IMAGE,
   LAB_DEFAULTS.caddy,
   LAB_DEFAULTS.node,
   LAB_DEFAULTS.builder,

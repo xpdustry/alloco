@@ -17,6 +17,7 @@ import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
+import { Registries } from "#catalog/Registries.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as Hardening from "#engine/Hardening.ts";
 import { Label, objectName } from "#engine/Labels.ts";
@@ -204,6 +205,7 @@ export interface Options {
 const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {}) {
   const readDb = yield* ReadDb;
   const engine = yield* Engine;
+  const registries = yield* Registries;
   const host = yield* Host;
   const quotaGuard = yield* QuotaGuard;
   const volumes = yield* Volumes;
@@ -347,7 +349,9 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
         Effect.catchTags({
           EngineNotFound: (missing) =>
             Str.includes("@sha256:")(image.value)
-              ? engine.pullImage(image.value)
+              ? Effect.flatMap(registries.authFor(volume.projectId, image.value), (auth) =>
+                  engine.pullImage(image.value, auth),
+                )
               : Effect.fail(missing),
         }),
       );

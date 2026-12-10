@@ -1,7 +1,7 @@
 /**
- * Which image a server runs: a tag is asked of its registry when a server is made, its image is
- * changed or its recipe is run again; a restart runs the digest it saved, whatever the registry
- * says or whether it answers at all.
+ * Which image a server runs: a tag or digest is asked of its registry when a server is made, its
+ * image is changed or its recipe is run again; a restart runs the digest it saved, whatever the
+ * registry says or whether it answers at all.
  */
 import { Catalog, type Ids, Runtime } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
@@ -297,16 +297,25 @@ layer(TestStore.platform, { buildPerTest: true })("app/Image pinning", (it) => {
     ),
   );
 
-  it.effect("takes a digest as given, with no registry to ask", () =>
+  it.effect("asks the registry for a digest too, whatever copy the engine holds", () =>
     booted(
       Effect.gen(function* () {
         const node = yield* setUp();
-        yield* unreachableRegistry;
         const image = "registry.example/paper@sha256:abc";
         const unit = yield* created(node, app(image));
         assert.strictEqual(pinnedTo(unit), image);
         const calls = yield* registryCalls;
-        assert.deepStrictEqual(calls, []);
+        assert.deepStrictEqual(calls, ["resolve image"]);
+
+        yield* unreachableRegistry;
+        const creating = yield* send(
+          node,
+          "POST",
+          `/v1/projects/${node.project.id}/units`,
+          app(image, "other"),
+        );
+        const refused = yield* failed(node, creating.operationId);
+        assert.include(refused.problem, { code: "image_unresolved" });
       }),
     ),
   );

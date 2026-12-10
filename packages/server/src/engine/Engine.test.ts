@@ -57,6 +57,7 @@ interface Seen {
   readonly method: string;
   readonly path: string;
   readonly body: string;
+  readonly headers?: NodeHttp.IncomingHttpHeaders;
 }
 
 interface Reply {
@@ -193,6 +194,7 @@ const mockDocker = Effect.fn("EngineTest.mockDocker")(function* (route: Route) {
         method: request.method ?? "",
         path: request.url ?? "",
         body: Buffer.concat(parts).toString("utf8"),
+        headers: request.headers,
       };
       seen.push(call);
       respond(
@@ -1168,6 +1170,55 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("engine/Live", (it) => {
       );
       const refused = yield* Effect.flip(engine.resolveImage("registry.example/private:1"));
       assert.include(refused, { _tag: "EngineError", status: 401 });
+    }),
+  );
+
+  it.effect("signs resolves and pulls with padded URL-safe Base64, as Go's decoder needs", () =>
+    Effect.gen(function* () {
+      const { engine, seen } = yield* against(
+        either(rootful, (call) => {
+          if (call.path.startsWith("/v1.54/distribution/")) {
+            return { json: { Descriptor: { digest: "sha256:abc" }, Platforms: [] } };
+          }
+          if (call.path.startsWith("/v1.54/images/create")) {
+            return { chunks: ['{"status":"Downloaded newer image"}\n'] };
+          }
+          if (call.path.startsWith("/v1.54/images/")) {
+            return { json: { Id: "sha256:img", RepoDigests: [], Config: {} } };
+          }
+          return undefined;
+        }),
+      );
+      // Go's `base64.URLEncoding` refuses a header whose padding is missing or misplaced.
+      const goDecode = (header: string) => {
+        assert.match(header, /^[A-Za-z0-9_-]*={0,2}$/u);
+        assert.strictEqual(header.length % 4, 0, header);
+        return Buffer.from(header.replaceAll("-", "+").replaceAll("_", "/"), "base64").toString();
+      };
+      const remainders: Array<number> = [];
+      for (const password of ["abc", "abcd", "abcde"]) {
+        const auth = {
+          username: "bot",
+          password: Redacted.make(password),
+          serveraddress: "ghcr.io",
+        };
+        const json = canonicalJson({ password, serveraddress: "ghcr.io", username: "bot" });
+        remainders.push(Buffer.byteLength(json) % 3);
+        seen.length = 0;
+        yield* engine.resolveImage("ghcr.io/team/app:1", auth);
+        yield* engine.pullImage("ghcr.io/team/app:1", auth);
+        const headers = Arr.map(seen, (call) => call.headers?.["x-registry-auth"]);
+        assert.lengthOf(
+          Arr.filter(headers, (header) => header !== undefined),
+          2,
+          password,
+        );
+        for (const header of headers) {
+          if (typeof header === "string") assert.strictEqual(goDecode(header), json, password);
+        }
+      }
+      // Base64 pads one, two or no `=` by the payload's length modulo 3: each case is covered.
+      assert.sameMembers(remainders, [0, 1, 2]);
     }),
   );
 

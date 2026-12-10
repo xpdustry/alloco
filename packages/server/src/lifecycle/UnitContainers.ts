@@ -1,22 +1,25 @@
 /**
- * Unit container helpers: pins images to immutable digests, writes content-addressed desired specs,
- * applies live resource limit updates in place, and cleans up unit containers/sources on delete.
+ * Unit container helpers: pins images to immutable digests with the organisation's registry
+ * credentials, writes content-addressed desired specs, applies live resource limit updates in
+ * place, and cleans up unit containers/sources on delete.
  */
 import { Ids } from "@alloco/contract";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
-import * as Str from "effect/String";
 
+import * as ImageReference from "#catalog/ImageReference.ts";
+import { Registries } from "#catalog/Registries.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { EngineFailure } from "#engine/Errors.ts";
-import { repositoryOf } from "#engine/ImageRef.ts";
 import { Label } from "#engine/Labels.ts";
+import type { RegistryAuth } from "#engine/Objects.ts";
 import type { HostFsError, SymlinkRefused } from "#host/Errors.ts";
 import type { StepFailed, StepRefused } from "#ops/Errors.ts";
 import type * as Steps from "#ops/Steps.ts";
@@ -64,18 +67,24 @@ export const writeDesired = Effect.fn("UnitContainers.writeDesired")(function* (
 
 interface Shape {
   /**
-   * Resolves `image` to an immutable digest. A tag is asked of its registry, whatever copy the
-   * engine holds, and pulled if the engine lacks that digest; a digest or image id is as given.
+   * Resolves `image` to an immutable digest for `project`. A tag or a digest is asked of its
+   * registry with the project's organisation's credentials, whatever copy the engine holds, so a
+   * private image another organisation pulled is never borrowed; then it is pulled if the engine
+   * lacks it. An image id names a local copy no registry vouches for, and is refused.
    */
-  readonly pin: (image: string) => Effect.Effect<string, EngineFailure | ImageUnresolved>;
+  readonly pin: (
+    project: Ids.ProjectId,
+    image: string,
+  ) => Effect.Effect<string, EngineFailure | ImageUnresolved | StoreFailure>;
   /** Resolves the pinned image's non-root `USER`, using a contained worker for named users/groups. */
   readonly userOf: (
     context: Steps.StepContext,
+    project: Ids.ProjectId,
     image: string,
     workerImage: string,
   ) => Effect.Effect<
     ImageUser.AppUser,
-    EngineFailure | Steps.RunWorkerFailure | StepFailed | StepRefused
+    EngineFailure | StoreFailure | Steps.RunWorkerFailure | StepFailed | StepRefused
   >;
   /** Applies the unit's saved resource limits to its running container in place. */
   readonly applyLimits: (unitId: Ids.UnitId) => Effect.Effect<void, EngineFailure | StoreFailure>;
@@ -93,12 +102,13 @@ const make = Effect.gen(function* () {
   const engine = yield* Engine;
   const readDb = yield* ReadDb;
   const managed = yield* ManagedFiles;
+  const registries = yield* Registries;
   const { runtimeOf } = yield* VolumeMounters.make;
 
-  const present = (ref: string) =>
+  const present = (ref: string, auth: RegistryAuth | undefined) =>
     engine
       .inspectImage(ref)
-      .pipe(Effect.catchTags({ EngineNotFound: () => engine.pullImage(ref) }));
+      .pipe(Effect.catchTags({ EngineNotFound: () => engine.pullImage(ref, auth) }));
 
   /** Reports the registry's refusal as such; an engine that is away stays an engine fault. */
   const atRegistry = <A>(image: string, effect: Effect.Effect<A, EngineFailure>) => {
@@ -114,16 +124,26 @@ const make = Effect.gen(function* () {
     );
   };
 
-  const pin: Shape["pin"] = Effect.fn("UnitContainers.pin")(function* (image) {
-    if (Str.includes("@sha256:")(image)) return image;
-    // An image id names one image of this engine: there is no registry to ask about it.
+  const pin: Shape["pin"] = Effect.fn("UnitContainers.pin")(function* (project, image) {
     if (IMAGE_ID.test(image)) {
-      const found = yield* present(image);
-      return found.repoDigests[0] ?? found.id;
+      return yield* ImageUnresolved.make({
+        image,
+        detail: "an image id names a copy on this node that no registry vouches for",
+      });
     }
-    const digest = yield* atRegistry(image, engine.resolveImage(image));
-    const pinned = `${repositoryOf(image)}@${digest}`;
-    yield* atRegistry(image, present(pinned));
+    // The engine gets the reference as parsed here, so it calls the registry the credentials are for.
+    const reference = yield* Result.match(ImageReference.parse(image), {
+      onSuccess: (parsed) => Effect.succeed(parsed),
+      onFailure: (reason) =>
+        Effect.fail(
+          ImageUnresolved.make({ image, detail: `it is not an image reference: ${reason}` }),
+        ),
+    });
+    const named = ImageReference.familiar(reference);
+    const auth = yield* registries.authFor(project, named);
+    const digest = yield* atRegistry(image, engine.resolveImage(named, auth));
+    const pinned = ImageReference.pinnedTo(reference, reference.digest ?? digest);
+    yield* atRegistry(image, present(pinned, auth));
     return pinned;
   });
 
@@ -150,8 +170,10 @@ const make = Effect.gen(function* () {
     yield* managed.removeSources(unitId);
   });
 
-  const userOf: Shape["userOf"] = (context, image, workerImage) =>
-    ImageUser.resolveImageUser(context, engine, image, workerImage);
+  const userOf: Shape["userOf"] = (context, project, image, workerImage) =>
+    Effect.flatMap(registries.authFor(project, image), (auth) =>
+      ImageUser.resolveImageUser(context, engine, image, workerImage, auth),
+    );
 
   return UnitContainers.of({ pin, userOf, applyLimits, discard });
 });

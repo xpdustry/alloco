@@ -24,6 +24,7 @@ import { Secrets } from "#store/Secrets.ts";
 
 import * as GitUrls from "./GitUrls.ts";
 import * as Hostnames from "./Hostnames.ts";
+import { canonicalRegistry } from "./Registries.ts";
 
 const IntegrationKind = Gateway.IntegrationKind;
 type IntegrationKind = Gateway.IntegrationKind;
@@ -35,11 +36,13 @@ interface Integration {
   readonly kind: IntegrationKind;
   /**
    * Scope of the integration: DNS zone for `cloudflare`, canonical `https://host[:port][/prefix]`
-   * for `git`, or bare `http(s)://` origin for `s3`.
+   * for `git`, bare `http(s)://` origin for `s3`, or canonical `host[:port]` for `registry`.
    */
   readonly address: string;
   /** S3 access key ID; `null` for other kinds. */
   readonly accessKeyId: string | null;
+  /** Registry username; `null` for other kinds. */
+  readonly username: string | null;
   readonly hasCredential: boolean;
   readonly revision: number;
   readonly createdAt: DateTime.Utc;
@@ -51,6 +54,7 @@ interface IntegrationCreate {
   readonly kind: IntegrationKind;
   readonly address: string;
   readonly accessKeyId?: string;
+  readonly username?: string;
   readonly credential: Redacted.Redacted<string>;
 }
 
@@ -59,6 +63,7 @@ interface IntegrationUpdate {
   readonly name?: string;
   readonly address?: string;
   readonly accessKeyId?: string;
+  readonly username?: string;
   /** Seals a new `scv_` secret version; the previous version is purged once unreferenced. */
   readonly credential?: Redacted.Redacted<string>;
 }
@@ -99,6 +104,7 @@ export class Integrations extends Context.Service<Integrations, Shape>()(
 const MAX_NAME = 64;
 const MAX_CREDENTIAL = 1024;
 const MAX_ACCESS_KEY_ID = 128;
+const MAX_USERNAME = 256;
 
 const IntegrationRow = Schema.Struct({
   id: Ids.IntegrationId,
@@ -107,6 +113,7 @@ const IntegrationRow = Schema.Struct({
   kind: IntegrationKind,
   address: Schema.String,
   access_key_id: Schema.NullOr(Schema.String),
+  username: Schema.NullOr(Schema.String),
   has_credential: Schema.Literals([0, 1]),
   revision: Schema.Int,
   created_at: Schema.Int,
@@ -120,6 +127,7 @@ const integrationOf = (row: typeof IntegrationRow.Type): Integration => ({
   kind: row.kind,
   address: row.address,
   accessKeyId: row.access_key_id,
+  username: row.username,
   hasCredential: row.has_credential === 1,
   revision: row.revision,
   createdAt: DateTime.makeUnsafe(row.created_at),
@@ -129,7 +137,7 @@ const integrationOf = (row: typeof IntegrationRow.Type): Integration => ({
 const selectIntegrations = (org: Ids.OrgId, id?: Ids.IntegrationId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT id, organisation_id, name, kind, address, access_key_id,
+      SELECT id, organisation_id, name, kind, address, access_key_id, username,
         credential_secret_version_id IS NOT NULL AS has_credential, revision, created_at, updated_at
       FROM integration
       WHERE organisation_id = ${org} ${id === undefined ? sql`` : sql`AND id = ${id}`}
@@ -240,6 +248,23 @@ const checkS3Address = (address: string) => {
     : Effect.succeed(url.origin);
 };
 
+/** A registry as image references name it: `host[:port]`, an optional `https://` and `/` dropped. */
+const checkRegistryAddress = (address: string) => {
+  const trimmed = Str.trim(address)
+    .replace(/^https:\/\//u, "")
+    .replace(/\/+$/u, "");
+  const valid = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/iu.test(trimmed);
+  return valid
+    ? Effect.succeed(canonicalRegistry(trimmed))
+    : Effect.fail(
+        Invalid.make({
+          code: "invalid_integration",
+          detail:
+            "Use the registry's host as image names spell it, such as ghcr.io, registry.example.com:5000 or docker.io. Omit paths and credentials.",
+        }),
+      );
+};
+
 const checkAddress = (kind: IntegrationKind, address: string) => {
   switch (kind) {
     case "cloudflare":
@@ -248,6 +273,8 @@ const checkAddress = (kind: IntegrationKind, address: string) => {
       return checkGitAddress(address);
     case "s3":
       return checkS3Address(address);
+    case "registry":
+      return checkRegistryAddress(address);
   }
 };
 
@@ -284,6 +311,55 @@ const checkAccessKeyId = (kind: IntegrationKind, accessKeyId: string | undefined
       )
     : Effect.succeed(trimmed);
 };
+
+const checkUsername = (kind: IntegrationKind, username: string | undefined) => {
+  if (kind !== "registry") {
+    return username === undefined
+      ? Effect.succeed(null)
+      : Effect.fail(
+          Invalid.make({
+            code: "invalid_integration",
+            detail: "Only registry integrations accept a username.",
+          }),
+        );
+  }
+  const trimmed = Str.trim(username ?? "");
+  return trimmed === "" || trimmed.length > MAX_USERNAME || /\s/u.test(trimmed)
+    ? Effect.fail(
+        Invalid.make({
+          code: "invalid_integration",
+          detail: `The username must be 1–${MAX_USERNAME} characters with no spaces.`,
+        }),
+      )
+    : Effect.succeed(trimmed);
+};
+
+/** One set of credentials per registry and organisation, so a pull never has to choose. */
+const refuseTakenRegistry = (
+  org: Ids.OrgId,
+  kind: IntegrationKind,
+  address: string,
+  except: Ids.IntegrationId | null,
+) =>
+  kind !== "registry"
+    ? Effect.void
+    : SqlClient.SqlClient.use((sql) =>
+        Rows.count(sql`
+          SELECT count(*) AS count FROM integration
+          WHERE organisation_id = ${org} AND kind = 'registry' AND address = ${address}
+            AND id IS NOT ${except}
+        `),
+      ).pipe(
+        Effect.filterOrFail(
+          (taken) => taken === 0,
+          () =>
+            Conflict.make({
+              code: "registry_taken",
+              detail: `Another registry integration already signs in to ${address}.`,
+            }),
+        ),
+        Effect.asVoid,
+      );
 
 const HostnameRow = Schema.Struct({ hostname: Schema.String });
 
@@ -457,11 +533,16 @@ const make = Effect.gen(function* () {
           detail: `The endpoint cannot change while backups use it: ${Arr.join(backups, ", ")}. Rotate its credentials instead, or add an integration for the new endpoint.`,
         });
       }
+      yield* refuseTakenRegistry(org, current.kind, address, current.id);
       yield* sql`UPDATE integration SET address = ${address} WHERE id = ${current.id}`;
     }
     if (input.accessKeyId !== undefined) {
       const accessKeyId = yield* checkAccessKeyId(current.kind, input.accessKeyId);
       yield* sql`UPDATE integration SET access_key_id = ${accessKeyId} WHERE id = ${current.id}`;
+    }
+    if (input.username !== undefined) {
+      const username = yield* checkUsername(current.kind, input.username);
+      yield* sql`UPDATE integration SET username = ${username} WHERE id = ${current.id}`;
     }
     if (input.credential !== undefined) {
       const credential = yield* checkCredential(input.credential);
@@ -510,15 +591,18 @@ const make = Effect.gen(function* () {
         yield* refuseTakenName(target, name, null);
         const address = yield* checkAddress(input.kind, input.address);
         const accessKeyId = yield* checkAccessKeyId(input.kind, input.accessKeyId);
+        const username = yield* checkUsername(input.kind, input.username);
+        yield* refuseTakenRegistry(target, input.kind, address, null);
         const credential = yield* checkCredential(input.credential);
         const id = yield* Ids.make("int");
         const now = yield* Clock.currentTimeMillis;
         const sealed = yield* seal(target, id, credential);
         yield* sql`
           INSERT INTO integration
-            (id, organisation_id, name, kind, address, access_key_id, credential_secret_version_id,
-              zone_status, zone_status_at, created_at, updated_at)
-          VALUES (${id}, ${target}, ${name}, ${input.kind}, ${address}, ${accessKeyId}, ${sealed},
+            (id, organisation_id, name, kind, address, access_key_id, username,
+              credential_secret_version_id, zone_status, zone_status_at, created_at, updated_at)
+          VALUES (${id}, ${target}, ${name}, ${input.kind}, ${address}, ${accessKeyId}, ${username},
+            ${sealed},
             ${seen?.status ?? null}, ${seen?.at ?? null}, ${now}, ${now})
         `;
         const integration = yield* fetchIntegration(target, id);

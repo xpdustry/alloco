@@ -51,6 +51,7 @@ const INTEGRATION_WIRE = {
   kind: "cloudflare",
   address: "example.com",
   accessKeyId: null,
+  username: null,
   hasCredential: true,
   revision: 1,
   createdAt: AT,
