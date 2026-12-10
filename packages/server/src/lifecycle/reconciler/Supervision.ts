@@ -370,6 +370,16 @@ export const startFailed = (memory: Memory, now: number, policy: Policy = POLICY
   };
 };
 
+/** A start that cannot succeed until someone changes the unit: nothing is retried. */
+export const halted = (memory: Memory): Memory => ({
+  ...idle(memory),
+  retries: 0,
+  due: null,
+  waitingSince: null,
+  manual: false,
+  admitted: false,
+});
+
 /**
  * Rate-limits stops of externally started containers so an external restart loop cannot spin the
  * reconciler. Returns a future `stopAt` without mutating memory while throttled.

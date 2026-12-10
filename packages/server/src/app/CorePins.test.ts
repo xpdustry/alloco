@@ -3,11 +3,13 @@
  * against the node's cores and the server's CPU limit, filed in History, handed to Docker as a cpuset, and shown per core to every
  * member of the node without naming another organisation's servers.
  */
-import { Access, Catalog, History } from "@alloco/contract";
+import { Access, Catalog, History, type Ids } from "@alloco/contract";
+import { CpuSet } from "@alloco/contract/pure";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   answers,
@@ -223,6 +225,84 @@ layer(TestStore.platform, { buildPerTest: true })("core pinning", (it) => {
         }),
       ),
     );
+  });
+
+  describe("starting a server whose pinned cores are gone", () => {
+    const Refused = Schema.Struct({
+      status: Schema.Literal(409),
+      code: Schema.Literal("unit_not_startable"),
+      detail: Schema.String,
+    });
+    const startsFailed = (send: Send, cookie: string, unitId: Ids.UnitId) =>
+      send(`/v1/history?scope=${Access.unitScope(unitId)}`, { cookie }).pipe(
+        Effect.flatMap((sent) => as(History.HistoryPage)(sent.json)),
+        Effect.map(
+          (page) => Arr.filter(page.entries, (entry) => entry.verb === "unit.start.failed").length,
+        ),
+      );
+
+    it.effect("refuses a start by hand with 409, naming the cores the node lost", () => {
+      const host = TestLifecycle.settableCores({ usable: [0, 1, 2, 3] });
+      return TestLifecycle.world(
+        ({ org }) =>
+          Effect.gen(function* () {
+            const { send } = yield* harness;
+            const admin = yield* signIn(send);
+            const { first } = yield* seed(send, admin, org);
+            yield* TestLifecycle.desire(first.id);
+            yield* answers(pin(send, admin, first.id, { cpuPins: [2, 3] }), 200);
+            yield* host.set({ usable: [0, 1, 3] });
+
+            const refused = yield* send(`/v1/units/${first.id}/actions/start`, {
+              method: "POST",
+              cookie: admin,
+            }).pipe(Effect.flatMap((sent) => as(Refused)(sent.json)));
+            assert.strictEqual(
+              refused.detail,
+              `${CpuSet.UNAVAILABLE_LEAD}. The node offers cores 0-1,3, not 2.`,
+            );
+            const control = yield* FakeEngineControl;
+            const created = yield* control.created;
+            assert.deepStrictEqual(created, [], "nothing reached Docker");
+          }),
+        { cores: host.cores },
+      );
+    });
+
+    it.effect("halts an automatic start once, with the reason, and retries nothing", () => {
+      const host = TestLifecycle.settableCores({ usable: [0, 1, 2, 3] });
+      return TestLifecycle.world(
+        ({ org }) =>
+          Effect.gen(function* () {
+            const { send } = yield* harness;
+            const admin = yield* signIn(send);
+            const { first } = yield* seed(send, admin, org);
+            yield* TestLifecycle.desire(first.id);
+            yield* answers(pin(send, admin, first.id, { cpuPins: [2] }), 200);
+            yield* host.set({ usable: [0, 1] });
+
+            const failed = yield* Effect.flip(TestLifecycle.startNow(first.id));
+            assert.strictEqual(failed._tag, "PinsUnavailable");
+            yield* TestClock.adjust("1 hour");
+            yield* TestLifecycle.recorded;
+
+            const { unit } = yield* send(`/v1/units/${first.id}`, { cookie: admin }).pipe(
+              Effect.flatMap((sent) => decodeSnapshot(sent.json)),
+            );
+            assert.strictEqual(unit.observedState, "halted");
+            assert.strictEqual(
+              unit.runtime.cause,
+              `${CpuSet.UNAVAILABLE_LEAD}. The node offers cores 0-1, not 2.`,
+            );
+            const failures = yield* startsFailed(send, admin, first.id);
+            assert.strictEqual(failures, 1);
+            const control = yield* FakeEngineControl;
+            const created = yield* control.created;
+            assert.deepStrictEqual(created, [], "no retry reached Docker");
+          }),
+        { cores: host.cores },
+      );
+    });
   });
 
   describe("GET /v1/node/cores", () => {

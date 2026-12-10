@@ -74,7 +74,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 
 import * as EngineTime from "./EngineTime.ts";
-import type { DiskLimitExceeded } from "./Errors.ts";
+import type { DiskLimitExceeded, PinsUnavailable } from "./Errors.ts";
 import * as GracefulStop from "./GracefulStop.ts";
 import { DISK_LIMIT_CAUSE, NOT_ENOUGH_BUDGET } from "./reconciler/Causes.ts";
 import * as Decisions from "./reconciler/Decisions.ts";
@@ -140,6 +140,7 @@ type StartFailure =
   | SecretNotFound
   | SecretDecryptError
   | DiskLimitExceeded
+  | PinsUnavailable
   | BudgetExceeded
   | OperationBusy
   | SqlError.SqlError;
@@ -696,7 +697,14 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   ) {
     const reason = causeOf(error);
     const clock = yield* now;
-    memories.set(unitId, Supervision.startFailed(memoryOf(unitId), clock.mono, policy));
+    // Pins the node lost fail every retry the same way: halt until someone edits them.
+    const halts = error._tag === "PinsUnavailable";
+    memories.set(
+      unitId,
+      halts
+        ? Supervision.halted(memoryOf(unitId))
+        : Supervision.startFailed(memoryOf(unitId), clock.mono, policy),
+    );
     admittedRuns.delete(unitId);
     const actor = startedBy.get(unitId) ?? SYSTEM;
     yield* recordFor(
@@ -704,7 +712,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       Effect.gen(function* () {
         const state = yield* ReconcileRows.changeState({
           unitId,
-          state: "stopped",
+          state: halts ? "halted" : "stopped",
           cause: reason,
           at: clock.wall,
         });

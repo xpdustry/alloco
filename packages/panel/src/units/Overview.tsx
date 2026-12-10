@@ -1,4 +1,4 @@
-import { Bytes } from "@alloco/contract/pure";
+import { Bytes, CpuSet } from "@alloco/contract/pure";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { CircleX, LoaderCircle, Play, TriangleAlert } from "lucide-react";
 import { lazy, Suspense, useState, type ReactNode } from "react";
@@ -199,8 +199,35 @@ function MemoryAlert({ org, unit }: { readonly org: string; readonly unit: Unit 
   );
 }
 
-function HaltedAlert({ unit }: { readonly unit: Unit }) {
+function PinsGoneAlert({ org, unit }: { readonly org: string; readonly unit: Unit }) {
+  const edit = useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } });
+  return (
+    <Alert variant="destructive">
+      <CircleX />
+      <AlertTitle>Pinned cores are no longer available</AlertTitle>
+      <AlertDescription>
+        {unit.runtime.cause?.slice(CpuSet.UNAVAILABLE_LEAD.length + 2)} alloco stopped starting it.{" "}
+        {edit.allowed
+          ? "Edit its pins in Settings, then start it."
+          : "Ask someone who manages this server to edit its pins."}
+      </AlertDescription>
+      {edit.allowed ? (
+        <AlertAction>
+          <Button size="sm" onClick={() => navigate(paths.server(org, unit.id, "settings"))}>
+            <Icon name="cpu" />
+            Edit pins
+          </Button>
+        </AlertAction>
+      ) : null}
+    </Alert>
+  );
+}
+
+function HaltedAlert({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   if (unit.observedState !== "halted") return null;
+  if (unit.runtime.cause?.startsWith(CpuSet.UNAVAILABLE_LEAD) === true) {
+    return <PinsGoneAlert org={org} unit={unit} />;
+  }
   return (
     <Alert variant="destructive">
       <CircleX />
@@ -603,7 +630,7 @@ export function Overview({ org, unit }: { readonly org: string; readonly unit: U
     <>
       <SetupAlert org={org} unit={unit} />
       <MemoryAlert org={org} unit={unit} />
-      <HaltedAlert unit={unit} />
+      <HaltedAlert org={org} unit={unit} />
       <StoppedAlert unit={unit} />
       <WaitingAlert unit={unit} />
       <RestartAlert unit={unit} />

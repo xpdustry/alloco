@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 
 import * as HostPorts from "#catalog/HostPorts.ts";
+import { HostCores, missingPins } from "#catalog/NodeCores.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import { Engine } from "#engine/Engine.ts";
 import { EngineNotFound, EngineOffline } from "#engine/Errors.ts";
@@ -28,7 +29,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 
 import * as ContainerSpec from "../ContainerSpec.ts";
 import * as EngineTime from "../EngineTime.ts";
-import { DiskLimitExceeded } from "../Errors.ts";
+import { DiskLimitExceeded, PinsUnavailable } from "../Errors.ts";
 import { NodeProbe } from "../NodeProbe.ts";
 import * as StartContainer from "../StartContainer.ts";
 import * as ReconcileRows from "./ReconcileRows.ts";
@@ -115,6 +116,7 @@ export const make = Effect.fn("StartUnit.make")(function* (options: Options = {}
   const consoles = yield* ConsoleBroker;
   const volumes = yield* Volumes;
   const hostPorts = yield* HostPorts.HostPorts;
+  const hostCores = yield* HostCores;
   const container = yield* StartContainer.make(options.usernsRemapOffset ?? 0);
   const cgroupRoot = options.cgroupRoot ?? "/sys/fs/cgroup";
 
@@ -145,7 +147,21 @@ export const make = Effect.fn("StartUnit.make")(function* (options: Options = {}
     });
   });
 
+  /** Refuses a start pinned to cores the node no longer offers, as after a VM shrank. */
+  const refuseMissingPins = Effect.fn("StartUnit.refuseMissingPins")(function* (
+    unitId: Ids.UnitId,
+  ) {
+    const unit = yield* readDb.read(ReconcileRows.readUnit(unitId));
+    const pins = Option.getOrNull(Option.map(unit, (row) => row.cpuPins));
+    if (pins === null) return;
+    const cores = yield* hostCores.read;
+    const missing = missingPins(pins, cores);
+    if (missing.length === 0) return;
+    return yield* PinsUnavailable.make({ unitId, missing, usable: cores.usable });
+  });
+
   const preflight = Effect.fn("StartUnit.preflight")(function* (unitId: Ids.UnitId) {
+    yield* refuseMissingPins(unitId);
     const capabilities = yield* probe.capabilities;
     if (Option.isSome(capabilities)) {
       const { cgroup } = capabilities.value;

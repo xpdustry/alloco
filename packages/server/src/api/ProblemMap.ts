@@ -49,6 +49,7 @@ export type Known =
   | OpsErrors.OperationNotRecoverable
   | OpsErrors.BudgetExceeded
   | LifecycleErrors.DiskLimitExceeded
+  | LifecycleErrors.PinsUnavailable
   | LifecycleErrors.EngineOffline
   | LifecycleErrors.RootlessEngine
   | LifecycleErrors.EngineError
@@ -162,6 +163,7 @@ const problemOf = (error: Known): Problem | Outage | undefined =>
           limit: over.budget,
         },
       ]),
+    PinsUnavailable: (gone) => conflict("unit_not_startable", gone.message),
     DiskLimitExceeded: (over) =>
       conflict(
         "disk_limit_exceeded",

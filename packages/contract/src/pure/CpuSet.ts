@@ -28,6 +28,13 @@ export const format = (indices: Iterable<number>): string => {
   return parts.join(",");
 };
 
+/** How a halted server's cause begins when its pinned cores are gone, so a reader can offer to edit them. */
+export const UNAVAILABLE_LEAD = "Pinned cores are no longer available, edit the pins";
+
+/** Why a server pinned to `missing` cannot start on a node that offers `usable`. */
+export const unavailable = (missing: Iterable<number>, usable: Iterable<number>) =>
+  `${UNAVAILABLE_LEAD}. The node offers cores ${format(usable)}, not ${format(missing)}.`;
+
 export type Parsed =
   | { readonly ok: true; readonly cores: ReadonlyArray<number> }
   | { readonly ok: false; readonly reason: string };

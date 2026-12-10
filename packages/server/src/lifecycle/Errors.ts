@@ -1,4 +1,5 @@
 import { Ids } from "@alloco/contract";
+import { CpuSet } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
 
@@ -45,6 +46,17 @@ const describeOverCap = (volume: typeof OverCapVolume.Type) => {
   }
   return `${volume.name} holds ${volume.bytesUsed} of ${volume.capBytes} bytes`;
 };
+
+/** Returned (HTTP 409) when a server is pinned to cores the node no longer offers. */
+export class PinsUnavailable extends Schema.TaggedError<PinsUnavailable>()("PinsUnavailable", {
+  unitId: Ids.UnitId,
+  missing: Schema.Array(Schema.Int),
+  usable: Schema.Array(Schema.Int),
+}) {
+  override get message() {
+    return CpuSet.unavailable(this.missing, this.usable);
+  }
+}
 
 /** Returned (HTTP 409) on soft-quota nodes when starting a unit with an over-cap writable volume. */
 export class DiskLimitExceeded extends Schema.TaggedError<DiskLimitExceeded>()(
