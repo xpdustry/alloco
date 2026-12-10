@@ -24,6 +24,7 @@ import { Loaded } from "../ui/Loaded.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
 import { DomainChip } from "./Addresses.tsx";
 import {
   addressRecords,
@@ -48,6 +49,7 @@ import {
 } from "./DnsFields.tsx";
 import { DnsRecordList, useNodeAddresses } from "./DnsRecordList.tsx";
 import { DomainDiagnostics } from "./DomainDiagnostics.tsx";
+import { DomainRoutingFields } from "./DomainRouting.tsx";
 import {
   directAddress,
   directProblem,
@@ -60,6 +62,7 @@ import {
   type Target,
   targetsOf,
 } from "./domains.ts";
+import { routingDraftOf, routingProblem, routingUpdateOf } from "./routing.ts";
 
 type Unit = Schemas["Unit"];
 type Domain = Schemas["Domain"];
@@ -429,22 +432,27 @@ function EditHttpDomain({
 }) {
   const update = useUpdateDomain(unit.id);
   const [picked, setPicked] = useState(() => draftOfDomain(domain));
+  const [routing, setRouting] = useState(() => routingDraftOf(domain));
   const choices = choicesFor(cloudflare, domain.hostname, domain.dnsIntegrationId);
   const draft = settle(
     picked,
     choices.map((choice) => choice.value),
   );
   const problem = claimProblem(domain.hostname, draft);
-  const changes = domainUpdateOf(domain, draft);
+  const routingSaid = routingProblem(domain.hostname, routing);
+  const routingChanges = routingUpdateOf(domain, routing);
+  const changes = { ...domainUpdateOf(domain, draft), ...routingChanges };
+  // A kept redirect stored under older rules shows its problem without blocking other edits.
+  const routingBlocks = routingSaid !== null && Object.keys(routingChanges).length > 0;
   return (
     <Dialog
       open
       onClose={onClose}
       title={`Edit ${domain.hostname}`}
-      description="How this domain's certificate is issued, who keeps its DNS records, and who may reach it."
+      description="How this domain's certificate is issued, who keeps its DNS records, who may reach it, and where its requests go."
       footer={
         <EditFooter
-          ready={problem === null && Object.keys(changes).length > 0}
+          ready={problem === null && !routingBlocks && Object.keys(changes).length > 0}
           pending={update.isPending}
           onSave={() =>
             update.mutate({ domainId: domain.id, update: changes }, { onSuccess: onClose })
@@ -468,6 +476,13 @@ function EditHttpDomain({
             records before saving so the site stays reachable.
           </p>
         ) : null}
+        <DomainRoutingFields
+          unit={unit}
+          domain={domain}
+          draft={routing}
+          problem={routingSaid}
+          onChange={setRouting}
+        />
       </div>
       <ProblemBanner className="mt-4" error={update.error} />
     </Dialog>
@@ -624,6 +639,29 @@ function DomainDetail({ domain, facts }: { readonly domain: Domain; readonly fac
   );
 }
 
+const SHOWN_PATHS = 2;
+
+/** What the domain does besides proxying every path to its own port. */
+function RoutingNote({ domain }: { readonly domain: Schemas["HttpDomain"] }) {
+  const paths = domain.routes.map((route) => route.path);
+  const hidden = paths.length - SHOWN_PATHS;
+  const said =
+    domain.redirect !== null
+      ? `Redirects (${domain.redirect.status}) to ${domain.redirect.to}`
+      : paths.length > 0
+        ? `${paths.length} path ${paths.length === 1 ? "route" : "routes"}: ${paths.slice(0, SHOWN_PATHS).join(", ")}${hidden > 0 ? ` +${hidden} more` : ""}`
+        : null;
+  return said === null ? null : (
+    <Tooltip
+      content={domain.redirect === null ? paths.join(", ") : domain.redirect.to}
+      className="mt-1.5 mb-1.5 flex max-w-72 items-center gap-1 text-xs text-muted-foreground sm:max-w-96"
+    >
+      <Icon name="link" className="size-3 shrink-0" />
+      <span className="min-w-0 truncate">{said}</span>
+    </Tooltip>
+  );
+}
+
 function DomainRow({
   unit,
   org,
@@ -651,6 +689,7 @@ function DomainRow({
       <Tr className={detail ? "border-b-0" : undefined}>
         <Td className="min-w-60">
           <DomainChip hostname={domain.hostname} />
+          {http === null ? null : <RoutingNote domain={http} />}
         </Td>
         <Td>
           <CertificateCell facts={facts} />
@@ -765,7 +804,7 @@ export function DomainsCard({
             <Table
               columns={[
                 "Hostname",
-                claimed.some((domain) => domain.kind === "direct") ? "Routing" : "Certificate",
+                claimed.some((domain) => domain.kind === "direct") ? "Connection" : "Certificate",
                 "DNS records",
                 "Access",
                 { label: "Actions", hidden: true },

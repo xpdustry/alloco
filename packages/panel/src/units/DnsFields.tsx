@@ -145,12 +145,15 @@ export function CheckOption({
   label,
   checked,
   disabled = false,
+  error = null,
   onChange,
   children,
 }: {
   readonly label: string;
   readonly checked: boolean;
   readonly disabled?: boolean;
+  /** Shown in place of the note, as the field's error. */
+  readonly error?: string | null;
   readonly onChange: (checked: boolean) => void;
   readonly children: ReactNode;
 }) {
@@ -162,11 +165,18 @@ export function CheckOption({
         checked={checked}
         disabled={disabled}
         aria-describedby={noteId}
+        aria-invalid={error !== null || undefined}
         onCheckedChange={(next) => onChange(next)}
       />
-      <p id={noteId} className="pl-6 text-xs text-muted-foreground">
-        {children}
-      </p>
+      {error === null ? (
+        <p id={noteId} className="pl-6 text-xs text-muted-foreground">
+          {children}
+        </p>
+      ) : (
+        <p id={noteId} role="alert" className="pl-6 text-xs text-destructive">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

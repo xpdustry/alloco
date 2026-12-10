@@ -542,8 +542,9 @@ function Metrics({ unit }: { readonly unit: Unit }) {
 const reachOf = (address: {
   readonly kind: "domain" | "port" | "inside";
   readonly protocol: string | null;
+  readonly redirects: boolean;
 }) => {
-  if (address.kind === "domain") return "Public (HTTPS)";
+  if (address.kind === "domain") return address.redirects ? "Redirect (HTTPS)" : "Public (HTTPS)";
   if (address.kind === "port") return `Public (${(address.protocol ?? "tcp").toUpperCase()})`;
   return ADDRESS_WORD.inside;
 };
