@@ -157,7 +157,7 @@ const world = Effect.gen(function* () {
   const base = ["install", "--host-prefix", prefix, "--docker-socket", "/run/docker.sock"];
   const alloco = (
     argv: ReadonlyArray<string>,
-    init: ReadonlyArray<string> = ["node", "/app/packages/server/src/app/Cli.ts", "install"],
+    init: ReadonlyArray<string> = ["node", "/app/packages/server/dist/app/Cli.mjs", "install"],
   ) => {
     const root = Commands.root([
       installCommand(() => Layer.succeedContext(platform), Effect.succeed(init)),
@@ -410,7 +410,7 @@ describe("alloco install", () => {
       Effect.fn(function* (w) {
         const refused = yield* w.alloco(
           ["--image", IMAGE],
-          ["node", "packages/server/src/app/Boot.ts"],
+          ["node", "--max-semi-space-size=8", "packages/server/dist/app/Boot.mjs"],
         );
         expect(refused, 1);
         assert.include(refused.err, "Replacing the node would stop this command");

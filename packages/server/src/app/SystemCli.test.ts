@@ -197,7 +197,7 @@ describe("alloco update", () => {
    * from a one-shot container whose init is the updater itself unless `init` says otherwise.
    */
   const scriptedIn = Effect.fn("scriptedIn")(function* (
-    init: ReadonlyArray<string> = ["node", "/app/packages/server/src/app/Cli.ts", "update"],
+    init: ReadonlyArray<string> = ["node", "/app/packages/server/dist/app/Cli.mjs", "update"],
   ) {
     const host = yield* Host;
     const containers = yield* SelfContainers;
@@ -306,7 +306,11 @@ describe("alloco update", () => {
     () =>
       Effect.gen(function* () {
         const world = yield* TestUpdater.UpdateWorld;
-        const update = yield* scriptedIn(["node", "packages/server/src/app/Boot.ts"]);
+        const update = yield* scriptedIn([
+          "node",
+          "--max-semi-space-size=8",
+          "packages/server/dist/app/Boot.mjs",
+        ]);
         const target = [
           "--target-image",
           TestUpdater.TARGET.image,

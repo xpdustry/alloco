@@ -5,7 +5,7 @@ Single-node PaaS for game servers and web apps on Docker. Node 26, Effect 4.
 ## Workspace
 
 - `packages/contract` (`@alloco/contract`): `/v1` `HttpApi`, prefixed UUIDv7 IDs, RFC 9457 Problems, and `VERSION` / `BUILDER_IMAGE` (`src/Version.ts`; `Dockerfiles.test.ts` checks `package.json`s, Dockerfiles, and `release.yaml`). `@alloco/contract/pure` has zero Effect/Node imports (panel-safe).
-- `packages/server` (`@alloco/server`): single executable. `src/<zone>/` follows `.fallowrc.jsonc`'s acyclic zone ladder (`app/` is the composition root); cross-zone imports use `#<zone>/File.ts`.
+- `packages/server` (`@alloco/server`): single executable, run from `.ts` in development and bundled by `src/app/Bundle.ts` (esbuild) for the image (`BootProcess.test.ts` runs the bundle). `src/<zone>/` follows `.fallowrc.jsonc`'s acyclic zone ladder (`app/` is the composition root); cross-zone imports use `#<zone>/File.ts`.
 - `packages/server/src/worker/contained/`: plain Node worker (`Schema` only, no Effect runtime) run inside offline, capability-less containers (`worker/AllocoWorker.ts`) for backups, seeds, file ops, and pinned `O_PATH` health probes. Git builds use rootless BuildKit (`builds/BuildKit.ts`).
 - `packages/panel` (`@alloco/panel`): React 19 + Vite 8 + Tailwind 4 + React Compiler. Server calls go only through `src/api/` (`openapi-fetch`).
 - `oxlint/`: custom oxlint rules loaded from `.ts`, each with unit tests.

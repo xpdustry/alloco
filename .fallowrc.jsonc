@@ -7,8 +7,10 @@
     "packages/server/src/app/PrintVersion.ts",
     "packages/server/src/app/ServeFake.ts",
     "packages/server/src/cli/*/main.ts",
-    // The contained worker, run by node in alloco's image.
+    // The contained worker, run by node in alloco's image (bundled by Bundle.ts).
     "packages/server/src/worker/contained/Main.ts",
+    // Bundles the image's entrypoints, run by node in docker/alloco.Dockerfile.
+    "packages/server/src/app/Bundle.ts",
     // Container runner for `pnpm test:root`, `pnpm test:docker` and `pnpm test:recipes`, plus global setup.
     "packages/server/src/app/docker-labs/Dind.ts",
     "packages/server/src/app/docker-labs/CheckoutImages.ts",

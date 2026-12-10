@@ -20,7 +20,7 @@ import {
 
 export const WORKER_ENTRYPOINT = [
   "node",
-  "/app/packages/server/src/worker/contained/Main.ts",
+  "/app/packages/server/dist/worker/contained/Main.mjs",
 ] as const;
 
 export const isWorker = (entrypoint: ReadonlyArray<string> | null | undefined) =>

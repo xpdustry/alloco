@@ -21,7 +21,7 @@ export const refuseInsideNode = Effect.fn("Init.refuseInsideNode")(function* (
   command: string,
 ) {
   const argv = yield* init;
-  if (!argv.some((arg) => arg.endsWith("app/Boot.ts"))) return;
+  if (!argv.some((arg) => arg.endsWith("app/Boot.mjs") || arg.endsWith("app/Boot.ts"))) return;
   return yield* OfflineFailed.make({
     detail: `Replacing the node would stop this command. Run \`${command}\` in a separate container with docker run --rm, not docker exec. Use the command printed by install.sh.`,
   });
