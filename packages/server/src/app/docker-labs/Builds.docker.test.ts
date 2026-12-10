@@ -19,6 +19,7 @@ import * as Lab from "./Lab.ts";
 
 const SOURCE = { repository: "https://github.com/traefik/whoami.git", ref: "v1.11.0" };
 const EARLIER = { ...SOURCE, ref: "v1.10.4" };
+const LAB_SECRET = "lab-s3cret-value";
 
 const clean = Effect.gen(function* () {
   const engine = yield* Engine;
@@ -70,7 +71,16 @@ layer(TestStore.platform, { excludeTestServices: true })(
             const sent = yield* scene.send(`/v1/projects/${scene.project.id}/builds`, {
               method: "POST",
               cookie: scene.cookie,
-              json: SOURCE,
+              // BuildKit only warns of arguments a Dockerfile leaves unread: these prove it takes both
+              // kinds. A secret "1" masks every 1 in the log, and the build still reports its image.
+              json: {
+                ...SOURCE,
+                args: {
+                  LAB_VERSION: { value: "1" },
+                  LAB_TOKEN: { value: LAB_SECRET, secret: true },
+                  LAB_ONE: { value: "1", secret: true },
+                },
+              },
             });
             assert.strictEqual(sent.status, 202, canonicalJson(sent.json));
             const { operationId } = yield* decodeAccepted(sent.json);
@@ -85,6 +95,12 @@ layer(TestStore.platform, { excludeTestServices: true })(
             const log = yield* builds.log(scene.admin, build.id, undefined);
             yield* Effect.logInfo("real Git build", build, log);
             assert.strictEqual(build.state, "succeeded", build.error ?? "");
+            assert.deepStrictEqual(build.args, {
+              LAB_ONE: { value: null, secret: true },
+              LAB_TOKEN: { value: null, secret: true },
+              LAB_VERSION: { value: "1", secret: false },
+            });
+            assert.notInclude(canonicalJson(log), LAB_SECRET);
             assert.match(build.commit ?? "", /^[a-f0-9]{40}$/u);
             assert.isTrue(build.imageAvailable);
             const fs = yield* FileSystem.FileSystem;
