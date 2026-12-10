@@ -36,7 +36,15 @@
     "duplicate-exports": "off",
   },
   // shadcn's dist/tailwind.css, vendored as-is: its scroll-fade utilities repeat by design.
-  "duplicates": { "ignore": ["oxlint/**", "packages/panel/src/styles/shadcn.css"] },
+  // Migrations are frozen once shipped, each a list of DDL statements run in order: they repeat
+  // by design.
+  "duplicates": {
+    "ignore": [
+      "oxlint/**",
+      "packages/panel/src/styles/shadcn.css",
+      "packages/server/src/store/migrations/**",
+    ],
+  },
   "health": {
     "maxCyclomatic": 35,
     "maxCognitive": 22,

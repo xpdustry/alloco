@@ -12,6 +12,7 @@ import { KindTile } from "../units/UnitState.tsx";
 
 function Reach({ address }: { readonly address: Address }) {
   if (address.kind === "domain") {
+    if (address.redirects) return <Badge variant="outline">Redirect</Badge>;
     return address.pending ? (
       <Badge variant="info-light">Certificate pending</Badge>
     ) : (

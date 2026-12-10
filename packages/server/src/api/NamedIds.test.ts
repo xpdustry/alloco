@@ -386,6 +386,34 @@ const ROWS: ReadonlyArray<Row> = [
     usable: REFUSED,
   },
   {
+    operation: "gateway.claimDomain",
+    field: "body.routes[].portId",
+    call: body(
+      "POST",
+      (a) => `/v1/units/${a.unit}/domains`,
+      (id, a) => ({
+        portId: a.port,
+        hostname: "lobby.example.com",
+        routes: [{ path: "/api/*", portId: id, stripPrefix: false }],
+      }),
+    ),
+    ours: (a) => a.port,
+    theirs: (b) => b.port,
+    usable: REFUSED,
+  },
+  {
+    operation: "gateway.updateDomain",
+    field: "body.routes[].portId",
+    call: body(
+      "PATCH",
+      (a) => `/v1/units/${a.unit}/domains/${a.domain}`,
+      (id) => ({ routes: [{ path: "/api/*", portId: id, stripPrefix: false }] }),
+    ),
+    ours: (a) => a.port,
+    theirs: (b) => b.port,
+    usable: REFUSED,
+  },
+  {
     operation: "gateway.updateDomain",
     field: "body.dnsIntegrationId",
     call: body(

@@ -30,6 +30,8 @@ export interface Address {
   readonly port: number | null;
   readonly protocol: string | null;
   readonly pending: boolean;
+  /** A domain that redirects visitors elsewhere instead of reaching the server. */
+  readonly redirects: boolean;
 }
 
 export const useAddresses = (unit: Schemas["Unit"], enabled: boolean): ReadonlyArray<Address> =>
@@ -80,13 +82,23 @@ const addressesOf = (
   const portOf = new Map(ports.map((port) => [port.id, port]));
   const inside: ReadonlyArray<Address> =
     ports.length === 0
-      ? [{ text: unit.name, kind: "inside", port: null, protocol: null, pending: false }]
+      ? [
+          {
+            text: unit.name,
+            kind: "inside",
+            port: null,
+            protocol: null,
+            pending: false,
+            redirects: false,
+          },
+        ]
       : ports.map((port) => ({
           text: `${unit.name}:${port.containerPort}`,
           kind: "inside",
           port: port.containerPort,
           protocol: port.protocol,
           pending: false,
+          redirects: false,
         }));
   return merged([
     ...domains.flatMap((domain): ReadonlyArray<Address> =>
@@ -98,6 +110,7 @@ const addressesOf = (
               port: portOf.get(domain.portId)?.containerPort ?? null,
               protocol: portOf.get(domain.portId)?.protocol ?? null,
               pending: domain.acmeState !== "active",
+              redirects: domain.redirect !== null,
             },
           ]
         : [],
@@ -115,6 +128,7 @@ const addressesOf = (
           port: port.containerPort,
           protocol: port.protocol,
           pending: false,
+          redirects: false,
         },
       ];
     }),

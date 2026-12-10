@@ -255,6 +255,61 @@ export const DnsProvisioning = Schema.Struct({
 });
 export type DnsProvisioning = typeof DnsProvisioning.Type;
 
+export const RedirectStatus = Schema.Literals([301, 302, 307, 308]).annotate({
+  identifier: "RedirectStatus",
+  description:
+    "`301` and `308` are permanent (browsers and search engines remember them), `302` and `307` temporary. `307` and `308` keep the request's method and body; `301` and `302` may turn a `POST` into a `GET`.",
+});
+export type RedirectStatus = typeof RedirectStatus.Type;
+
+export const DomainRedirect = Schema.Struct({
+  to: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)).annotate({
+    description:
+      "Absolute `https://` or `http://` URL with a host, in printable ASCII without `{`, `}` or `\\`, and never on the domain's own hostname. alloco keeps it as browsers read it: scheme and host in lower case, a default port dropped, other unsafe characters percent-encoded. A bare host keeps or leaves out its trailing `/` as given.",
+  }),
+  status: RedirectStatus,
+  preservePath: Schema.Boolean.annotate({
+    description:
+      "Appends the request's path and query to `to` (whose trailing `/` is dropped), so `old.example/a?b` goes to `new.example/a?b`. `to` then holds no `?` or `#`.",
+  }),
+}).annotate({
+  identifier: "DomainRedirect",
+  description:
+    "Answers every request to the domain with a redirect instead of proxying it, such as an apex to its `www.` name or an old name to a new one. The domain is still verified and served over HTTPS, and origin lock still applies.",
+});
+export type DomainRedirect = typeof DomainRedirect.Type;
+
+const RoutePath = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)).annotate({
+  description:
+    "A path prefix ending in `/*`, such as `/api/*`: it matches `/api` and everything beneath it, without regard to case. Segments hold letters, digits and `-._~!$&'()+,;=:@`; `.` and `..` are refused, as is `/*`, which is the domain's own port.",
+});
+
+export const DomainPathRoute = Schema.Struct({
+  path: RoutePath,
+  portId: Ids.PortId.annotate({
+    description:
+      "An HTTP port of any unit of the domain's organisation that the caller may change the network of.",
+  }),
+  stripPrefix: Schema.Boolean.annotate({
+    description:
+      "Removes the prefix before proxying, so `/api/users` reaches the port as `/users`.",
+  }),
+}).annotate({
+  identifier: "DomainPathRoute",
+  description:
+    "Sends requests under `path` to another HTTP port. The longest matching prefix wins; everything else goes to the domain's own port.",
+});
+export type DomainPathRoute = typeof DomainPathRoute.Type;
+
+export const DomainRoute = Schema.Struct({
+  ...DomainPathRoute.fields,
+  unitId: Ids.UnitId,
+}).annotate({
+  identifier: "DomainRoute",
+  description: "A path route as stored, with the unit owning its port.",
+});
+export type DomainRoute = typeof DomainRoute.Type;
+
 const DomainIdentity = {
   id: Ids.DomainClaimId,
   unitId: Ids.UnitId,
@@ -277,6 +332,12 @@ export const HttpDomain = Schema.Struct({
   proxied: Schema.Boolean,
   dns: Schema.NullOr(DnsProvisioning),
   routeRevision: Count,
+  redirect: Schema.NullOr(DomainRedirect).annotate({
+    description: "`null` while the domain proxies to its port.",
+  }),
+  routes: Schema.Array(DomainRoute).annotate({
+    description: "Path prefixes sent to other HTTP ports, in the order the gateway tries them.",
+  }),
   verification: DomainVerification,
   certificate: DomainCertificate,
   dnsWarning: Schema.NullOr(DomainDnsWarning),
@@ -316,6 +377,13 @@ const DomainFlags = {
   originLock: Schema.optionalKey(Schema.Boolean),
   provisionDns: Schema.optionalKey(Schema.Boolean),
   proxied: Schema.optionalKey(Schema.Boolean),
+  redirect: Schema.optionalKey(Schema.NullOr(DomainRedirect)),
+  routes: Schema.optionalKey(
+    Schema.Array(DomainPathRoute).check(Schema.isMaxLength(32)).annotate({
+      description:
+        "Replaces the domain's path routes (`[]` removes them all). At most 32, each `path` once.",
+    }),
+  ),
 };
 
 export const DomainClaim = Schema.Struct({
@@ -325,14 +393,14 @@ export const DomainClaim = Schema.Struct({
 }).annotate({
   identifier: "DomainClaim",
   description:
-    "Claims a hostname on `portId`; the port determines the domain kind. On an HTTP port (`http`): `dnsIntegrationId` enables DNS-01 certificate issuance via an organisation Cloudflare integration, `originLock` restricts traffic to Cloudflare's edge, `provisionDns` (requires `dnsIntegrationId`) lets alloco manage DNS records, and `proxied` (requires `provisionDns`) enables Cloudflare proxying; all default to off. `originLock` with `provisionDns` requires `proxied`: a DNS-only record sends visitors straight to the node, which the lock refuses. On a published TCP/UDP port (`direct`): the hostname must be exact (no `*.`) inside the zone of the required Cloudflare `dnsIntegrationId`, and outside any zone another organisation proved; `originLock`, `proxied`, and `provisionDns: false` are rejected. Cloudflare is asked at once whether that zone is `active`, and the answer is in the returned domain's `dns`.",
+    "Claims a hostname on `portId`; the port determines the domain kind. On an HTTP port (`http`): `dnsIntegrationId` enables DNS-01 certificate issuance via an organisation Cloudflare integration, `originLock` restricts traffic to Cloudflare's edge, `provisionDns` (requires `dnsIntegrationId`) lets alloco manage DNS records, and `proxied` (requires `provisionDns`) enables Cloudflare proxying; all default to off. `redirect` answers every request with a redirect instead of proxying to the port, and `routes` sends path prefixes to other HTTP ports of the organisation (not both; neither by default). `originLock` with `provisionDns` requires `proxied`: a DNS-only record sends visitors straight to the node, which the lock refuses. On a published TCP/UDP port (`direct`): the hostname must be exact (no `*.`) inside the zone of the required Cloudflare `dnsIntegrationId`, and outside any zone another organisation proved; `originLock`, `proxied`, `redirect`, `routes`, and `provisionDns: false` are rejected. Cloudflare is asked at once whether that zone is `active`, and the answer is in the returned domain's `dns`.",
 });
 export type DomainClaim = typeof DomainClaim.Type;
 
 export const DomainUpdate = Schema.Struct(DomainFlags).annotate({
   identifier: "DomainUpdate",
   description:
-    "Updates domain settings. On an `http` domain, disabling `provisionDns` deletes only the DNS records alloco created. On a `direct` domain, only switching to another Cloudflare `dnsIntegrationId` whose zone contains the hostname is allowed (`null`, `originLock`, `proxied`, and `provisionDns: false` are rejected).",
+    "Updates domain settings; what is left out stays. On an `http` domain, disabling `provisionDns` deletes only the DNS records alloco created, `redirect: null` turns a redirect back into proxying, and `routes` replaces every path route. A redirect and path routes exclude each other: set one while clearing the other. On a `direct` domain, only switching to another Cloudflare `dnsIntegrationId` whose zone contains the hostname is allowed (`null`, `originLock`, `proxied`, `redirect`, `routes`, and `provisionDns: false` are rejected).",
 });
 export type DomainUpdate = typeof DomainUpdate.Type;
 

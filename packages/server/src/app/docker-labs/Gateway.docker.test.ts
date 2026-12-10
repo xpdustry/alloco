@@ -3,8 +3,9 @@
  * `CaddySync`, served over HTTPS to a real unit, the panel proxied with alloco's own proxy
  * headers in place of forged ones. Then the level-triggered Caddy sync against real Caddy: killed,
  * restarted with no config, paused as a VM snapshot leaves it, and each time the routes alloco
- * holds come back with nobody asking. Last, the node's own server behind the panel hostname: its
- * SSE stream and a console WebSocket keep flowing through a Caddy reload.
+ * holds come back with nobody asking. Then redirects and path routes as real Caddy answers them.
+ * Last, the node's own server behind the panel hostname: its SSE stream and a console WebSocket
+ * keep flowing through a Caddy reload.
  */
 import { Catalog, Console, type Ids, SESSION_COOKIE } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
@@ -35,6 +36,10 @@ const TENANT = "tenant.lab.localhost";
 const MOVED = "moved.lab.localhost";
 const PAUSED = "paused.lab.localhost";
 const PANEL = "panel.lab.localhost";
+const KEPT = "kept.lab.localhost";
+const LANDING = "landing.lab.localhost";
+const LOCKED = "locked.lab.localhost";
+const ROUTED = "routed.lab.localhost";
 const FORGED = {
   "cf-connecting-ip": "198.51.100.7",
   "x-alloco-client-ip": "192.0.2.66",
@@ -43,6 +48,8 @@ const FORGED = {
 
 const Echoed = Schema.Struct({
   ok: Schema.Literal("unit-http"),
+  unit: Schema.String,
+  url: Schema.String,
   headers: Schema.Record(Schema.String, Schema.String),
 });
 const decodeEchoed = Schema.decodeUnknownEffect(Schema.fromJsonString(Echoed));
@@ -55,14 +62,16 @@ const REFUSED_OVERLAY = `{"handlers": [{"handler": "lab_no_such_module"}]}`;
 class NotYet extends Schema.TaggedError<NotYet>()("NotYet", { detail: Schema.String }) {}
 class Refused extends Schema.TaggedError<Refused>()("Refused", { detail: Schema.String }) {}
 
-/** Answers every request with the headers it came with, on 8080. */
-const SERVER = `require("node:http").createServer((request, response) => {
+/** Answers every request with its unit's name, the path it saw and its headers, on 8080. */
+const serverOf = (name: string) => `require("node:http").createServer((request, response) => {
   if (request.url === "/go") {
     response.writeHead(302, { location: "/x?b=2&Token=lab-location-code-4&a=1" });
     return response.end();
   }
   response.setHeader("content-type", "application/json");
-  response.end(JSON.stringify({ ok: "unit-http", headers: request.headers }));
+  response.end(JSON.stringify({
+    ok: "unit-http", unit: "${name}", url: request.url, headers: request.headers,
+  }));
 }).listen(8080);`;
 
 /** A unit answering HTTP on 8080, its one port, as a plan makes it. */
@@ -76,7 +85,7 @@ const httpUnit = Effect.fn("GatewayLab.httpUnit")(function* (scene: Lab.Scene, n
       image: nodeImage,
       user: { uid: 1000, gid: 1000 },
       entrypoint: ["node"],
-      cmd: ["-e", SERVER],
+      cmd: ["-e", serverOf(name)],
       stopGraceSeconds: 1,
     },
     ports: [{ containerPort: 8080, protocol: "tcp", http: true }],
@@ -452,6 +461,95 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab 3: Caddy gateway",
           yield* (yield* Domains).setPanelHostname(scene.admin, { hostname: null });
           yield* converged;
           yield* (yield* CaddyContainer).stop;
+        }),
+      ),
+  );
+
+  it.effect(
+    "redirects with Caddy's own status and Location, routes the longest prefix, and locks origins first",
+    () =>
+      Lab.live(() =>
+        Effect.gen(function* () {
+          const scene = yield* Lab.setUp("/etc/eula.txt");
+          const web = yield* httpUnit(scene, "web");
+          const api = yield* httpUnit(scene, "api");
+          const v2 = yield* httpUnit(scene, "v2");
+          const domains = yield* Domains;
+          const kept = yield* served(scene, web, KEPT);
+          const landing = yield* served(scene, web, LANDING);
+          const locked = yield* served(scene, web, LOCKED);
+          const routed = yield* served(scene, web, ROUTED);
+          yield* domains.update(scene.admin, web.unit.id, kept.id, {
+            redirect: { to: "HTTPS://Target.Example/base/", status: 301, preservePath: true },
+          });
+          yield* domains.update(scene.admin, web.unit.id, landing.id, {
+            redirect: { to: "https://target.example/landing", status: 308, preservePath: false },
+          });
+          yield* domains.update(scene.admin, web.unit.id, locked.id, {
+            originLock: true,
+            redirect: { to: "https://target.example", status: 301, preservePath: true },
+          });
+          yield* domains.update(scene.admin, web.unit.id, routed.id, {
+            routes: [
+              { path: "/api/*", portId: api.port.id, stripPrefix: true },
+              { path: "/api/v2/*", portId: v2.port.id, stripPrefix: false },
+            ],
+          });
+          yield* (yield* CaddyContainer).ensureRunning;
+          yield* converged;
+
+          const movedTo = (hostname: string, path: string) =>
+            Lab.eventually(
+              Lab.httpsGet(hostname, {}, path).pipe(
+                Effect.filterOrElse(
+                  (answer) => answer.status !== 0 && answer.status < 500,
+                  (answer) => NotYet.make({ detail: `${hostname}${path}: ${answer.status}` }),
+                ),
+                Effect.map((answer) => [answer.status, answer.headers.location ?? null] as const),
+              ),
+              { within: "3 minutes", every: "1 second" },
+            );
+          const answered = yield* Effect.all(
+            [
+              movedTo(KEPT, "/a/b?x=1&y=two"),
+              movedTo(KEPT, "/"),
+              movedTo(LANDING, "/a/b?x=1"),
+              movedTo(LOCKED, "/a"),
+            ],
+            { concurrency: 1 },
+          );
+          assert.deepStrictEqual(answered, [
+            [301, "https://target.example/base/a/b?x=1&y=two"],
+            [301, "https://target.example/base/"],
+            [308, "https://target.example/landing"],
+            [403, null],
+          ]);
+          yield* Effect.logInfo("lab: redirects answered");
+
+          /** Which unit answered `path` on ROUTED, and the path it saw. */
+          const servedBy = (path: string) =>
+            answersAt(ROUTED, path).pipe(
+              Effect.flatMap((answer) => decodeEchoed(answer.body)),
+              Effect.map((echoed) => `${echoed.unit} ${echoed.url}`),
+            );
+          const seen = yield* Effect.all(
+            Arr.map(
+              ["/api/v2/users", "/api/users?q=1", "/api", "/API/x", "/Api/V2/y", "/apix", "/"],
+              servedBy,
+            ),
+            { concurrency: 1 },
+          );
+          assert.deepStrictEqual(seen, [
+            "v2 /api/v2/users",
+            "api /users?q=1",
+            "api /",
+            "api /x",
+            "v2 /Api/V2/y",
+            "web /apix",
+            "web /",
+          ]);
+          yield* (yield* CaddyContainer).stop;
+          yield* Lab.noLockOrderViolations;
         }),
       ),
   );

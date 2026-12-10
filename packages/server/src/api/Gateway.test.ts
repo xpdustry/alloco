@@ -1,6 +1,7 @@
 import { Access, Catalog, Gateway } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import { ADMIN } from "#access/TestAccess.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
@@ -34,6 +35,9 @@ const expectSecretless = (json: unknown) =>
   Effect.map(jsonText(json), (text) => assert.notInclude(text, TOKEN));
 const decodeDomain = as(Gateway.Domain);
 const decodeStatus = as(Gateway.GatewayStatus);
+const decodeRefusal = as(
+  Schema.Struct({ code: Schema.String, pointer: Schema.optionalKey(Schema.String) }),
+);
 
 layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
   describe("integrations", () => {
@@ -161,6 +165,135 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
           );
         }),
       ),
+    );
+  });
+
+  describe("domain routing", () => {
+    it.effect(
+      "redirects or routes paths to the organisation's ports, pointing at the field it refuses",
+      () =>
+        TestLifecycle.world(({ org }) =>
+          Effect.gen(function* () {
+            const { send } = yield* harness;
+            const cookie = yield* signIn(send);
+            const { first, second } = yield* seed(send, cookie, org);
+            const httpPort = (unit: string) =>
+              send(`/v1/units/${unit}/ports`, {
+                method: "POST",
+                cookie,
+                json: { containerPort: 8080, protocol: "tcp", http: true },
+              }).pipe(Effect.flatMap((sent) => as(Catalog.UnitPort)(sent.json)));
+            const web = yield* httpPort(first.id);
+            const api = yield* httpPort(second.id);
+            const base = `/v1/units/${first.id}/domains`;
+
+            const plain = yield* send(base, {
+              method: "POST",
+              cookie,
+              json: { portId: web.id, hostname: "plain.example.com" },
+            }).pipe(Effect.flatMap((sent) => decodeDomain(sent.json)));
+            assert.deepInclude(plain, { redirect: null, routes: [] });
+
+            const claimed = yield* send(base, {
+              method: "POST",
+              cookie,
+              json: {
+                portId: web.id,
+                hostname: "app.example.com",
+                routes: [{ path: "/api/*", portId: api.id, stripPrefix: true }],
+              },
+            });
+            assert.strictEqual(claimed.status, 201);
+            const routed = yield* decodeDomain(claimed.json);
+            assert.deepInclude(routed, {
+              redirect: null,
+              routes: [{ path: "/api/*", portId: api.id, unitId: second.id, stripPrefix: true }],
+            });
+
+            const edit = (json: unknown) =>
+              send(`${base}/${routed.id}`, { method: "PATCH", cookie, json });
+            const pointerOf = Effect.fn("pointerOf")(function* (json: unknown) {
+              const sent = yield* edit(json);
+              yield* answersProblem(Effect.succeed(sent), 422);
+              const problem = yield* decodeRefusal(sent.json);
+              assert.strictEqual(problem.code, "invalid_domain");
+              return problem.pointer;
+            });
+            const redirect: Gateway.DomainRedirect = {
+              to: "https://www.example.com",
+              status: 308,
+              preservePath: true,
+            };
+            const pointers = yield* Effect.all(
+              [
+                pointerOf({
+                  routes: [
+                    { path: "/api/*", portId: api.id, stripPrefix: false },
+                    { path: "/api/../admin/*", portId: api.id, stripPrefix: false },
+                  ],
+                }),
+                pointerOf({
+                  routes: [
+                    { path: "/api/*", portId: api.id, stripPrefix: false },
+                    { path: "/API/*", portId: web.id, stripPrefix: false },
+                  ],
+                }),
+                pointerOf({ redirect }),
+                pointerOf({
+                  redirect,
+                  routes: [{ path: "/x/*", portId: api.id, stripPrefix: false }],
+                }),
+                pointerOf({
+                  redirect: { ...redirect, to: "https://app.example.com/" },
+                  routes: [],
+                }),
+                pointerOf({
+                  redirect: { ...redirect, to: "https://x.example.com{uri}" },
+                  routes: [],
+                }),
+                pointerOf({ redirect: { ...redirect, to: "https:new.example.org" }, routes: [] }),
+              ],
+              { concurrency: 1 },
+            );
+            assert.deepStrictEqual(pointers, [
+              "/routes/1/path",
+              "/routes/1/path",
+              "/redirect",
+              "/routes",
+              "/redirect/to",
+              "/redirect/to",
+              "/redirect/to",
+            ]);
+
+            const other = yield* elsewhere(send, cookie);
+            const foreign = yield* httpPort(other.unit.id);
+            const foreignPointer = yield* pointerOf({
+              routes: [{ path: "/x/*", portId: foreign.id, stripPrefix: false }],
+            });
+            assert.strictEqual(
+              foreignPointer,
+              "/routes/0/portId",
+              "a node admin who sees another organisation's port still cannot route to it",
+            );
+
+            const redirected = yield* edit({ redirect, routes: [] }).pipe(
+              Effect.flatMap((sent) => decodeDomain(sent.json)),
+            );
+            assert.deepInclude(redirected, { redirect, routes: [] });
+            const canonical = yield* edit({
+              redirect: { ...redirect, to: "HTTPS://WWW.Example.com:443" },
+            }).pipe(Effect.flatMap((sent) => decodeDomain(sent.json)));
+            assert.deepInclude(canonical, { redirect, routes: [] }, "kept as browsers read it");
+            const back = yield* edit({ redirect: null }).pipe(
+              Effect.flatMap((sent) => decodeDomain(sent.json)),
+            );
+            assert.deepInclude(back, { redirect: null, routes: [] });
+            const flagged = yield* edit({ originLock: true }).pipe(
+              Effect.flatMap((sent) => decodeDomain(sent.json)),
+            );
+            assert.deepInclude(flagged, { originLock: true, redirect: null, routes: [] });
+          }),
+        ),
     );
   });
 

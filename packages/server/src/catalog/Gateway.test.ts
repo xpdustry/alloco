@@ -1968,6 +1968,203 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     );
   });
 
+  describe("gateway routing", () => {
+    /** The routes of `hostname` in the last config Caddy took: its origin lock first, if any. */
+    const routesFor = (hostname: string) =>
+      Effect.map(lastRoutes, (routes) =>
+        routes.filter((route) => listOf(hostsOf(route)).includes(hostname)),
+      );
+    const servedRoute = (hostname: string) =>
+      Effect.map(routesFor(hostname), (routes) => routes.at(-1));
+
+    it.effect(
+      "reloads Caddy with a redirect and a routed domain, origin lock kept, and drops a route with its port",
+      () =>
+        onGateway((scene) =>
+          Effect.gen(function* () {
+            const caddySync = yield* CaddySync;
+            const domains = yield* Domains;
+            const units = yield* Units;
+            const web = yield* httpUnit(scene.admin, scene.org, "web");
+            const api = yield* httpUnit(scene.admin, scene.org, "api");
+            const apex = yield* served(scene, web, "example.com");
+            const app = yield* served(scene, web, "app.example.com");
+            const before = yield* gatewayRevision;
+            yield* domains.update(scene.admin, web.unit.id, apex.id, {
+              originLock: true,
+              redirect: { to: "https://app.example.com/", status: 308, preservePath: true },
+            });
+            const routed = yield* domains.update(scene.admin, web.unit.id, app.id, {
+              routes: [{ path: "/api/*", portId: api.port.id, stripPrefix: true }],
+            });
+            assert.deepStrictEqual(routed.kind === "http" && routed.routes, [
+              { path: "/api/*", portId: api.port.id, unitId: api.unit.id, stripPrefix: true },
+            ]);
+            const revised = yield* gatewayRevision;
+            assert.isAbove(revised, before);
+
+            const status = yield* caddySync.reconcileNow;
+            assert.strictEqual(status.appliedRevision, revised);
+            const apexRoutes = yield* routesFor("example.com");
+            assert.strictEqual(apexRoutes.length, 2, "the origin lock, then the redirect");
+            assert.deepStrictEqual(at(apexRoutes[0], "handle", 0), {
+              handler: "static_response",
+              status_code: 403,
+              close: true,
+            });
+            const apex2 = yield* servedRoute("example.com");
+            assert.deepStrictEqual(at(apex2, "handle"), [
+              {
+                handler: "static_response",
+                status_code: 308,
+                headers: { Location: ["https://app.example.com{http.request.uri}"] },
+              },
+            ]);
+            const app2 = yield* servedRoute("app.example.com");
+            const subroute = at(app2, "handle", 0);
+            assert.strictEqual(at(subroute, "handler"), "subroute");
+            assert.deepStrictEqual(at(subroute, "routes", 0, "match"), [
+              { path: ["/api", "/api/*"] },
+            ]);
+            assert.deepStrictEqual(at(subroute, "routes", 0, "handle", 0), {
+              handler: "rewrite",
+              strip_path_prefix: "/api",
+            });
+            assert.deepStrictEqual(at(subroute, "routes", 0, "handle", 1, "upstreams"), [
+              { dial: `${api.unit.bridgeIp}:8080` },
+            ]);
+            assert.deepStrictEqual(at(subroute, "routes", 1, "handle", 0, "upstreams"), [
+              { dial: `${web.unit.bridgeIp}:8080` },
+            ]);
+            const fences = yield* select`SELECT value FROM gateway_fence WHERE kind = 'address'`;
+            assert.deepInclude(
+              Arr.map(fences, (row) => row[0]),
+              web.unit.bridgeIp,
+              "turning a domain into a redirect fences the address it proxied to",
+            );
+
+            yield* units.removePort(scene.admin, api.unit.id, api.port.id);
+            const after = yield* caddySync.reconcileNow;
+            const final = yield* gatewayRevision;
+            assert.strictEqual(after.appliedRevision, final);
+            const app3 = yield* servedRoute("app.example.com");
+            assert.deepStrictEqual(at(app3, "handle", 0, "upstreams"), [
+              { dial: `${web.unit.bridgeIp}:8080` },
+            ]);
+            const listed = yield* domains.list(scene.admin, web.unit.id);
+            const kept = listed.value.find((domain) => domain.id === app.id);
+            assert.deepStrictEqual(kept?.kind === "http" && kept.routes, []);
+            const history = yield* select`
+              SELECT count(*) FROM history_entry WHERE verb = 'domain.routing.changed'
+            `;
+            assert.strictEqual(Number(history[0]?.[0]), 2);
+          }),
+        ),
+    );
+
+    it.effect(
+      "tells a referring domain its route went, with its port or its unit, at a new route revision",
+      () =>
+        onGateway((scene) =>
+          Effect.gen(function* () {
+            const domains = yield* Domains;
+            const units = yield* Units;
+            const web = yield* httpUnit(scene.admin, scene.org, "web");
+            const api = yield* httpUnit(scene.admin, scene.org, "api");
+            const admin = yield* httpUnit(scene.admin, scene.org, "admin");
+            const app = yield* served(scene, web, "app.example.com");
+            const routed = yield* domains.update(scene.admin, web.unit.id, app.id, {
+              routes: [
+                { path: "/api/*", portId: api.port.id, stripPrefix: false },
+                { path: "/admin/*", portId: admin.port.id, stripPrefix: false },
+              ],
+            });
+            assert(routed.kind === "http");
+            const live = yield* (yield* EventBus).subscribe({});
+            /** The `domain.changed` revisions announced for `app` since the last call. */
+            const announced = Effect.map(Queue.takeAll(live), (signals) =>
+              Arr.filterMap(signals, (signal) =>
+                signal._tag === "event" &&
+                signal.event.type === "domain.changed" &&
+                signal.event.resourceId === app.id
+                  ? Result.succeed(signal.event.revision)
+                  : Result.failVoid,
+              ),
+            );
+            const current = Effect.map(domains.list(scene.admin, web.unit.id), (listed) => {
+              const found = listed.value.find((domain) => domain.id === app.id);
+              assert(found?.kind === "http");
+              return found;
+            });
+
+            yield* units.removePort(scene.admin, api.unit.id, api.port.id);
+            const portGone = yield* current;
+            assert.strictEqual(portGone.routeRevision, routed.routeRevision + 1);
+            assert.deepStrictEqual(
+              Arr.map(portGone.routes, (route) => route.path),
+              ["/admin/*"],
+            );
+            const portAnnounced = yield* announced;
+            assert.deepStrictEqual(portAnnounced, [portGone.routeRevision]);
+
+            yield* TestCatalog.retire(admin.unit.id);
+            const unitGone = yield* current;
+            assert.strictEqual(unitGone.routeRevision, portGone.routeRevision + 1);
+            assert.deepStrictEqual(unitGone.routes, []);
+            const unitAnnounced = yield* announced;
+            assert.deepStrictEqual(unitAnnounced, [unitGone.routeRevision]);
+          }),
+        ),
+    );
+
+    it.effect(
+      "refuses routes to a unit the caller may not change, or of another organisation",
+      () =>
+        onGateway((scene) =>
+          Effect.gen(function* () {
+            const domains = yield* Domains;
+            const organisations = yield* Organisations;
+            const web = yield* httpUnit(scene.admin, scene.org, "web");
+            const api = yield* httpUnit(scene.admin, scene.org, "api");
+            const bob = yield* join(
+              scene.admin,
+              "bob",
+              Access.unitScope(web.unit.id),
+              Access.OWNER_ROLE_ID,
+            );
+            const routes = [{ path: "/api/*", portId: api.port.id, stripPrefix: false }];
+            const asBob = yield* refusal(
+              domains.claim(bob.principal, web.unit.id, {
+                portId: web.port.id,
+                hostname: "app.example.com",
+                routes,
+              }),
+            );
+            assert.include(["Forbidden", "NotFound"], asBob);
+            const friends = yield* organisations.create(scene.admin, {
+              name: "friends",
+              budget: TestAccess.BUDGET,
+            });
+            const theirs = yield* httpUnit(scene.admin, friends.id, "theirs");
+            const foreign = yield* domains
+              .claim(scene.admin, web.unit.id, {
+                portId: web.port.id,
+                hostname: "app.example.com",
+                routes: [{ path: "/api/*", portId: theirs.port.id, stripPrefix: false }],
+              })
+              .pipe(Effect.flip);
+            assert.deepInclude(foreign, { _tag: "Invalid", pointer: "/routes/0/portId" });
+            const claimed = yield* domains.claim(scene.admin, web.unit.id, {
+              portId: web.port.id,
+              hostname: "app.example.com",
+              routes,
+            });
+            assert.strictEqual(claimed.domain.kind === "http" && claimed.domain.routes.length, 1);
+          }),
+        ),
+    );
+  });
+
   describe("gateway/CaddySync log rotation", () => {
     /** The config as an alloco that set no rotation rendered it. */
     const unrolled = (config: unknown) => {

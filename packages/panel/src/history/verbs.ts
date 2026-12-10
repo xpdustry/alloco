@@ -48,6 +48,13 @@ const commandNote = (detail: Detail) => {
   return args === 0 ? program : `${program} (${args} argument${args === 1 ? "" : "s"})`;
 };
 
+const routingNote = (detail: Detail) => {
+  const redirect = text(detail["redirect"]);
+  if (redirect !== null) return `Redirects to ${redirect}`;
+  const routes = text(detail["routes"]);
+  return routes === null ? "Proxies every path to its server" : `Routes ${routes}`;
+};
+
 const ending = (detail: Detail) => {
   const cause = text(detail["cause"]);
   const code = typeof detail["exitCode"] === "number" ? `exit code ${detail["exitCode"]}` : null;
@@ -261,6 +268,13 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     glyph: "other",
     tone: "plain",
     note: detailLine(detail),
+  }),
+  "domain.routing.changed": (detail) => ({
+    before: `Changed where ${text(detail["hostname"]) ?? "a domain"} sends requests`,
+    after: "",
+    glyph: "other",
+    tone: "plain",
+    note: routingNote(detail),
   }),
   "person.created": () => ({
     before: "Created an account",

@@ -31,6 +31,7 @@ const TABLES = [
   "build_quota",
   "dns_record",
   "domain_claim",
+  "domain_route",
   "domain_verification_override",
   "domain_zone",
   "effective_spec",

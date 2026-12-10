@@ -1,12 +1,13 @@
 import { Gateway, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
-import { Command, Flag } from "effect/cli";
+import { CliError, Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
+import type * as Client from "./Client.ts";
 import { type CliExit, EXIT, stop, usage } from "./Exit.ts";
 import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
@@ -174,11 +175,19 @@ const headlineOf = (domain: Gateway.HttpDomain) => {
   return `${state}: ${domain.hostname}`;
 };
 
+const redirectOf = (redirect: Gateway.DomainRedirect) =>
+  `${redirect.status} to ${redirect.to}${redirect.preservePath ? " (keeping path and query)" : ""}`;
+
+const routeOf = (route: Gateway.DomainRoute) =>
+  `${route.path} to ${route.portId} of ${route.unitId}${route.stripPrefix ? ", prefix stripped" : ""}`;
+
 const httpLines = (domain: Gateway.HttpDomain) => {
   const { dnsWarning } = domain;
   const pairs: ReadonlyArray<readonly [string, string]> = [
     ["domain", domain.id],
     ["port", domain.portId],
+    ...(domain.redirect === null ? [] : [["redirect", redirectOf(domain.redirect)] as const]),
+    ...Arr.map(domain.routes, (route) => ["route", routeOf(route)] as const),
     ["verification", verificationOf(domain.verification)],
     ["certificate", certificateOf(domain)],
     ["records", recordsOf(domain.dns, domain.proxied)],
@@ -245,6 +254,88 @@ const proxied = Flag.Boolean("proxied").pipe(
   Flag.optional,
 );
 
+const ROUTE = /^(?<path>\/[^=]*)=(?<port>[^:]+)(?<strip>:strip)?$/u;
+
+const routeFlag = Flag.String("route").pipe(
+  Flag.withMetavar("PATH=PORT[:strip]"),
+  Flag.withDescription(
+    "Send an HTTP domain's requests under PATH (such as /api/*) to the HTTP port PORT (prt_...) of a unit of the same organisation, the prefix removed with :strip (repeatable; the longest prefix wins, the rest stays on the domain's own port; replaces every route)",
+  ),
+  Flag.mapEffect((given) => {
+    const { path, port, strip } = ROUTE.exec(given)?.groups ?? {};
+    return path === undefined || port === undefined
+      ? Effect.fail(
+          CliError.ValidationError.make({
+            message: `--route ${given}: expected PATH=PORT or PATH=PORT:strip, such as /api/*=prt_...:strip`,
+          }),
+        )
+      : Effect.map(Args.parse(Ids.PortId)(port), (portId) => ({
+          path,
+          portId,
+          stripPrefix: strip !== undefined,
+        }));
+  }),
+  Flag.atLeast(0),
+);
+
+const redirectFlags = {
+  redirect: Flag.String("redirect").pipe(
+    Flag.withMetavar("URL"),
+    Flag.withDescription(
+      "Answer every request to an HTTP domain with a redirect to URL (https://...) instead of proxying to its port; none proxies again",
+    ),
+    Flag.optional,
+  ),
+  redirectStatus: Flag.Int("redirect-status").pipe(
+    Flag.withDescription(
+      "301 or 308 (permanent), 302 or 307 (temporary); 307 and 308 keep the method. Default 308",
+    ),
+    Flag.mapEffect(Args.parse(Gateway.RedirectStatus)),
+    Flag.optional,
+  ),
+  preservePath: Flag.Boolean("preserve-path").pipe(
+    Flag.withDescription(
+      "Append the request's path and query to the redirect URL (--preserve-path, the default) or always redirect to the URL itself (--no-preserve-path)",
+    ),
+    Flag.optional,
+  ),
+};
+
+interface RedirectGiven {
+  readonly redirect: Option.Option<string>;
+  readonly redirectStatus: Option.Option<Gateway.RedirectStatus>;
+  readonly preservePath: Option.Option<boolean>;
+}
+
+/**
+ * The redirect the flags ask for, on top of the domain's `current` one: left out when no flag is
+ * given, `null` for `--redirect none`.
+ */
+const redirectOfFlags = (given: RedirectGiven, current: Gateway.DomainRedirect | null) => {
+  if (
+    Option.isNone(given.redirect) &&
+    Option.isNone(given.redirectStatus) &&
+    Option.isNone(given.preservePath)
+  ) {
+    return Effect.succeed({});
+  }
+  if (Option.getOrUndefined(given.redirect) === "none") {
+    return Option.isSome(given.redirectStatus) || Option.isSome(given.preservePath)
+      ? usage("--redirect none takes no --redirect-status or --[no-]preserve-path")
+      : Effect.succeed({ redirect: null });
+  }
+  const to = Option.getOrElse(given.redirect, () => current?.to);
+  if (to === undefined)
+    return usage("--redirect-status and --[no-]preserve-path need --redirect URL");
+  return Effect.succeed({
+    redirect: {
+      to,
+      status: Option.getOrElse(given.redirectStatus, () => current?.status ?? 308),
+      preservePath: Option.getOrElse(given.preservePath, () => current?.preservePath ?? true),
+    },
+  });
+};
+
 interface DomainSettings {
   readonly dns: Option.Option<Ids.IntegrationId | null>;
   readonly originLock: Option.Option<boolean>;
@@ -276,21 +367,21 @@ const domainList = Command.make("list", { unit: Args.unitFlag }, ({ unit }) =>
   ),
 );
 
+const findDomain = (api: Client.V1, unitId: Ids.UnitId, domain: Ids.DomainClaimId) =>
+  Effect.flatMap(api.gateway.listDomains({ params: { unitId } }), (list) =>
+    Option.match<Gateway.Domain, Effect.Effect<Gateway.Domain, CliExit>>(
+      Arr.findFirst(list.domains, (candidate) => candidate.id === domain),
+      {
+        onNone: () => stop(EXIT.notFound, `error: ${domain} is not one of its unit's domains`),
+        onSome: Effect.succeed,
+      },
+    ),
+  );
+
 const domainShow = Command.make("show", { domain: domainId }, ({ domain }) =>
   Calls.read(
     (api) =>
-      Effect.flatMap(Parents.unitOf(api, domain), (unitId) =>
-        Effect.flatMap(api.gateway.listDomains({ params: { unitId } }), (list) =>
-          Option.match<Gateway.Domain, Effect.Effect<Gateway.Domain, CliExit>>(
-            Arr.findFirst(list.domains, (candidate) => candidate.id === domain),
-            {
-              onNone: () =>
-                stop(EXIT.notFound, `error: ${domain} is not one of its unit's domains`),
-              onSome: Effect.succeed,
-            },
-          ),
-        ),
-      ),
+      Effect.flatMap(Parents.unitOf(api, domain), (unitId) => findDomain(api, unitId, domain)),
     showDomain,
   ),
 ).pipe(
@@ -317,24 +408,34 @@ const domainClaim = Command.make(
     originLock: originLock.pipe(Flag.optional),
     provisionDns,
     proxied,
+    ...redirectFlags,
+    routes: routeFlag,
   },
-  ({ unit, hostname, port, ...settings }) =>
-    Calls.send((api) =>
-      Effect.flatMap(
-        Option.match(unit, {
-          onNone: () => Parents.unitOf(api, port),
-          onSome: Effect.succeed,
-        }),
-        (unitId) =>
-          api.gateway.claimDomain({
-            params: { unitId },
-            payload: { portId: port, hostname, ...settingsOf(settings) },
+  ({ unit, hostname, port, redirect, redirectStatus, preservePath, routes, ...settings }) =>
+    Effect.flatMap(redirectOfFlags({ redirect, redirectStatus, preservePath }, null), (routing) =>
+      Calls.send((api) =>
+        Effect.flatMap(
+          Option.match(unit, {
+            onNone: () => Parents.unitOf(api, port),
+            onSome: Effect.succeed,
           }),
-      ),
-    ).pipe(Effect.flatMap(showDomain)),
+          (unitId) =>
+            api.gateway.claimDomain({
+              params: { unitId },
+              payload: {
+                portId: port,
+                hostname,
+                ...settingsOf(settings),
+                ...routing,
+                ...(routes.length === 0 ? {} : { routes }),
+              },
+            }),
+        ),
+      ).pipe(Effect.flatMap(showDomain)),
+    ),
 ).pipe(
   Command.withDescription(
-    "Attach a hostname to a unit's port: HTTPS through the gateway for an HTTP port (served once its DNS points here and its ownership is verified), DNS-only A/AAAA records at Cloudflare for a published TCP or UDP port",
+    "Attach a hostname to a unit's port: HTTPS through the gateway for an HTTP port (served once its DNS points here and its ownership is verified), DNS-only A/AAAA records at Cloudflare for a published TCP or UDP port. An HTTP domain may instead redirect (--redirect), or send path prefixes to other HTTP ports (--route)",
   ),
 );
 
@@ -348,23 +449,51 @@ const domainUpdate = Command.make(
     originLock: originLock.pipe(Flag.optional),
     provisionDns,
     proxied,
+    ...redirectFlags,
+    routes: routeFlag,
+    clearRoutes: Flag.Boolean("clear-routes").pipe(
+      Flag.withDescription("Remove every path route: the domain's own port answers every path"),
+      Flag.withDefault(false),
+    ),
   },
-  ({ domain, ...settings }) => {
-    const payload = settingsOf(settings);
-    return Object.keys(payload).length === 0
-      ? usage("pass --dns, --[no-]origin-lock, --[no-]provision-dns, or --[no-]proxied")
-      : Calls.send((api) =>
-          Effect.flatMap(Parents.unitOf(api, domain), (unitId) =>
-            api.gateway.updateDomain({
-              params: { unitId, domainId: domain },
-              payload,
-            }),
-          ),
-        ).pipe(Effect.flatMap(showDomain));
+  ({ domain, redirect, redirectStatus, preservePath, routes, clearRoutes, ...settings }) => {
+    const given = { redirect, redirectStatus, preservePath };
+    const touchesRedirect =
+      Option.isSome(redirect) || Option.isSome(redirectStatus) || Option.isSome(preservePath);
+    const routing =
+      routes.length > 0 ? { routes } : clearRoutes ? { routes: [] as const } : ({} as const);
+    if (clearRoutes && routes.length > 0) return usage("pass --route or --clear-routes, not both");
+    if (
+      !touchesRedirect &&
+      Object.keys(settingsOf(settings)).length === 0 &&
+      !("routes" in routing)
+    ) {
+      return usage(
+        "pass --dns, --[no-]origin-lock, --[no-]provision-dns, --[no-]proxied, --redirect, --route, or --clear-routes",
+      );
+    }
+    return Calls.send((api) =>
+      Effect.flatMap(Parents.unitOf(api, domain), (unitId) =>
+        Effect.flatMap(
+          touchesRedirect && Option.isNone(redirect)
+            ? Effect.map(findDomain(api, unitId, domain), (found) =>
+                found.kind === "http" ? found.redirect : null,
+              )
+            : Effect.succeed(null),
+          (current) =>
+            Effect.flatMap(redirectOfFlags(given, current), (redirected) =>
+              api.gateway.updateDomain({
+                params: { unitId, domainId: domain },
+                payload: { ...settingsOf(settings), ...redirected, ...routing },
+              }),
+            ),
+        ),
+      ),
+    ).pipe(Effect.flatMap(showDomain));
   },
 ).pipe(
   Command.withDescription(
-    "Update a domain's DNS integration, origin lock, or managed DNS settings",
+    "Update a domain's DNS integration, origin lock, managed DNS settings, redirect, or path routes; what is left out stays",
   ),
 );
 

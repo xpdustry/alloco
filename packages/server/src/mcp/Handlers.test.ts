@@ -1250,6 +1250,8 @@ describe("mcp/Handlers", () => {
       proxied: false,
       dns: null,
       routeRevision: 1,
+      redirect: null,
+      routes: [],
       verification: {
         name: "_alloco-verify.play.example.com",
         value: "token-1",

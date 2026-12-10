@@ -634,6 +634,7 @@ export const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unkno
 
 interface Answer {
   readonly status: number;
+  readonly headers: NodeHttp.IncomingHttpHeaders;
   readonly body: string;
 }
 
@@ -646,7 +647,9 @@ const collect = (
   response.on("data", (chunk: string) => {
     body += chunk;
   });
-  response.on("end", () => resume(Effect.succeed({ status: response.statusCode ?? 0, body })));
+  response.on("end", () =>
+    resume(Effect.succeed({ status: response.statusCode ?? 0, headers: response.headers, body })),
+  );
   response.on("error", (error) => resume(Effect.fail(error)));
 };
 

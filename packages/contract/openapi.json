@@ -23134,6 +23134,10 @@
           "code": {
             "$ref": "#/components/schemas/ValidationCode"
           },
+          "pointer": {
+            "type": "string",
+            "description": "JSON Pointer (RFC 6901) to the refused field of the request body, such as `/routes/2/path`, when one field is at fault."
+          },
           "type": {
             "type": "string",
             "enum": [
@@ -26072,6 +26076,24 @@
             "minimum": 0,
             "maximum": 9007199254740991
           },
+          "redirect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DomainRedirect"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`null` while the domain proxies to its port."
+          },
+          "routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DomainRoute"
+            },
+            "description": "Path prefixes sent to other HTTP ports, in the order the gateway tries them."
+          },
           "verification": {
             "$ref": "#/components/schemas/DomainVerification"
           },
@@ -26119,6 +26141,8 @@
           "proxied",
           "dns",
           "routeRevision",
+          "redirect",
+          "routes",
           "verification",
           "certificate",
           "dnsWarning",
@@ -26533,6 +26557,75 @@
         ],
         "description": "Why a claim counts as its owner's. `txt`: its own TXT record was published. `cloudflare`: a Cloudflare integration of the claim's organisation holds the hostname in an active zone. `zone`: the organisation proved the hostname's zone at its apex. `org_override`: a node admin lifted verification for the organisation, or for a name covering this one. `first_claim`: the node runs `first_claim_wins` and this was the first claim of the name. `manual`: a node admin verified this one claim without proof, which only a name another project holds or a zone another organisation proved refuses."
       },
+      "DomainRoute": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "A path prefix ending in `/*`, such as `/api/*`: it matches `/api` and everything beneath it, without regard to case. Segments hold letters, digits and `-._~!$&'()+,;=:@`; `.` and `..` are refused, as is `/*`, which is the domain's own port."
+          },
+          "portId": {
+            "$ref": "#/components/schemas/PortId_1"
+          },
+          "stripPrefix": {
+            "type": "boolean",
+            "description": "Removes the prefix before proxying, so `/api/users` reaches the port as `/users`."
+          },
+          "unitId": {
+            "$ref": "#/components/schemas/UnitId"
+          }
+        },
+        "required": [
+          "path",
+          "portId",
+          "stripPrefix",
+          "unitId"
+        ],
+        "additionalProperties": false,
+        "description": "A path route as stored, with the unit owning its port."
+      },
+      "PortId_1": {
+        "type": "string",
+        "pattern": "^prt_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "description": "An HTTP port of any unit of the domain's organisation that the caller may change the network of."
+      },
+      "DomainRedirect": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "description": "Absolute `https://` or `http://` URL with a host, in printable ASCII without `{`, `}` or `\\`, and never on the domain's own hostname. alloco keeps it as browsers read it: scheme and host in lower case, a default port dropped, other unsafe characters percent-encoded. A bare host keeps or leaves out its trailing `/` as given."
+          },
+          "status": {
+            "$ref": "#/components/schemas/RedirectStatus"
+          },
+          "preservePath": {
+            "type": "boolean",
+            "description": "Appends the request's path and query to `to` (whose trailing `/` is dropped), so `old.example/a?b` goes to `new.example/a?b`. `to` then holds no `?` or `#`."
+          }
+        },
+        "required": [
+          "to",
+          "status",
+          "preservePath"
+        ],
+        "additionalProperties": false,
+        "description": "Answers every request to the domain with a redirect instead of proxying it, such as an apex to its `www.` name or an old name to a new one. The domain is still verified and served over HTTPS, and origin lock still applies."
+      },
+      "RedirectStatus": {
+        "type": "number",
+        "enum": [
+          301,
+          302,
+          307,
+          308
+        ],
+        "description": "`301` and `308` are permanent (browsers and search engines remember them), `302` and `307` temporary. `307` and `308` keep the request's method and body; `301` and `302` may turn a `POST` into a `GET`."
+      },
       "AcmeState": {
         "type": "string",
         "enum": [
@@ -26562,10 +26655,53 @@
           },
           "proxied": {
             "type": "boolean"
+          },
+          "redirect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DomainRedirect"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DomainPathRoute"
+            },
+            "maxItems": 32,
+            "description": "Replaces the domain's path routes (`[]` removes them all). At most 32, each `path` once."
           }
         },
         "additionalProperties": false,
-        "description": "Updates domain settings. On an `http` domain, disabling `provisionDns` deletes only the DNS records alloco created. On a `direct` domain, only switching to another Cloudflare `dnsIntegrationId` whose zone contains the hostname is allowed (`null`, `originLock`, `proxied`, and `provisionDns: false` are rejected)."
+        "description": "Updates domain settings; what is left out stays. On an `http` domain, disabling `provisionDns` deletes only the DNS records alloco created, `redirect: null` turns a redirect back into proxying, and `routes` replaces every path route. A redirect and path routes exclude each other: set one while clearing the other. On a `direct` domain, only switching to another Cloudflare `dnsIntegrationId` whose zone contains the hostname is allowed (`null`, `originLock`, `proxied`, `redirect`, `routes`, and `provisionDns: false` are rejected)."
+      },
+      "DomainPathRoute": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "A path prefix ending in `/*`, such as `/api/*`: it matches `/api` and everything beneath it, without regard to case. Segments hold letters, digits and `-._~!$&'()+,;=:@`; `.` and `..` are refused, as is `/*`, which is the domain's own port."
+          },
+          "portId": {
+            "$ref": "#/components/schemas/PortId_1"
+          },
+          "stripPrefix": {
+            "type": "boolean",
+            "description": "Removes the prefix before proxying, so `/api/users` reaches the port as `/users`."
+          }
+        },
+        "required": [
+          "path",
+          "portId",
+          "stripPrefix"
+        ],
+        "additionalProperties": false,
+        "description": "Sends requests under `path` to another HTTP port. The longest matching prefix wins; everything else goes to the domain's own port."
       },
       "DomainClaim": {
         "type": "object",
@@ -26597,6 +26733,24 @@
           },
           "proxied": {
             "type": "boolean"
+          },
+          "redirect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DomainRedirect"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "routes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DomainPathRoute"
+            },
+            "maxItems": 32,
+            "description": "Replaces the domain's path routes (`[]` removes them all). At most 32, each `path` once."
           }
         },
         "required": [
@@ -26604,7 +26758,7 @@
           "hostname"
         ],
         "additionalProperties": false,
-        "description": "Claims a hostname on `portId`; the port determines the domain kind. On an HTTP port (`http`): `dnsIntegrationId` enables DNS-01 certificate issuance via an organisation Cloudflare integration, `originLock` restricts traffic to Cloudflare's edge, `provisionDns` (requires `dnsIntegrationId`) lets alloco manage DNS records, and `proxied` (requires `provisionDns`) enables Cloudflare proxying; all default to off. `originLock` with `provisionDns` requires `proxied`: a DNS-only record sends visitors straight to the node, which the lock refuses. On a published TCP/UDP port (`direct`): the hostname must be exact (no `*.`) inside the zone of the required Cloudflare `dnsIntegrationId`, and outside any zone another organisation proved; `originLock`, `proxied`, and `provisionDns: false` are rejected. Cloudflare is asked at once whether that zone is `active`, and the answer is in the returned domain's `dns`."
+        "description": "Claims a hostname on `portId`; the port determines the domain kind. On an HTTP port (`http`): `dnsIntegrationId` enables DNS-01 certificate issuance via an organisation Cloudflare integration, `originLock` restricts traffic to Cloudflare's edge, `provisionDns` (requires `dnsIntegrationId`) lets alloco manage DNS records, and `proxied` (requires `provisionDns`) enables Cloudflare proxying; all default to off. `redirect` answers every request with a redirect instead of proxying to the port, and `routes` sends path prefixes to other HTTP ports of the organisation (not both; neither by default). `originLock` with `provisionDns` requires `proxied`: a DNS-only record sends visitors straight to the node, which the lock refuses. On a published TCP/UDP port (`direct`): the hostname must be exact (no `*.`) inside the zone of the required Cloudflare `dnsIntegrationId`, and outside any zone another organisation proved; `originLock`, `proxied`, `redirect`, `routes`, and `provisionDns: false` are rejected. Cloudflare is asked at once whether that zone is `active`, and the answer is in the returned domain's `dns`."
       },
       "DomainList": {
         "type": "object",
