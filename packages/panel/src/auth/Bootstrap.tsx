@@ -124,10 +124,7 @@ function StepMark({
       type="button"
       disabled={state !== -1}
       aria-current={state === 0 ? "step" : undefined}
-      className={cn(
-        "flex min-w-0 items-center gap-1.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        MARK[state].button,
-      )}
+      className={cn("flex min-w-0 items-center gap-1.5 rounded-md focus-ring", MARK[state].button)}
       onClick={onPick}
     >
       <span
@@ -199,7 +196,7 @@ function BudgetChoice({
             onClick={() => onChange(option.unlimited)}
             onKeyDown={(event) => move(event, index)}
             className={cn(
-              "rounded-lg border p-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "rounded-lg border p-3 text-left focus-ring transition-colors",
               checked ? "border-foreground/40 bg-accent" : "border-border hover:bg-accent/50",
             )}
           >
@@ -245,7 +242,6 @@ function CodeStep({ draft, set, errors }: StepProps) {
       label="Setup code"
       spellCheck={false}
       autoComplete="off"
-      autoFocus
       hint="Found in bootstrap.code in the node's data directory after first startup."
       error={errors.code}
       value={draft.code}

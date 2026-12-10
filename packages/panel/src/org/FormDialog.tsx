@@ -15,7 +15,8 @@ export function FormDialog({
   pending,
   ready,
   error,
-  gate,
+  gate = OPEN,
+  blocked = null,
   side = "center",
   onSubmit,
   onClose,
@@ -28,12 +29,15 @@ export function FormDialog({
   readonly ready: boolean;
   readonly error: unknown;
   readonly gate?: Capability;
+  /** Why the form cannot be submitted yet, shown on the submit button; a denied `gate` wins. */
+  readonly blocked?: string | null;
   readonly side?: "center" | "wide";
   readonly onSubmit: () => void;
   readonly onClose: () => void;
   readonly children: ReactNode;
 }) {
   const formId = useId();
+  const submit = gate.allowed && blocked !== null ? { allowed: false, reason: blocked } : gate;
   const close = () => {
     if (!pending) onClose();
   };
@@ -51,7 +55,7 @@ export function FormDialog({
             Cancel
           </Button>
           <GatedButton
-            gate={gate ?? OPEN}
+            gate={submit}
             variant="default"
             type="submit"
             form={formId}
@@ -68,7 +72,7 @@ export function FormDialog({
         className="grid gap-4"
         onSubmit={(event) => {
           event.preventDefault();
-          if (ready && (gate?.allowed ?? true)) onSubmit();
+          if (ready && submit.allowed) onSubmit();
         }}
       >
         {children}

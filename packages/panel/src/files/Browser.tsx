@@ -303,24 +303,26 @@ function Row({
   return (
     <Tr>
       <Td className="min-w-44">
-        <button
-          type="button"
-          className="flex min-w-0 items-center gap-2 text-left hover:underline"
-          onClick={() => onOpen(entry)}
-        >
-          <EntryGlyph shape={SHAPES[entry.type]} name={entry.name} />
-          <span className="min-w-0 font-mono text-xs">{entry.name}</span>
-          {entry.managed === undefined ? null : <Badge tone="outline">Managed</Badge>}
-        </button>
-        {extract.isPending ? (
-          <span
-            role="status"
-            className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            className="flex min-w-0 items-center gap-2 rounded-sm text-left focus-ring hover:underline"
+            onClick={() => onOpen(entry)}
           >
-            <Spinner className="size-3" />
-            Extracting…
-          </span>
-        ) : null}
+            <EntryGlyph shape={SHAPES[entry.type]} name={entry.name} />
+            <span className="min-w-0 font-mono text-xs">{entry.name}</span>
+            {entry.managed === undefined ? null : <Badge tone="outline">Managed</Badge>}
+          </button>
+          {extract.isPending ? (
+            <span
+              role="status"
+              className="flex shrink-0 animate-grace-in items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground opacity-0"
+            >
+              <Spinner className="size-3" />
+              Extracting…
+            </span>
+          ) : null}
+        </div>
       </Td>
       <Td className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
         {entry.type === "directory" || entry.managed === "hidden" ? "" : Bytes.format(entry.size)}

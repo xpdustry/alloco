@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { type Capability, deniedBecause, useCapability } from "../api/capabilities.ts";
+import { useCapability } from "../api/capabilities.ts";
 import { orgsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { useCreateShare } from "../api/shares.ts";
@@ -18,8 +18,6 @@ import {
   shareTitleOf,
   takenReceivers,
 } from "./shares.ts";
-
-const NOT_YET: Capability = deniedBecause("Select a server and receiving organisation.");
 
 function WhatField({
   org,
@@ -140,6 +138,11 @@ const useShareDraft = (
   const receiving = receiverOf(choices, picked, typed, taken);
   const gate = useShareGate(scope, receiving.receiver);
   const ready = serverOf(scope) !== null && receiving.receiver !== null && !receiving.taken;
+  const blocked = ready
+    ? null
+    : fixed === null
+      ? "Select a server and receiving organisation."
+      : "Select a receiving organisation.";
   return {
     what,
     setWhat,
@@ -150,7 +153,8 @@ const useShareDraft = (
     scope,
     choices,
     receiving,
-    gate: ready ? gate : NOT_YET,
+    gate,
+    blocked,
     ready,
   };
 };
@@ -198,6 +202,7 @@ export function ShareDialog({
       pending={create.isPending}
       ready={draft.ready}
       gate={draft.gate}
+      blocked={draft.blocked}
       error={create.error}
       onSubmit={() =>
         create.mutate(

@@ -48,6 +48,10 @@ const INKS = [
   { solid: "bg-tone-database", light: "bg-tone-database/40" },
 ] as const;
 
+/** Shares of the bar wide enough to print a project's name in, on wide screens and on phones. */
+const MIN_LABELLED = 0.09;
+const MIN_LABELLED_PHONE = 0.2;
+
 const OTHER_INK = { solid: "bg-muted-foreground/60", light: "bg-muted-foreground/30" } as const;
 
 export type Ink = (typeof INKS)[number];
@@ -145,8 +149,14 @@ export function BudgetBar({
                 className={cn("absolute inset-y-0 left-0", ink.solid)}
                 style={{ width: percent(segment.fill) }}
               />
-              {segment.active > 0.09 ? (
-                <span className="relative block truncate px-1.5 text-2xs leading-8 font-medium text-black/80">
+              {segment.active > MIN_LABELLED ? (
+                <span
+                  className={cn(
+                    "relative block truncate px-1.5 text-2xs leading-8 font-medium",
+                    segment.fill >= 0.5 ? "text-primary-foreground/80" : "text-foreground/85",
+                    segment.active <= MIN_LABELLED_PHONE && "max-sm:hidden",
+                  )}
+                >
                   {segment.label}
                 </span>
               ) : null}
@@ -375,7 +385,7 @@ function ProjectRows({
         <button
           type="button"
           aria-expanded={open}
-          className="flex min-w-0 items-center gap-2.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-w-0 items-center gap-2.5 rounded-sm text-left focus-ring"
           onClick={() => setOpen(!open)}
         >
           <Icon
@@ -428,11 +438,11 @@ export function ProjectList({
         <span className="pl-6">Project</span>
         {RESOURCES.map((resource) => (
           <span key={resource} className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 text-foreground">
+            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-foreground">
               <Icon name={RESOURCE_ICON[resource]} className="size-3.5" />
               {RESOURCE_WORD[resource]}
             </span>
-            <span className="font-mono text-2xs">active / allocated</span>
+            <span className="min-w-0 truncate font-mono text-2xs">active / allocated</span>
           </span>
         ))}
       </div>

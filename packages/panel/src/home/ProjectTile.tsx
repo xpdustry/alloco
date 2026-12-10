@@ -1,18 +1,16 @@
 import { Bytes } from "@alloco/contract/pure";
 import { Pin } from "lucide-react";
-import { useState } from "react";
 
-import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { answered, type Failure, type RemoteData } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
-import { navigate, paths } from "../navigation/router.ts";
-import { IconPicker } from "../projects/IconPicker.tsx";
+import { paths } from "../navigation/router.ts";
 import type { Look } from "../projects/look.ts";
 import { ProjectIcon } from "../projects/ProjectIcon.tsx";
+import { ProjectMenu } from "../projects/ProjectMenu.tsx";
+import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
-import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
@@ -114,7 +112,7 @@ function HealthBar({
                     to={paths.server(org, unit.id)}
                     aria-label={`${unit.name}, ${view.label}`}
                     className={cn(
-                      "w-full rounded-xs transition outline-none hover:scale-y-125 focus-visible:ring-2 focus-visible:ring-ring",
+                      "w-full rounded-xs focus-ring transition hover:scale-y-125",
                       SEGMENT[view.tone],
                       only !== undefined && !only.has(unit.id) && "opacity-20",
                     )}
@@ -129,51 +127,6 @@ function HealthBar({
         );
       })}
     </div>
-  );
-}
-
-function TileMenu({
-  org,
-  project,
-  pinned,
-  onTogglePin,
-  onPickIcon,
-}: {
-  readonly org: string;
-  readonly project: Schemas["Project"];
-  readonly pinned: boolean;
-  readonly onTogglePin: () => void;
-  readonly onPickIcon: () => void;
-}) {
-  const create = useCapability({ action: "unit.create", targets: { project: project.id } });
-  const pin: MenuEntry = pinned
-    ? { key: "pin", label: "Unpin from sidebar", icon: "pinOff", onSelect: onTogglePin }
-    : { key: "pin", label: "Pin to sidebar", icon: "pin", onSelect: onTogglePin };
-  const servers: MenuEntry = {
-    key: "servers",
-    label: "Servers",
-    icon: "server",
-    onSelect: () => navigate(paths.project(org, project.id)),
-  };
-  const add: MenuEntry = {
-    key: "new",
-    label: "New server",
-    icon: "plus",
-    onSelect: () => navigate(paths.newServer(org, project.id)),
-  };
-  const icon: MenuEntry = {
-    key: "icon",
-    label: "Change icon…",
-    icon: "edit",
-    onSelect: onPickIcon,
-  };
-  return (
-    <Menu
-      label={`Actions for ${project.name}`}
-      align="end"
-      className="relative z-10 text-muted-foreground"
-      entries={create.allowed ? [pin, servers, add, icon] : [pin, servers, icon]}
-    />
   );
 }
 
@@ -228,10 +181,9 @@ export function ProjectTile({
   readonly onTogglePin: () => void;
 }) {
   const { project, units } = summary;
-  const [picking, setPicking] = useState(false);
   return (
     <Card>
-      <div className="relative flex min-h-14 items-center gap-2.5 border-b py-2 pr-1.5 pl-3 transition-colors hover:bg-muted/50 has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-ring has-[a:focus-visible]:ring-inset">
+      <div className="relative flex min-h-14 items-center gap-2.5 border-b py-2 pr-2.5 pl-3 transition-colors hover:bg-muted/50 has-[a:focus-visible]:ring-3 has-[a:focus-visible]:ring-ring/35 has-[a:focus-visible]:ring-inset">
         <ProjectIcon look={look} />
         <Tooltip>
           <TooltipTrigger
@@ -254,25 +206,26 @@ export function ProjectTile({
             {summary.running}/{units.length}
           </span>
         ) : null}
-        <TileMenu
+        <ProjectMenu
           org={org}
           project={project}
+          look={look}
           pinned={pinned}
           onTogglePin={onTogglePin}
-          onPickIcon={() => setPicking(true)}
+          align="end"
+          trigger={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="relative z-10 text-muted-foreground"
+              aria-label={`Actions for ${project.name}`}
+            />
+          }
         />
       </div>
       <div className="@container/tile flex flex-1 flex-col gap-2 p-3">
         <TileBody org={org} summary={summary} only={only} />
       </div>
-      {picking ? (
-        <IconPicker
-          project={project.id}
-          name={project.name}
-          look={look}
-          onClose={() => setPicking(false)}
-        />
-      ) : null}
     </Card>
   );
 }

@@ -159,7 +159,7 @@ export function AddressLine({
             <button
               type="button"
               aria-label={`Copy ${address.text}, ${ADDRESS_WORD[address.kind].toLowerCase()}`}
-              className="relative z-10 -mx-1 -my-1 flex min-h-7 min-w-0 cursor-copy items-center gap-1.5 rounded-md px-1 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5"
+              className="relative z-10 -mx-1 -my-1 flex min-h-7 min-w-0 cursor-copy items-center gap-1.5 rounded-md px-1 focus-ring hover:bg-muted [&_svg]:size-3.5"
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();

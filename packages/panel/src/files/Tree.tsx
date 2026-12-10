@@ -308,7 +308,7 @@ function TreeRow({
       onBlur={intent.cancel}
       style={{ paddingLeft: `${(row.level - 1) * 0.875 + 0.5}rem` }}
       className={cn(
-        "group/row relative flex h-8 cursor-pointer items-center gap-1.5 pr-3 text-sm outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        "group/row relative flex h-8 cursor-pointer items-center gap-1.5 pr-3 text-sm focus-ring-inset hover:bg-muted/50",
         selected &&
           "bg-muted font-medium before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-foreground",
       )}
@@ -346,7 +346,7 @@ function StatusRow({
       tabIndex={focusable ? 0 : -1}
       onClick={onActivate}
       style={indent}
-      className="group/retry flex cursor-pointer items-start gap-2 py-1.5 pr-3 text-xs outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      className="group/retry flex cursor-pointer items-start gap-2 py-1.5 pr-3 text-xs focus-ring-inset hover:bg-muted/50"
     >
       <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0 text-destructive-foreground" />
       <div className="min-w-0 flex-1 space-y-0.5">

@@ -28,7 +28,7 @@ export function OrgMark({
     <span
       aria-hidden
       className={cn(
-        "flex shrink-0 items-center justify-center font-semibold text-black",
+        "flex shrink-0 items-center justify-center font-semibold text-primary-foreground",
         size === "sm" && "size-5 rounded text-2xs",
         size === "default" && "size-8 rounded-lg text-sm",
         size === "lg" && "size-10 rounded-lg text-base",

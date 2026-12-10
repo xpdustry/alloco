@@ -47,7 +47,7 @@ function SortButton({
     <button
       type="button"
       className={cn(
-        "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 outline-none hover:bg-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+        "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 focus-ring hover:bg-accent/60 hover:text-foreground",
         end && "flex-row-reverse",
         direction !== "none" && "text-foreground",
       )}

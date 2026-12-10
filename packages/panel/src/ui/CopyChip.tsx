@@ -40,8 +40,8 @@ export function CopyChip({
         type="button"
         aria-label={`Copy ${text}`}
         className={cn(
-          "inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/50 px-1.5 py-px align-baseline font-mono text-xs text-foreground transition-colors outline-none",
-          "hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring",
+          "inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/50 px-1.5 py-px align-baseline font-mono text-xs text-foreground transition-colors",
+          "focus-ring hover:bg-muted",
           copied && "border-success/40 text-success-foreground",
         )}
         onClick={onClick}

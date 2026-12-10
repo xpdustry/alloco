@@ -41,7 +41,13 @@ const decision = (allowed: boolean): Schemas["CapabilityDecision"] =>
     ? { status: "allow", reason: null, missing: [], extendUrl: null }
     : { status: "deny", reason: "Not allowed.", missing: [], extendUrl: null };
 
-const answer = async (request: Request, allowed: ReadonlyArray<string>) => {
+const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
+
+const answer = async (
+  request: Request,
+  allowed: ReadonlyArray<string>,
+  projects: ReadonlyArray<Schemas["Project"]>,
+) => {
   const path = new URL(request.url).pathname;
   if (path === "/v1/checks") {
     const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
@@ -61,7 +67,8 @@ const answer = async (request: Request, allowed: ReadonlyArray<string>) => {
   }
   if (path === "/v1/node") return json({ cursor: "c1", node: { name: "xn4", addresses: [] } });
   if (path === "/v1/healthz") return json({ status: "ok", version: "0.9.0", buildId: "b1" });
-  if (path.endsWith("/projects")) return json({ cursor: "c1", projects: [] });
+  if (path.endsWith("/projects")) return json({ cursor: "c1", projects });
+  if (path.endsWith("/units")) return json({ cursor: "c1", units: [] });
   return json({ cursor: "c1", incoming: [], outgoing: [] });
 };
 
@@ -83,8 +90,13 @@ const press = (target: Element) =>
     target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
   });
 
-const mount = async (me: Schemas["Me"], allowed: ReadonlyArray<string> = [], open = true) => {
-  vi.stubGlobal("fetch", (request: Request) => answer(request, allowed));
+const mount = async (
+  me: Schemas["Me"],
+  allowed: ReadonlyArray<string> = [],
+  open = true,
+  projects: ReadonlyArray<Schemas["Project"]> = [],
+) => {
+  vi.stubGlobal("fetch", (request: Request) => answer(request, allowed, projects));
   globalThis.history.replaceState(null, "", `/o/${ORG}`);
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
@@ -99,7 +111,10 @@ const mount = async (me: Schemas["Me"], allowed: ReadonlyArray<string> = [], ope
       </QueryClientProvider>,
     );
   });
-  const card = () => host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
+  const card = () =>
+    host.querySelector<HTMLButtonElement>(
+      '[data-slot="sidebar-footer"] button[aria-haspopup="menu"]',
+    );
   await until(() => expect(card()?.textContent).toContain("xpdustry"));
   const items = () => [...document.body.querySelectorAll('[role="menuitem"]')].map(spoken);
   const item = (name: string) =>
@@ -125,6 +140,7 @@ const mount = async (me: Schemas["Me"], allowed: ReadonlyArray<string> = [], ope
 describe("Sidebar (7C)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    globalThis.localStorage.clear();
     document.body.innerHTML = "";
   });
 
@@ -208,6 +224,32 @@ describe("Sidebar (7C)", () => {
     if (node === undefined) throw new Error("Node is not offered");
     await press(node);
     expect(globalThis.location.pathname).toBe("/node/people");
+    await sidebar.unmount();
+  });
+
+  it("shows a pin hint on pinned projects and offers Rename without a redundant Servers entry", async () => {
+    const project: Schemas["Project"] = {
+      id: PROJECT,
+      organisationId: ORG,
+      name: "survival",
+      subnet: "10.42.1.0/24",
+      revision: 1,
+      createdAt: "2026-11-23T00:00:00Z",
+    };
+    const sidebar = await mount(meWith({}), ["unit.create", "project.update"], true, [project]);
+    await until(() =>
+      expect(sidebar.host.querySelector('[aria-label="Actions for survival"]')).not.toBeNull(),
+    );
+    expect(sidebar.host.querySelector('[aria-label="Pinned"]')).toBeNull();
+    const trigger = sidebar.host.querySelector('[aria-label="Actions for survival"]');
+    if (trigger === null) throw new Error("project menu missing");
+    await press(trigger);
+    await until(() => expect(sidebar.items()).toContain("Rename"));
+    expect(sidebar.items()).toEqual(["Pin to sidebar", "New server", "Rename", "Change icon…"]);
+    const pin = sidebar.item("Pin to sidebar");
+    if (pin === undefined) throw new Error("pin item missing");
+    await press(pin);
+    await until(() => expect(sidebar.host.querySelector('[aria-label="Pinned"]')).not.toBeNull());
     await sidebar.unmount();
   });
 });

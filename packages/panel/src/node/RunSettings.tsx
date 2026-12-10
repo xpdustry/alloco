@@ -72,34 +72,23 @@ function SaveRow({
   gate,
   ready,
   pending,
-  error,
 }: {
   readonly gate: Capability;
   /** Changed, and every field valid. */
   readonly ready: boolean;
   readonly pending: boolean;
-  readonly error: unknown;
 }) {
+  if (gate.state === "denied") return null;
   return (
-    <>
-      <ProblemBanner error={error} />
-      {gate.state === "denied" ? null : (
-        <div className="flex flex-wrap items-center justify-end gap-3 border-t bg-muted/30 px-4 py-3">
-          <GatedButton
-            gate={gate}
-            type="submit"
-            variant="default"
-            loading={pending}
-            disabled={!ready}
-          >
-            Save
-          </GatedButton>
-        </div>
-      )}
-    </>
+    <div className="mt-auto flex flex-wrap items-center justify-end gap-3 border-t bg-muted/30 px-4 py-3">
+      <GatedButton gate={gate} type="submit" variant="default" loading={pending} disabled={!ready}>
+        Save
+      </GatedButton>
+    </div>
   );
 }
 
+/** A card-high form, so paired forms side by side keep their save rows level. */
 function SettingsForm({
   title,
   description,
@@ -112,8 +101,9 @@ function SettingsForm({
   readonly children: ReactNode;
 }) {
   return (
-    <Card>
+    <Card className="h-full">
       <form
+        className="flex h-full flex-col"
         onSubmit={(event) => {
           event.preventDefault();
           onSubmit();
@@ -155,6 +145,7 @@ function BuildForm({ settings }: { readonly settings: Schemas["RevisedBuildSetti
           onChange={edit.set}
         />
         <ChangedSince moved={edit.moved} onRestart={edit.restart} />
+        <ProblemBanner error={save.error} />
       </CardBody>
       <SaveRow
         gate={gate}
@@ -162,7 +153,6 @@ function BuildForm({ settings }: { readonly settings: Schemas["RevisedBuildSetti
           typeof body !== "string" && !edit.moved && !same(edit.value, buildDraftOf(edit.base))
         }
         pending={save.isPending}
-        error={save.error}
       />
     </SettingsForm>
   );
@@ -197,6 +187,7 @@ function StartForm({ settings }: { readonly settings: Schemas["RevisedStartSetti
           onChange={edit.set}
         />
         <ChangedSince moved={edit.moved} onRestart={edit.restart} />
+        <ProblemBanner error={save.error} />
       </CardBody>
       <SaveRow
         gate={gate}
@@ -204,18 +195,17 @@ function StartForm({ settings }: { readonly settings: Schemas["RevisedStartSetti
           typeof body !== "string" && !edit.moved && !same(edit.value, startDraftOf(edit.base))
         }
         pending={save.isPending}
-        error={save.error}
       />
     </SettingsForm>
   );
 }
 
-/** Node-wide build resources and start pacing, side by side on wide screens. */
+/** Node-wide build resources and start pacing, side by side only once each track is wide enough to keep its stop labels apart. */
 export function RunSettings() {
   const builds = useQuery(buildSettingsQuery);
   const starts = useQuery(startSettingsQuery);
   return (
-    <div className="grid items-start gap-6 lg:grid-cols-2">
+    <div className="grid gap-6 xl:grid-cols-2">
       <Loaded query={builds}>{(settings) => <BuildForm settings={settings} />}</Loaded>
       <Loaded query={starts}>{(settings) => <StartForm settings={settings} />}</Loaded>
     </div>

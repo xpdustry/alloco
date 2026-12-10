@@ -13,6 +13,8 @@ import {
   useRestoreBackup,
   volumesQuery,
 } from "../api/storage.ts";
+import { Link } from "../navigation/Link.tsx";
+import { paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -344,15 +346,54 @@ function DeleteBackupDialog({
 
 type Pending = { readonly kind: "restore" | "delete"; readonly backup: Backup } | null;
 
+function NoBackups({
+  org,
+  unit,
+  ids,
+}: {
+  readonly org: string;
+  readonly unit: Schemas["Unit"];
+  readonly ids: ReadonlySet<string> | null;
+}) {
+  if (ids?.size === 0) {
+    return (
+      <EmptyState
+        icon="archive"
+        title="No volumes to back up"
+        action={
+          <Button
+            size="sm"
+            render={<Link to={paths.server(org, unit.id, "volumes")} />}
+            nativeButton={false}
+          >
+            <Icon name="disk" />
+            Open Volumes
+          </Button>
+        }
+      >
+        Backups copy a server's mounted volumes. Mount one on the Volumes tab to back it up.
+      </EmptyState>
+    );
+  }
+  return (
+    <EmptyState icon="archive" title="No backups yet">
+      Back up now, or pick a backup schedule for the volume on the Volumes tab.
+    </EmptyState>
+  );
+}
+
 function Backups({
-  project,
+  org,
+  unit,
   ids,
   volumes,
 }: {
-  readonly project: string;
+  readonly org: string;
+  readonly unit: Schemas["Unit"];
   readonly ids: ReadonlySet<string> | null;
   readonly volumes: ReadonlyArray<Volume>;
 }) {
+  const project = unit.projectId;
   const backups = useQuery(backupsQuery(project));
   const [pending, setPending] = useState<Pending>(null);
   const close = () => setPending(null);
@@ -367,9 +408,7 @@ function Backups({
         {({ backups: list }) => {
           const mine = ids === null ? list : list.filter((backup) => ids.has(backup.volume.id));
           return mine.length === 0 ? (
-            <EmptyState icon="archive" title="No backups yet">
-              Back up now, or pick a backup schedule for the volume on the Volumes tab.
-            </EmptyState>
+            <NoBackups org={org} unit={unit} ids={ids} />
           ) : (
             <SortedTable
               columns={[
@@ -458,7 +497,13 @@ function BackUpNow({
   );
 }
 
-export function ServerBackups({ unit }: { readonly unit: Schemas["Unit"] }) {
+export function ServerBackups({
+  org,
+  unit,
+}: {
+  readonly org: string;
+  readonly unit: Schemas["Unit"];
+}) {
   const ids = mountedIds(unit);
   const volumes = remoteOf(
     useQuery({ ...volumesQuery(unit.projectId), enabled: ids !== null }),
@@ -474,7 +519,7 @@ export function ServerBackups({ unit }: { readonly unit: Schemas["Unit"] }) {
           onRetry={volumes.retry}
         />
       ) : null}
-      <Backups project={unit.projectId} ids={ids} volumes={dataOf(volumes) ?? []} />
+      <Backups org={org} unit={unit} ids={ids} volumes={dataOf(volumes) ?? []} />
     </>
   );
 }

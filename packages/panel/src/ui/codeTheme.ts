@@ -61,6 +61,10 @@ const view = EditorView.theme(
     },
     ".cm-activeLine": { backgroundColor: mix("--foreground", 4) },
     ".cm-activeLineGutter": { backgroundColor: mix("--foreground", 4), color: "var(--foreground)" },
+    "&:not(.cm-focused) .cm-activeLine, &:not(.cm-focused) .cm-activeLineGutter": {
+      backgroundColor: "transparent",
+      color: "inherit",
+    },
     ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--foreground)" },
     "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
       { backgroundColor: mix("--info", 22) },

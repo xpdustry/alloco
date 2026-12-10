@@ -5,6 +5,7 @@ import { SearchIcon, CheckIcon } from "lucide-react";
 import * as React from "react";
 
 import { cn } from "../cn.ts";
+import { useScrollEdges } from "../scrollEdges.ts";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./dialog.tsx";
 import { InputGroup, InputGroupAddon } from "./input-group.tsx";
 
@@ -74,15 +75,23 @@ function CommandInput({
   );
 }
 
-function CommandList({ className, ...props }: React.ComponentProps<typeof CommandPrimitive.List>) {
+/** Fades out towards an edge more results lie beyond; cmdk's sizer is its first child, so filtering re-checks the edges. */
+function CommandList({
+  className,
+  ...props
+}: Omit<React.ComponentProps<typeof CommandPrimitive.List>, "ref" | "onScroll">) {
+  const edges = useScrollEdges("y");
   return (
     <CommandPrimitive.List
       data-slot="command-list"
       className={cn(
         "no-scrollbar max-h-72 scroll-py-1 overflow-x-hidden overflow-y-auto outline-none",
+        edges.fade,
         className,
       )}
       {...props}
+      ref={edges.watch}
+      onScroll={edges.onScroll}
     />
   );
 }

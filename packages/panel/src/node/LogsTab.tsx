@@ -90,7 +90,7 @@ function LevelToggle({
         aria-pressed={!disabled && pressed}
         aria-label={count === undefined ? look.name : `${look.name}: ${count}`}
         className={cn(
-          "inline-flex size-7 items-center justify-center rounded-md border transition-colors outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/35",
+          "inline-flex size-7 items-center justify-center rounded-md border focus-ring transition-colors select-none focus-visible:border-ring",
           disabled
             ? "cursor-not-allowed border-border/50 text-muted-foreground/30"
             : pressed
@@ -191,7 +191,7 @@ function SearchField({
         <button
           type="button"
           aria-label="Clear search"
-          className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+          className="absolute top-1/2 right-0.5 grid size-6 -translate-y-1/2 place-items-center rounded-md text-muted-foreground focus-ring hover:bg-accent hover:text-foreground"
           onClick={onClear}
         >
           <Icon name="close" className="size-3.5" />

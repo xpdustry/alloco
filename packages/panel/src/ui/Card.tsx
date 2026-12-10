@@ -20,17 +20,19 @@ export function CardHeader({
   count,
   description,
   actions,
-  stack = false,
+  stack,
   className,
 }: {
   readonly title: ReactNode;
   readonly count?: ReactNode;
   readonly description?: ReactNode;
   readonly actions?: ReactNode;
+  /** Stacks the actions under the title on a phone; on by default when there are both a description and actions. */
   readonly stack?: boolean;
   readonly className?: string | undefined;
 }) {
   const described = description !== undefined && description !== null && description !== "";
+  const stacked = stack ?? (described && actions !== undefined);
   return (
     <PrimitiveHeader
       className={cn(
@@ -39,7 +41,7 @@ export function CardHeader({
         className,
       )}
     >
-      <CardTitle className={cn("text-sm", stack && "max-sm:col-span-2")}>
+      <CardTitle className={cn("text-sm", stacked && "max-sm:col-span-2")}>
         <h2 className="flex items-center gap-2">
           {title}
           {count === undefined ? null : (
@@ -50,7 +52,7 @@ export function CardHeader({
         </h2>
       </CardTitle>
       {described ? (
-        <CardDescription className={cn("text-xs", stack && "max-sm:col-span-2")}>
+        <CardDescription className={cn("text-xs", stacked && "max-sm:col-span-2")}>
           {description}
         </CardDescription>
       ) : null}
@@ -59,7 +61,7 @@ export function CardHeader({
           className={cn(
             "flex flex-wrap items-center gap-2 self-center",
             !described && "row-span-1",
-            stack &&
+            stacked &&
               "max-sm:col-span-2 max-sm:col-start-1 max-sm:row-span-1 max-sm:row-start-auto max-sm:mt-1 max-sm:justify-self-stretch",
           )}
         >
@@ -78,15 +80,24 @@ export function Detail({
   label,
   children,
   mono = false,
+  truncate = false,
 }: {
   readonly label: ReactNode;
   readonly children: ReactNode;
   readonly mono?: boolean;
+  /** One line with an ellipsis; values wrap by default, so images, digests and paths stay whole. */
+  readonly truncate?: boolean;
 }) {
   return (
     <div className="min-w-0">
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className={cn("mt-0.5 truncate text-sm tabular-nums", mono && "font-mono text-xs")}>
+      <dd
+        className={cn(
+          "mt-0.5 text-sm tabular-nums",
+          truncate ? "truncate" : "wrap-anywhere",
+          mono && "font-mono text-xs",
+        )}
+      >
         {children}
       </dd>
     </div>

@@ -8,8 +8,12 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input
 import { COLOURS, DEFAULT_LOOK, type Look, saveLook, searchGlyphs } from "./look.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 
+/** Focus draws an outline so it sits outside the checked ring instead of replacing it. */
 const RING =
-  "peer-checked:ring-2 peer-checked:ring-foreground peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ring";
+  "peer-checked:ring-2 peer-checked:ring-foreground peer-focus-visible:outline-3 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ring/35";
+
+const SWATCH_RING =
+  "peer-checked:ring-2 peer-checked:ring-foreground peer-focus-visible:outline-3 peer-focus-visible:outline-offset-4 peer-focus-visible:outline-ring/35";
 
 /** Picks a project's icon and colour for this browser; Done saves, closing discards. */
 export function IconPicker({
@@ -117,7 +121,7 @@ export function IconPicker({
                   className={cn(
                     "block size-6 cursor-pointer rounded-full ring-offset-2 ring-offset-background",
                     colour.swatch,
-                    RING,
+                    SWATCH_RING,
                   )}
                 />
               </label>

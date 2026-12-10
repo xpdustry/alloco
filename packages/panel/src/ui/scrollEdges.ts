@@ -22,7 +22,21 @@ const beyondOf = (box: HTMLElement, axis: Axis): Beyond =>
         end: box.scrollTop + box.clientHeight < box.scrollHeight - 1,
       };
 
-/** Give `watch` as the scrolling element's `ref` and `onScroll` as its scroll handler. */
+const FADES = {
+  none: "",
+  above: "fade-above",
+  below: "fade-below",
+  both: "fade-both",
+} as const;
+
+/** The mask that fades a vertical list out towards the edges more of it lies beyond. */
+const fadeOf = ({ start, end }: Beyond) =>
+  FADES[start ? (end ? "both" : "above") : end ? "below" : "none"];
+
+/**
+ * Give `watch` as the scrolling element's `ref` and `onScroll` as its scroll handler; `fade` is the
+ * class that fades a vertical list out where more of it lies beyond.
+ */
 export const useScrollEdges = (axis: Axis) => {
   const [beyond, setBeyond] = useState<Beyond>({ start: false, end: false });
   const read = (box: HTMLElement) => {
@@ -31,6 +45,7 @@ export const useScrollEdges = (axis: Axis) => {
   };
   return {
     beyond,
+    fade: fadeOf(beyond),
     watch: (box: HTMLElement | null) => {
       if (box === null) return;
       const observer = new ResizeObserver(() => read(box));

@@ -254,10 +254,8 @@ test("opens the console and sends it a command", { tag: "@mobile" }, async ({ pa
   await openHome(page);
   await openPaper(page);
   await tab(page, "Console");
-  await expect(page.getByRole("main").getByText("Live", { exact: true })).toBeVisible({
-    timeout: 20_000,
-  });
   const command = page.getByLabel("Command");
+  await expect(command).toBeEnabled({ timeout: 20_000 });
   await command.fill("say hello from the smoke");
   await command.press("Enter");
   await expect(command).toHaveValue("");
@@ -969,7 +967,7 @@ const sweep = async (
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('[data-slot="spinner"]')).toHaveCount(0, { timeout: 15_000 });
     if (route.endsWith("/console")) {
-      await expect(page.getByRole("main").getByText("Live", { exact: true })).toBeVisible({
+      await expect(page.getByRole("main").getByText("Connecting", { exact: true })).toHaveCount(0, {
         timeout: 20_000,
       });
     }

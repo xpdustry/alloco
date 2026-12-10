@@ -1,6 +1,8 @@
+import { BuiltInRoles } from "@alloco/contract/pure";
+
 import type { Schemas } from "../api/client.ts";
 import { atLeast } from "../navigation/me.ts";
-import { type Category, type Level, NODE_BUILT_IN_ROLES, NODE_HOME } from "../org/grid.ts";
+import type { Category, Level } from "../org/grid.ts";
 import { isLevelGrant, type LevelGrant, NODE_SCOPE, type TokenGrant } from "./grants.ts";
 
 type Levels = Schemas["Levels"];
@@ -42,11 +44,6 @@ export const withScopeLevel = (
   category: Category,
   level: Level,
 ): ScopeDraft => ({ scope: draft.scope, levels: { ...draft.levels, [category]: level } });
-
-export const moveScope = (draft: ScopeDraft, scope: string): ScopeDraft => ({
-  scope,
-  levels: placed(scope, draft.levels),
-});
 
 export const grantedOn = (draft: ScopeDraft): ReadonlyArray<Category> =>
   CATEGORIES.filter((category) => placed(draft.scope, draft.levels)[category] !== "none");
@@ -99,76 +96,41 @@ export const draftsOfGrants = (
   };
 };
 
-export type PresetId = "operator" | "developer" | "viewer" | "custom";
-
-export interface Preset {
-  readonly id: PresetId;
-  readonly label: string;
-}
-
-export const PRESETS: ReadonlyArray<Preset> = [
-  { id: "operator", label: "Node operator" },
-  { id: "developer", label: "Org developer" },
-  { id: "viewer", label: "Read-only" },
-  { id: "custom", label: "Custom" },
-];
-
-const NODE_OPERATOR =
-  NODE_BUILT_IN_ROLES.find((role) => role.name === "Node Operator")?.levels ?? NO_LEVELS;
-
-const DEVELOPER: Levels = {
-  ...NO_LEVELS,
-  console: "write",
-  power: "write",
-  data: "write",
-  config: "write",
-  network: "write",
-  access: "read",
+/** Whether `draft` holds exactly what `levels` gives on its scope. */
+export const holdsExactly = (draft: ScopeDraft, levels: Levels): boolean => {
+  const want = placed(draft.scope, levels);
+  const held = placed(draft.scope, draft.levels);
+  return CATEGORIES.every((category) => want[category] === held[category]);
 };
 
-const VIEWER: Levels = {
-  ...NO_LEVELS,
-  console: "read",
-  power: "read",
-  data: "read",
-  config: "read",
-  network: "read",
-  access: "read",
-};
+/** `draft` holding exactly what `levels` gives on its scope. */
+export const filledWith = (draft: ScopeDraft, levels: Levels): ScopeDraft => ({
+  scope: draft.scope,
+  levels: placed(draft.scope, levels),
+});
 
-/**
- * What a preset drafts: Node operator is the Node Operator role on the node; the others act on
- * `org`. `undefined` when the preset needs an organisation and there is none.
- */
-export const presetDrafts = (
-  preset: Exclude<PresetId, "custom">,
-  org: string | null,
-): ReadonlyArray<ScopeDraft> | undefined => {
-  if (preset === "operator") return [{ scope: NODE_HOME, levels: NODE_OPERATOR }];
-  if (org === null) return undefined;
-  return [{ scope: `org:${org}`, levels: preset === "developer" ? DEVELOPER : VIEWER }];
-};
+const builtInLevels = (id: BuiltInRoles.BuiltInRoleId): Levels =>
+  BuiltInRoles.ALL_ROLES.find((role) => role.id === id)?.levels ?? NO_LEVELS;
+
+/** A new token starts read-only: Viewer on `org`, else Node Viewer for who holds the Node category. */
+export const startDrafts = (org: string | null, onNode: boolean): ReadonlyArray<ScopeDraft> =>
+  org !== null
+    ? [{ scope: `org:${org}`, levels: builtInLevels(BuiltInRoles.VIEWER_ROLE_ID) }]
+    : onNode
+      ? [{ scope: NODE_SCOPE, levels: builtInLevels(BuiltInRoles.NODE_VIEWER_ROLE_ID) }]
+      : [];
 
 const DAY_MS = 86_400_000;
 
-export type Expiry = "7" | "30" | "90" | "custom";
+export type Expiry = "7" | "30" | "90" | "never";
 
 export const EXPIRIES: ReadonlyArray<{ readonly value: Expiry; readonly label: string }> = [
   { value: "7", label: "7d" },
   { value: "30", label: "30d" },
   { value: "90", label: "90d" },
-  { value: "custom", label: "Custom" },
+  { value: "never", label: "Never" },
 ];
 
-/** When a token expires: in a number of days, or at the start of a picked day; `null` if that is not ahead. */
-export const expiresAtOf = (expiry: Expiry, day: string, now: number): string | null => {
-  const at = expiry === "custom" ? Date.parse(`${day}T00:00`) : now + Number(expiry) * DAY_MS;
-  return Number.isNaN(at) || at <= now ? null : new Date(at).toISOString();
-};
-
-/** `YYYY-MM-DD` of the day after `now`, in local time: the earliest a picked expiry can be. */
-export const tomorrowOf = (now: number) => {
-  const day = new Date(now + DAY_MS);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
-};
+/** When a token expires: in a number of days, or never (`null`). */
+export const expiresAtOf = (expiry: Expiry, now: number): string | null =>
+  expiry === "never" ? null : new Date(now + Number(expiry) * DAY_MS).toISOString();

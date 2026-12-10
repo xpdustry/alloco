@@ -61,12 +61,28 @@ const DELETED_ROOTS = new Map<string, QueryKey>([
 
 const SAMPLE_WINDOW = 1800;
 
+const HISTORY = 24;
+const NO_HISTORY: ReadonlyArray<Sample> = [];
+
+/** Keeps the last `HISTORY` samples of one run: a new run starts over, and a replayed or older sample is dropped. */
+export const appendSample = (
+  history: ReadonlyArray<Sample>,
+  sample: Sample,
+): ReadonlyArray<Sample> => {
+  const last = history.at(-1);
+  if (last === undefined || last.runId !== sample.runId) return [sample];
+  if (Date.parse(sample.sampledAt) <= Date.parse(last.sampledAt)) return history;
+  return [...history.slice(1 - HISTORY), sample];
+};
+
 /** Replaced immutably on each sample so multi-server aggregations read a consistent snapshot. */
 let latest: ReadonlyMap<string, Sample> = new Map();
+let histories: ReadonlyMap<string, ReadonlyArray<Sample>> = new Map();
 const latestListeners = new Set<() => void>();
 
 const pushSample = (client: QueryClient, unit: string, sample: Sample) => {
   latest = new Map(latest).set(unit, sample);
+  histories = new Map(histories).set(unit, appendSample(histories.get(unit) ?? NO_HISTORY, sample));
   for (const notify of latestListeners) notify();
   client.setQueryData(keys.metrics(unit), (old: Schemas["UnitMetricsSnapshot"] | undefined) =>
     old === undefined
@@ -350,10 +366,13 @@ export const useAwaitedStream = (scope: string, state: "connecting" | "down") =>
   }, [scope, state]);
 };
 
-export const useLatestSample = (unit: string) =>
-  useSyncExternalStore(subscribeLatest, () => latest.get(unit));
-
 export const useLatestSamples = () => useSyncExternalStore(subscribeLatest, () => latest);
+
+/** The latest samples of each unit's current run, oldest first. */
+export const useSampleHistory = (unit: string) =>
+  useSyncExternalStore(subscribeLatest, () => histories.get(unit) ?? NO_HISTORY);
+
+export const useSampleHistories = () => useSyncExternalStore(subscribeLatest, () => histories);
 
 const RETRY_MS = [1000, 2000, 5000, 10_000, 30_000];
 

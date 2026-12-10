@@ -10,6 +10,7 @@ import { paths } from "../navigation/router.ts";
 import { OrgName } from "../org/ScopeName.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -112,19 +113,22 @@ function SharesCard({
           </>
         }
       />
-      <GrantNote>
-        Other organisations can start their servers after this one. Server details remain private.
-      </GrantNote>
       {covering.length === 0 ? (
-        <p className="px-4 py-6 text-center text-sm text-muted-foreground">
-          Not shared with any other organisations.
-        </p>
+        <EmptyState icon="link" title="Not shared with any other organisations">
+          Other organisations can start their servers after this one. Server details remain private.
+        </EmptyState>
       ) : (
-        <ul aria-label="Shared with other organisations" className="divide-y divide-border/60">
-          {covering.map((share) => (
-            <ShareRow key={share.id} share={share} onRevoke={() => setRevoking(share)} />
-          ))}
-        </ul>
+        <>
+          <GrantNote>
+            Other organisations can start their servers after this one. Server details remain
+            private.
+          </GrantNote>
+          <ul aria-label="Shared with other organisations" className="divide-y divide-border/60">
+            {covering.map((share) => (
+              <ShareRow key={share.id} share={share} onRevoke={() => setRevoking(share)} />
+            ))}
+          </ul>
+        </>
       )}
       {sharing ? (
         <ShareDialog

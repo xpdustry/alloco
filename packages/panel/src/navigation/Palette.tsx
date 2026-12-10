@@ -4,7 +4,6 @@ import {
   Bot,
   Box,
   Building2,
-  Folder,
   Gamepad2,
   History,
   House,
@@ -19,6 +18,8 @@ import { orgsQuery, projectsQuery, recipesQuery, unitsQuery } from "../api/catal
 import type { Schemas } from "../api/client.ts";
 import { answered, type Failure, failureOf, remoteOf } from "../api/remote.ts";
 import { ORG_TAB_LABELS, useOrgTabGates, visibleTabs } from "../org/tabs.ts";
+import { lookOf, useLooks } from "../projects/look.ts";
+import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
 import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import {
@@ -175,6 +176,7 @@ function Unloaded({ failure }: { readonly failure: Failure | null }) {
 export function Palette({ org }: { readonly org: string | null }) {
   const node = useHoldsOnNode("node", "read");
   const access = useHoldsOnNode("access", "read");
+  const looks = useLooks();
   const open = usePaletteOpen();
   useShortcut();
   const { found, failure } = useFindables(open);
@@ -220,7 +222,7 @@ export function Palette({ org }: { readonly org: string | null }) {
                   value={`project ${project.name} ${project.id}`}
                   onSelect={go(paths.project(each.id, project.id))}
                 >
-                  <Folder />
+                  <ProjectGlyph look={lookOf(looks, project.id)} />
                   <span className="min-w-0 flex-1 wrap-anywhere">
                     {project.name}
                     {many ? (
@@ -234,16 +236,10 @@ export function Palette({ org }: { readonly org: string | null }) {
           <CommandSeparator />
           <CommandGroup heading="Pages">
             {org === null ? null : (
-              <>
-                <CommandItem value="page home" onSelect={go(paths.home(org))}>
-                  <House />
-                  Home
-                </CommandItem>
-                <CommandItem value="page projects" onSelect={go(paths.projects(org))}>
-                  <Folder />
-                  Projects
-                </CommandItem>
-              </>
+              <CommandItem value="page home" onSelect={go(paths.home(org))}>
+                <House />
+                Home
+              </CommandItem>
             )}
             <CommandItem value="page agents tokens account" onSelect={go(paths.account)}>
               <Bot />

@@ -13,7 +13,14 @@ import {
   remoteOf,
 } from "../api/remote.ts";
 import { useMe } from "../navigation/me.ts";
-import { BUILT_IN_ROLES, NODE_BUILT_IN_ROLES, roleNameOf } from "../org/grid.ts";
+import {
+  BUILT_IN_ROLES,
+  builtInRolesOf,
+  inRoleOrder,
+  NODE_BUILT_IN_ROLES,
+  NODE_HOME,
+  roleNameOf,
+} from "../org/grid.ts";
 import { useUnitReads } from "../projects/orgUnits.ts";
 import { NODE_SCOPE, type Place, placesOf } from "./grants.ts";
 
@@ -26,7 +33,11 @@ export interface GrantDirectory {
   readonly roleName: (scope: string, role: string) => string;
   /** What a role held on `scope` gives; `undefined` for a custom role this person cannot list. */
   readonly levelsOfRole: (scope: string, role: string) => Schemas["Levels"] | undefined;
+  /** The roles `scope` lives under, in role order: the node's, or its organisation's built-ins and the custom ones this person can list. */
+  readonly rolesOn: (scope: string) => ReadonlyArray<ScopeRole>;
 }
+
+export type ScopeRole = Pick<Schemas["Role"], "id" | "name" | "levels">;
 
 const LOADING: RemoteData<never> = { state: "loading" };
 
@@ -77,6 +88,13 @@ export const useGrantDirectory = (): GrantDirectory => {
     const org = places.find((place) => place.scope === scope)?.org;
     return roleLists[orgs.findIndex((each) => each.id === org)]?.data?.roles;
   };
+  const rolesOn = (scope: string): ReadonlyArray<ScopeRole> => {
+    const home =
+      scope === NODE_SCOPE ? NODE_HOME : places.find((place) => place.scope === scope)?.org;
+    if (home === undefined) return [];
+    const custom = (orgRoles(scope) ?? []).filter((role) => !role.builtIn);
+    return inRoleOrder([...builtInRolesOf(home), ...custom], home);
+  };
   return {
     orgs,
     failure: failureOf([orgsRead, ...projectReads, ...unitReads]),
@@ -87,5 +105,6 @@ export const useGrantDirectory = (): GrantDirectory => {
       [...(orgRoles(scope) ?? []), ...BUILT_IN_ROLES, ...NODE_BUILT_IN_ROLES].find(
         (each) => each.id === role,
       )?.levels,
+    rolesOn,
   };
 };

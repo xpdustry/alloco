@@ -59,3 +59,13 @@ export const togglePin = (list: string, item: string) => {
   store(list, next);
   for (const notify of listeners) notify();
 };
+
+/** Pinned items first, in the order they were pinned, then the rest as listed. */
+export const pinnedFirst = <T>(
+  items: ReadonlyArray<T>,
+  pins: ReadonlyArray<string>,
+  idOf: (item: T) => string,
+): ReadonlyArray<T> => [
+  ...pins.flatMap((pin) => items.filter((item) => idOf(item) === pin)),
+  ...items.filter((item) => !pins.includes(idOf(item))),
+];

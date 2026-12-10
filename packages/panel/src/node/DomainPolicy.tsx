@@ -69,7 +69,7 @@ function PolicyChoices({
         <label
           key={choice.value}
           className={cn(
-            "flex cursor-pointer gap-3 rounded-lg border p-3 transition-colors has-checked:border-foreground/40 has-checked:bg-muted/40 has-focus-visible:ring-2 has-focus-visible:ring-ring",
+            "flex cursor-pointer gap-3 rounded-lg border p-3 transition-colors has-checked:border-foreground/40 has-checked:bg-muted/40 has-focus-visible:ring-3 has-focus-visible:ring-ring/35",
             disabled && "cursor-not-allowed opacity-70",
           )}
         >

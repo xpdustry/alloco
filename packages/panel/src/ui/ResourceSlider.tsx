@@ -163,7 +163,7 @@ function Track({
       <span
         aria-hidden
         className={cn(
-          "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 shadow-sm transition-all duration-150 peer-hover:scale-110 peer-focus-visible:ring-3 peer-focus-visible:ring-ring/50 peer-disabled:opacity-50",
+          "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 shadow-sm transition-all duration-150 peer-hover:scale-110 peer-focus-visible:ring-3 peer-focus-visible:ring-ring/35 peer-disabled:opacity-50",
           thumbTone(view, uncapped),
         )}
         style={{ left: percent(at) }}
@@ -321,6 +321,7 @@ export function ResourceSlider({
   const uncapped = unlimited === true;
   const view = uncapped ? sliderView(stops, "", null) : sliderView(stops, value, available);
   const note = noteOf(view, unit, uncapped ? null : error, hint);
+  const complains = error !== undefined || (available !== undefined && available !== null);
   const pick = (stop: number) => {
     if (uncapped) onUnlimitedChange?.(false);
     onChange(shownAmount(stop));
@@ -358,12 +359,16 @@ export function ResourceSlider({
         />
         <StopLabels stops={stops} view={view} disabled={disabled} onPick={pick} />
       </div>
-      {note === null ? null : (
+      {/* A slider that can complain keeps its note's line, so crossing the budget never moves the box being typed in. */}
+      {note === null && !complains ? null : (
         <p
           id={`${id}-note`}
-          className={cn("text-xs", note.alarm ? "text-destructive" : "text-muted-foreground")}
+          className={cn(
+            "min-h-4 text-xs",
+            note?.alarm === true ? "text-destructive" : "text-muted-foreground",
+          )}
         >
-          {note.text}
+          {note?.text}
         </p>
       )}
     </div>
