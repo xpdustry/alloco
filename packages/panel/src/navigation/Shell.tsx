@@ -359,7 +359,7 @@ function SkipLink() {
   return (
     <a
       href="#main"
-      className="fixed -top-12 left-2 z-50 rounded-md border bg-background px-3 py-2 text-sm font-medium outline-none focus:top-2 focus:ring-3 focus:ring-ring"
+      className="fixed -top-12 left-2 z-50 rounded-md border bg-background px-3 py-2 text-sm font-medium outline-none focus:top-2 focus:border-ring focus:ring-3 focus:ring-ring/35"
       onClick={(event) => {
         event.preventDefault();
         document.getElementById("main")?.focus();

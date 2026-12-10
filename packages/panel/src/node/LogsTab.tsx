@@ -90,7 +90,7 @@ function LevelToggle({
         aria-pressed={!disabled && pressed}
         aria-label={count === undefined ? look.name : `${look.name}: ${count}`}
         className={cn(
-          "inline-flex size-7 items-center justify-center rounded-md border transition-colors outline-none select-none focus-visible:ring-3 focus-visible:ring-ring",
+          "inline-flex size-7 items-center justify-center rounded-md border transition-colors outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/35",
           disabled
             ? "cursor-not-allowed border-border/50 text-muted-foreground/30"
             : pressed

@@ -28,8 +28,8 @@ const PALETTE = {
   call: "#93c5fd",
   type: "#67e8f9",
   escape: "#f9a8d4",
-  comment: "#71717a",
-  punctuation: "#a1a1aa",
+  comment: "#78716c",
+  punctuation: "var(--muted-foreground)",
 };
 
 const view = EditorView.theme(
@@ -45,7 +45,7 @@ const view = EditorView.theme(
       fontFamily: "inherit",
       lineHeight: "16px",
       scrollbarWidth: "thin",
-      scrollbarColor: "rgb(250 250 250 / 0.2) transparent",
+      scrollbarColor: `${mix("--foreground", 20)} transparent`,
     },
     ".cm-content": { padding: "8px 0", caretColor: "var(--foreground)" },
     ".cm-line": { padding: "0 10px" },
@@ -108,7 +108,7 @@ const syntax = HighlightStyle.define([
   { tag: [t.special(t.variableName), t.standard(t.variableName)], color: PALETTE.number },
   { tag: [t.escape, t.regexp], color: PALETTE.escape },
   { tag: [t.punctuation, t.bracket, t.separator, t.angleBracket], color: PALETTE.punctuation },
-  { tag: t.operator, color: "#d4d4d8" },
+  { tag: t.operator, color: "var(--sidebar-foreground)" },
   { tag: t.heading, color: PALETTE.call, fontWeight: "600" },
   { tag: [t.link, t.url], color: PALETTE.key, textDecoration: "underline" },
   { tag: t.emphasis, fontStyle: "italic" },

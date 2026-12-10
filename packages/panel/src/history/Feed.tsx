@@ -246,7 +246,7 @@ function OperationRow({ operation, ...props }: RowProps & { readonly operation: 
       open={open}
       onOpenChange={setOpen}
       className={cn(
-        "group/row relative rounded-lg ring-1 transition-colors has-[[data-row]:focus-visible]:ring-3 has-[[data-row]:focus-visible]:ring-ring",
+        "group/row relative rounded-lg ring-1 transition-colors has-[[data-row]:focus-visible]:ring-2 has-[[data-row]:focus-visible]:ring-ring",
         open
           ? "my-1 bg-muted/40 ring-border"
           : "ring-transparent hover:bg-muted/50 has-[[data-row]:focus-visible]:bg-muted/50",
@@ -274,7 +274,7 @@ function LinkRow({ to, ...props }: RowProps & { readonly to: string }) {
     <div
       className={cn(
         BOX,
-        "group/row transition-colors hover:bg-muted/50 has-focus-visible:ring-3 has-focus-visible:ring-ring",
+        "group/row transition-colors hover:bg-muted/50 has-focus-visible:ring-2 has-focus-visible:ring-ring",
       )}
     >
       <Line {...props} here={props.entry.unitId ?? props.here} cue="go" />

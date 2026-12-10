@@ -41,6 +41,7 @@ import { type Look, lookOf, useLooks } from "../projects/look.ts";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
 import { activeShares } from "../shares/shares.ts";
+import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { cn } from "../ui/cn.ts";
 import { useScrollEdges } from "../ui/scrollEdges.ts";
 import {
@@ -542,12 +543,14 @@ export function Sidebar({
   readonly org: string | null;
   readonly route: Route;
 }) {
+  const { isMobile, state } = useSidebar();
   return (
     <Frame variant="inset" collapsible="icon">
-      <SidebarHeader className="group-data-[collapsible=icon]:hidden">
-        <span className="px-2 pt-1 text-base font-semibold tracking-tight text-sidebar-foreground">
-          alloco
-        </span>
+      {/* pl-1 puts the A's centre over the nav icons' (16 px in), open or collapsed. */}
+      <SidebarHeader>
+        <div className="flex h-8 items-center pl-1">
+          <AllocoLogo open={isMobile || state === "expanded"} />
+        </div>
       </SidebarHeader>
       <NavScroll>
         <SidebarGroup>

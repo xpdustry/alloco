@@ -49,7 +49,7 @@ export function ScreenHeading({
       ref={claimOnMount}
       tabIndex={-1}
       data-page-heading
-      className={cn("outline-none", className)}
+      className={cn("font-heading tracking-heading outline-none", className)}
     >
       {children}
     </h1>
@@ -80,7 +80,7 @@ function Heading({
           ref={claimFocus}
           tabIndex={-1}
           data-page-heading
-          className="text-xl leading-7 font-semibold tracking-tight wrap-anywhere outline-none"
+          className="text-xl leading-7 font-heading tracking-heading wrap-anywhere outline-none"
         >
           {title}
         </h1>

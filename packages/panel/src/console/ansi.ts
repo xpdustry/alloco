@@ -7,15 +7,15 @@ import { cn } from "../ui/cn.ts";
 const ESC = "\u001b";
 
 const FOREGROUNDS: ReadonlyMap<string, string> = new Map([
-  ["ansi-black", "text-zinc-500"],
+  ["ansi-black", "text-stone-500"],
   ["ansi-red", "text-red-400"],
   ["ansi-green", "text-green-400"],
   ["ansi-yellow", "text-yellow-300"],
   ["ansi-blue", "text-blue-400"],
   ["ansi-magenta", "text-fuchsia-400"],
   ["ansi-cyan", "text-cyan-300"],
-  ["ansi-white", "text-zinc-200"],
-  ["ansi-bright-black", "text-zinc-400"],
+  ["ansi-white", "text-stone-200"],
+  ["ansi-bright-black", "text-stone-400"],
   ["ansi-bright-red", "text-red-300"],
   ["ansi-bright-green", "text-green-300"],
   ["ansi-bright-yellow", "text-yellow-200"],
@@ -26,22 +26,22 @@ const FOREGROUNDS: ReadonlyMap<string, string> = new Map([
 ]);
 
 const BACKGROUNDS: ReadonlyMap<string, string> = new Map([
-  ["ansi-black", "bg-zinc-800"],
+  ["ansi-black", "bg-stone-800"],
   ["ansi-red", "bg-red-500/30"],
   ["ansi-green", "bg-green-500/30"],
   ["ansi-yellow", "bg-yellow-500/30"],
   ["ansi-blue", "bg-blue-500/30"],
   ["ansi-magenta", "bg-fuchsia-500/30"],
   ["ansi-cyan", "bg-cyan-500/30"],
-  ["ansi-white", "bg-zinc-500/40"],
-  ["ansi-bright-black", "bg-zinc-700"],
+  ["ansi-white", "bg-stone-500/40"],
+  ["ansi-bright-black", "bg-stone-700"],
   ["ansi-bright-red", "bg-red-400/40"],
   ["ansi-bright-green", "bg-green-400/40"],
   ["ansi-bright-yellow", "bg-yellow-400/40"],
   ["ansi-bright-blue", "bg-blue-400/40"],
   ["ansi-bright-magenta", "bg-fuchsia-400/40"],
   ["ansi-bright-cyan", "bg-cyan-400/40"],
-  ["ansi-bright-white", "bg-zinc-400/50"],
+  ["ansi-bright-white", "bg-stone-400/50"],
 ]);
 
 const DECORATIONS: ReadonlyMap<string, string> = new Map([

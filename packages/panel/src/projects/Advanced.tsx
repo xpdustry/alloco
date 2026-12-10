@@ -17,7 +17,7 @@ export function Advanced({
 }) {
   return (
     <Collapsible.Root defaultOpen={defaultOpen} className={cn("flex flex-col gap-3", className)}>
-      <Collapsible.Trigger className="group flex w-fit items-center gap-2 rounded-md text-left text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring">
+      <Collapsible.Trigger className="group flex w-fit items-center gap-2 rounded-md text-left text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
         <Icon
           name="chevronRight"
           className="size-3.5 transition-transform group-data-[panel-open]:rotate-90"
