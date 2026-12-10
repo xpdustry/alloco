@@ -8,6 +8,7 @@ import { CpuSet } from "@alloco/contract/pure";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -137,6 +138,32 @@ layer(TestStore.platform, { buildPerTest: true })("core pinning", (it) => {
       ),
     );
 
+    it.effect("refuses a pin edit at a revision the server has moved past", () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const admin = yield* signIn(send);
+          const { first } = yield* seed(send, admin, org);
+          const { unit } = yield* send(`/v1/units/${first.id}`, { cookie: admin }).pipe(
+            Effect.flatMap((sent) => decodeSnapshot(sent.json)),
+          );
+          yield* answers(pin(send, admin, first.id, { cpuPins: [0] }), 200);
+          const stale = yield* send(`/v1/units/${first.id}`, {
+            method: "PATCH",
+            cookie: admin,
+            json: { revision: unit.revision, cpuPins: [1] },
+          });
+          assert.strictEqual(stale.status, 409);
+          const { code } = yield* as(Schema.Struct({ code: Schema.String }))(stale.json);
+          assert.strictEqual(code, "stale_revision");
+          const after = yield* send(`/v1/units/${first.id}`, { cookie: admin }).pipe(
+            Effect.flatMap((sent) => decodeSnapshot(sent.json)),
+          );
+          assert.deepStrictEqual(after.unit.cpuPins, [0]);
+        }),
+      ),
+    );
+
     it.effect(
       "checks pins against the cores the node offers when they skip IDs, read at each edit",
       () => {
@@ -222,6 +249,16 @@ layer(TestStore.platform, { buildPerTest: true })("core pinning", (it) => {
           );
           assert.isNull(unit.cpuPins);
           assert.deepStrictEqual(unit.config?.pendingRestartReasons, ["cpu_pins"]);
+          const unpinned = yield* send(`/v1/history?scope=${Access.unitScope(first.id)}`, {
+            cookie: admin,
+          }).pipe(Effect.flatMap((sent) => as(History.HistoryPage)(sent.json)));
+          assert.deepStrictEqual(
+            Arr.findFirst(unpinned.entries, (entry) => entry.verb === "unit.pins.changed").pipe(
+              Option.map((entry) => entry.detail),
+              Option.getOrNull,
+            ),
+            { from: "1", to: null },
+          );
         }),
       ),
     );
@@ -351,6 +388,51 @@ layer(TestStore.platform, { buildPerTest: true })("core pinning", (it) => {
             Arr.every(all.cores[1]?.pinned ?? [], (pinner) => pinner.kind === "unit"),
             "the node admin sees every organisation",
           );
+        }),
+      ),
+    );
+
+    it.effect("flags a core two running servers are pinned to as oversubscribed", () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const admin = yield* signIn(send);
+          const { first, second } = yield* seed(send, admin, org);
+          yield* answers(pin(send, admin, first.id, { cpuPins: [0, 1] }), 200);
+          yield* answers(pin(send, admin, second.id, { cpuPins: [1, 2] }), 200);
+          const flags = Effect.map(
+            Effect.flatMap(send("/v1/node/cores", { cookie: admin }), (sent) =>
+              decodeCores(sent.json),
+            ),
+            (map) => Arr.map(map.cores.slice(0, 3), (use) => use.oversubscribed),
+          );
+          for (const unit of [first, second]) {
+            yield* TestLifecycle.desire(unit.id);
+            yield* answers(
+              send(`/v1/units/${unit.id}/actions/start`, { method: "POST", cookie: admin }),
+              200,
+            );
+            yield* TestLifecycle.started(unit.id);
+          }
+          const oversubscribed = yield* flags;
+          assert.deepStrictEqual(oversubscribed, [false, true, false]);
+        }),
+      ),
+    );
+
+    it.effect("refuses someone who is a member of no organisation on the node", () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const admin = yield* signIn(send);
+          const membership = yield* inviteBob(send, admin, Access.orgScope(org));
+          yield* answers(
+            send(`/v1/memberships/${membership.id}`, { method: "DELETE", cookie: admin }),
+            204,
+          );
+          const outside = yield* signIn(send, "bob");
+          const refused = yield* forbidden(send("/v1/node/cores", { cookie: outside }));
+          assert.deepStrictEqual(refused.missing, []);
         }),
       ),
     );

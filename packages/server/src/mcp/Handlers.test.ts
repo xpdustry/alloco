@@ -529,6 +529,44 @@ describe("mcp/Handlers", () => {
     );
   });
 
+  describe("node cores", () => {
+    const CORES = {
+      count: 3,
+      siblings: [[0], [1, 3]],
+      cores: [
+        {
+          core: 0,
+          pinned: [{ kind: "hidden", running: true }],
+          oversubscribed: false,
+        },
+        { core: 1, pinned: [], oversubscribed: false },
+        { core: 3, pinned: [], oversubscribed: false },
+      ],
+    };
+
+    it.effect("answers the core map as the node gave it, IDs that skip included", () =>
+      Effect.gen(function* () {
+        const node = over({ "GET /v1/node/cores": [200, CORES] });
+        const answered = yield* node.handle("alloco_node_cores", {});
+        assert.deepStrictEqual(answered, [CORES]);
+        assert.deepStrictEqual(
+          Arr.map(node.sent, (request) => request.route),
+          ["GET /v1/node/cores"],
+        );
+      }),
+    );
+
+    it.effect("passes on a refusal to a caller who is no member of the node", () =>
+      Effect.gen(function* () {
+        const node = over({ "GET /v1/node/cores": [403, forbidden([], EXTEND_URL)] });
+        const refused = yield* node
+          .handle("alloco_node_cores", {})
+          .pipe(Effect.flip, Effect.flatMap(refusal));
+        assert.strictEqual(refused.status, 403);
+      }),
+    );
+  });
+
   describe("permissions", () => {
     it.effect("tells an agent what is missing and the link its token's owner opens", () =>
       Effect.gen(function* () {
