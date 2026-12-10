@@ -74,6 +74,11 @@ const MINUTE_MS = 60_000;
 /** Initial per-unit ring slack over the horizon's expected sample count; it grows if outrun. */
 const RING_SLACK = 1.1;
 const SAMPLE_TIMEOUT = Duration.seconds(10);
+/**
+ * How often a run's volumes are checked against their soft limits: their walks are cached for a
+ * minute anyway, so checking on every sample only repeated the same queries.
+ */
+const DISK_CHECK_INTERVAL_MS = 30_000;
 /** Bounded concurrency so a soft-limit graceful stop does not stall sampling other units. */
 const SAMPLE_CONCURRENCY = 8;
 const NANOS_PER_MILLI = 1_000_000;
@@ -224,10 +229,21 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     yield* logger.emit("unit.swap.rezeroed", { unitId: unit.unitId, swapMax }, "debug");
   });
 
-  const checkDisk = Effect.fn("MetricsLoop.checkDisk")(function* (unitId: Ids.UnitId) {
+  /** When each running run's volumes were last checked, so a new run is checked at once. */
+  const diskCheckedAt = new Map<Ids.RunId, number>();
+
+  const checkDisk = Effect.fn("MetricsLoop.checkDisk")(function* (
+    unitId: Ids.UnitId,
+    runId: Ids.RunId,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const last = diskCheckedAt.get(runId);
+    if (last !== undefined && now - last < DISK_CHECK_INTERVAL_MS) return;
     const over = yield* volumes.overCapVolumes(unitId);
     const soft = Arr.filter(over, (usage) => usage.source === "walk");
+    // A failed check or stop is retried on the next sample, not 30 s later.
     if (soft.length > 0) yield* reconciler.stopForDiskLimit(unitId, soft);
+    diskCheckedAt.set(runId, now);
   });
 
   const missingCgroups = new Set<string>();
@@ -254,9 +270,14 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     );
   });
 
-  const forgetGone = (running: ReadonlySet<string>) => {
+  const forgetGone = (running: ReadonlyArray<UnitRun>) => {
+    const containers = new Set(Arr.map(running, (run) => run.containerId));
+    const runs = new Set(Arr.map(running, (run) => run.runId));
     for (const containerId of missingCgroups) {
-      if (!running.has(containerId)) missingCgroups.delete(containerId);
+      if (!containers.has(containerId)) missingCgroups.delete(containerId);
+    }
+    for (const runId of diskCheckedAt.keys()) {
+      if (!runs.has(runId)) diskCheckedAt.delete(runId);
     }
   };
 
@@ -311,7 +332,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
           : logger.emit("unit.metrics.failed", { unitId: unit.unitId, reason: "timeout" }, "warn"),
       ),
       Effect.andThen(
-        checkDisk(unit.unitId).pipe(
+        checkDisk(unit.unitId, run.runId).pipe(
           Effect.catch((error) =>
             logger.emit(
               "unit.disk.checkFailed",
@@ -335,7 +356,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     const running = Arr.flatMap(Array.from(views.values()), (unit) =>
       unit.run !== null && unit.state === "running" ? [[unit, unit.run] as const] : [],
     );
-    forgetGone(new Set(Arr.map(running, ([, run]) => run.containerId)));
+    forgetGone(Arr.map(running, ([, run]) => run));
     yield* Effect.forEach(running, ([unit, run]) => sampleUnit(unit, run, driver), {
       concurrency: SAMPLE_CONCURRENCY,
       discard: true,
