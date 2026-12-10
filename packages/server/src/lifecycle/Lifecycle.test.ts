@@ -2184,6 +2184,35 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
       ),
   );
 
+  it.effect("checks a running server's soft disk limit every 30 seconds, not every sample", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const paper = yield* server(scene, "paper");
+        const data = yield* volume(scene, "data", 64 * MiB);
+        yield* mount(paper.id, data.id, "/data");
+        yield* startNow(paper.id);
+        const container = yield* containerOf(paper.id);
+        const host = yield* FakeHostControl;
+        yield* host.setCgroup(
+          ContainerSpec.cgroupPathOf(CGROUP, "cgroupfs", container),
+          FakeHost.freshCgroup,
+        );
+        const metrics = yield* MetricsLoop;
+        yield* metrics.tickOnce;
+        yield* host.setUsage(data.directory, { bytesUsed: 65 * MiB, inodesUsed: 3 });
+        yield* (yield* Host).invalidateDiskUsageCache(data.directory);
+        yield* TestClock.adjust(2000);
+        yield* metrics.tickOnce;
+        assert.strictEqual((yield* runtimeOf(paper.id)).state, "running");
+
+        yield* TestClock.adjust(28_000);
+        yield* metrics.tickOnce;
+        const stopped = yield* runtimeOf(paper.id);
+        assert.deepInclude(stopped, { state: "stopped", cause: DISK_LIMIT_CAUSE });
+      }),
+    ),
+  );
+
   it.effect(
     "stops a server found over its soft disk limit, saying so, and keeps refusing its start",
     () =>

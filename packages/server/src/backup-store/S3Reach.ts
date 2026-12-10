@@ -162,7 +162,5 @@ export const httpClient = (
   bridges: Bridges = NO_BRIDGES,
 ) =>
   Layer.fresh(
-    NodeHttpClient.layerUndiciOptions({
-      connect: { lookup: lookup(origins, projectNetworks, bridges) },
-    }),
+    NodeHttpClient.layerNodeHttpOptions({ lookup: lookup(origins, projectNetworks, bridges) }),
   );

@@ -36,44 +36,10 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
+import { bucketOf, type Rollup, type Sample, SampleRing } from "./MetricsRing.ts";
 import { NodeProbe } from "./NodeProbe.ts";
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 import { UnitReconciler, type UnitRun, type UnitView } from "./UnitReconciler.ts";
-
-interface Sample {
-  readonly runId: Ids.RunId;
-  readonly sampledAt: number;
-  readonly intervalMs: number;
-  readonly cpuCores: number;
-  readonly memoryBytes: number;
-  readonly rxBytesTotal: number;
-  readonly txBytesTotal: number;
-  readonly readBytesTotal: number;
-  readonly writtenBytesTotal: number;
-}
-
-interface Counters {
-  readonly rx: number;
-  readonly tx: number;
-  readonly read: number;
-  readonly written: number;
-}
-
-interface Entry {
-  readonly sample: Sample;
-  /** Delta since the previous sample in the same run (summed into minute rollups). */
-  readonly growth: Counters;
-}
-
-interface Rollup {
-  readonly bucket: number;
-  readonly cpuNanos: number;
-  readonly memoryBytesMax: number;
-  readonly rxBytes: number;
-  readonly txBytes: number;
-  readonly readBytes: number;
-  readonly writtenBytes: number;
-}
 
 interface Metrics {
   readonly samples: ReadonlyArray<Sample>;
@@ -105,7 +71,14 @@ export interface Options {
 }
 
 const MINUTE_MS = 60_000;
+/** Initial per-unit ring slack over the horizon's expected sample count; it grows if outrun. */
+const RING_SLACK = 1.1;
 const SAMPLE_TIMEOUT = Duration.seconds(10);
+/**
+ * How often a run's volumes are checked against their soft limits: their walks are cached for a
+ * minute anyway, so checking on every sample only repeated the same queries.
+ */
+const DISK_CHECK_INTERVAL_MS = 30_000;
 /** Bounded concurrency so a soft-limit graceful stop does not stall sampling other units. */
 const SAMPLE_CONCURRENCY = 8;
 const NANOS_PER_MILLI = 1_000_000;
@@ -120,48 +93,6 @@ const RollupRow = Schema.Struct({
   read_bytes: Schema.Int,
   written_bytes: Schema.Int,
 });
-
-const bucketOf = (at: number) => Math.floor(at / MINUTE_MS) * MINUTE_MS;
-
-const countersOf = (sample: Sample): Counters => ({
-  rx: sample.rxBytesTotal,
-  tx: sample.txBytesTotal,
-  read: sample.readBytesTotal,
-  written: sample.writtenBytesTotal,
-});
-
-/** Computes counter delta; a decrease indicates a reset so the full current value counts as growth. */
-const grown = (now: number, before: number) => (now < before ? now : now - before);
-
-const growthOf = (now: Counters, before: Counters | undefined): Counters =>
-  before === undefined
-    ? now
-    : {
-        rx: grown(now.rx, before.rx),
-        tx: grown(now.tx, before.tx),
-        read: grown(now.read, before.read),
-        written: grown(now.written, before.written),
-      };
-
-const rollupOf = (bucket: number, entries: ReadonlyArray<Entry>): Rollup => {
-  const sum = (pick: (growth: Counters) => number) =>
-    Arr.reduce(entries, 0, (total, entry) => total + pick(entry.growth));
-  return {
-    bucket,
-    cpuNanos: Math.round(
-      Arr.reduce(
-        entries,
-        0,
-        (total, { sample }) => total + sample.cpuCores * sample.intervalMs * NANOS_PER_MILLI,
-      ),
-    ),
-    memoryBytesMax: Arr.reduce(entries, 0, (max, { sample }) => Math.max(max, sample.memoryBytes)),
-    rxBytes: sum((growth) => growth.rx),
-    txBytes: sum((growth) => growth.tx),
-    readBytes: sum((growth) => growth.read),
-    writtenBytes: sum((growth) => growth.written),
-  };
-};
 
 const cpuNanosOf = (cgroup: Option.Option<CgroupMetrics>, stats: Option.Option<ContainerStats>) =>
   Option.match(
@@ -229,38 +160,30 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
   const rollupRetentionMs = options.rollupRetentionMs ?? 7 * 86_400_000;
   const cgroupRoot = options.cgroupRoot ?? "/sys/fs/cgroup";
 
-  const ring = new Map<Ids.UnitId, ReadonlyArray<Entry>>();
+  const ring = new Map<Ids.UnitId, SampleRing>();
   const cpuSeen = new Map<
     Ids.UnitId,
     { readonly runId: Ids.RunId; readonly nanos: number; readonly at: number }
   >();
-  const countersSeen = new Map<
-    Ids.UnitId,
-    { readonly runId: Ids.RunId; readonly counters: Counters }
-  >();
   const flushedThrough = new Map<Ids.UnitId, number>();
 
   const append = (unitId: Ids.UnitId, sample: Sample) => {
-    const counters = countersOf(sample);
-    const before = countersSeen.get(unitId);
-    countersSeen.set(unitId, { runId: sample.runId, counters });
-    const growth = growthOf(counters, before?.runId === sample.runId ? before.counters : undefined);
-    ring.set(unitId, [...(ring.get(unitId) ?? []), { sample, growth }]);
+    const found = ring.get(unitId);
+    if (found !== undefined) return found.push(sample);
+    const created = new SampleRing((ringHorizonMs / sampleIntervalMs) * RING_SLACK);
+    created.push(sample);
+    ring.set(unitId, created);
   };
 
   const evict = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const views = yield* reconciler.views;
-    for (const [unitId, entries] of ring) {
-      const kept = Arr.filter(entries, (entry) => entry.sample.sampledAt > now - ringHorizonMs);
+    for (const [unitId, samples] of ring) {
+      samples.expireThrough(now - ringHorizonMs);
       const runs = (views.get(unitId)?.run ?? null) !== null;
-      if (kept.length > 0 || runs) {
-        ring.set(unitId, kept);
-        continue;
-      }
+      if (samples.size > 0 || runs) continue;
       ring.delete(unitId);
       cpuSeen.delete(unitId);
-      countersSeen.delete(unitId);
       flushedThrough.delete(unitId);
     }
   });
@@ -306,10 +229,21 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     yield* logger.emit("unit.swap.rezeroed", { unitId: unit.unitId, swapMax }, "debug");
   });
 
-  const checkDisk = Effect.fn("MetricsLoop.checkDisk")(function* (unitId: Ids.UnitId) {
+  /** When each running run's volumes were last checked, so a new run is checked at once. */
+  const diskCheckedAt = new Map<Ids.RunId, number>();
+
+  const checkDisk = Effect.fn("MetricsLoop.checkDisk")(function* (
+    unitId: Ids.UnitId,
+    runId: Ids.RunId,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const last = diskCheckedAt.get(runId);
+    if (last !== undefined && now - last < DISK_CHECK_INTERVAL_MS) return;
     const over = yield* volumes.overCapVolumes(unitId);
     const soft = Arr.filter(over, (usage) => usage.source === "walk");
+    // A failed check or stop is retried on the next sample, not 30 s later.
     if (soft.length > 0) yield* reconciler.stopForDiskLimit(unitId, soft);
+    diskCheckedAt.set(runId, now);
   });
 
   const missingCgroups = new Set<string>();
@@ -336,9 +270,14 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     );
   });
 
-  const forgetGone = (running: ReadonlySet<string>) => {
+  const forgetGone = (running: ReadonlyArray<UnitRun>) => {
+    const containers = new Set(Arr.map(running, (run) => run.containerId));
+    const runs = new Set(Arr.map(running, (run) => run.runId));
     for (const containerId of missingCgroups) {
-      if (!running.has(containerId)) missingCgroups.delete(containerId);
+      if (!containers.has(containerId)) missingCgroups.delete(containerId);
+    }
+    for (const runId of diskCheckedAt.keys()) {
+      if (!runs.has(runId)) diskCheckedAt.delete(runId);
     }
   };
 
@@ -393,7 +332,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
           : logger.emit("unit.metrics.failed", { unitId: unit.unitId, reason: "timeout" }, "warn"),
       ),
       Effect.andThen(
-        checkDisk(unit.unitId).pipe(
+        checkDisk(unit.unitId, run.runId).pipe(
           Effect.catch((error) =>
             logger.emit(
               "unit.disk.checkFailed",
@@ -417,7 +356,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     const running = Arr.flatMap(Array.from(views.values()), (unit) =>
       unit.run !== null && unit.state === "running" ? [[unit, unit.run] as const] : [],
     );
-    forgetGone(new Set(Arr.map(running, ([, run]) => run.containerId)));
+    forgetGone(Arr.map(running, ([, run]) => run));
     yield* Effect.forEach(running, ([unit, run]) => sampleUnit(unit, run, driver), {
       concurrency: SAMPLE_CONCURRENCY,
       discard: true,
@@ -425,23 +364,12 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
   });
 
   const pendingRollups = (now: number) =>
-    Arr.flatMap(Array.from(ring), ([unitId, entries]) => {
-      const done = flushedThrough.get(unitId) ?? Number.NEGATIVE_INFINITY;
-      const current = bucketOf(now);
-      const buckets = Arr.dedupe(
-        Arr.filter(
-          Arr.map(entries, (entry) => bucketOf(entry.sample.sampledAt)),
-          (bucket) => bucket > done && bucket < current,
-        ),
-      );
-      return Arr.map(buckets, (bucket) => ({
-        unitId,
-        rollup: rollupOf(
-          bucket,
-          Arr.filter(entries, (entry) => bucketOf(entry.sample.sampledAt) === bucket),
-        ),
-      }));
-    });
+    Arr.flatMap(Array.from(ring), ([unitId, samples]) =>
+      Arr.map(
+        samples.rollups(flushedThrough.get(unitId) ?? Number.NEGATIVE_INFINITY, bucketOf(now)),
+        (rollup) => ({ unitId, rollup }),
+      ),
+    );
 
   const flushRollups: Shape["flushRollups"] = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
@@ -494,13 +422,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
           Effect.map(({ cursor, value }) => ({
             cursor,
             value: {
-              samples: Arr.map(
-                Arr.filter(
-                  ring.get(unitId) ?? [],
-                  (entry) => entry.sample.sampledAt >= (readOptions?.sinceMs ?? 0),
-                ),
-                (entry) => entry.sample,
-              ),
+              samples: ring.get(unitId)?.samples(readOptions?.sinceMs ?? 0) ?? [],
               rollups: Arr.map(value, (row) => ({
                 bucket: row.bucket,
                 cpuNanos: row.cpu_nanos,

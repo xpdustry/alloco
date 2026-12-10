@@ -230,7 +230,7 @@ const zone = (directory: string, volumesDir: string, backupsDir: string, script:
         Layer.provide(
           // The stub bucket listens on 127.0.0.1, which production keeps S3 endpoints off.
           BackupStore.layerWith(undefined, S3Reach.anywhere).pipe(
-            Layer.provide(NodeHttpClient.layerUndici),
+            Layer.provide(NodeHttpClient.layerNodeHttp),
           ),
         ),
       ),

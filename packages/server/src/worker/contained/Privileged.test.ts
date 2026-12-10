@@ -209,7 +209,8 @@ describe("Extract into a shared volume", { tags: ["root"] }, () => {
       ),
     );
     // Run the worker as the checkout's own non-root UID so it can traverse private home dirs
-    // like GitHub Actions' /home/runner (0750, UID 1001) to load Main.ts.
+    // like GitHub Actions' /home/runner (0750, UID 1001) to load Main.ts, the source of the image's
+    // bundled `WORKER_ENTRYPOINT`.
     const owner = NodeFS.statSync(import.meta.dirname);
     const workerUid = owner.uid > 0 ? owner.uid : 1000;
     const workerGid = owner.uid > 0 ? owner.gid : 1000;
@@ -221,11 +222,11 @@ describe("Extract into a shared volume", { tags: ["root"] }, () => {
     NodeFS.chmodSync(NodePath.join(volume, "shared"), 0o1777);
     NodeFS.chownSync(NodePath.join(volume, "shared/theirs.txt"), otherUid, otherUid);
     const before = tree(volume);
-    const [node, main] = WORKER_ENTRYPOINT;
+    const [node] = WORKER_ENTRYPOINT;
     const ran = NodeChildProcess.spawnSync(
       node === "node" ? NodeProcess.execPath : node,
       [
-        NodePath.join(import.meta.dirname, NodePath.basename(main)),
+        NodePath.join(import.meta.dirname, "Main.ts"),
         "extract",
         JSON.stringify({ ...jobIn(volume), into: "" }),
       ],

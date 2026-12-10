@@ -1,12 +1,13 @@
 /**
- * `Boot.ts` as the image runs it: a real process on a free loopback port, a fresh data directory
- * and no Docker at all. It serves, says it is alive but not ready, leaves its first-run code
- * private, stops on SIGTERM, and refuses to boot when the update record says so.
+ * The node as the image runs it, bundled (`Bundle.ts`): a real process on a free loopback port, a
+ * fresh data directory and no Docker at all. It serves, says it is alive but not ready, seeds the
+ * built-in recipes, leaves its first-run code private, stops on SIGTERM, and refuses to boot when
+ * the update record says so. The bundled CLI and contained worker run too.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeNet from "node:net";
 
-import { ReadinessCheck } from "@alloco/contract";
+import { ReadinessCheck, VERSION } from "@alloco/contract";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -23,7 +24,17 @@ import { ContainerId } from "#engine/Objects.ts";
 import { ImageId } from "#engine/SelfContainers.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
 
+import * as Bundle from "./Bundle.ts";
+
 const SERVER = new URL("../../", import.meta.url).pathname;
+/** `dist`, where the image keeps it: `import.meta.url`-relative defaults resolve as they do there. */
+const DIST = "dist";
+const bundled = Bundle.bundle(DIST);
+const entry = (name: keyof typeof Bundle.ENTRYPOINTS) =>
+  Effect.as(
+    Effect.promise(() => bundled),
+    `${DIST}/${Bundle.ENTRYPOINTS[name]}`,
+  );
 const IMAGE = ImageId.make(`sha256:${"a".repeat(64)}`);
 /** SIGTERM interrupts the runtime: it ends as an interrupted Effect program does, unkilled. */
 const STOPPED = 130;
@@ -74,7 +85,7 @@ const recordAt = (stage: UpdateRecord.Stage) =>
   });
 
 /**
- * `Boot.ts` in a process of its own over a fresh data directory holding a record at `stage`, if
+ * The bundled `Boot.ts` in a process of its own over a fresh data directory holding a record at `stage`, if
  * given: once it listens or exits, whichever comes first, with all it printed by then.
  */
 const boot = Effect.fn("boot")(function* (
@@ -91,12 +102,13 @@ const boot = Effect.fn("boot")(function* (
   }
   const port = yield* freePort;
   const path = yield* Config.String("PATH").pipe(Config.withDefault(""));
+  const script = yield* entry("boot");
   const listening = yield* Deferred.make<void>();
   const exited = yield* Deferred.make<number | null>();
   let output = "";
   const child = yield* Effect.acquireRelease(
     Effect.sync(() =>
-      NodeChildProcess.spawn(process.execPath, ["src/app/Boot.ts"], {
+      NodeChildProcess.spawn(process.execPath, [script], {
         cwd: SERVER,
         env: {
           PATH: path,
@@ -161,9 +173,25 @@ const decodeChecks = Schema.decodeUnknownEffect(
   Schema.Struct({ checks: Schema.Array(ReadinessCheck) }),
 );
 
-const platform = Layer.mergeAll(NodeServices.layer, NodeHttpClient.layerUndici);
+const platform = Layer.mergeAll(NodeServices.layer, NodeHttpClient.layerNodeHttp);
 
-describe.concurrent("Boot.ts, run as the image runs it", () => {
+/** A bundled entrypoint run to its end, with all it printed. */
+const runScript = (script: string, args: ReadonlyArray<string>) =>
+  Effect.callback<{ readonly code: number; readonly stdout: string; readonly stderr: string }>(
+    (resume) => {
+      NodeChildProcess.execFile(
+        process.execPath,
+        [script, ...args],
+        { cwd: SERVER, env: { NODE_OPTIONS: "--disable-warning=ExperimentalWarning" } },
+        (error, stdout, stderr) => {
+          const code = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+          resume(Effect.succeed({ code, stdout, stderr }));
+        },
+      );
+    },
+  );
+
+describe.concurrent("the bundled node, run as the image runs it", () => {
   it.live(
     "serves without Docker, alive but not ready, its first-run code private, and stops on SIGTERM",
     () =>
@@ -171,6 +199,8 @@ describe.concurrent("Boot.ts, run as the image runs it", () => {
         const fs = yield* FileSystem.FileSystem;
         const node = yield* boot();
         assert.isTrue(node.up, node.output());
+        // Found from a bundle chunk, as from `src/app/`.
+        yield* node.says('"recipe.builtin.seeded"');
         const live = yield* node.get("/v1/healthz");
         assert.strictEqual(live.status, 200);
         const ready = yield* node.get("/v1/readyz");
@@ -256,5 +286,17 @@ describe.concurrent("Boot.ts, run as the image runs it", () => {
           assert.include(kept, line, "the node's own log holds every line it printed");
         }
       }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.live("runs the bundled CLI, and the contained worker's probe through node:ffi", () =>
+    Effect.gen(function* () {
+      const cli = yield* entry("cli");
+      const worker = yield* entry("worker");
+      const version = yield* runScript(cli, ["--version"]);
+      assert.strictEqual(version.stdout.trim(), `alloco v${VERSION}`, version.stderr);
+      const probe = yield* runScript(worker, ["probe"]);
+      assert.strictEqual(probe.code, 0, probe.stderr);
+      assert.match(probe.stdout, /^SECCOMP_GUARD fionread=\S+ /u);
+    }),
   );
 });

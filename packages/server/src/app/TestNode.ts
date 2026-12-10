@@ -183,7 +183,7 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
         panelPort: 4180,
         records: new Map(),
       }),
-      httpClient: NodeHttpClient.layerUndici,
+      httpClient: NodeHttpClient.layerNodeHttp,
       cloudflareDns: FakeCloudflareDns.layer(),
       buildKit: FakeBuildKit.layer,
       selfContainers: FakeSelfContainers.layer,

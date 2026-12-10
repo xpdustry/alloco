@@ -5,12 +5,15 @@
 #
 #   docker build -f docker/alloco.Dockerfile --build-arg ALLOCO_VERSION=0.0.0 -t alloco .
 #
-# Node refuses to strip types under `node_modules`, so the image keeps the workspace layout and
-# `@alloco/contract` resolves through pnpm's symlink to `packages/contract/src`. glibc, not musl:
-# `host/Native.ts` and the contained worker `dlopen` `libc.so.6` through `node:ffi`.
+# The node, its CLI and the contained worker run as bundled ESM (`app/Bundle.ts`) without
+# `node_modules`: a few large modules cost far less memory than thousands of `.ts` files through
+# Node's type stripper. Stack traces keep the sources' names; to map them to source lines too,
+# run with `NODE_OPTIONS="--disable-warning=ExperimentalWarning --enable-source-maps"`, which
+# costs ~85 MiB of heap. glibc, not musl: `host/Native.ts` and the contained worker `dlopen`
+# `libc.so.6` through `node:ffi`.
 #
-# Contained workers and recipe install steps run this same image, from these sources
-# (`worker/AllocoWorker.ts`'s `WORKER_ENTRYPOINT`).
+# Contained workers and recipe install steps run this same image (`worker/AllocoWorker.ts`'s
+# `WORKER_ENTRYPOINT`).
 
 # Base images are pinned by digest and apt reads the Debian snapshot the base image names in its
 # `debian.sources`, so rebuilds install the same packages. Snapshot Release files expire, hence
@@ -27,16 +30,45 @@ COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
 COPY packages/contract/package.json packages/contract/
 COPY packages/server/package.json packages/server/
 COPY packages/panel/package.json packages/panel/
-
-FROM workspace AS panel
-RUN pnpm install --frozen-lockfile --filter "@alloco/panel..."
+RUN pnpm install --frozen-lockfile --filter "@alloco/panel..." --filter "@alloco/server..."
 COPY tsconfig.base.json ./
 COPY packages/contract packages/contract
+
+FROM workspace AS panel
 COPY packages/panel packages/panel
 RUN pnpm build:panel
 
-FROM workspace AS server-modules
-RUN pnpm install --frozen-lockfile --prod --filter "@alloco/server..."
+FROM workspace AS server
+COPY packages/server packages/server
+
+# Stamp the build's version into `@alloco/contract` before bundling, so runtime `/v1/healthz`, the
+# CLI, and image metadata always match. The image digest is unknown until push, so installer and
+# updater pass it as `ALLOCO_IMAGE_DIGEST`.
+ARG ALLOCO_VERSION
+RUN node --input-type=module -e ' \
+  import * as fs from "node:fs"; \
+  const v = process.env.ALLOCO_VERSION ?? ""; \
+  const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u; \
+  if (!semver.test(v)) { \
+    console.error(`--build-arg ALLOCO_VERSION=${v} is not a valid SemVer/CalVer version`); \
+    process.exit(1); \
+  } \
+  const file = "/app/packages/contract/src/Version.ts"; \
+  const before = fs.readFileSync(file, "utf8"); \
+  const line = `export const VERSION = ${JSON.stringify(v)};`; \
+  const after = before.replace(/^export const VERSION = ".*";$/mu, line); \
+  if (!after.includes(line)) { \
+    console.error("could not stamp VERSION in /app/packages/contract/src/Version.ts"); \
+    process.exit(1); \
+  } \
+  fs.writeFileSync(file, after); \
+  const { VERSION, BUILDER_IMAGE } = await import(file); \
+  if (VERSION !== v || !BUILDER_IMAGE) { \
+    console.error(`Version.ts reports VERSION=${VERSION}, BUILDER_IMAGE=${BUILDER_IMAGE}; expected ${v}`); \
+    process.exit(1); \
+  }' \
+  && node packages/server/src/app/Bundle.ts \
+  && test "$(node packages/server/dist/app/Cli.mjs --version)" = "alloco v${ALLOCO_VERSION}"
 
 FROM ${NODE_IMAGE}
 
@@ -63,21 +95,12 @@ ENV NODE_ENV=production \
     ALLOCO_DATA_DIR=/data
 WORKDIR /app
 
-COPY --from=server-modules /app/node_modules node_modules
-COPY --from=server-modules /app/packages/contract/node_modules packages/contract/node_modules
-COPY --from=server-modules /app/packages/server/node_modules packages/server/node_modules
-# World-readable whatever the host umask: workers run these files as the volume owner.
-COPY --chmod=u=rwX,go=rX packages/contract/package.json packages/contract/
-COPY --chmod=u=rwX,go=rX packages/contract/src packages/contract/src
-COPY --chmod=u=rwX,go=rX packages/server/package.json packages/server/
-COPY --chmod=u=rwX,go=rX packages/server/src packages/server/src
-# Built-in recipes seeded on first boot (app/BuiltinRecipes.ts).
+# World-readable whatever the host umask: workers run these files as the volume owner. The panel
+# and built-in recipes (app/BuiltinRecipes.ts) sit where `Boot.mjs` looks for them by default.
+COPY --from=server --chmod=u=rwX,go=rX /app/packages/server/dist packages/server/dist
 COPY --chmod=u=rwX,go=rX recipes recipes
 COPY --from=panel /app/packages/panel/dist packages/panel/dist
 
-# Stamp the build's version into `@alloco/contract` and the OCI label so runtime `/v1/healthz`,
-# CLI, and image metadata always match. Placed last so apt-get and dependency layers stay cached.
-# The image digest is unknown until push, so installer/updater pass it as `ALLOCO_IMAGE_DIGEST`.
 ARG ALLOCO_VERSION
 LABEL org.opencontainers.image.title="alloco" \
       org.opencontainers.image.description="A single-node PaaS for game servers and web apps" \
@@ -85,33 +108,9 @@ LABEL org.opencontainers.image.title="alloco" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${ALLOCO_VERSION}"
 
-RUN node --input-type=module -e ' \
-  import * as fs from "node:fs"; \
-  const v = process.env.ALLOCO_VERSION ?? ""; \
-  const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u; \
-  if (!semver.test(v)) { \
-    console.error(`--build-arg ALLOCO_VERSION=${v} is not a valid SemVer/CalVer version`); \
-    process.exit(1); \
-  } \
-  const file = "/app/packages/contract/src/Version.ts"; \
-  const before = fs.readFileSync(file, "utf8"); \
-  const line = `export const VERSION = ${JSON.stringify(v)};`; \
-  const after = before.replace(/^export const VERSION = ".*";$/mu, line); \
-  if (!after.includes(line)) { \
-    console.error("could not stamp VERSION in /app/packages/contract/src/Version.ts"); \
-    process.exit(1); \
-  } \
-  fs.writeFileSync(file, after, { mode: 0o644 }); \
-  fs.chmodSync(file, 0o644); \
-  const { VERSION, BUILDER_IMAGE } = await import(file); \
-  if (VERSION !== v || !BUILDER_IMAGE) { \
-    console.error(`Version.ts reports VERSION=${VERSION}, BUILDER_IMAGE=${BUILDER_IMAGE}; expected ${v}`); \
-    process.exit(1); \
-  }'
-
 COPY --chmod=0755 <<'EOF' /usr/local/bin/alloco
 #!/bin/sh
-exec node /app/packages/server/src/app/Cli.ts "$@"
+exec node /app/packages/server/dist/app/Cli.mjs "$@"
 EOF
 
 # The node listens on 127.0.0.1 in the host network namespace. `/v1/readyz` checks the store,
@@ -120,4 +119,6 @@ EOF
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
   CMD ["node", "-e", "fetch(`http://127.0.0.1:${process.env.ALLOCO_PORT ?? 4180}/v1/readyz`).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 
-CMD ["node", "packages/server/src/app/Boot.ts"]
+# V8 grows the young generation past 50 MiB under steady API traffic; 8 MiB semi-spaces keep it at
+# 16 MiB for ~27 MiB less RSS at the same CPU. Only the node: workers and the CLI keep defaults.
+CMD ["node", "--max-semi-space-size=8", "packages/server/dist/app/Boot.mjs"]

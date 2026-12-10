@@ -101,7 +101,7 @@ describe("Telemetry", () => {
           baseUrl: url,
           headers: Redacted.make({ "x-collector-token": SECRET }),
           serviceVersion: "9.9.9",
-        }).pipe(Layer.provide(NodeHttpClient.layerUndici));
+        }).pipe(Layer.provide(NodeHttpClient.layerNodeHttp));
         yield* Effect.gen(function* () {
           yield* Effect.logInfo("telemetry.test", { headers: "none here" });
           yield* Metrics.httpRequest({

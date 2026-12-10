@@ -69,32 +69,37 @@ const endOfEscape = (text: string, start: number) => {
   return final >= 0x30 && final <= 0x7e ? at + 1 : at;
 };
 
-/** Strips all terminal control sequences from `text` except SGR styles, normalized to 7-bit form. */
+/**
+ * Strips all terminal control sequences from `text` except SGR styles, normalized to 7-bit form.
+ * Copies plain runs whole, and returns `text` itself when it holds no control code.
+ */
 export const keepStyles = (text: string): string => {
   let kept = "";
+  let run = 0;
   let at = 0;
   while (at < text.length) {
     const code = text.charCodeAt(at);
+    if (!isControl(code)) {
+      at += 1;
+      continue;
+    }
+    kept += text.slice(run, at);
     const introducer = code === ESC || C1_FORMS.has(code) ? introducerAt(text, at) : undefined;
-    if (introducer === undefined && (code === ESC || isControl(code))) {
-      at += 1;
-      continue;
-    }
     if (introducer === undefined) {
-      kept += text[at];
       at += 1;
-      continue;
-    }
-    const body = at + lengthOf(text, at);
-    if (introducer === 0x5b) {
-      const csi = csiAt(text, body);
-      if (csi.sgr !== null) kept += csi.sgr;
-      at = csi.end;
-    } else if (STRING_OPENERS.has(introducer)) {
-      at = endOfString(text, body);
     } else {
-      at = endOfEscape(text, body - 1);
+      const body = at + lengthOf(text, at);
+      if (introducer === 0x5b) {
+        const csi = csiAt(text, body);
+        if (csi.sgr !== null) kept += csi.sgr;
+        at = csi.end;
+      } else if (STRING_OPENERS.has(introducer)) {
+        at = endOfString(text, body);
+      } else {
+        at = endOfEscape(text, body - 1);
+      }
     }
+    run = at;
   }
-  return kept;
+  return run === 0 ? text : kept + text.slice(run);
 };

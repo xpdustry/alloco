@@ -31,7 +31,7 @@ const encoder = new TextEncoder();
 
 // The stub buckets listen on 127.0.0.1, the wall production keeps S3 endpoints off.
 const store = layerWith(undefined, S3Reach.anywhere).pipe(
-  Layer.provide(NodeHttpClient.layerUndici),
+  Layer.provide(NodeHttpClient.layerNodeHttp),
 );
 const tempRoot = Effect.flatMap(FileSystem.FileSystem, (fs) =>
   fs.makeTempDirectoryScoped({ prefix: "alloco-backups-" }),
@@ -654,7 +654,7 @@ const bounded = layerWith(
     maxXmlBytes: 1000,
   },
   S3Reach.anywhere,
-).pipe(Layer.provide(NodeHttpClient.layerUndici));
+).pipe(Layer.provide(NodeHttpClient.layerNodeHttp));
 
 describe("S3Store bounds", () => {
   it.live("fails a request the bucket never answers", () =>
@@ -939,14 +939,14 @@ describe("S3Reach", () => {
         const stub = yield* stubServer;
         const guarded = yield* Effect.flip(
           putOne(s3(stub)).pipe(
-            Effect.provide(layer.pipe(Layer.provide(NodeHttpClient.layerUndici))),
+            Effect.provide(layer.pipe(Layer.provide(NodeHttpClient.layerNodeHttp))),
           ),
         );
         assert.strictEqual(guarded._tag, "BackupDestinationInvalid");
         assert.include(guarded.message, "ALLOCO_S3_LOOPBACK_ORIGINS");
         assert.deepStrictEqual(stub.requests, []);
         const allowed = layerWith(undefined, S3Reach.make([stub.endpoint])).pipe(
-          Layer.provide(NodeHttpClient.layerUndici),
+          Layer.provide(NodeHttpClient.layerNodeHttp),
         );
         yield* putOne(s3(stub)).pipe(Effect.provide(allowed));
         assert.strictEqual(stub.objects.size, 1);
@@ -985,7 +985,7 @@ describe("S3Reach", () => {
             prefix: "",
             addressing: "virtual",
             credentials: { accessKeyId: "k", secretAccessKey: Redacted.make("s") },
-          }).pipe(Effect.provide(layer.pipe(Layer.provide(NodeHttpClient.layerUndici)))),
+          }).pipe(Effect.provide(layer.pipe(Layer.provide(NodeHttpClient.layerNodeHttp)))),
         );
         assert.strictEqual(failed._tag, "BackupDestinationInvalid");
         assert.include(failed.message, "hostname");

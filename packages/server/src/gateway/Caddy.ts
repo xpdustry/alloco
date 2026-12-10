@@ -107,6 +107,7 @@ export const lastIssuanceFailure = (
 ): string | undefined => {
   let failure: string | undefined;
   for (const line of lines) {
+    if (!Str.includes(identifier)(line)) continue;
     const parsed = decodeLogLine(line);
     if (Option.isNone(parsed) || parsed.value.identifier !== identifier) continue;
     const { error, msg } = parsed.value;
@@ -228,8 +229,11 @@ const make = Effect.fn("Caddy.make")(function* (options: CaddyOptions) {
   const certificate: Shape["certificate"] = Effect.fn("Caddy.certificate")(
     function* (identifier, serverName) {
       const served = yield* presented(httpsPort, serverName);
-      const lines = yield* tailOf(fs, tlsLog);
       const now = yield* Clock.currentTimeMillis;
+      // A valid certificate served settles it: only a missing or stale one needs the log's reason.
+      const seen = verdictOf(served, serverName, undefined, now);
+      if (seen.state === "active") return seen;
+      const lines = yield* tailOf(fs, tlsLog);
       return verdictOf(served, serverName, lastIssuanceFailure(lines, identifier), now);
     },
   );
@@ -263,12 +267,10 @@ const verdictOf = (
   return failure === undefined ? { state: "pending" } : { state: "failed", reason: failure };
 };
 
-/** Uses `Layer.fresh` so this Undici unix-socket client is isolated from other HTTP clients. */
+/** Built fresh so the admin socket's agent is never shared with other HTTP clients. */
 export const layer = (options: CaddyOptions) =>
   Layer.effect(Caddy, make(options)).pipe(
     Layer.provide(
-      Layer.fresh(
-        NodeHttpClient.layerUndiciOptions({ connect: { socketPath: options.socketPath } }),
-      ),
+      Layer.fresh(NodeHttpClient.layerNodeHttpOptions({ socketPath: options.socketPath })),
     ),
   );

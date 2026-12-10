@@ -33,7 +33,7 @@ const OLDER = Date.UTC(2019, 0, 1) / 1000;
 
 // The stub bucket listens on 127.0.0.1, which production keeps S3 endpoints off.
 const store = layerWith(undefined, S3Reach.anywhere).pipe(
-  Layer.provide(NodeHttpClient.layerUndici),
+  Layer.provide(NodeHttpClient.layerNodeHttp),
 );
 
 const at = (root: string, rel: string) => NodePath.join(root, rel);

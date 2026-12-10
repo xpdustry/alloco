@@ -442,7 +442,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
       );
     }),
   ).pipe(Layer.provide(stored));
-  const publicHttp = Layer.fresh(NodeHttpClient.layerUndici);
+  const publicHttp = Layer.fresh(NodeHttpClient.layerNodeHttp);
   // As `Boot.ts` reads it: through the host's own reader, from the node's data directory.
   const synced = Layer.unwrap(
     Effect.map(Effect.service(Host.Host), (host) =>
