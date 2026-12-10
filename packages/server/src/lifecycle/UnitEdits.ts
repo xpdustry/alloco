@@ -32,7 +32,7 @@ import * as Rows from "#store/Rows.ts";
 import type { Secrets } from "#store/Secrets.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
-import { appendHistory } from "./reconciler/ReconcileRows.ts";
+import { appendHistory, setWanted, writeState } from "./reconciler/ReconcileRows.ts";
 import { writeDesired } from "./UnitContainers.ts";
 import {
   type AskedSpec,
@@ -357,7 +357,13 @@ const admitPins = Effect.fn("UnitEdits.admitPins")(function* (
   return repinned;
 });
 
-const filePins = (unit: Catalog.Unit, pins: Catalog.Unit["cpuPins"], actor: string, at: number) =>
+const filePins = (
+  unit: Catalog.Unit,
+  pins: Catalog.Unit["cpuPins"],
+  actor: string,
+  at: number,
+  released: boolean,
+) =>
   appendHistory({
     unitId: unit.id,
     actor,
@@ -365,9 +371,25 @@ const filePins = (unit: Catalog.Unit, pins: Catalog.Unit["cpuPins"], actor: stri
     detail: {
       from: unit.cpuPins === null ? null : CpuSet.format(unit.cpuPins),
       to: pins === null ? null : CpuSet.format(pins),
+      ...(released ? { released: true } : {}),
     },
     at,
   });
+
+/**
+ * Ends a halt on pins the node lost once they change: the unit is stopped, and stays stopped
+ * until someone starts it, though it was wanted running before.
+ */
+const releasePinsHalt = Effect.fn("UnitEdits.releasePinsHalt")(function* (
+  unit: Catalog.Unit,
+  at: number,
+) {
+  if (unit.observedState !== "halted" || unit.runtime.haltedReason !== "pins_unavailable") {
+    return [];
+  }
+  yield* setWanted(unit.id, "stopped", at);
+  return [yield* writeState({ unitId: unit.id, state: "stopped", cause: null, at })];
+});
 
 /**
  * Writes the edit plan inside the caller's transaction and returns events to publish.
@@ -429,9 +451,12 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
         );
   yield* refuseSharedPlaces(unitId);
   yield* recordRedactions(unitId, before);
+  const released = repinned ? yield* releasePinsHalt(located.unit, now) : [];
   const updated = yield* fetchUnit(unitId);
   const settled = input.startsAfter === undefined ? [] : yield* Alerts.settleWaits(now);
-  const pinsFiled = repinned ? [yield* filePins(located.unit, pins, applying.actor, now)] : [];
+  const pinsFiled = repinned
+    ? [yield* filePins(located.unit, pins, applying.actor, now, released.length > 0)]
+    : [];
   const events: ReadonlyArray<Events.EventDraft> = [
     resourceChanged({
       scope: Access.unitScope(unitId),
@@ -443,6 +468,7 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
     ...written.events,
     ...adopted,
     ...settled,
+    ...released,
     ...pinsFiled,
   ];
   return events;

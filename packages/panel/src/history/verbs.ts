@@ -78,7 +78,12 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
       after: to === null ? "from its cores" : `to cores ${to}`,
       glyph: "other",
       tone: "plain",
-      note: from === null ? "Ran on any core" : `Was pinned to cores ${from}`,
+      note:
+        detail["released"] === true
+          ? `Was pinned to cores ${from ?? ""}, which the node lost; stays stopped until started`
+          : from === null
+            ? "Ran on any core"
+            : `Was pinned to cores ${from}`,
     };
   },
   "unit.start": () => ({ before: "Started", after: "", glyph: "start", tone: "up", note: null }),

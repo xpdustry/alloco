@@ -31,6 +31,10 @@ describe("History lines about pinned cores", () => {
       "from its cores",
       "Was pinned to cores 0-1",
     ]);
+    const released = readVerb("unit.pins.changed", { from: "2-3", to: "0-1", released: true });
+    expect(released.note).toBe(
+      "Was pinned to cores 2-3, which the node lost; stays stopped until started",
+    );
   });
 });
 

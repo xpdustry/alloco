@@ -341,6 +341,59 @@ layer(TestStore.platform, { buildPerTest: true })("core pinning", (it) => {
       );
     });
 
+    it.effect("lets an edit of its pins end the halt, stopped until someone starts it", () => {
+      const host = TestLifecycle.settableCores({ usable: [0, 1, 2, 3] });
+      return TestLifecycle.world(
+        ({ org }) =>
+          Effect.gen(function* () {
+            const { send } = yield* harness;
+            const admin = yield* signIn(send);
+            const { first } = yield* seed(send, admin, org);
+            yield* TestLifecycle.desire(first.id);
+            yield* answers(pin(send, admin, first.id, { cpuPins: [2] }), 200);
+            yield* host.set({ usable: [0, 1] });
+            yield* Effect.flip(TestLifecycle.startNow(first.id));
+            yield* TestLifecycle.recorded;
+
+            yield* answers(pin(send, admin, first.id, { cpuPins: [1] }), 200);
+            yield* TestClock.adjust("1 hour");
+            yield* TestLifecycle.recorded;
+            const { unit } = yield* send(`/v1/units/${first.id}`, { cookie: admin }).pipe(
+              Effect.flatMap((sent) => decodeSnapshot(sent.json)),
+            );
+            assert.deepStrictEqual(
+              [unit.observedState, unit.wantedState, unit.runtime.cause, unit.runtime.haltedReason],
+              ["stopped", "stopped", null, null],
+            );
+            const history = yield* send(`/v1/history?scope=${Access.unitScope(first.id)}`, {
+              cookie: admin,
+            }).pipe(Effect.flatMap((sent) => as(History.HistoryPage)(sent.json)));
+            assert.deepStrictEqual(
+              Arr.findFirst(history.entries, (entry) => entry.verb === "unit.pins.changed").pipe(
+                Option.map((entry) => entry.detail),
+                Option.getOrNull,
+              ),
+              { from: "2", to: "1", released: true },
+            );
+            const control = yield* FakeEngineControl;
+            const idle = yield* control.created;
+            assert.deepStrictEqual(idle, [], "nothing started by itself");
+
+            yield* answers(
+              send(`/v1/units/${first.id}/actions/start`, { method: "POST", cookie: admin }),
+              200,
+            );
+            yield* TestLifecycle.started(first.id);
+            const created = yield* control.created;
+            assert.deepStrictEqual(
+              Arr.map(created, (body) => body.body.HostConfig.CpusetCpus),
+              ["1"],
+            );
+          }),
+        { cores: host.cores },
+      );
+    });
+
     it.effect(
       "starts anyway when the node's cores cannot be read, on a host whose IDs skip",
       () => {

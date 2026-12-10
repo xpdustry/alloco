@@ -67,11 +67,9 @@ function PowerButton({
   const power = useUnitPower(unit.id, verb);
   if (!gate.allowed) return null;
   return (
-    <AlertAction>
-      <Button size="sm" loading={power.pending} disabled={power.locked} onClick={power.run}>
-        {children}
-      </Button>
-    </AlertAction>
+    <Button size="sm" loading={power.pending} disabled={power.locked} onClick={power.run}>
+      {children}
+    </Button>
   );
 }
 
@@ -210,32 +208,42 @@ const gonePins = (unit: Unit, map: Schemas["NodeCores"] | undefined) => {
 function PinsGoneAlert({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   const edit = useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } });
   const gone = gonePins(unit, useQuery(nodeCoresQuery).data);
+  // The node offers every pinned core again, as after a VM grew back: starting needs no edit.
+  const back = gone !== null && gone.length === 0;
   return (
     <Alert variant="destructive">
       <CircleX />
       <AlertTitle>Pinned cores are no longer available</AlertTitle>
       <AlertDescription>
-        {gone === null || gone.length === 0
+        {gone === null || back
           ? ""
           : `${gone.length === 1 ? "Core" : "Cores"} ${CpuSet.format(gone)} ${gone.length === 1 ? "is" : "are"} gone from this node. `}
         alloco stopped starting it.{" "}
-        {edit.allowed
-          ? "Edit its pins in Settings, then start it."
-          : "Ask someone who manages this server to edit its pins."}
+        {back
+          ? "The node offers its cores again: start it, or edit its pins."
+          : edit.allowed
+            ? "Edit its pins in Settings: it stays stopped until you start it."
+            : "Ask someone who manages this server to edit its pins."}
       </AlertDescription>
-      {edit.allowed ? (
-        <AlertAction>
+      <AlertAction>
+        {back ? (
+          <PowerButton unit={unit} verb="start">
+            <Play />
+            Start
+          </PowerButton>
+        ) : null}
+        {edit.allowed ? (
           <Button size="sm" onClick={() => navigate(paths.server(org, unit.id, "settings"))}>
             <Icon name="cpu" />
             Edit pins
           </Button>
-        </AlertAction>
-      ) : null}
+        ) : null}
+      </AlertAction>
     </Alert>
   );
 }
 
-function HaltedAlert({ org, unit }: { readonly org: string; readonly unit: Unit }) {
+export function HaltedAlert({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   if (unit.observedState !== "halted") return null;
   if (unit.runtime.haltedReason === "pins_unavailable") {
     return <PinsGoneAlert org={org} unit={unit} />;
@@ -247,10 +255,12 @@ function HaltedAlert({ org, unit }: { readonly org: string; readonly unit: Unit 
       <AlertDescription>
         This server crashed 3 times within 10 minutes, so alloco stopped restarting it.
       </AlertDescription>
-      <PowerButton unit={unit} verb="start">
-        <Play />
-        Start
-      </PowerButton>
+      <AlertAction>
+        <PowerButton unit={unit} verb="start">
+          <Play />
+          Start
+        </PowerButton>
+      </AlertAction>
     </Alert>
   );
 }
