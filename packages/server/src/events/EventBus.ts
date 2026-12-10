@@ -96,7 +96,7 @@ const make = Effect.fn("EventBus.make")(function* (options: Options = {}) {
   const bootEpoch = yield* Ids.unprefixed();
 
   // Single-threaded JS execution makes each synchronous block below atomic.
-  let ring: Array<Entry> = [];
+  const ring: Array<Entry> = [];
   /** Highest event sequence evicted from the ring (sequences start at 1). */
   let evictedThrough = 0;
   const subscribers = new Set<Subscriber>();
@@ -106,7 +106,8 @@ const make = Effect.fn("EventBus.make")(function* (options: Options = {}) {
     const dropped = Math.max(expired, ring.length - maxEvents);
     if (dropped <= 0) return;
     evictedThrough = ring[dropped - 1]?.eventSeq ?? evictedThrough;
-    ring = ring.slice(dropped);
+    // In place: once full, every commit evicts, and a copy would churn the whole ring each time.
+    ring.splice(0, dropped);
   };
 
   const overflow = (subscriber: Subscriber) => {
