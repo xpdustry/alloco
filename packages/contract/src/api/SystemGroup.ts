@@ -98,6 +98,15 @@ export class SystemGroup extends HttpApiGroup.make("system")
       success: System.RevisedStartSettings,
       error: Refusals,
     }),
+    HttpApiEndpoint.get("getDockerHubCredential", "/system/registry/docker-hub", {
+      success: System.DockerHubCredential,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.put("updateDockerHubCredential", "/system/registry/docker-hub", {
+      payload: System.DockerHubCredentialUpdate,
+      success: System.DockerHubCredential,
+      error: Refusals,
+    }),
     HttpApiEndpoint.get("listSystemBackups", "/system/backups", {
       success: System.SystemBackupList,
       error: UpstreamRefusals,

@@ -16,10 +16,10 @@ const Hostname = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2
     "A DNS hostname. Prefix with `*.` to claim a wildcard (requires an HTTP port and a Cloudflare DNS integration).",
 });
 
-export const IntegrationKind = Schema.Literals(["cloudflare", "git", "s3"]).annotate({
+export const IntegrationKind = Schema.Literals(["cloudflare", "git", "s3", "registry"]).annotate({
   identifier: "IntegrationKind",
   description:
-    "`cloudflare` issues DNS-01 certificates and manages DNS records; `git` lets builds fetch private repositories; `s3` connects to an S3-compatible object store for backups.",
+    "`cloudflare` issues DNS-01 certificates and manages DNS records; `git` lets builds fetch private repositories; `s3` connects to an S3-compatible object store for backups; `registry` lets the organisation's servers pull private images from an OCI registry.",
 });
 export type IntegrationKind = typeof IntegrationKind.Type;
 
@@ -30,6 +30,7 @@ export const Integration = Schema.Struct({
   kind: IntegrationKind,
   address: Schema.String,
   accessKeyId: Schema.NullOr(Schema.String),
+  username: Schema.NullOr(Schema.String),
   hasCredential: Schema.Boolean,
   revision: Revision,
   createdAt: Schema.DateTimeUtcFromString,
@@ -37,16 +38,21 @@ export const Integration = Schema.Struct({
 }).annotate({
   identifier: "Integration",
   description:
-    "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. `accessKeyId` applies only to `s3`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
+    "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. `accessKeyId` applies only to `s3`, `username` only to `registry`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
 });
 export type Integration = typeof Integration.Type;
 
 const Credential = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)).annotate({
-  description: "Write-only: sealed when stored, never returned. For `s3`, the secret access key.",
+  description:
+    "Write-only: sealed when stored, never returned. For `s3`, the secret access key; for `registry`, the password or access token.",
 });
 
 const AccessKeyId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)).annotate({
   description: "The S3 access key id: required for `s3`, refused for other kinds.",
+});
+
+const Username = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)).annotate({
+  description: "The registry username: required for `registry`, refused for other kinds.",
 });
 
 export const IntegrationCreate = Schema.Struct({
@@ -54,6 +60,7 @@ export const IntegrationCreate = Schema.Struct({
   kind: IntegrationKind,
   address: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253)),
   accessKeyId: Schema.optionalKey(AccessKeyId),
+  username: Schema.optionalKey(Username),
   credential: Credential,
 }).annotate({ identifier: "IntegrationCreate" });
 export type IntegrationCreate = typeof IntegrationCreate.Type;
@@ -63,11 +70,12 @@ export const IntegrationUpdate = Schema.Struct({
   name: Schema.optionalKey(Name),
   address: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253))),
   accessKeyId: Schema.optionalKey(AccessKeyId),
+  username: Schema.optionalKey(Username),
   credential: Schema.optionalKey(Credential),
 }).annotate({
   identifier: "IntegrationUpdate",
   description:
-    "A new `credential` or `accessKeyId` replaces the old one; leaving either out keeps it.",
+    "A new `credential`, `accessKeyId` or `username` replaces the old one; leaving it out keeps it.",
 });
 export type IntegrationUpdate = typeof IntegrationUpdate.Type;
 
