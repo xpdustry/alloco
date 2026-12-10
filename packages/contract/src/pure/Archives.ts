@@ -1,5 +1,5 @@
 /**
- * Archive formats supported by Files. The node detects formats by content when unpacking;
+ * Archive formats supported by Files, and how large an archive of a volume may be. The node detects formats by content when unpacking;
  * filenames only determine which formats to offer in the UI and which format to pack.
  * Zero imports so the panel can bundle this directly.
  */
@@ -33,3 +33,13 @@ export const formatOf = (name: string): Format | undefined =>
 /** Returns whether `name` has an archive suffix that Files can unpack. */
 export const isArchive = (name: string) =>
   formatOf(name) !== undefined || endsWithAny(name, READ_ONLY);
+
+/**
+ * The largest archive that may hold what fits in `roomBytes`. A tar adds a 512-byte header per
+ * entry (more with PAX names) and pads each file to 512 bytes, and zstd frames incompressible
+ * blocks, so a full volume's archive can outgrow the volume: 8,160 files of 16 KiB fill 128 MiB
+ * and tar to 2.7% more. The workers check the exact footprint as they land it, so this bound is
+ * generous: it refuses only what can never fit.
+ */
+export const archiveRoomOf = (roomBytes: number) =>
+  roomBytes + Math.max(1024 * 1024, Math.ceil(roomBytes / 16));

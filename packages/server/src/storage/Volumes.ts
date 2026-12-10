@@ -1,4 +1,5 @@
 import { Access, Ids, Ownership } from "@alloco/contract";
+import { Retention } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -216,28 +217,40 @@ const claimForDelete = Effect.fn("Volumes.claimForDelete")(function* (
   `.pipe(Rows.count);
   if (locked > 0) return yield* OperationBusy.make({ locks: [lock] });
   const backups = yield* backupsHolding(current.id);
-  const kept = Arr.filter(backups, (backup) => backup.state !== "failed");
+  if (backups.some((backup) => backup.kind === "uploaded" && backup.state === "running")) {
+    return yield* Conflict.make({
+      code: "volume_in_use",
+      detail: "An archive is being uploaded into this volume. Wait for it, or cancel it, first.",
+    });
+  }
+  const kept = Arr.filter(
+    backups,
+    (backup) => !Retention.isTransfer(backup.kind) && backup.state !== "failed",
+  );
   if (kept.length > 0 && !deleteBackups) {
     return yield* VolumeHasBackups.make({ backups: kept.length });
   }
-  if (!deleteBackups) return { ids: [], events: [] };
-  if (backups.some((backup) => backup.state === "running")) {
+  // Exports and uploads always go with their volume.
+  const doomed = deleteBackups
+    ? backups
+    : Arr.filter(backups, (backup) => Retention.isTransfer(backup.kind));
+  if (doomed.some((backup) => backup.state === "running")) {
     return yield* Conflict.make({
       code: "volume_in_use",
       detail: "A backup is running. Wait for it to finish before deleting the volume.",
     });
   }
-  if (backups.some((backup) => backup.pinned > 0)) {
+  if (doomed.some((backup) => backup.pinned > 0)) {
     return yield* Conflict.make({
       code: "backup_in_use",
       detail: "A restore is using a backup. Wait for it to finish before deleting the volume.",
     });
   }
-  const claims = yield* Effect.forEach(backups, (backup) => claimDeletion(backup, now), {
+  const claims = yield* Effect.forEach(doomed, (backup) => claimDeletion(backup, now), {
     concurrency: 1,
   });
   return {
-    ids: Arr.map(backups, (backup) => backup.id),
+    ids: Arr.map(doomed, (backup) => backup.id),
     events: Arr.flatMap(claims, (claim) => claim.events),
   };
 });
