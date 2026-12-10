@@ -26,9 +26,11 @@ import * as WebSocketTransport from "#api/WebSocketTransport.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import * as DnsCheck from "#catalog/DnsCheck.ts";
 import * as GatewayLayer from "#catalog/GatewayLayer.ts";
+import { HostCores } from "#catalog/NodeCores.ts";
 import * as NodeIdentity from "#catalog/NodeIdentity.ts";
 import { Projects } from "#catalog/Projects.ts";
 import { Recipes } from "#catalog/Recipes.ts";
+import { Units } from "#catalog/Units.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import type { CreateBody } from "#engine/Hardening.ts";
 import { archive, entry } from "#engine/TestTar.ts";
@@ -44,6 +46,7 @@ import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
 import * as FakeHelpers from "#lifecycle/FakeHelpers.ts";
 import { UnitChanges } from "#lifecycle/UnitChanges.ts";
 import * as UnitProbes from "#lifecycle/UnitProbes.ts";
+import { UnitReconciler } from "#lifecycle/UnitReconciler.ts";
 import * as Logger from "#observability/Logger.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
@@ -99,7 +102,49 @@ export interface Options {
   readonly origins?: ReadonlyArray<URL> | undefined;
   /** How long a `*.slow.*` archive job and a release update take; 4 seconds unless given. */
   readonly slow?: Duration.Duration | undefined;
+  /** How many logical cores the node says it has, as SMT pairs (`n` and `n + count / 2`) when even; 16 unless given. */
+  readonly cores?: number | undefined;
 }
+
+const DEFAULT_CORES = 16;
+
+/** Pairs each core with the one half the count above it, as Linux numbers SMT threads on x86. */
+const fakeCores = (count: number): HostCores => {
+  const half = count / 2;
+  return {
+    count,
+    siblings:
+      count >= 4 && count % 2 === 0
+        ? Arr.map(Arr.range(0, half - 1), (core) => [core, core + half])
+        : undefined,
+  };
+};
+
+/** Pins paper, map and lobby: map shares one core with paper, whose sibling map also takes. */
+const pinSeeded = Effect.fn("FakeNode.pinSeeded")(function* (
+  admin: PrincipalLoader.Principal,
+  project: Ids.ProjectId,
+) {
+  const { count } = yield* HostCores;
+  const half = Math.floor(count / 2);
+  const on = (cores: ReadonlyArray<number>) =>
+    [...new Set(Arr.map(cores, (core) => core % count))].sort((a, b) => a - b);
+  const pins: Readonly<Record<string, ReadonlyArray<number>>> = {
+    paper: on([0, 1, half, half + 1]),
+    map: on([half + 1, 2, half + 2]),
+    lobby: on([3, half + 3]),
+  };
+  const changes = yield* UnitChanges;
+  const { value: units } = yield* (yield* Units).list(admin, project);
+  for (const unit of units) {
+    const cpuPins = pins[unit.name];
+    if (cpuPins === undefined) continue;
+    yield* changes.update(admin, unit.id, { revision: unit.revision, cpuPins });
+  }
+  const paper = Arr.findFirst(units, (unit) => unit.name === "paper");
+  // Paper started before it was pinned: restart it onto its cores.
+  if (paper._tag === "Some") yield* (yield* UnitReconciler).restart(admin, paper.value.id);
+});
 
 const PASSWD = `root:x:0:0:root:/root:/bin/bash
 daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin
@@ -331,6 +376,7 @@ const seed = Effect.fn("FakeNode.seed")(function* () {
       cmd: ["serve", "--port", "8080"],
     },
     ports: [{ containerPort: 8080, protocol: "tcp", http: true }],
+    start: true,
   });
   // A cutover under way: the server being replaced still holds 25565 outside alloco, so starting
   // the staged one is refused until it stops.
@@ -351,6 +397,7 @@ const seed = Effect.fn("FakeNode.seed")(function* () {
       { containerPort: 25565, protocol: "udp", hostPort: 25565 },
     ],
   });
+  yield* pinSeeded(admin, project.id);
   return { org, project: project.id };
 });
 
@@ -385,6 +432,7 @@ export const layer = (options: Options) => {
     Layer.provide(Logger.keepingLayer(LogFile.writer(logDirOf(options)).write)),
     Layer.provideMerge(NodeFileSystem.layer),
     Layer.provideMerge(NodePath.layer),
+    Layer.provide(Layer.succeed(HostCores, fakeCores(options.cores ?? DEFAULT_CORES))),
   );
 };
 

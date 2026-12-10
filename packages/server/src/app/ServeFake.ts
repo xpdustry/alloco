@@ -31,6 +31,7 @@ const Main = Layer.unwrap(
     const origins = yield* Origins;
     // The smoke suite shortens the waits a person watching the fake node should see.
     const slow = yield* Config.Duration("ALLOCO_FAKE_SLOW").pipe(Config.option);
+    const cores = yield* Config.Int("ALLOCO_FAKE_CORES").pipe(Config.option);
     const dataDir = yield* FakeNode.tempDataDir;
     const minimumLevel = yield* Logger.minimumLevelConfig("ALLOCO_LOG_LEVEL");
     return FakeNode.layer({
@@ -39,6 +40,7 @@ const Main = Layer.unwrap(
       panelDir,
       origins,
       slow: Option.getOrUndefined(slow),
+      cores: Option.getOrUndefined(cores),
     }).pipe(Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, minimumLevel)));
   }),
 ).pipe(Layer.provide(NodeFileSystem.layer));
