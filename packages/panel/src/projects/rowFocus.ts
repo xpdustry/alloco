@@ -7,12 +7,16 @@ export const REMOVE_MARK = { "data-row-remove": "" } as const;
 export const useRowFocus = () => {
   const list = useRef<HTMLUListElement>(null);
   const add = useRef<HTMLButtonElement>(null);
+  // Two frames: inside a dialog, Base UI's focus manager takes the removed button's focus back to
+  // the popup on the next frame, and this has to land after it.
   const removed = (index: number) =>
-    requestAnimationFrame(() => {
-      const buttons = [
-        ...(list.current?.querySelectorAll<HTMLButtonElement>("[data-row-remove]") ?? []),
-      ];
-      (buttons[Math.min(index, buttons.length - 1)] ?? add.current)?.focus();
-    });
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const buttons = [
+          ...(list.current?.querySelectorAll<HTMLButtonElement>("[data-row-remove]") ?? []),
+        ];
+        (buttons[Math.min(index, buttons.length - 1)] ?? add.current)?.focus();
+      }),
+    );
   return { list, add, removed };
 };
