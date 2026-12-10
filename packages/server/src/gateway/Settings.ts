@@ -1,5 +1,6 @@
 import { Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
@@ -68,3 +69,48 @@ export const write = (settings: Settings, now: number) =>
     Rows.one(RevisionRow),
     Effect.map((row) => row.gateway_revision),
   );
+
+/**
+ * The config Caddy ran before a log release, sealed as it holds DNS tokens, and the hash of the
+ * release's step: kept apart from `$.gateway` so writing it moves no gateway revision.
+ */
+const Release = Schema.Struct({
+  hash: Schema.String,
+  step: Schema.String,
+  sealed: Schema.Uint8ArrayFromBase64,
+});
+export type Release = typeof Release.Type;
+
+const ReleaseRow = Schema.Struct({ release: Schema.Unknown });
+const decodeRelease = Schema.decodeUnknownEffect(Schema.NullOr(Schema.fromJsonString(Release)));
+const encodeRelease = Schema.encodeEffect(Schema.fromJsonString(Release));
+
+/** Fails with a `SchemaError` on a malformed release, which a restart can drop rather than die on. */
+export const readRelease = SqlClient.SqlClient.use(
+  (sql) => sql`
+    SELECT json_extract(settings_json, '$.gatewayRelease') AS release
+    FROM installation WHERE singleton = 1
+  `,
+).pipe(
+  Rows.one(ReleaseRow),
+  Effect.flatMap((row) => decodeRelease(row.release)),
+  Effect.map(Option.fromNullishOr),
+);
+
+export const writeRelease = Effect.fn("GatewaySettings.writeRelease")(function* (
+  release: Option.Option<Release>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  if (Option.isNone(release)) {
+    yield* sql`
+      UPDATE installation SET settings_json = json_remove(settings_json, '$.gatewayRelease')
+      WHERE singleton = 1
+    `;
+    return;
+  }
+  const encoded = yield* encodeRelease(release.value);
+  yield* sql`
+    UPDATE installation SET settings_json = json_set(settings_json, '$.gatewayRelease', json(${encoded}))
+    WHERE singleton = 1
+  `;
+});

@@ -25,6 +25,7 @@ import { Authorizer } from "#access/Authorizer.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { CommitCoordinator, type CommitFailure } from "#store/Commit.ts";
+import { KeyRing } from "#store/KeyRing.ts";
 import { installationId, ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
@@ -267,6 +268,19 @@ const REFUSALS_KEPT = 2;
 /** An overlay Caddy refused is tried again this long after, as what it needs may have come up since. */
 const OVERLAY_RETRY = Duration.minutes(5);
 
+/** The config Caddy ran before a release took its log files, and the hash of that release's step. */
+interface Released {
+  readonly hash: string;
+  readonly config: Redacted.Redacted<string>;
+  readonly step: string;
+}
+
+/** A saved release as a restart finds it, and the key it is saved under, if any. */
+interface Recovered {
+  readonly saved: string | null;
+  readonly release: Option.Option<Released>;
+}
+
 const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const readDb = yield* ReadDb;
   const secrets = yield* Secrets;
@@ -275,6 +289,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const authorizer = yield* Authorizer;
   const routeSignal = yield* RouteSignal;
   const commits = yield* CommitCoordinator;
+  const keyRing = yield* KeyRing;
   const installation = yield* installationId;
 
   const accessLog = options.accessLog ?? GatewayConfig.ACCESS_LOG;
@@ -311,17 +326,81 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const forced = yield* Ref.make(false);
   const served = yield* Ref.make<ReadonlyArray<string>>([]);
   const lastRead = yield* Ref.make<Option.Option<string | null>>(Option.none());
+  const releaseAad = {
+    table: "installation",
+    rowId: installation,
+    scope: "node",
+    keyName: "gateway-release",
+  };
+  const keyOf = (release: Option.Option<Released>) =>
+    Option.getOrNull(Option.map(release, (was) => `${was.hash} ${was.step}`));
   /**
-   * The config Caddy ran before a release took its log files, kept from before the release's `step`
-   * is sent for as long as Caddy may run that step: a lost reply leaves it unknown whether it does.
+   * Recovers the release a previous run saved. Its config carries that run's proxy token, which
+   * this one no longer accepts: the token is swapped for this run's before it is ever loaded back.
+   * What cannot be read is dropped, and the next pass deletes it.
    */
-  const released = yield* Ref.make<
-    Option.Option<{
-      readonly hash: string;
-      readonly config: Redacted.Redacted<string>;
-      readonly step: string;
-    }>
-  >(Option.none());
+  const recovered = yield* readDb.read(GatewaySettings.readRelease).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.succeed<Recovered>({ saved: null, release: Option.none() }),
+        onSome: (stored) =>
+          Effect.map(keyRing.open(releaseAad, stored.sealed), (sealed): Recovered => {
+            const config = GatewayConfig.withProxyToken(Redacted.value(sealed), proxyToken);
+            return {
+              saved: `${stored.hash} ${stored.step}`,
+              release: Option.some<Released>({
+                hash: GatewayConfig.hashOf(config) ?? stored.hash,
+                config: Redacted.make(config),
+                step: stored.step,
+              }),
+            };
+          }),
+      }),
+    ),
+    Effect.catch((error) =>
+      Effect.as(Effect.logWarning("gateway log release not recovered", error), {
+        saved: "unreadable",
+        release: Option.none(),
+      } satisfies Recovered),
+    ),
+  );
+  /**
+   * Kept from before a release's `step` is sent for as long as Caddy may run that step: a lost
+   * reply leaves it unknown whether it does. Saved, as Caddy keeps running the step when alloco
+   * stops before putting the logs back.
+   */
+  const released = yield* Ref.make(recovered.release);
+  /** The key of the release saved on disk, which lags `released` while saving it fails. */
+  const saved = yield* Ref.make<string | null>(recovered.saved);
+
+  /** Saves `next` before it stands: a release's step is not sent unless the config to undo it is kept. */
+  const setReleased = Effect.fn("CaddySync.setReleased")(function* (next: Option.Option<Released>) {
+    if (keyOf(next) !== (yield* Ref.get(saved))) {
+      const stored = Option.isNone(next)
+        ? Option.none()
+        : Option.some<GatewaySettings.Release>({
+            hash: next.value.hash,
+            step: next.value.step,
+            sealed: yield* keyRing.seal(releaseAad, next.value.config),
+          });
+      yield* commits.commit(Effect.as(GatewaySettings.writeRelease(stored), { result: undefined }));
+      yield* Ref.set(saved, keyOf(next));
+    }
+    yield* Ref.set(released, next);
+  });
+
+  /**
+   * Moves `released` back once Caddy is off the step. Saving it is best effort: a release left
+   * saved names a step Caddy does not run, which the next pass saves again.
+   */
+  const dropReleased = (next: Option.Option<Released> = Option.none()) =>
+    setReleased(next).pipe(
+      Effect.catch((error) =>
+        Ref.set(released, next).pipe(
+          Effect.andThen(Effect.logWarning("gateway log release not forgotten", error)),
+        ),
+      ),
+    );
 
   const readSnapshot = readDb
     .snapshotRead(
@@ -520,7 +599,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
    * first, unlogging for as long as the second takes. That load is not saved for a restart to resume,
    * and a refusal of it is not the push's to stop: the config still goes, and the files keep their
    * rotation. If Caddy then refuses the config, the config it ran before is loaded again, even when
-   * the reply to the first load was lost.
+   * the reply to the first load was lost or alloco restarted in between.
    */
   const releaseStaleLogs = Effect.fn("CaddySync.releaseStaleLogs")(function* (
     config: GatewayConfig.Rendered,
@@ -537,22 +616,27 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     const prior = yield* Ref.get(released);
     const hash = Option.isSome(prior) ? prior.value.hash : GatewayConfig.hashOf(held);
     const stepHash = GatewayConfig.hashOf(step);
-    yield* Ref.set(
-      released,
-      hash === undefined || stepHash === undefined
-        ? Option.none()
-        : Option.some({
-            hash,
-            config: Option.isSome(prior) ? prior.value.config : Redacted.make(held),
-            step: stepHash,
-          }),
+    const saved = yield* Effect.result(
+      setReleased(
+        hash === undefined || stepHash === undefined
+          ? Option.none()
+          : Option.some({
+              hash,
+              config: Option.isSome(prior) ? prior.value.config : Redacted.make(held),
+              step: stepHash,
+            }),
+      ),
     );
+    if (Result.isFailure(saved)) {
+      yield* Effect.logWarning("gateway log files not released", { files, detail: saved.failure });
+      return;
+    }
     const result = yield* send(Redacted.make(step));
     if (Result.isSuccess(result)) {
       yield* Effect.logInfo("gateway log files released to take a new rotation", { files });
       return;
     }
-    if (result.failure._tag === "CaddyRejected") yield* Ref.set(released, prior);
+    if (result.failure._tag === "CaddyRejected") yield* dropReleased(prior);
     yield* Effect.logWarning("gateway log files not released", {
       files,
       detail: scrub(describe(result.failure).message, secretValues),
@@ -576,7 +660,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       Result.isSuccess(result) ||
       (yield* Effect.result(observe).pipe(Effect.map(Result.getOrUndefined))) === held.value.hash;
     if (back) {
-      yield* Ref.set(released, Option.none());
+      yield* dropReleased();
       yield* Effect.logWarning("gateway log files put back: Caddy refused the new config", {
         detail: refusal,
       });
@@ -593,6 +677,15 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     );
   });
 
+  /**
+   * Forgets a release once Caddy runs anything but its step, and saves that again when an earlier
+   * save failed, before any early return: a pass that finds Caddy synced must still retry it.
+   */
+  const settleReleased = Effect.fn("CaddySync.settleReleased")(function* (running: string | null) {
+    const was = yield* Ref.get(released);
+    yield* dropReleased(Option.filter(was, (release) => release.step === running));
+  });
+
   /** Brings Caddy to `config`, unless it already runs it or refused it before, `retry` ago at most. */
   const tryLoad = Effect.fn("CaddySync.tryLoad")(function* (
     config: GatewayConfig.Rendered,
@@ -600,10 +693,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     secretValues: ReadonlyArray<string>,
     retry?: Duration.Duration,
   ) {
-    yield* Ref.update(
-      released,
-      Option.filter((was) => was.step === running),
-    );
+    yield* settleReleased(running);
     if (running === config.hash) return { _tag: "synced", pushed: false } satisfies Tried;
     const now = yield* Clock.currentTimeMillis;
     const before = (yield* Ref.get(refused)).get(config.hash);
@@ -635,7 +725,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     // Verify by reading back Caddy's active config even if `/load` failed mid-reply.
     const after = yield* Effect.result(observe);
     if (Result.isSuccess(after) && after.success === config.hash) {
-      yield* Ref.set(released, Option.none());
+      yield* dropReleased();
       return { _tag: "synced", pushed: true } satisfies Tried;
     }
     const error = Result.isFailure(loaded)
@@ -738,6 +828,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       return "rejected";
     }
     if (Option.isSome(full) && before.success === full.value.config.hash) {
+      yield* settleReleased(before.success);
       yield* settled(wanted, {
         state: "applied",
         detail: GatewayConfig.describeOverlay(full.value.overlay),

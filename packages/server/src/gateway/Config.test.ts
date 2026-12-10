@@ -151,6 +151,46 @@ describe("gateway/Config", () => {
     }),
   );
 
+  it.effect("swaps only the token the panel proxy sets, never an overlay's same-named header", () =>
+    Effect.gen(function* () {
+      const header = GatewayConfig.PROXY_TOKEN_HEADER;
+      const overlay = {
+        handlers: [
+          { handler: "headers", response: { set: { [header]: ["public"] } } },
+          { handler: "static_response", headers: { [header]: ["public"] }, status_code: 200 },
+          {
+            handler: "reverse_proxy",
+            upstreams: [{ dial: "127.0.0.1:9000" }],
+            headers: { request: { set: { [header]: ["operator"] } } },
+          },
+        ],
+      };
+      const stale = Redacted.value(
+        GatewayConfig.render(
+          desired({
+            panel: {
+              hostname: "panel.example.com",
+              port: PANEL_PORT,
+              proxyToken: Redacted.make("old-token"),
+            },
+            overlay,
+          }),
+        ).json,
+      );
+      const before = yield* decodeJson(stale);
+      const after = yield* decodeJson(GatewayConfig.withProxyToken(stale, Redacted.make("new")));
+      const [, panel, tenant] = routesOf(after);
+      assert.deepStrictEqual(at(panel, "handle", 0, "headers", "request", "set", header), ["new"]);
+      assert.deepStrictEqual(tenant, routesOf(before)[2]);
+      assert.deepStrictEqual(at(tenant, "handle", 1, "headers", header), ["public"]);
+      // Nothing else moves: putting the panel's token back is all the swap does.
+      const restored = yield* decodeJson(
+        GatewayConfig.withProxyToken(GatewayConfig.canonical(after), Redacted.make("old-token")),
+      );
+      assert.deepStrictEqual(restored, before);
+    }),
+  );
+
   it.effect("serves only active domains, so waiting ones never reach ACME", () =>
     Effect.gen(function* () {
       const rendered = GatewayConfig.render(
