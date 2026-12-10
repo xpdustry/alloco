@@ -44,8 +44,11 @@ import { Backups } from "./Backups.ts";
 import * as BackupSteps from "./BackupSteps.ts";
 import {
   encodeDestination,
+  excludedBy,
   exists,
   firstRecord,
+  includeManagedFiles,
+  managedEula,
   MiB,
   onNode,
   present,
@@ -55,12 +58,107 @@ import {
   retainOne,
   type Scene,
   server,
+  statesOf,
   VOLUME_ARCHIVE,
   workerJobs,
   write,
 } from "./TestBackups.ts";
 
 layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
+  it.effect("exports a copy for download, quiescing writers and leaving managed files out", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const writer = yield* server(scene, "paper", "game");
+        yield* managedEula(writer);
+        // Even a volume whose backups keep managed files exports without them.
+        yield* includeManagedFiles(scene, true);
+        const backups = yield* Backups;
+        const taken = yield* backups.backup(scene.admin, scene.volume.id, "export");
+        const exported = yield* ran(Effect.succeed(taken));
+        assert.strictEqual(exported.state, "done", exported.error ?? "");
+        const states = yield* statesOf([writer]);
+        assert.deepStrictEqual(states, ["running"]);
+        const excluded = yield* excludedBy("backup");
+        assert.deepStrictEqual(excluded, [["eula.txt"]]);
+        const [record] = yield* recordsOf(scene.admin, scene.project.id);
+        const now = yield* Clock.currentTimeMillis;
+        assert.deepInclude(record, {
+          id: taken.backupId,
+          kind: "export",
+          state: "done",
+          format: "tar.zst",
+          includesManagedFiles: false,
+        });
+        assert.strictEqual(
+          record?.expiresAt?.epochMilliseconds,
+          now + Retention.EXPORT_KEPT_HOURS * 60 * 60 * 1000,
+        );
+        const download = yield* backups.download(scene.admin, taken.backupId);
+        assert.strictEqual(download.format, "tar.zst");
+        const chunks = yield* Stream.runCollect(download.bytes);
+        assert.deepStrictEqual(Buffer.concat(chunks), Buffer.from(VOLUME_ARCHIVE));
+        const history =
+          yield* TestAccess.select`SELECT verb FROM history_entry WHERE verb LIKE 'volume.%'`;
+        assert.deepStrictEqual(history, [["volume.export"]]);
+      }),
+    ),
+  );
+
+  it.effect("keeps a volume's latest export, past the manual limit, until it expires", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const backups = yield* Backups;
+        yield* write(
+          Effect.flatMap(
+            SqlClient.SqlClient,
+            (sql) =>
+              sql`
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${Retention.MANUAL_BACKUPS_MAX})
+                INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
+                  format, object_key, state, size_bytes, sha256, created_at, finished_at)
+                SELECT 'bak_manual' || i, ${scene.project.id}, ${scene.volume.id}, 'world',
+                  '{"kind":"local"}', 'manual', 'tar.zst', 'manual' || i, 'done', 1, 'aa', 0, 0
+                FROM n
+              `,
+          ),
+        );
+        const first = yield* backups.backup(scene.admin, scene.volume.id, "export");
+        const earlier = yield* ran(Effect.succeed(first));
+        assert.strictEqual(earlier.state, "done", earlier.error ?? "");
+        const second = yield* backups.backup(scene.admin, scene.volume.id, "export");
+        const latest = yield* ran(Effect.succeed(second));
+        assert.strictEqual(latest.state, "done");
+        const exportsOf = TestAccess.select`SELECT id FROM backup WHERE kind = 'export' ORDER BY id`;
+        yield* backups.settle;
+        const kept = yield* exportsOf;
+        assert.deepStrictEqual(kept, [[second.backupId]], "the newer one replaces it");
+        yield* TestClock.adjust(`${Retention.EXPORT_KEPT_HOURS} hours`);
+        yield* backups.settle;
+        const expired = yield* exportsOf;
+        assert.deepStrictEqual(expired, [], "it expires");
+      }),
+    ),
+  );
+
+  it.effect("refuses a backup or export of a volume no server has used", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const volumes = yield* Volumes.Volumes;
+        const fresh = yield* volumes.create(scene.admin, scene.project.id, {
+          name: "fresh",
+          capBytes: 64 * MiB,
+          ownerUid: 1000,
+          ownerGid: 1000,
+        });
+        const backups = yield* Backups;
+        for (const kind of ["manual", "export"] as const) {
+          const refused = yield* Effect.flip(backups.backup(scene.admin, fresh.id, kind));
+          assert.deepInclude(refused, { _tag: "Conflict", code: "backup_unavailable" });
+        }
+      }),
+    ),
+  );
+
   it.effect("never deletes a restore's source from under it, whichever comes first", () =>
     onNode((scene) =>
       Effect.gen(function* () {
@@ -313,7 +411,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
               )
             : run,
         );
-        const manual = yield* backups.backup(scene.admin, scene.volume.id);
+        const { operationId: manual } = yield* backups.backup(scene.admin, scene.volume.id);
         yield* Deferred.await(copying);
         const scheduled = yield* Effect.flip(backups.scheduled(scene.volume.id));
         yield* Deferred.succeed(letCopy, undefined);
@@ -454,9 +552,9 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
                 SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${Retention.MANUAL_BACKUPS_MAX - 1}
               )
               INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
-                object_key, state, size_bytes, sha256, created_at)
+                format, object_key, state, size_bytes, sha256, created_at)
               SELECT 'bak_copy' || i, project_id, volume_id, volume_name, destination_json, kind,
-                object_key || i, state, size_bytes, sha256, created_at
+                format, object_key || i, state, size_bytes, sha256, created_at
               FROM backup, n WHERE id = ${first.id}
             `,
           ),
@@ -763,7 +861,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           yield* Ref.set(scene.script.restoreResult, {
             status: "disk_full",
             detail: "large: write /v/large: no space left on device",
-            deleted: true,
+            mutated: true,
           });
           const first = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: true }));
           assert.include(first.error ?? "", "Restore the retained safety backup");
@@ -854,10 +952,10 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
               SqlClient.SqlClient.use(
                 (sql) => sql`
                 INSERT INTO backup (id, project_id, backup_policy_id, volume_id, volume_name,
-                  destination_json, kind, object_key, state, size_bytes, sha256, created_at,
-                  finished_at)
+                  destination_json, kind, format, object_key, state, size_bytes, sha256,
+                  created_at, finished_at)
                 VALUES (${id}, ${scene.project.id}, ${policyId}, ${on}, 'world',
-                  '{"kind":"local"}', ${kind}, ${`${on}/${id}.tar.zst`}, ${state},
+                  '{"kind":"local"}', ${kind}, 'tar.zst', ${`${on}/${id}.tar.zst`}, ${state},
                   ${state === "failed" ? null : 1}, ${state === "failed" ? null : "aa"}, 0, 0)
               `,
               ),
@@ -927,9 +1025,9 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
               SqlClient.SqlClient.use(
                 (sql) => sql`
                 INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json,
-                  kind, object_key, state, size_bytes, sha256, created_at, finished_at)
+                  kind, format, object_key, state, size_bytes, sha256, created_at, finished_at)
                 VALUES (${id}, ${scene.project.id}, ${scene.volume.id}, 'world', '{"kind":"local"}',
-                  'safety',
+                  'safety', 'tar.zst',
                   ${`${scene.volume.id}/${id}.tar.zst`}, 'done', 1, 'aa', ${createdAt}, ${createdAt})
               `,
               ),
@@ -1646,7 +1744,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
               }),
             );
 
-          const pending = yield* backups.backup(scene.admin, scene.volume.id);
+          const { operationId: pending } = yield* backups.backup(scene.admin, scene.volume.id);
           yield* Deferred.await(uploading);
           // Backups outlive their volume: this one lands after the volume is gone.
           const volumes = yield* Volumes.Volumes;

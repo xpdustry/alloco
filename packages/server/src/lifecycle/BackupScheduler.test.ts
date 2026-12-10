@@ -77,6 +77,8 @@ const fakeBackups = (script: Script) =>
         get: unused,
         delete: unused,
         download: unused,
+        dropUnfinishedUploads: Effect.succeed(0),
+        upload: unused,
         backup: unused,
         restore: unused,
         restoreChecks: unused,
@@ -122,9 +124,9 @@ const backedUp = Effect.fn("backedUp")(function* (volume: Ids.VolumeId, at?: num
     SqlClient.SqlClient.use(
       (sql) => sql`
         INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
-          object_key, state, size_bytes, sha256, created_at, finished_at)
+          format, object_key, state, size_bytes, sha256, created_at, finished_at)
         VALUES (${id}, ${String(project[0]?.[0])}, ${volume}, 'world',
-          '{"kind":"local"}', 'scheduled', ${`${volume}/${id}.tar.zst`}, 'done', 1, 'aa', ${now}, ${now})
+          '{"kind":"local"}', 'scheduled', 'tar.zst', ${`${volume}/${id}.tar.zst`}, 'done', 1, 'aa', ${now}, ${now})
       `,
     ),
   );

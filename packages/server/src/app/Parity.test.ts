@@ -235,6 +235,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "backups.backUpVolume": { cli: "backup create", mcp: "alloco_backup_create" },
   "backups.downloadBackup": { cli: "backup download", mcp: BINARY },
   "backups.restoreBackup": { cli: "backup restore", mcp: "alloco_backup_restore" },
+  "backups.uploadVolumeArchive": { cli: "volume import", mcp: BINARY },
 
   "builds.listBuilds": { cli: "build list", mcp: "alloco_builds_list" },
   "builds.createBuild": { cli: "build create", mcp: "alloco_build_create" },

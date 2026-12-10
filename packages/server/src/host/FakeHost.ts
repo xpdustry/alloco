@@ -136,7 +136,13 @@ interface Shape {
   readonly removeCgroup: (path: string) => Effect.Effect<void>;
   /** Runs `effect` once before the next matching `operation` on `path` to inject concurrent interleavings. */
   readonly interceptOnce: (
-    operation: "setVolumeQuota" | "readFile" | "removePath" | "removeTree" | "writeFileAt",
+    operation:
+      | "setVolumeQuota"
+      | "readFile"
+      | "removePath"
+      | "removeTree"
+      | "writeFileAt"
+      | "storageOf",
     path: string,
     effect: Effect.Effect<void>,
   ) => Effect.Effect<void>;
@@ -448,20 +454,29 @@ const make = Effect.gen(function* () {
     probeNode: () => Effect.sync(() => probe),
     probeIpv6: Effect.sync(() => probe.ipv6),
     portsInUse: Effect.sync(() => ({ tcp: new Set(heldPorts.tcp), udp: new Set(heldPorts.udp) })),
-    storageOf: (path) => {
-      const mount = Arr.findFirst(
-        [...storages.keys()].toSorted((a, b) => b.length - a.length),
-        (at) => path === at || path.startsWith(`${at}/`),
-      );
-      const found = Option.match(mount, {
-        onNone: () => Option.some(probe.storageHeadroom),
-        onSome: (at) =>
-          Option.map(storages.get(at) ?? Option.none(), (storage) => ({ ...storage, device: at })),
-      });
-      return Effect.fromOption(found).pipe(
-        Effect.mapError(() => HostFsError.make({ operation: "statfs", path, detail: "ENOENT" })),
-      );
-    },
+    storageOf: (path) =>
+      Effect.andThen(
+        intercepted("storageOf", path),
+        Effect.suspend(() => {
+          const mount = Arr.findFirst(
+            [...storages.keys()].toSorted((a, b) => b.length - a.length),
+            (at) => path === at || path.startsWith(`${at}/`),
+          );
+          const found = Option.match(mount, {
+            onNone: () => Option.some(probe.storageHeadroom),
+            onSome: (at) =>
+              Option.map(storages.get(at) ?? Option.none(), (storage) => ({
+                ...storage,
+                device: at,
+              })),
+          });
+          return Effect.fromOption(found).pipe(
+            Effect.mapError(() =>
+              HostFsError.make({ operation: "statfs", path, detail: "ENOENT" }),
+            ),
+          );
+        }),
+      ),
     ensureVolumeDir: (path, owner) =>
       Effect.suspend((): Effect.Effect<void, HostFsError | SymlinkRefused> => {
         const found = entries.get(path);

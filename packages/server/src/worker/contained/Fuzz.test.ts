@@ -1,13 +1,14 @@
 /**
- * The storage-paths audit's fuzzer, directory-swap race and round trip, bounded: a few hundred
- * seeded cases here, the full run with `pnpm fuzz:archives` (its sizes in `vitest.config.ts`).
+ * The storage-paths audit's fuzzer, directory-swap race, round trip and uploaded restores,
+ * bounded: a few hundred seeded cases here, the full run with `pnpm fuzz:archives` (its sizes in
+ * `vitest.config.ts`).
  */
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 
 import { assert, describe, it } from "@effect/vitest";
 
-import { caseOf, Rng, runCase, runRace, runRoundTrip } from "./TestFuzz.ts";
+import { caseOf, Rng, runCase, runRace, runRestoreCase, runRoundTrip } from "./TestFuzz.ts";
 import { scratch, tarOf } from "./TestTrees.ts";
 
 const count = (name: string, fallback: number) => {
@@ -19,6 +20,7 @@ const count = (name: string, fallback: number) => {
 const CASES = count("ALLOCO_FUZZ_CASES", 300);
 const RACES = count("ALLOCO_RACE_RUNS", 24);
 const ROUND_TRIPS = count("ALLOCO_ROUND_TRIPS", 150);
+const RESTORES = count("ALLOCO_RESTORE_CASES", 200);
 const SEED = count("ALLOCO_FUZZ_SEED", 404);
 /** The slowest a case may be: the deepest path any archive may hold is a few hundred directories. */
 const CASE_MS = 5000;
@@ -50,6 +52,32 @@ describe("Extract under fuzzing", () => {
       // Both verdicts come up: the generator still reaches past the checks and through them.
       assert.isAbove((statuses["tar:ok"] ?? 0) + (statuses["zip:ok"] ?? 0), CASES / 10);
       assert.isAbove((statuses["tar:refused"] ?? 0) + (statuses["zip:refused"] ?? 0), CASES / 10);
+    },
+    LONG,
+  );
+
+  it(
+    `restores every upload whole or changes nothing, over ${RESTORES} seeded archives`,
+    async () => {
+      const work = NodePath.join(scratch(), "restore");
+      const statuses: Record<string, number> = {};
+      const failures: Array<string> = [];
+      for (let i = 0; i < RESTORES; i += 1) {
+        const seed = SEED * 1_000_003 + i;
+        const made = caseOf(seed, i % 2 === 0 ? 0.8 : 0);
+        const outcome = await runRestoreCase(work, seed, made.data);
+        statuses[outcome.status] = (statuses[outcome.status] ?? 0) + 1;
+        const problems = [
+          ...outcome.problems,
+          ...(outcome.ms > CASE_MS ? [`took ${Math.round(outcome.ms)} ms`] : []),
+        ];
+        if (problems.length > 0) {
+          failures.push(`seed ${seed} (${made.notes.join(",")}): ${problems.join(" | ")}`);
+        }
+      }
+      assert.deepStrictEqual(failures, []);
+      assert.isAbove(statuses["ok"] ?? 0, RESTORES / 10);
+      assert.isAbove(statuses["refused"] ?? 0, RESTORES / 10);
     },
     LONG,
   );

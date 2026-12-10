@@ -10,12 +10,16 @@
  * - Restoring a backup that includes managed files also requires Config write on the project, and
  *   downloading one requires revealing secrets.
  *
+ * An upload stores an archive someone sent as an `uploaded` backup on this node, restored like
+ * any other. It takes what restoring into its volume takes. The server never parses it: its
+ * restore checks it in full first. One upload arrives into a volume at a time.
+ *
  * Every sweep reconciles records with their destination: an interrupted deletion finishes, a
- * record whose archive is verifiably gone becomes `missing`, and failed and safety backups beyond
- * each volume's retention are deleted.
+ * record whose archive is verifiably gone becomes `missing`, failed and safety backups beyond
+ * each volume's retention are deleted, and so are exports and uploads past `expires_at`.
  */
-import { Access, Ids } from "@alloco/contract";
-import { Retention } from "@alloco/contract/pure";
+import { Access, Backups as Wire, Ids } from "@alloco/contract";
+import { Archives, Bytes, Retention } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -30,7 +34,7 @@ import * as Stream from "effect/Stream";
 import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Check } from "#access/Policy.ts";
-import type { Principal } from "#access/PrincipalLoader.ts";
+import { actorKey, type Principal } from "#access/PrincipalLoader.ts";
 import { BackupStore } from "#backup-store/BackupStore.ts";
 import { type Destination, digester } from "#backup-store/Destination.ts";
 import {
@@ -44,42 +48,49 @@ import * as Locks from "#ops/Locks.ts";
 import { OperationRunner, type Submission } from "#ops/OperationRunner.ts";
 import type * as Steps from "#ops/Steps.ts";
 import {
+  BackupKind,
   BackupState,
   backupChanged,
   claimDeletion,
+  forgetBackup,
+  takeCaptureSeq,
   isRestoreSource,
   pinnedBeforeRestore,
+  restoringFrom,
 } from "#storage/BackupRecords.ts";
 import * as DiskRoom from "#storage/DiskRoom.ts";
 import { isPrepared, preparationSteps } from "#storage/VolumeProvisioner.ts";
 import {
   type VolumeRecord,
   affectedMountersOf,
+  DEFAULT_BLOCK_BYTES,
+  emptyRoomOf,
   fetchVolume,
   writersOf,
 } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/Volumes.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
-import { type StoreFailure, NotFound, Conflict } from "#store/Errors.ts";
+import { type StoreFailure, NotFound, Conflict, Invalid } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
+import * as Codecs from "#worker/contained/Codecs.ts";
 
 import { fetchPolicy } from "./BackupPolicies.ts";
 import {
   backupClaims,
-  BackupKind,
   BackupRow as StepBackupRow,
   deleter,
   scratchRootOf,
   STEPS,
 } from "./BackupSteps.ts";
 import { DEFAULT_BACKUPS_DIR, NODE_LOCAL, resolver, StoredDestination } from "./BackupTargets.ts";
+import { UploadTooLarge } from "./Errors.ts";
 
 interface BackupRecord {
   readonly id: Ids.BackupId;
   readonly projectId: Ids.ProjectId;
   readonly policyId: Ids.BackupPolicyId | null;
-  readonly kind: typeof BackupKind.Type;
+  readonly kind: BackupKind;
   /** The volume and its name at backup time; it may have been deleted since. */
   readonly volume: { readonly id: Ids.VolumeId; readonly name: string };
   readonly destination: StoredDestination;
@@ -88,14 +99,17 @@ interface BackupRecord {
   readonly sha256: string | null;
   /** Whether the archive includes the volume's managed files, rendered secrets included. */
   readonly includesManagedFiles: boolean;
+  readonly format: Wire.ArchiveFormat | null;
   readonly createdAt: DateTime.Utc;
   readonly finishedAt: DateTime.Utc | null;
+  /** When an export or upload is deleted. */
+  readonly expiresAt: DateTime.Utc | null;
 }
 
 /** A finished backup's archive, streamed from its destination and verified while streaming. */
 interface Archive {
   /** `tar.zst`, or `tar` for a backup from before backups were compressed. */
-  readonly format: "tar.zst" | "tar";
+  readonly format: Wire.ArchiveFormat;
   readonly sizeBytes: number;
   readonly sha256: string;
   readonly bytes: Stream.Stream<
@@ -105,6 +119,17 @@ interface Archive {
 }
 
 type SubmitFailure = RunFailure<OperationBusy | Conflict> | NotFound | StoreFailure;
+
+type UploadFailure =
+  | RunFailure<Conflict | NotFound>
+  | NotFound
+  | Conflict
+  | Invalid
+  | UploadTooLarge
+  | BackupStoreError
+  | BackupDestinationInvalid
+  | StoreFailure
+  | CommitFailure;
 
 type ResolveFailure = Effect.Error<ReturnType<Effect.Success<typeof resolver>>>;
 
@@ -156,11 +181,18 @@ interface Shape {
     principal: Principal,
     backup: Ids.BackupId,
   ) => Effect.Effect<Archive, DownloadFailure>;
-  /** A manual backup of one volume, quiescing its writers. Kept until someone deletes it. */
+  /**
+   * A manual backup of one volume, quiescing its writers, kept until someone deletes it; or an
+   * export, a copy without managed files kept on this node for its download until it expires.
+   */
   readonly backup: (
     principal: Principal,
     volume: Ids.VolumeId,
-  ) => Effect.Effect<Ids.OperationId, SubmitFailure>;
+    kind?: "manual" | "export",
+  ) => Effect.Effect<
+    { readonly operationId: Ids.OperationId; readonly backupId: Ids.BackupId },
+    SubmitFailure
+  >;
   /** A scheduled backup run by the policy scheduler; its policy prunes it. */
   readonly scheduled: (
     volume: Ids.VolumeId,
@@ -204,6 +236,21 @@ interface Shape {
     { readonly missing: ReadonlyArray<Ids.BackupId>; readonly found: ReadonlyArray<Ids.BackupId> },
     StoreFailure | CommitFailure
   >;
+  /**
+   * At boot, before anything else runs: removes every upload still marked arriving, archive and
+   * record. No request can be sending one then, so none will finish.
+   */
+  readonly dropUnfinishedUploads: Effect.Effect<number, StoreFailure | CommitFailure>;
+  /** Stores an archive someone sent for `volume` as an `uploaded` backup, to restore from. */
+  readonly upload: (
+    principal: Principal,
+    volume: Ids.VolumeId,
+    input: {
+      /** `Content-Length`: required, so the room can be reserved before the archive arrives. */
+      readonly declaredBytes: number | undefined;
+      readonly body: Stream.Stream<Uint8Array, Conflict>;
+    },
+  ) => Effect.Effect<BackupRecord, UploadFailure>;
 }
 
 export class Backups extends Context.Service<Backups, Shape>()("alloco/lifecycle/Backups") {}
@@ -221,8 +268,10 @@ const Row = Schema.Struct({
   size_bytes: Schema.NullOr(Schema.Int),
   sha256: Schema.NullOr(Schema.String),
   managed_files: Schema.Literals([0, 1]),
+  format: Schema.NullOr(Wire.ArchiveFormat),
   created_at: Schema.Int,
   finished_at: Schema.NullOr(Schema.Int),
+  expires_at: Schema.NullOr(Schema.Int),
 });
 type Row = typeof Row.Type;
 const PolicyIdRow = Schema.Struct({ backup_policy_id: Schema.NullOr(Ids.BackupPolicyId) });
@@ -248,15 +297,18 @@ const recordOf = (row: Row): BackupRecord => ({
   sizeBytes: row.size_bytes,
   sha256: row.sha256,
   includesManagedFiles: row.managed_files === 1,
+  format: row.format,
   createdAt: DateTime.makeUnsafe(row.created_at),
   finishedAt: row.finished_at === null ? null : DateTime.makeUnsafe(row.finished_at),
+  expiresAt: row.expires_at === null ? null : DateTime.makeUnsafe(row.expires_at),
 });
 
 const selectRows = (where: (sql: SqlClient.SqlClient) => Statement.Fragment) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
       SELECT id, project_id, backup_policy_id, kind, volume_id, volume_name, destination_json,
-        object_key, state, size_bytes, sha256, managed_files, created_at, finished_at
+        object_key, state, size_bytes, sha256, managed_files, format, created_at, finished_at,
+        expires_at
       FROM backup WHERE ${where(sql)} ORDER BY seq DESC
     `,
   );
@@ -353,7 +405,7 @@ export const refuseIfDestinationGone = Effect.fn("Backups.refuseIfDestinationGon
 /** Resolves the volume, its backup destination, and the steps of one backup. */
 export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
   volumeId: Ids.VolumeId,
-  kind: typeof BackupKind.Type,
+  kind: BackupKind,
   workerImage: string,
 ) {
   const sql = yield* SqlClient.SqlClient;
@@ -361,7 +413,8 @@ export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
   const [row] = yield* sql`SELECT backup_policy_id FROM volume WHERE id = ${volumeId}`.pipe(
     Rows.all(PolicyIdRow),
   );
-  const policyId = row?.backup_policy_id ?? null;
+  // An export is a copy for download, not a backup of record: it stays on this node.
+  const policyId = kind === "export" ? null : (row?.backup_policy_id ?? null);
   const policy =
     policyId === null
       ? Option.none()
@@ -387,7 +440,7 @@ export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
       },
     },
   ];
-  return { volume, steps, destination };
+  return { volume, steps, destination, backupId };
 });
 
 const refused = (detail: string) => Conflict.make({ code: "restore_refused", detail });
@@ -421,9 +474,10 @@ const restorableInto = (volume: VolumeRecord, project: Ids.ProjectId) => {
 
 /**
  * The steps of one restore into `target` (default: the backed-up volume). A volume no server has
- * prepared yet is prepared first, with nothing to stop or keep. Otherwise its mounters are
- * stopped and a safety backup is taken. Then the contents are replaced and the mounters restarted
- * unless `keepStopped`. Also returns the units it stops, for the caller to lock.
+ * prepared yet is prepared first, with nothing to stop or keep. The archive is checked whole
+ * before anything stops. Then its mounters are stopped and a safety backup is taken, the contents
+ * are replaced and the mounters restarted unless `keepStopped`. Also returns the units it stops,
+ * for the caller to lock.
  */
 const restoreSteps = Effect.fn("Backups.restoreSteps")(function* (
   backupId: Ids.BackupId,
@@ -439,6 +493,7 @@ const restoreSteps = Effect.fn("Backups.restoreSteps")(function* (
   const safety = fresh ? undefined : yield* backupSteps(volume.id, "safety", workerImage);
   const steps: ReadonlyArray<Steps.StepDefinition> = [
     ...(fresh ? preparationSteps(volume.id, { workerImage }) : []),
+    { tag: STEPS.check, input: { volumeId: volume.id, backupId, workerImage } },
     { tag: STEPS.stop, input: { volumeId: volume.id } },
     ...(safety?.steps ?? []),
     { tag: STEPS.replace, input: { volumeId: volume.id, backupId, workerImage } },
@@ -451,8 +506,77 @@ const restoreSteps = Effect.fn("Backups.restoreSteps")(function* (
     archiveBytes: row.size_bytes ?? 0,
     safetyDestination: safety?.destination,
     reveal: revealOf(row),
+    fresh,
+    uploaded: row.kind === "uploaded",
   };
 });
+
+/**
+ * In the submitting transaction: refuses a restore planned for a fresh volume that a server
+ * prepared since the plan was read. Its plan would empty what the server wrote, with no safety
+ * backup first.
+ */
+const refuseIfPreparedSince = Effect.fn("Backups.refuseIfPreparedSince")(function* (
+  planned: VolumeRecord,
+  fresh: boolean,
+) {
+  const volume = yield* fetchVolume(planned.id);
+  const now = volume.allocation === null || !isPrepared(volume.allocation.preparation);
+  if (now === fresh) return;
+  return yield* Conflict.make({
+    code: "volume_changed",
+    detail: `A server prepared ${volume.name} meanwhile, so a restore planned for an empty volume no longer applies. Restore again: it will take a safety backup first.`,
+  });
+});
+
+/** The largest archive `volume` can be restored from: what it holds once emptied, and overhead. */
+const archiveRoomOf = (volume: VolumeRecord) =>
+  Archives.archiveRoomOf(emptyRoomOf(volume, DEFAULT_BLOCK_BYTES).bytes);
+
+/**
+ * Refuses a restore whose archive can never fit the volume, before its servers stop and its safety
+ * backup is taken; the restore worker checks the exact room before it empties the volume.
+ */
+const refuseLargerThan = (volume: VolumeRecord, archiveBytes: number) =>
+  archiveBytes > archiveRoomOf(volume)
+    ? refused(
+        `The backup is ${Bytes.format(archiveBytes)} and ${volume.name} holds at most ${Bytes.format(volume.capBytes)}. Raise its cap first.`,
+      )
+    : Effect.void;
+
+const UPLOAD_KEPT_MS = Retention.UPLOAD_KEPT_HOURS * 60 * 60 * 1000;
+
+const encodeDestination = Schema.encodeEffect(Schema.fromJsonString(StoredDestination));
+
+/** The bytes of an upload `sniff` reads its format from. */
+const HEAD_BYTES = 8;
+
+const FORMATS: { readonly [Format in Codecs.Format]: Wire.ArchiveFormat } = {
+  tar: "tar",
+  gzip: "tar.gz",
+  bzip2: "tar.bz2",
+  xz: "tar.xz",
+  zstd: "tar.zst",
+  zip: "zip",
+};
+
+/** Fails with `UploadTooLarge` past `limit` bytes, so a lying `Content-Length` keeps nothing. */
+const bounded = (body: Stream.Stream<Uint8Array, Conflict>, limit: number) =>
+  Stream.mapAccumEffect(
+    body,
+    () => 0,
+    (total, chunk) => {
+      const next = total + chunk.byteLength;
+      return next > limit
+        ? Effect.fail(
+            UploadTooLarge.make({
+              limitBytes: limit,
+              detail: `The archive is larger than its declared ${limit} bytes.`,
+            }),
+          )
+        : Effect.succeed([next, [chunk]] as const);
+    },
+  );
 
 const beyond = (rows: ReadonlyArray<SweptRow>, kept: number) => {
   const seen = new Map<Ids.VolumeId, number>();
@@ -549,11 +673,11 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
 
   const backupSubmission = Effect.fn("Backups.backupSubmission")(function* (
     volumeId: Ids.VolumeId,
-    kind: typeof BackupKind.Type,
+    kind: BackupKind,
   ) {
     return yield* readDb.read(
       Effect.gen(function* () {
-        const { volume, steps, destination } = yield* backupSteps(
+        const { volume, steps, destination, backupId } = yield* backupSteps(
           volumeId,
           kind,
           options.workerImage,
@@ -572,13 +696,22 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
           })),
           refs: { volumeId },
           input: { volumeId, kind },
+          ...(kind === "export"
+            ? { history: { verb: "volume.export", detail: { volumeId, volume: volume.name } } }
+            : {}),
           beforeInsert: () =>
             Effect.andThen(
               refuseIfDestinationGone(destination),
               refuseIfMountersChanged(volumeId, units, writersOf),
             ),
         };
-        return { scope: Access.projectScope(volume.projectId), submission, destination };
+        return {
+          scope: Access.projectScope(volume.projectId),
+          submission,
+          destination,
+          backupId,
+          volume,
+        };
       }),
     );
   });
@@ -671,7 +804,18 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
           : Effect.void,
       ),
     );
-    if (row.state !== "done" || row.sha256 === null || row.size_bytes === null) {
+    if (row.kind === "uploaded") {
+      return yield* Conflict.make({
+        code: "backup_unavailable",
+        detail: "An uploaded archive does not download: it is what was sent to restore.",
+      });
+    }
+    if (
+      row.state !== "done" ||
+      row.sha256 === null ||
+      row.size_bytes === null ||
+      row.format === null
+    ) {
       return yield* Conflict.make({
         code: "backup_unavailable",
         detail: "Only a finished backup downloads.",
@@ -705,32 +849,52 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
       Stream.tap((chunk) => Effect.sync(() => digest.update(chunk))),
       Stream.concat(checked),
     );
-    const format = row.object_key.endsWith(".tar.zst") ? "tar.zst" : "tar";
-    return { format, sizeBytes, sha256, bytes };
+    return { format: row.format, sizeBytes, sha256, bytes };
   });
 
-  const backup: Shape["backup"] = Effect.fn("Backups.backup")(function* (principal, volumeId) {
-    const { scope, submission, destination } = yield* backupSubmission(volumeId, "manual");
+  const backup: Shape["backup"] = Effect.fn("Backups.backup")(function* (
+    principal,
+    volumeId,
+    kind = "manual",
+  ) {
+    const { scope, submission, destination, backupId, volume } = yield* backupSubmission(
+      volumeId,
+      kind,
+    );
     // Check rights first, because a no-room refusal reveals the volume's size and the node's free
     // space.
     yield* admitted(principal, [
       { action: "backup.create", targets: { scope } },
       ...(submission.requiredChecks ?? []),
     ]);
-    yield* refuseWithoutRoom("this backup", volumeId, destination, 0);
-    return yield* operationRunner.submit(
+    if (volume.allocation === null || !isPrepared(volume.allocation.preparation)) {
+      return yield* Conflict.make({
+        code: "backup_unavailable",
+        detail: `${volume.name} holds nothing yet: no server has used it.`,
+      });
+    }
+    yield* refuseWithoutRoom(
+      kind === "export" ? "this export" : "this backup",
+      volumeId,
+      destination,
+      0,
+    );
+    const operationId = yield* operationRunner.submit(
       principal,
       "backup.create",
       { scope },
-      {
-        ...submission,
-        beforeInsert: (actor, operation) =>
-          Effect.andThen(
-            submission.beforeInsert?.(actor, operation) ?? Effect.void,
-            refuseManualPastLimit(volumeId),
-          ),
-      },
+      kind === "export"
+        ? submission
+        : {
+            ...submission,
+            beforeInsert: (actor, operation) =>
+              Effect.andThen(
+                submission.beforeInsert?.(actor, operation) ?? Effect.void,
+                refuseManualPastLimit(volumeId),
+              ),
+          },
     );
+    return { operationId, backupId };
   });
 
   const scheduled: Shape["scheduled"] = Effect.fn("Backups.scheduled")(function* (volumeId) {
@@ -748,9 +912,11 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     function* (principal, backupId, input) {
       const checks = yield* restoreChecks(backupId, input.volumeId);
       yield* admitted(principal, checks);
-      const { volume, steps, units, archiveBytes, safetyDestination, reveal } = yield* readDb.read(
-        restoreSteps(backupId, input.keepStopped, options.workerImage, input.volumeId),
-      );
+      const { volume, steps, units, archiveBytes, safetyDestination, reveal, fresh, uploaded } =
+        yield* readDb.read(
+          restoreSteps(backupId, input.keepStopped, options.workerImage, input.volumeId),
+        );
+      yield* refuseLargerThan(volume, archiveBytes);
       yield* refuseWithoutRoom("this restore", volume.id, safetyDestination, archiveBytes);
       return yield* operationRunner.submit(
         principal,
@@ -764,13 +930,23 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
           refs: { volumeId: volume.id, sourceBackupId: backupId },
           input: { volumeId: volume.id, backupId, keepStopped: input.keepStopped },
           requiredChecks: reveal,
+          ...(uploaded
+            ? {
+                history: {
+                  verb: "volume.import",
+                  detail: { volumeId: volume.id, volume: volume.name },
+                },
+              }
+            : {}),
           beforeInsert: () =>
-            Effect.andThen(
-              refuseUnlessFinished(backupId),
-              Effect.andThen(
+            Effect.all(
+              [
+                refuseUnlessFinished(backupId),
                 refuseIfDestinationGone(safetyDestination),
                 refuseIfMountersChanged(volume.id, units, affectedMountersOf),
-              ),
+                refuseIfPreparedSince(volume, fresh),
+              ],
+              { concurrency: 1, discard: true },
             ),
         },
       );
@@ -796,7 +972,8 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     );
 
   const settle: Shape["settle"] = Effect.gen(function* () {
-    const [claimed, safety] = yield* readDb.read(
+    const now = yield* Clock.currentTimeMillis;
+    const [claimed, safety, expired] = yield* readDb.read(
       Effect.all(
         [
           sweptRows((sql) => sql`b.state = 'deleting'`),
@@ -805,11 +982,16 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
               sql`b.kind = 'safety' AND b.state IN ('done', 'missing')
                 AND NOT ${pinnedBeforeRestore(sql, sql`b.id`)}`,
           ),
+          sweptRows(
+            (sql) =>
+              sql`b.expires_at <= ${now} AND b.state IN ('done', 'missing', 'failed')
+                AND NOT ${restoringFrom(sql, sql`b.id`)}`,
+          ),
         ],
         { concurrency: 1 },
       ),
     );
-    const doomed = [...claimed, ...beyond(safety, Retention.SAFETY_BACKUPS_KEPT)];
+    const doomed = [...claimed, ...beyond(safety, Retention.SAFETY_BACKUPS_KEPT), ...expired];
     const deleted = yield* Effect.forEach(doomed, sweepOne, { concurrency: 1 });
     return Arr.getSomes(deleted);
   }).pipe(Effect.withSpan("Backups.settle"));
@@ -956,7 +1138,184 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     );
   }).pipe(Effect.withSpan("Backups.checkArchives"));
 
+  const dropUnfinishedUploads: Shape["dropUnfinishedUploads"] = Effect.gen(function* () {
+    const rows = yield* readDb.read(
+      sweptRows((sql) => sql`b.kind = 'uploaded' AND b.state = 'running'`),
+    );
+    const dropped = yield* Effect.forEach(
+      rows,
+      (row) =>
+        Effect.gen(function* () {
+          const destination = yield* resolve(row.destination_json, row.organisation_id, backupsDir);
+          yield* store.remove(destination, row.object_key);
+          yield* commits.commit(
+            Effect.flatMap(Clock.currentTimeMillis, (now) => forgetBackup(row, now)),
+          );
+          return true;
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.as(
+              Effect.logWarning("an unfinished upload could not be removed", error).pipe(
+                Effect.annotateLogs({ backup: row.id }),
+              ),
+              false,
+            ),
+          ),
+        ),
+      { concurrency: 1 },
+    );
+    return Arr.filter(dropped, (done) => done).length;
+  }).pipe(Effect.withSpan("Backups.dropUnfinishedUploads"));
+
+  const local: Destination = { kind: "local", root: backupsDir };
+
+  const upload: Shape["upload"] = Effect.fn("Backups.upload")(
+    function* (principal, volumeId, input) {
+      yield* admitted(principal, [{ action: "volume.restore", targets: { volume: volumeId } }]);
+      const declared = input.declaredBytes;
+      if (declared === undefined) {
+        return yield* Invalid.make({
+          code: "length_required",
+          detail: "Send the archive's size as Content-Length.",
+        });
+      }
+      const volume = yield* readDb.read(fetchVolume(volumeId));
+      yield* restorableInto(volume, volume.projectId);
+      const fits = archiveRoomOf(volume);
+      const limit = Math.min(fits, Retention.UPLOAD_MAX_BYTES);
+      if (declared > limit) {
+        return yield* UploadTooLarge.make({
+          limitBytes: limit,
+          detail:
+            limit === fits
+              ? `${volume.name} holds at most ${Bytes.format(volume.capBytes)}; the archive is ${Bytes.format(declared)}.`
+              : `An upload takes at most ${Bytes.format(Retention.UPLOAD_MAX_BYTES)}; the archive is ${Bytes.format(declared)}.`,
+        });
+      }
+      const backupId = yield* Ids.make("bak");
+      const key = `${volume.id}/${backupId}.upload`;
+      const head = new Uint8Array(HEAD_BYTES);
+      let headBytes = 0;
+      const keepHead = (chunk: Uint8Array) =>
+        Effect.sync(() => {
+          const take = Math.min(HEAD_BYTES - headBytes, chunk.byteLength);
+          if (take <= 0) return;
+          head.set(chunk.subarray(0, take), headBytes);
+          headBytes += take;
+        });
+      const arrive = authorizer.run(
+        principal,
+        "volume.restore",
+        { volume: volume.id },
+        Effect.fn("Backups.arrive")(function* (proof) {
+          const sql = yield* SqlClient.SqlClient;
+          const now = yield* Clock.currentTimeMillis;
+          const arriving = yield* sql`
+          SELECT count(*) AS count FROM backup
+          WHERE volume_id = ${volume.id} AND kind = 'uploaded' AND state = 'running'
+        `.pipe(Rows.count);
+          if (arriving > 0) {
+            return yield* Conflict.make({
+              code: "upload_in_progress",
+              detail: `An archive is already arriving for ${volume.name}. Wait for it, or cancel it, first.`,
+            });
+          }
+          // A volume keeps only its latest upload.
+          yield* sql`
+          UPDATE backup SET expires_at = ${now}
+          WHERE volume_id = ${volume.id} AND kind = 'uploaded' AND expires_at > ${now}
+        `;
+          const destination = yield* Effect.orDie(encodeDestination(NODE_LOCAL));
+          const seq = yield* takeCaptureSeq;
+          yield* sql`
+          INSERT INTO backup
+            (id, project_id, volume_id, volume_name, destination_json, kind, object_key, state,
+              size_bytes, managed_files, seq, created_at, uploaded_by, expires_at)
+          VALUES (${backupId}, ${volume.projectId}, ${volume.id}, ${volume.name},
+            ${destination}, 'uploaded', ${key}, 'running', ${declared}, 0, ${seq}, ${now},
+            ${actorKey(proof.actor)}, ${now + UPLOAD_KEPT_MS})
+        `;
+          return {
+            result: undefined,
+            events: [backupChanged(volume.projectId, backupId, "running", declared, now)],
+          };
+        }),
+      );
+      const arrived = (written: { readonly bytes: number; readonly sha256: string }) =>
+        commits.commit(
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const now = yield* Clock.currentTimeMillis;
+            const format = FORMATS[Codecs.sniff(Buffer.from(head.subarray(0, headBytes)))];
+            yield* sql`
+            UPDATE backup SET state = 'done', sha256 = ${written.sha256}, format = ${format},
+              finished_at = ${now}, expires_at = ${now + UPLOAD_KEPT_MS}
+            WHERE id = ${backupId}
+          `;
+            return {
+              result: undefined,
+              events: [backupChanged(volume.projectId, backupId, "done", written.bytes, now)],
+            };
+          }),
+        );
+      const receive = Effect.fn("Backups.receive")(function* (
+        restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
+      ) {
+        // Only waiting on the sender is interruptible: once the archive is whole, it is stored
+        // and recorded even if its sender hangs up.
+        const body = Stream.transformPull(
+          bounded(input.body, declared).pipe(Stream.tap(keepHead)),
+          (pull) => Effect.succeed(restore(pull)),
+        );
+        const written = yield* store
+          .put(local, key, body)
+          .pipe(Effect.catchTags({ BackupCorrupt: Effect.die }));
+        if (written.bytes !== declared) {
+          return yield* Conflict.make({
+            code: "upload_rejected",
+            detail: `The archive ended after ${written.bytes} of its declared ${declared} bytes.`,
+          });
+        }
+        yield* arrived(written);
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* room.admit("this upload", [{ path: backupsDir, bytes: declared }]).pipe(
+            Effect.catchTags({
+              NoDiskRoom: (refusal) =>
+                Conflict.make({ code: "node_disk_full", detail: refusal.message }),
+              HostFsError: Effect.die,
+            }),
+          );
+          // The arrival is acquired whole: an interrupt either stops it or finds its release set.
+          yield* Effect.uninterruptibleMask((restore) =>
+            Effect.acquireUseRelease(
+              arrive,
+              () => receive(restore),
+              (_, exit) =>
+                exit._tag === "Success"
+                  ? Effect.void
+                  : Effect.ignore(
+                      Effect.andThen(
+                        store.remove(local, key),
+                        commits.commit(
+                          Effect.flatMap(Clock.currentTimeMillis, (now) =>
+                            forgetBackup({ id: backupId, project_id: volume.projectId }, now),
+                          ),
+                        ),
+                      ),
+                    ),
+            ),
+          );
+        }),
+      );
+      const stored = yield* readDb.read(rowOf(backupId));
+      return recordOf(stored);
+    },
+  );
+
   return Backups.of({
+    upload,
     list,
     get,
     restoreChecks,
@@ -969,6 +1328,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     settle,
     finishDeletions,
     checkArchives,
+    dropUnfinishedUploads,
   });
 });
 

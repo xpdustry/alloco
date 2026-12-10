@@ -947,7 +947,7 @@ export const layer = (api: V1, origin: string) =>
     alloco_backup_restore: ({ backupId, waitMs, ...payload }) =>
       awaited(api, waitMs, api.backups.restoreBackup({ params: { backupId }, payload })),
     alloco_backup_create: ({ volumeId, waitMs }) =>
-      awaited(api, waitMs, api.backups.backUpVolume({ params: { volumeId } })),
+      awaited(api, waitMs, api.backups.backUpVolume({ params: { volumeId }, query: {} })),
     alloco_backup_delete: ({ backupId }) =>
       change(emptied(api.backups.deleteBackup({ params: { backupId } }))),
     alloco_build_create: ({ projectId, waitMs, ...payload }) =>

@@ -297,6 +297,7 @@ export const background = Layer.effectDiscard(
     yield* reconciler.boot;
     yield* watcher.start;
     yield* metrics.start;
+    yield* (yield* Backups.Backups).dropUnfinishedUploads;
     yield* scheduler.start;
     yield* systemBackups.schedule;
     yield* (yield* Retention.Retention).start;

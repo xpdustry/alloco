@@ -6,16 +6,24 @@ import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 
 import { MAX_DEPTH } from "./Check.ts";
-import { extract } from "./Extract.ts";
+import { decompressed, readFrom, sniff } from "./Codecs.ts";
+import { extract, MAX_TRAILING_BYTES, readZip } from "./Extract.ts";
+import { Stopped } from "./Refusals.ts";
 import { verdictOf } from "./Run.ts";
+import { readTar } from "./Tar.ts";
 import { printable } from "./Tree.ts";
+import { RESTORE_TOOLS, restore } from "./Volume.ts";
 
 const TEST_KEY = Buffer.alloc(32, 7);
 
 export class Rng {
   #state: number;
   constructor(seed: number) {
-    this.#state = seed >>> 0 || 1;
+    // xorshift's first draws barely move between neighbouring seeds: hash the seed (lowbias32) first.
+    let x = seed >>> 0;
+    x = Math.imul(x ^ (x >>> 16), 0x7feb_352d);
+    x = Math.imul(x ^ (x >>> 15), 0x846c_a68b);
+    this.#state = (x ^ (x >>> 16)) >>> 0 || 1;
   }
   next() {
     let x = this.#state;
@@ -564,7 +572,8 @@ const makeValid = (rng: Rng, zip: boolean): Made => {
     const size = rng.pick([0, 1, 100, 4096, 70_000]);
     const content = type === "0" ? Buffer.alloc(size, 0x61 + rng.int(26)) : Buffer.alloc(0);
     if (type === "5") dirs.add(name);
-    if (type === "0") files.push(name);
+    // A hard link names data too: later links chain through it.
+    if (type === "0" || type === "1") files.push(name);
     const mode = rng.pick([0o644, 0o755, 0o600, 0o4755, 0o2775, 0o1777, 0o700, 0o000]);
     entries.push({ name: type === "5" ? `${name}/` : name, type, link, content, mode });
   }
@@ -781,6 +790,150 @@ export const runCase = async (work: string, data: Buffer, merge: boolean, shared
     const landed = inodesBelow(out);
     if (footprint.inodes !== landed)
       problems.push(`footprint ${String(footprint.inodes)} inodes, landed ${landed}`);
+  }
+  return { status, ms, problems } satisfies Outcome;
+};
+
+interface Listed {
+  readonly name: string;
+  readonly kind: string;
+  readonly link: string;
+}
+
+/** What `path` holds, as far as it reads: never fails, so hostile archives list what they can. */
+const listing = async (path: string): Promise<ReadonlyArray<Listed>> => {
+  const found: Array<Listed> = [];
+  const take = (entry: Listed) => {
+    found.push({ name: entry.name, kind: entry.kind, link: entry.link });
+    return Promise.resolve();
+  };
+  const fd = NodeFS.openSync(path, "r");
+  try {
+    const head = Buffer.alloc(8);
+    const format = sniff(head.subarray(0, NodeFS.readSync(fd, head, 0, head.length, 0)));
+    const reading =
+      format === "zip"
+        ? readZip(fd, take)
+        : readTar(decompressed(readFrom(fd), format), take, {
+            maxTrailingBytes: MAX_TRAILING_BYTES,
+          });
+    await reading.catch(() => undefined);
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+  return found;
+};
+
+/** A path a managed file could have: relative, no `.` or `..`, nothing empty. */
+const managedPath = (name: string) =>
+  name !== "" &&
+  !name.includes("\0") &&
+  name.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+
+/**
+ * Up to three managed paths aimed at what `entries` holds: an entry itself, where a hard link's data
+ * came from, a directory above one, a path below a file, or a name the archive never mentions.
+ */
+const managedFor = (rng: Rng, entries: ReadonlyArray<Listed>) => {
+  const names = entries.map((entry) => entry.name).filter(managedPath);
+  const files = entries.filter((entry) => entry.kind !== "directory").map((entry) => entry.name);
+  const pick = (from: ReadonlyArray<string>) =>
+    from.length === 0 ? undefined : from[rng.int(from.length)];
+  const links = new Map(
+    entries.filter((entry) => entry.kind === "hard link").map((entry) => [entry.name, entry.link]),
+  );
+  /** The name a hard-link chain's data first came under. */
+  const origin = (name: string, hops = 0): string => {
+    const next = links.get(name);
+    return next === undefined || hops > links.size ? name : origin(next, hops + 1);
+  };
+  const targets = [...links.values()].map((link) => origin(link));
+  const aims = [
+    () => pick(names),
+    () => pick(targets),
+    () => {
+      const below = pick(names.filter((name) => name.includes("/")));
+      return below?.slice(0, below.lastIndexOf("/"));
+    },
+    () => {
+      const file = pick(files.filter(managedPath));
+      return file === undefined ? undefined : `${file}/x`;
+    },
+    () => "never/mentioned.txt",
+  ];
+  const chosen = new Set<string>();
+  for (let n = rng.int(4); n > 0; n -= 1) {
+    const aimed = aims[rng.int(aims.length)]?.();
+    if (aimed !== undefined && managedPath(aimed)) chosen.add(aimed);
+  }
+  return [...chosen];
+};
+
+/**
+ * One upload restored into a volume holding a file, a symlink out of it and a managed file, the
+ * archive beside it, with managed paths drawn from what the archive holds. Nothing outside the
+ * volume ever changes; a refusal changes nothing in it either, and says so; a restore lands no
+ * managed path, no setuid or setgid file, and no directory its owner cannot enter.
+ */
+export const runRestoreCase = async (work: string, seed: number, data: Buffer) => {
+  removeTree(work);
+  const outside = NodePath.join(work, "outside");
+  const volume = NodePath.join(work, "v");
+  const archive = NodePath.join(work, "in.archive");
+  NodeFS.mkdirSync(NodePath.join(outside, "sd"), { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(outside, "s"), "secret");
+  NodeFS.mkdirSync(NodePath.join(volume, "keep"), { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(volume, "keep/file"), "kept");
+  NodeFS.symlinkSync("../outside", NodePath.join(volume, "link-out"));
+  NodeFS.mkdirSync(NodePath.join(volume, "config"));
+  NodeFS.writeFileSync(NodePath.join(volume, "config/motd.txt"), "managed");
+  NodeFS.writeFileSync(archive, data);
+  const exclude = managedFor(new Rng(seed ^ 0xc0ffee), await listing(archive));
+  const beforeOutside = snapshot(outside);
+  const beforeVolume = snapshot(volume);
+  const started = performance.now();
+  let fields: Readonly<Record<string, unknown>>;
+  let unchanged = true;
+  try {
+    const room = { bytes: 64 * 1024 * 1024, inodes: 10_000, blockBytes: 4096 };
+    const job = {
+      volume,
+      archive,
+      source: "upload" as const,
+      sha256: "",
+      room,
+      shared: null,
+      exclude,
+    };
+    fields = { ...(await restore(job, { ...RESTORE_TOOLS, setfacl: "" })), status: "ok" };
+  } catch (error) {
+    unchanged = error instanceof Stopped && !error.mutated;
+    [fields] = verdictOf(error);
+  }
+  const ms = performance.now() - started;
+  const status = String(fields["status"]);
+  const problems: Array<string> = [];
+  for (const changed of changes(beforeOutside, snapshot(outside))) {
+    problems.push(`outside changed: ${changed}`);
+  }
+  if (status !== "ok") {
+    // Nothing here can fail once the archive is checked, so every failure changed nothing.
+    if (!unchanged)
+      problems.push(`${status} after changing the volume: ${String(fields["detail"])}`);
+    for (const changed of changes(beforeVolume, snapshot(volume))) {
+      problems.push(`refused, yet ${changed}`);
+    }
+    return { status, ms, problems } satisfies Outcome;
+  }
+  for (const path of exclude) {
+    if (NodeFS.existsSync(NodePath.join(volume, path))) problems.push(`landed managed ${path}`);
+  }
+  for (const [rel, value] of snapshot(volume)) {
+    const [kind = "", modeText = "0"] = value.split(":");
+    const mode = Number.parseInt(modeText, 8);
+    if (kind === "f" && (mode & 0o6000) !== 0) problems.push(`setuid or setgid file ${rel}`);
+    if (kind === "d" && (mode & 0o700) !== 0o700)
+      problems.push(`directory ${rel} locks its owner out`);
   }
   return { status, ms, problems } satisfies Outcome;
 };
