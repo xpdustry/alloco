@@ -17,10 +17,20 @@ import type { CreateBody } from "#engine/Hardening.ts";
 import { archive, entry } from "#engine/TestTar.ts";
 import { Host } from "#host/Host.ts";
 
-import { BuildKit, imageTag, type Probe, RESULT_PREFIX, runOn } from "./BuildKit.ts";
+import { BuildKit, imageTag, type Probe, type ResultReader, runOn } from "./BuildKit.ts";
 import { COMMIT_PREFIX } from "./FetchScript.ts";
 
 export const FAKE_BUILDER_IMAGE = "moby/buildkit:fake-rootless";
+
+/** The fake builder prints the result a real one writes to its scratch. */
+const RESULT_PREFIX = "fake-result ";
+
+const printedResult: ResultReader = (_job, logs) =>
+  Effect.succeed(
+    Option.map(Arr.findLast(Str.split(logs, "\n"), Str.startsWith(RESULT_PREFIX)), (line) =>
+      line.slice(RESULT_PREFIX.length),
+    ),
+  );
 
 const sha = (text: string | Uint8Array) => `sha256:${Crypto.sha256Hex(text)}`;
 const blob = (digest: string) => `blobs/sha256/${digest.slice("sha256:".length)}`;
@@ -109,18 +119,20 @@ const make = Effect.gen(function* () {
     ),
     latest: Ref.get(latest),
     run: (context, job, onLine) =>
-      Effect.tap(runOn(engine, FAKE_BUILDER_IMAGE)(context, job, onLine), (outcome) =>
-        outcome.status === "ok"
-          ? host
-              .writeFileAt(job.scratch, "image.tar", fakeImage(job.buildId).bytes, {
-                mode: FileMode.of({
-                  owner: { r: true, w: true },
-                  group: { r: true },
-                  other: { r: true },
-                }),
-              })
-              .pipe(Effect.orDie)
-          : Effect.void,
+      Effect.tap(
+        runOn(engine, FAKE_BUILDER_IMAGE, printedResult)(context, job, onLine),
+        (outcome) =>
+          outcome.status === "ok"
+            ? host
+                .writeFileAt(job.scratch, "image.tar", fakeImage(job.buildId).bytes, {
+                  mode: FileMode.of({
+                    owner: { r: true, w: true },
+                    group: { r: true },
+                    other: { r: true },
+                  }),
+                })
+                .pipe(Effect.orDie)
+            : Effect.void,
       ),
   });
   const control = FakeBuildKitControl.of({

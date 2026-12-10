@@ -2,14 +2,18 @@ import { Builds as Wire, Ids, System } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Command, Flag } from "effect/cli";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
 import { CliExit, EXIT, usage } from "./Exit.ts";
+import * as Input from "./Input.ts";
 import * as Render from "./Render.ts";
 import * as Settings from "./Settings.ts";
 
@@ -34,6 +38,13 @@ const imageOf = (build: Wire.Build) => {
   return `${build.imageId}${size}${build.imageAvailable ? "" : ", pruned"}`;
 };
 
+const argsLine = (args: Wire.Build["args"]) => {
+  const shown = Arr.map(Object.entries(args), ([name, arg]) =>
+    arg.secret ? `${name} (secret)` : `${name}=${arg.value ?? ""}`,
+  );
+  return shown.length === 0 ? "-" : Arr.join(shown, ", ");
+};
+
 const buildLines = (build: Wire.Build) =>
   Render.fields([
     ["id", build.id],
@@ -44,6 +55,7 @@ const buildLines = (build: Wire.Build) =>
     ["context", build.context],
     ["dockerfile", build.dockerfile],
     ["integration", Render.orDash(build.integrationId)],
+    ["args", argsLine(build.args)],
     ["state", build.state],
     ["error", Render.orDash(build.error)],
     ["image", imageOf(build)],
@@ -75,6 +87,122 @@ const buildGet = Command.make("get", { id: buildId }, ({ id }) =>
   Calls.read((api) => api.builds.getBuild({ params: { buildId: id } }), showBuild),
 ).pipe(Command.withDescription("Show build details, commit, state, and image"));
 
+const decodeName = Schema.decodeUnknownOption(Wire.BuildArgName);
+const decodeValue = Schema.decodeUnknownOption(Wire.BuildArgValue);
+
+/** Where one `--arg` or `--secret-arg` takes its value from. */
+type Source =
+  | { readonly from: "given"; readonly value: string }
+  | { readonly from: "file"; readonly path: string }
+  | { readonly from: "env" };
+
+/** `NAME=VALUE`, `NAME=@FILE`, and for a secret also a bare `NAME` (its environment variable). */
+const argSourceOf = Effect.fn("Builds.argSourceOf")(function* (flag: string, given: string) {
+  const eq = given.indexOf("=");
+  const name = eq === -1 ? given : given.slice(0, eq);
+  if (Option.isNone(decodeName(name))) {
+    return yield* usage(`--${flag} ${given}: ${name || "the name"} is not a valid argument name`);
+  }
+  if (eq === -1 && flag !== "secret-arg") {
+    return yield* usage(`--${flag} ${given}: give NAME=VALUE or NAME=@FILE`);
+  }
+  const rest = given.slice(eq + 1);
+  const source: Source =
+    eq === -1
+      ? { from: "env" }
+      : rest.startsWith("@")
+        ? { from: "file", path: rest.slice(1) }
+        : { from: "given", value: rest };
+  return [name, source] as const;
+});
+
+const withoutNewline = (value: string) => value.replace(/\r?\n$/u, "");
+
+/** The largest value plus the `\r\n` a file may end with. */
+const MAX_READ_BYTES = Wire.MAX_BUILD_ARG_BYTES + 2;
+
+/** The raw value `source` names. */
+const readValue = (flag: string, name: string, source: Source) => {
+  switch (source.from) {
+    case "given":
+      return Effect.succeed(source.value);
+    case "file":
+      return Input.bounded(source.path, MAX_READ_BYTES).pipe(
+        Effect.flatMap(
+          Option.match({
+            onNone: () =>
+              usage(
+                `--${flag} ${name}: ${source.path === Input.STDIN ? "stdin" : source.path} holds more than ${Wire.MAX_BUILD_ARG_BYTES} bytes`,
+              ),
+            onSome: (read) => Effect.succeed(withoutNewline(read)),
+          }),
+        ),
+      );
+    case "env":
+      return Config.String(name).pipe(
+        Effect.catch(() => usage(`--${flag} ${name}: environment variable ${name} is not set`)),
+      );
+  }
+};
+
+/** The value `source` names; a secret given on the command line is warned about on a terminal. */
+const valueOf = Effect.fn("Builds.valueOf")(function* (flag: string, name: string, source: Source) {
+  const value = yield* readValue(flag, name, source);
+  if (source.from === "given" && flag === "secret-arg" && (yield* Render.Interactive)) {
+    yield* Render.err(
+      `warning: --secret-arg ${name}=VALUE stays in your shell history; pass --secret-arg ${name} to read $${name}, or ${name}=@FILE`,
+    );
+  }
+  if (Option.isNone(decodeValue(value))) {
+    return yield* usage(
+      `--${flag} ${name}: at most ${Wire.MAX_BUILD_ARG_BYTES} bytes, without NUL`,
+    );
+  }
+  return value;
+});
+
+/** Each `--<flag>` as a name and its value; a name given twice is refused. */
+const valuesOf = Effect.fn("Builds.valuesOf")(function* (
+  flag: string,
+  given: ReadonlyArray<string>,
+) {
+  const sources = yield* Effect.forEach(given, (one) => argSourceOf(flag, one), { concurrency: 1 });
+  const names = Arr.map(sources, ([name]) => name);
+  const twice = Arr.dedupe(Arr.filter(names, (name, at) => names.indexOf(name) !== at));
+  if (twice.length > 0) return yield* usage(`--${flag} ${Arr.join(twice, ", ")} is given twice.`);
+  const values = yield* Effect.forEach(
+    sources,
+    ([name, source]) => Effect.map(valueOf(flag, name, source), (value) => [name, value] as const),
+    { concurrency: 1 },
+  );
+  return Object.fromEntries(values);
+});
+
+/** `--arg`s and `--secret-arg`s as one set of arguments; a name given as both is refused. */
+const argsOf = Effect.fn("Builds.argsOf")(function* (
+  plain: ReadonlyArray<string>,
+  secret: ReadonlyArray<string>,
+) {
+  const shown = yield* valuesOf("arg", plain);
+  const hidden = yield* valuesOf("secret-arg", secret);
+  const both = Arr.filter(Object.keys(shown), (name) => name in hidden);
+  if (both.length > 0) {
+    return yield* usage(`${Arr.join(both, ", ")} is given as both --arg and --secret-arg.`);
+  }
+  const args: Wire.BuildArgInputs = {
+    ...Record.map(shown, (value): Wire.BuildArgInput => ({ value })),
+    ...Record.map(hidden, (value): Wire.BuildArgInput => ({ value, secret: true })),
+  };
+  return Object.keys(args).length === 0 ? Option.none() : Option.some(args);
+});
+
+const argFlag = (name: string, metavar: string, description: string) =>
+  Flag.String(name).pipe(
+    Flag.withMetavar(metavar),
+    Flag.withDescription(`${description} (repeatable)`),
+    Flag.atLeast(0),
+  );
+
 const buildCreate = Command.make(
   "create",
   {
@@ -96,20 +224,40 @@ const buildCreate = Command.make(
       Ids.IntegrationId,
       "Git integration ID (int_...) for private repositories",
     ).pipe(Flag.optional),
+    arg: argFlag(
+      "arg",
+      "NAME=VALUE",
+      "A build argument (ARG); NAME=@FILE reads the value from FILE (- for stdin, one trailing newline dropped)",
+    ),
+    secretArg: argFlag(
+      "secret-arg",
+      "NAME",
+      "A BuildKit secret, mounted only for the RUN --mount=type=secret,id=NAME steps that request it and never shown again: NAME reads $NAME, NAME=@FILE reads FILE (- for stdin, one trailing newline dropped), NAME=VALUE works but stays in shell history",
+    ),
+    argsFrom: Args.flag(
+      "args-from",
+      Ids.BuildId,
+      "Start from this earlier build's arguments, secret ones included (bld_...)",
+    ).pipe(Flag.optional),
   },
-  ({ project, repository, ref, context, dockerfile, integration }) =>
-    Calls.send((api) =>
-      api.builds.createBuild({
-        params: { projectId: project },
-        payload: {
-          repository,
-          ref,
-          ...Args.some("context", context),
-          ...Args.some("dockerfile", dockerfile),
-          ...Args.some("integrationId", integration),
-        },
-      }),
-    ).pipe(Effect.flatMap(showStarted)),
+  ({ project, repository, ref, context, dockerfile, integration, arg, secretArg, argsFrom }) =>
+    Effect.gen(function* () {
+      const args = yield* argsOf(arg, secretArg);
+      return yield* Calls.send((api) =>
+        api.builds.createBuild({
+          params: { projectId: project },
+          payload: {
+            repository,
+            ref,
+            ...Args.some("context", context),
+            ...Args.some("dockerfile", dockerfile),
+            ...Args.some("integrationId", integration),
+            ...Args.some("args", args),
+            ...Args.some("argsFrom", argsFrom),
+          },
+        }),
+      );
+    }).pipe(Effect.flatMap(showStarted)),
 ).pipe(
   Command.withDescription("Build an image from a Git repository Dockerfile (does not deploy)"),
 );

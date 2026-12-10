@@ -23167,6 +23167,7 @@
           "files_command_failed",
           "invalid_exec",
           "invalid_backup_policy",
+          "invalid_build_args",
           "invalid_build_source",
           "invalid_dependency",
           "invalid_domain",
@@ -24607,6 +24608,19 @@
               }
             ]
           },
+          "args": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "description": "A Dockerfile `ARG` name, or a secret's `id` for `RUN --mount=type=secret`."
+            },
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BuildArg"
+            },
+            "description": "What it was built with, by name; secret values are never shown."
+          },
           "commit": {
             "anyOf": [
               {
@@ -24685,6 +24699,7 @@
           "context",
           "dockerfile",
           "integrationId",
+          "args",
           "commit",
           "imageId",
           "imageBytes",
@@ -24732,6 +24747,36 @@
           "cancelled"
         ],
         "description": "`needs_attention`: its operation waits on a person, as any operation does; the others follow it."
+      },
+      "BuildArg": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`null` for a secret one."
+          },
+          "secret": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "value",
+          "secret"
+        ],
+        "additionalProperties": false
+      },
+      "BuildArgName": {
+        "type": "string",
+        "maxLength": 128,
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+        "description": "A Dockerfile `ARG` name, or a secret's `id` for `RUN --mount=type=secret`."
       },
       "Repository": {
         "type": "string",
@@ -24894,6 +24939,12 @@
           },
           "integrationId": {
             "$ref": "#/components/schemas/IntegrationId"
+          },
+          "args": {
+            "$ref": "#/components/schemas/BuildArgInputs"
+          },
+          "argsFrom": {
+            "$ref": "#/components/schemas/BuildId_1"
           }
         },
         "required": [
@@ -24901,7 +24952,45 @@
           "ref"
         ],
         "additionalProperties": false,
-        "description": "One build, one at a time per node. Build arguments, targets, secrets and private base images are not taken."
+        "description": "One build, one at a time per node. Base images on a registry the organisation holds credentials for are pulled with them. Targets and platforms are not taken."
+      },
+      "BuildId_1": {
+        "type": "string",
+        "pattern": "^bld_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "description": "An earlier build of this project whose arguments, secret values included, this one starts from; `args` replaces or drops them by name. A rebuild names the build it repeats."
+      },
+      "BuildArgInputs": {
+        "type": "object",
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/BuildArgInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "BuildArgInput": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "$ref": "#/components/schemas/BuildArgValue"
+          },
+          "secret": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "additionalProperties": false,
+        "description": "A plain one is a `--build-arg`, kept in the image's history like any `ARG` and shown on the build. A `secret` one is a BuildKit secret, mounted (at `/run/secrets/NAME`) only for the `RUN --mount=type=secret,id=NAME` steps that request it; what such a step copies out of it into the image is the Dockerfile's responsibility. Its value is never shown again, and the build's log has it masked, each line of a multi-line one too, however short."
+      },
+      "BuildArgValue": {
+        "type": "string",
+        "pattern": "^[^\\0]*$"
       },
       "BuildRef": {
         "type": "string",

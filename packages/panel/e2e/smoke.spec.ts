@@ -1665,6 +1665,91 @@ test("adds a Git integration that builds fetch private repositories with", async
   }
 });
 
+test("keeps the next build argument's secret masked, and focus in the list, as rows go", async ({
+  page,
+  request,
+}) => {
+  const node = await other(request);
+  await openHome(page);
+  await page.goto(`/o/${node.org}/projects/${node.project}/builds`);
+  await page.getByRole("button", { name: "New build", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New build" });
+  await dialog.getByRole("button", { name: /^Advanced/u }).click();
+  const add = dialog.getByRole("button", { name: "Add argument", exact: true });
+  for (const [name, value] of [
+    ["FIRST", "one"],
+    ["SECOND", "two"],
+    ["THIRD", "three"],
+    ["FOURTH", "four"],
+  ] as const) {
+    await add.click();
+    // Add argument puts focus on the new row's name.
+    await expect(dialog.getByLabel("Name of argument", { exact: true })).toBeFocused();
+    await page.keyboard.type(name);
+    await dialog
+      .getByRole("listitem")
+      .filter({ has: page.getByLabel(`Name of ${name}`) })
+      .getByText("Secret")
+      .click();
+    await dialog.getByLabel(`Value of ${name}`, { exact: true }).fill(value);
+  }
+  await dialog.getByRole("button", { name: "Show FIRST", exact: true }).click();
+  await expect(dialog.getByLabel("Value of FIRST", { exact: true })).toHaveAttribute(
+    "type",
+    "text",
+  );
+  await dialog.getByRole("button", { name: "Remove FIRST", exact: true }).click();
+  // The revealed input went with its row: the next secret stays masked.
+  await expect(dialog.getByLabel("Value of SECOND", { exact: true })).toHaveAttribute(
+    "type",
+    "password",
+  );
+  await expect(dialog.getByRole("button", { name: "Remove SECOND", exact: true })).toBeFocused();
+  // A middle row hands focus to the row after it, the last row to the row before it.
+  await dialog.getByRole("button", { name: "Remove THIRD", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Remove FOURTH", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByRole("button", { name: "Remove SECOND", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByRole("listitem")).toHaveCount(0);
+  await expect(add).toBeFocused();
+});
+
+test("says why a rebuild was refused", async ({ page, request, refusals }) => {
+  const node = await other(request);
+  const builds = `/v1/projects/${node.project}/builds`;
+  const made = await node.call<{ buildId: string }>("POST", builds, {
+    repository: "https://github.com/acme/rebuild",
+    ref: "main",
+    args: { VERSION: { value: "1.2" }, TOKEN: { value: "s3cret", secret: true } },
+  });
+  await expect
+    .poll(
+      async () =>
+        (await node.call<{ build: { state: string } }>("GET", `/v1/builds/${made.buildId}`)).build
+          .state,
+      { timeout: 20_000 },
+    )
+    .not.toBe("running");
+  refusals.push({ method: "POST", path: builds, status: 409 });
+  await page.route(`**${builds}`, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({
+          status: 409,
+          contentType: "application/problem+json",
+          body: JSON.stringify({ title: "The repository moved." }),
+        })
+      : route.fallback(),
+  );
+  await openHome(page);
+  await page.goto(`/o/${node.org}/projects/${node.project}/builds`);
+  const row = page.getByRole("row").filter({ hasText: "acme/rebuild" }).first();
+  await row.getByRole("button", { name: "Rebuild", exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "Notifications" }).getByText("The repository moved."),
+  ).toBeVisible();
+});
+
 test("keeps a new backup policy's backups in an S3 bucket", async ({ page, request }) => {
   const node = await other(request);
   const stamp = Date.now().toString(36);

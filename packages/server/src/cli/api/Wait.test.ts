@@ -26,6 +26,7 @@ const build = (state: string) => ({
   context: ".",
   dockerfile: "Dockerfile",
   integrationId: null,
+  args: {},
   commit: null,
   imageId: null,
   imageBytes: null,

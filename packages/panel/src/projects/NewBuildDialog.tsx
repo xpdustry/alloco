@@ -9,6 +9,7 @@ import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Advanced } from "./Advanced.tsx";
+import { BuildArgsEditor } from "./BuildArgsEditor.tsx";
 import {
   buildCreateOf,
   buildFormProblems,
@@ -26,24 +27,34 @@ const useGitIntegrations = (org: string) => {
   return (list ?? []).filter((integration) => integration.kind === "git");
 };
 
+type TextField = Exclude<keyof BuildForm, "args">;
+
 function Paths({
   form,
   problems,
   set,
+  setArgs,
 }: {
   readonly form: BuildForm;
   readonly problems: BuildProblems;
-  readonly set: (key: keyof BuildForm, value: string) => void;
+  readonly set: (key: TextField, value: string) => void;
+  readonly setArgs: (args: BuildForm["args"]) => void;
 }) {
-  const summary =
+  const path =
     form.context.trim() === "" && form.dockerfile.trim() === ""
       ? "./Dockerfile"
       : `${form.context.trim() || "."}/${form.dockerfile.trim() || "Dockerfile"}`;
+  const named = form.args.filter((arg) => arg.name.trim() !== "").length;
+  const summary = named === 0 ? path : `${path}, ${named} argument${named === 1 ? "" : "s"}`;
   return (
     <Advanced
       summary={summary}
       className="sm:col-span-2"
-      invalid={problems.context !== null || problems.dockerfile !== null}
+      invalid={
+        problems.context !== null ||
+        problems.dockerfile !== null ||
+        problems.args.some((problem) => problem !== null)
+      }
     >
       <Field
         label="Context"
@@ -81,6 +92,7 @@ function Paths({
           />
         )}
       </Field>
+      <BuildArgsEditor args={form.args} problems={problems.args} onChange={setArgs} />
     </Advanced>
   );
 }
@@ -95,10 +107,11 @@ export function NewBuildDialog({
   readonly onClose: () => void;
 }) {
   const formId = useId();
-  const create = useCreateBuild(project);
+  const create = useCreateBuild(project, { inline: true });
   const integrations = useGitIntegrations(org);
   const [form, setForm] = useState<BuildForm>(EMPTY_BUILD);
-  const set = (key: keyof BuildForm, value: string) => setForm({ ...form, [key]: value });
+  const set = (key: TextField, value: string) => setForm({ ...form, [key]: value });
+  const setArgs = (args: BuildForm["args"]) => setForm({ ...form, args });
   const problems = buildFormProblems(form);
   const buildable = isBuildable(problems);
   // An untouched repository is not yet wrong: the disabled Start build already says it is needed.
@@ -185,7 +198,7 @@ export function NewBuildDialog({
             />
           )}
         </Field>
-        <Paths form={form} problems={problems} set={set} />
+        <Paths form={form} problems={problems} set={set} setArgs={setArgs} />
         <ProblemBanner error={create.error} className="sm:col-span-2" />
       </form>
     </Dialog>

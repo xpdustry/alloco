@@ -22,6 +22,7 @@ import { BuildLogSheet } from "./BuildLogSheet.tsx";
 import { BUILD_STATES, dockerfileLabel, repoLabel, shortCommit } from "./buildView.ts";
 import { NewBuildDialog } from "./NewBuildDialog.tsx";
 import { draftFromBuild } from "./newServerDraft.ts";
+import { RebuildButton } from "./RebuildButton.tsx";
 
 type Build = Schemas["Build"];
 
@@ -113,7 +114,9 @@ function BuildRow({
               <Icon name="stop" />
               Cancel
             </GatedButton>
-          ) : null}
+          ) : (
+            <RebuildButton org={org} build={build} variant="ghost" />
+          )}
           {isDeployable(build) ? (
             <GatedButton
               gate={createServer}
@@ -215,6 +218,7 @@ export function BuildsTab({ org, project }: { readonly org: string; readonly pro
       </Remote>
       {shown === undefined ? null : (
         <BuildLogSheet
+          org={org}
           build={shown}
           open={open}
           onOpenChange={setOpen}

@@ -65,24 +65,17 @@ export interface JournaledState {
 }
 
 export type StepWorkerRequest = Omit<WorkerRequest, "operationId" | "stepIdx" | "lender"> & {
-  /** Secrets scrubbed from worker logs, checkpoints, and error messages before journaling or returning. */
+  /** Secrets the runner masks from worker logs before their tail is cut, journaled or returned. */
   readonly redact?: ReadonlyArray<Redacted.Redacted<string>> | undefined;
   /** Replaces all worker logs with a placeholder when a secret cannot be safely redacted. */
   readonly withholdLogs?: boolean | undefined;
 };
 
-const REDACTED = "[REDACTED]";
 const WITHHELD = "[logs withheld: a secret this worker ran with can no longer be redacted]";
 
-/** Replaces every occurrence of each non-empty secret, longest first so substrings do not leak. */
-const scrubberOf = (secrets: ReadonlyArray<Redacted.Redacted<string>>) => {
-  const plain = Arr.sort(
-    Arr.filter(Arr.dedupe(Arr.map(secrets, Redacted.value)), (value) => value.length > 0),
-    (a: string, b: string) => (a.length === b.length ? 0 : a.length > b.length ? -1 : 1),
-  );
-  return (text: string) =>
-    Arr.reduce(plain, text, (scrubbed, secret) => scrubbed.split(secret).join(REDACTED));
-};
+/** Logs as the runner masked them (`redact`), or a placeholder for them all. */
+const shownLogs = (withholdLogs: boolean | undefined) =>
+  withholdLogs === true ? () => WITHHELD : (logs: string) => logs;
 
 export type RunWorkerFailure = WorkerError | CommitFailure;
 
@@ -345,8 +338,9 @@ export const makeContext = Effect.fn("Steps.makeContext")(function* (
 
   const runWorker: StepContext["runWorker"] = Effect.fn("Steps.runWorker")(function* (request) {
     const { redact, withholdLogs, ...rest } = request;
-    const scrub = withholdLogs === true ? () => WITHHELD : scrubberOf(redact ?? []);
+    const scrub = shownLogs(withholdLogs);
     const hooks: WorkerHooks<RunWorkerFailure, never> = {
+      redact: redact ?? [],
       onCreated: (containerId) => recordWorker({ phase: "created", containerId }),
       onStarted: (containerId, deadlineAt) =>
         recordWorker({ phase: "started", containerId, deadlineAt }),

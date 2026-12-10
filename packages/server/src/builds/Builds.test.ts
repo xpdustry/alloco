@@ -1,4 +1,4 @@
-import { Access, FileMode, Ids, System } from "@alloco/contract";
+import { Access, type Builds as Wire, FileMode, Ids, System } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
@@ -41,6 +41,8 @@ import * as FakeBuildKit from "./FakeBuildKit.ts";
 import {
   built,
   type Decorate,
+  REGISTRY,
+  REGISTRY_PASSWORD,
   REPOSITORY,
   type Rewire,
   type Script,
@@ -89,7 +91,7 @@ const GiB = 1024 ** 3;
 const buildOnce = Effect.fn("buildOnce")(function* (
   principal: Principal,
   project: Ids.ProjectId,
-  from: typeof source & { readonly integrationId?: Ids.IntegrationId } = source,
+  from: Wire.BuildCreate = source,
 ) {
   const builds = yield* Builds;
   const { operationId: operation, buildId: id } = yield* builds.create(principal, project, from);
@@ -666,6 +668,119 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
         fetchFills,
       );
     }),
+  );
+
+  it.effect("builds with its arguments, seals and masks secret ones, and repeats them", () => {
+    const secret = "npm_s3cr3t-token";
+    return world(
+      ({ admin, org }) =>
+        Effect.gen(function* () {
+          const builds = yield* Builds;
+          const project = yield* TestAccess.project(org, "args");
+          const first = yield* buildOnce(admin, project, {
+            ...source,
+            args: { VERSION: { value: "1.0" }, NPM_TOKEN: { value: secret, secret: true } },
+          });
+          assert.strictEqual(first.build.state, "succeeded");
+          assert.deepStrictEqual(first.build.args, {
+            NPM_TOKEN: { value: null, secret: true },
+            VERSION: { value: "1.0", secret: false },
+          });
+          const stored = yield* TestAccess.select`
+            SELECT name, value, secret_version_id IS NOT NULL FROM build_arg
+            WHERE build_id = ${first.id} ORDER BY name
+          `;
+          assert.deepStrictEqual(stored, [
+            ["NPM_TOKEN", null, 1],
+            ["VERSION", "1.0", 0],
+          ]);
+          const log = yield* builds.log(admin, first.id, undefined);
+          const lines = Arr.map(log.entries, (entry) => entry.text);
+          assert.include(lines, "#5 0.1 token is [REDACTED]");
+          assert.isFalse(Arr.some(lines, Str.includes(secret)));
+          const journal = yield* TestAccess.select`SELECT checkpoint_json FROM operation_step`;
+          assert.isFalse(Arr.some(journal.flat(), (cell) => String(cell).includes(secret)));
+
+          const bodies = yield* createdBodies;
+          const builders = Arr.filter(bodies, ({ body }) => isBuild(body));
+          const firstBuilder = builders[0]?.body;
+          assert.include(firstBuilder?.Env ?? [], `ALLOCO_SECRET_NPM_TOKEN=${secret}`);
+          assert.includeMembers(
+            [...(firstBuilder?.Cmd ?? [])],
+            ["build-arg:VERSION=1.0", "id=NPM_TOKEN,env=ALLOCO_SECRET_NPM_TOKEN"],
+          );
+          assert.notInclude(firstBuilder?.Cmd?.join(" ") ?? "", secret);
+
+          const again = yield* buildOnce(admin, project, {
+            ...source,
+            argsFrom: first.id,
+            args: { VERSION: null, EXTRA: { value: "x" } },
+          });
+          assert.deepStrictEqual(again.build.args, {
+            EXTRA: { value: "x", secret: false },
+            NPM_TOKEN: { value: null, secret: true },
+          });
+          const rebodies = yield* createdBodies;
+          const rebuilt = Arr.filter(rebodies, ({ body }) => isBuild(body)).at(-1);
+          assert.include(rebuilt?.body.Env ?? [], `ALLOCO_SECRET_NPM_TOKEN=${secret}`);
+          assert.notInclude(rebuilt?.body.Cmd ?? [], "build-arg:VERSION=1.0");
+
+          const elsewhere = yield* TestAccess.project(org, "elsewhere");
+          const foreign = yield* Effect.flip(
+            builds.create(admin, elsewhere, { ...source, argsFrom: first.id }),
+          );
+          assert.include(foreign, { _tag: "Invalid", code: "invalid_build_args" });
+          const crowded = Object.fromEntries(
+            Arr.makeBy(32, (index) => [`A${index}`, { value: "x" }]),
+          );
+          const tooMany = yield* Effect.flip(
+            builds.create(admin, project, { ...source, argsFrom: first.id, args: crowded }),
+          );
+          assert.include(tooMany, { _tag: "Invalid", code: "invalid_build_args" });
+        }),
+      (body) =>
+        Effect.succeed(
+          isBuild(body)
+            ? Option.map(FakeBuildKit.succeeded(body), (ran) => ({
+                ...ran,
+                logs: `#5 0.1 token is ${secret}\n${ran.logs}`,
+              }))
+            : Option.none(),
+        ),
+    );
+  });
+
+  it.effect("hands the builder every registry credential its organisation has, masked", () =>
+    world(
+      ({ admin, org }) =>
+        Effect.gen(function* () {
+          const builds = yield* Builds;
+          const project = yield* TestAccess.project(org, "private-base");
+          const ended = yield* buildOnce(admin, project);
+          assert.strictEqual(ended.build.state, "succeeded");
+          const bodies = yield* createdBodies;
+          const builder = Arr.filter(bodies, ({ body }) => isBuild(body))[0];
+          const auth = btoa(`robot:${REGISTRY_PASSWORD}`);
+          assert.include(
+            builder?.body.Env ?? [],
+            `ALLOCO_DOCKER_AUTH={"auths":{"${REGISTRY}":{"auth":"${auth}"}}}`,
+          );
+          const log = yield* builds.log(admin, ended.id, undefined);
+          assert.include(
+            Arr.map(log.entries, (entry) => entry.text),
+            "#2 auth [REDACTED] for robot",
+          );
+        }),
+      (body) =>
+        Effect.succeed(
+          isBuild(body)
+            ? Option.map(FakeBuildKit.succeeded(body), (ran) => ({
+                ...ran,
+                logs: `#2 auth ${REGISTRY_PASSWORD} for robot\n${ran.logs}`,
+              }))
+            : Option.none(),
+        ),
+    ),
   );
 
   it.effect("builds a Dockerfile from a subdirectory of the checkout", () =>

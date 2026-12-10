@@ -3,6 +3,7 @@ import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import { SqlClient } from "effect/sql";
 
 import * as TestAccess from "#access/TestAccess.ts";
@@ -25,6 +26,7 @@ import * as BuildLogs from "./BuildLogs.ts";
 import * as Builds from "./Builds.ts";
 import * as BuildSteps from "./BuildSteps.ts";
 import * as FakeBuildKit from "./FakeBuildKit.ts";
+import * as RegistryAuths from "./RegistryAuths.ts";
 
 export const REPOSITORY = "https://github.com/acme/app";
 const WORKER = "alloco/alloco:test";
@@ -57,6 +59,20 @@ export const built = Effect.fn("TestBuilds.built")(function* (
   return id;
 });
 
+/** The one registry the test world's organisations sign in to, as `robot`. */
+export const REGISTRY = "registry.example.test";
+export const REGISTRY_PASSWORD = "registry-password-0123";
+
+const registries = Layer.succeed(
+  RegistryAuths.RegistryAuths,
+  RegistryAuths.RegistryAuths.of({
+    authsFor: () =>
+      Effect.succeed({
+        [REGISTRY]: { username: "robot", password: Redacted.make(REGISTRY_PASSWORD) },
+      }),
+  }),
+);
+
 export type Script = (
   body: CreateBody,
 ) => Effect.Effect<Option.Option<{ readonly exitCode: number; readonly logs: string }>>;
@@ -82,7 +98,9 @@ const zone = (
         Effect.map(BuildSteps.BuildSteps, (steps) => ({ steps: rewire(steps.steps) })),
       ),
     ),
-    Layer.provideMerge(BuildSteps.layer({ workerImage: WORKER, cancelPoll })),
+    Layer.provideMerge(
+      BuildSteps.layer({ workerImage: WORKER, cancelPoll }).pipe(Layer.provide(registries)),
+    ),
     Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES, usernsRemapOffset: 0 })),
     Layer.provideMerge(QuotaGuard.settled(true)),
     Layer.provideMerge(QuotaGuard.layer),

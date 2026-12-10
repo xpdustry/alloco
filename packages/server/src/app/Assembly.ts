@@ -15,6 +15,7 @@ import type { BuildKit } from "#builds/BuildKit.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
 import * as Builds from "#builds/Builds.ts";
 import * as BuildSteps from "#builds/BuildSteps.ts";
+import * as RegistryAuths from "#builds/RegistryAuths.ts";
 import * as AddressPool from "#catalog/AddressPool.ts";
 import * as CatalogLayer from "#catalog/CatalogLayer.ts";
 import { Domains } from "#catalog/Domains.ts";
@@ -163,7 +164,7 @@ export const buildDomain = <
     UnitSteps.layer,
     BuildSteps.layer({
       workerImage: node.workerImage,
-    }),
+    }).pipe(Layer.provide(RegistryAuths.layer)),
   );
   const system = Layer.merge(
     SystemLayer.layer({

@@ -50,7 +50,7 @@ function IconAction({
   );
 }
 
-const SECRET_BADGE = (
+export const SECRET_BADGE = (
   <Badge tone="outline">
     <Icon name="key" className="size-3" />
     Secret

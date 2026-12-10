@@ -18,6 +18,7 @@ import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
 import * as BuildSteps from "#builds/BuildSteps.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
+import * as RegistryAuths from "#builds/RegistryAuths.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import * as ConsoleBrokerLayer from "#console/ConsoleBroker.ts";
@@ -140,7 +141,9 @@ const zone = (directory: string, options: Options) => {
       ),
     ),
     Layer.provideMerge(BackupSteps.layer({ volumesDir: VOLUMES, backupsDir })),
-    Layer.provideMerge(BuildSteps.layer({ workerImage: WORKER })),
+    Layer.provideMerge(
+      BuildSteps.layer({ workerImage: WORKER }).pipe(Layer.provide(RegistryAuths.layer)),
+    ),
     Layer.provideMerge(UnitSteps.layer),
     Layer.provideMerge(UnitContainers.layer),
     Layer.provideMerge(BuildDisks.layer({ volumesDir: VOLUMES, usernsRemapOffset: 0 })),

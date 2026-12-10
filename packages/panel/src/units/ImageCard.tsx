@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 
-import { buildsQuery, useCreateBuild } from "../api/builds.ts";
+import { buildsQuery } from "../api/builds.ts";
 import { useCapability } from "../api/capabilities.ts";
 import { useRedeploy } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
@@ -9,6 +9,8 @@ import { recipeQuery } from "../api/orgAdmin.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
+import { argsCount } from "../projects/buildView.ts";
+import { RebuildButton } from "../projects/RebuildButton.tsx";
 import { announce } from "../ui/Announcer.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -77,30 +79,6 @@ const useBuild = (unit: Unit, process: Process): Build | undefined => {
   });
   return builds.data?.builds.find((build) => build.id === process.buildId);
 };
-
-function Rebuild({ unit, build }: { readonly unit: Unit; readonly build: Build }) {
-  const gate = useCapability({ action: "build.create", targets: { project: unit.projectId } });
-  const create = useCreateBuild(unit.projectId);
-  return (
-    <GatedButton
-      gate={gate}
-      size="sm"
-      loading={create.isPending}
-      onClick={() =>
-        create.mutate({
-          repository: build.repository,
-          ref: build.ref,
-          context: build.context,
-          dockerfile: build.dockerfile,
-          ...(build.integrationId === null ? {} : { integrationId: build.integrationId }),
-        })
-      }
-    >
-      <Icon name="refresh" />
-      Rebuild
-    </GatedButton>
-  );
-}
 
 function Update({ unit }: { readonly unit: Unit }) {
   const gate = useCapability({ action: "power.update", targets: { unit: unit.id } });
@@ -225,7 +203,7 @@ function ImageAction({
   readonly build: Build | undefined;
 }) {
   if (unit.kind === "game") return <Update unit={unit} />;
-  if (build !== undefined) return <Rebuild unit={unit} build={build} />;
+  if (build !== undefined) return <RebuildButton org={org} build={build} linked />;
   return (
     <span className="flex flex-wrap items-center gap-2">
       {unit.config?.process?.buildId == null ? <Redeploy unit={unit} /> : null}
@@ -250,6 +228,11 @@ function BuildRows({ build }: { readonly build: Build }) {
       {build.commit === null ? null : (
         <Row label="Commit">
           <Mono text={build.commit} shown={build.commit.slice(0, 7)} />
+        </Row>
+      )}
+      {Object.keys(build.args).length === 0 ? null : (
+        <Row label="Arguments">
+          <span className="tabular-nums">{argsCount(build.args)}</span>
         </Row>
       )}
     </>

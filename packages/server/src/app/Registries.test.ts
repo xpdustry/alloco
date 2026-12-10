@@ -7,10 +7,12 @@ import { Access, Catalog, Gateway, type Ids, Runtime, System } from "@alloco/con
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import { ADMIN } from "#access/TestAccess.ts";
 import { as, jsonText } from "#api/TestHttp.ts";
+import { Registries } from "#catalog/Registries.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -239,6 +241,52 @@ layer(TestStore.platform, { buildPerTest: true })("app/Registry credentials", (i
         }
       }),
     ),
+  );
+
+  it.effect(
+    "hands a build every registry account its organisation has, and the node's Docker Hub",
+    () =>
+      booted(
+        Effect.gen(function* () {
+          const node = yield* setUp();
+          const registries = yield* Registries;
+          const signers = (project: Ids.ProjectId) =>
+            Effect.map(registries.authsFor(project), (auths) =>
+              Object.fromEntries(
+                Object.entries(auths).map(([host, auth]) => [
+                  host,
+                  `${auth.username}:${Redacted.value(auth.password)}`,
+                ]),
+              ),
+            );
+          const none = yield* signers(node.project.id);
+          assert.deepStrictEqual(none, {});
+
+          const saved = yield* node.send("/v1/system/registry/docker-hub", {
+            method: "PUT",
+            cookie: node.cookie,
+            json: { revision: 1, username: "node-bot", credential: "hub-token" },
+          });
+          assert.strictEqual(saved.status, 200);
+          yield* integrate(node, node.org, "registry.example", "alice");
+          const theirs = yield* otherProject(node);
+          const ours = yield* signers(node.project.id);
+          assert.deepStrictEqual(ours, {
+            "docker.io": "node-bot:hub-token",
+            "registry.example": "alice:token",
+          });
+          const theirSigners = yield* signers(theirs.id);
+          assert.deepStrictEqual(theirSigners, { "docker.io": "node-bot:hub-token" });
+
+          // The organisation's own Docker Hub account wins over the node's.
+          yield* integrate(node, node.org, "index.docker.io", "org-bot");
+          const orgFirst = yield* signers(node.project.id);
+          assert.deepStrictEqual(orgFirst, {
+            "docker.io": "org-bot:token",
+            "registry.example": "alice:token",
+          });
+        }),
+      ),
   );
 
   it.effect("holds one registry integration per registry and organisation", () =>

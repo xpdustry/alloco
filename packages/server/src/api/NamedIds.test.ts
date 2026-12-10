@@ -468,6 +468,18 @@ const ROWS: ReadonlyArray<Row> = [
     theirs: (b) => b.integration,
   },
   {
+    operation: "builds.createBuild",
+    field: "body.argsFrom",
+    call: body(
+      "POST",
+      (a) => `/v1/projects/${a.project}/builds`,
+      (id) => ({ repository: TestBuilds.REPOSITORY, ref: "main", argsFrom: id }),
+    ),
+    ours: (a) => a.build,
+    theirs: (b) => b.build,
+    hidden: true,
+  },
+  {
     // The backup its route names, restored into a volume Bob may restore into.
     operation: "backups.restoreBackup",
     field: "path.backupId",

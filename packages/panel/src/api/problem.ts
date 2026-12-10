@@ -216,6 +216,7 @@ const VALIDATION: Readonly<Record<Schemas["ValidationCode"], string>> = {
   files_command_failed: "The file operation failed.",
   invalid_exec: "Invalid command.",
   invalid_backup_policy: "Invalid backup policy.",
+  invalid_build_args: "Invalid build arguments.",
   invalid_build_source: "Invalid build repository, ref, or path.",
   invalid_dependency: "One or more start-order dependencies are not valid.",
   invalid_domain: "This hostname cannot be used.",

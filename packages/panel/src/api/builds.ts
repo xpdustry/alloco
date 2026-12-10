@@ -100,7 +100,14 @@ export const useBuildLog = (build: string) => {
   });
 };
 
-export const useCreateBuild = (project: string) =>
+/**
+ * Starts a build. Its refusal toasts unless `inline` (a form that shows it); `quiet` leaves the
+ * success toast to the caller.
+ */
+export const useCreateBuild = (
+  project: string,
+  { inline = false, quiet = false }: { readonly inline?: boolean; readonly quiet?: boolean } = {},
+) =>
   useAction(
     (body: Schemas["BuildCreate"]) =>
       send(
@@ -109,7 +116,11 @@ export const useCreateBuild = (project: string) =>
           body,
         }),
       ),
-    { inline: true, success: "Build started", invalidates: () => [buildsKey(project)] },
+    {
+      inline,
+      ...(quiet ? {} : { success: "Build started" }),
+      invalidates: () => [buildsKey(project)],
+    },
   );
 
 export const useCancelBuild = (project: string) =>

@@ -14,7 +14,13 @@ const LIFETIME_MS = 6000;
 const manager = Toast.createToastManager<Notice>();
 const repeats = new Map<string, number>();
 
-export const toast = (tone: ToastTone, title: string, detail?: string) => {
+/** A button on the toast, such as a link to where the change can be followed. */
+interface ToastAction {
+  readonly label: string;
+  readonly onClick: () => void;
+}
+
+export const toast = (tone: ToastTone, title: string, detail?: string, action?: ToastAction) => {
   const id = JSON.stringify([tone, title, detail ?? null]);
   const count = (repeats.get(id) ?? 0) + 1;
   repeats.set(id, count);
@@ -26,6 +32,9 @@ export const toast = (tone: ToastTone, title: string, detail?: string) => {
     priority: tone === "danger" ? "high" : "low",
     data: { tone, count },
     onRemove: () => repeats.delete(id),
+    ...(action === undefined
+      ? {}
+      : { actionProps: { children: action.label, onClick: action.onClick } }),
   });
 };
 
@@ -69,6 +78,7 @@ function Notices() {
                   ) : null}
                 </Toast.Title>
                 <Toast.Description className="mt-0.5 text-xs break-words whitespace-pre-line text-muted-foreground" />
+                <Toast.Action className="mt-1.5 rounded-sm text-xs font-medium text-foreground underline-offset-4 focus-ring hover:underline" />
               </div>
               <Toast.Close
                 aria-label="Dismiss"

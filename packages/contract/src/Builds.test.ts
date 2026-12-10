@@ -81,4 +81,31 @@ describe("Builds", () => {
       Arr.makeBy(19, () => false),
     );
   });
+
+  it("bounds build arguments by count, name and value bytes", () => {
+    const repository = "https://github.com/acme/app";
+    const withArgs = (args: unknown) => isSource({ repository, ref: "main", args });
+    const many = (count: number) =>
+      Object.fromEntries(Arr.makeBy(count, (index) => [`A${index}`, { value: "x" }]));
+    assert.deepStrictEqual(
+      Arr.map(
+        [
+          { VERSION: { value: "1.2" }, _token: { value: "s3cret", secret: true } },
+          { EMPTY: { value: "" }, DROPPED: null },
+          many(Builds.MAX_BUILD_ARGS),
+          { MAX: { value: "é".repeat(Builds.MAX_BUILD_ARG_BYTES / 2) } },
+          many(Builds.MAX_BUILD_ARGS + 1),
+          { OVER: { value: "é".repeat(Builds.MAX_BUILD_ARG_BYTES / 2) + "x" } },
+          { "1ST": { value: "x" } },
+          { "A-B": { value: "x" } },
+          { "": { value: "x" } },
+          { NUL: { value: "a\0b" } },
+          { PLAIN: "x" },
+          { FLAG: { value: "x", secret: "yes" } },
+        ],
+        withArgs,
+      ),
+      [true, true, true, true, false, false, false, false, false, false, false, false],
+    );
+  });
 });
