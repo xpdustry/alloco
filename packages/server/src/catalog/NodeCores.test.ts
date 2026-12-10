@@ -44,7 +44,7 @@ describe("the node's usable cores", () => {
       (root) =>
         Effect.gen(function* () {
           const usable = yield* sysfsCores(root).usable;
-          assert.deepStrictEqual(usable, [0, 1, 2, 3, 4, 5]);
+          assert.deepStrictEqual(usable, { cores: [0, 1, 2, 3, 4, 5], fresh: true });
         }),
     ),
   );
@@ -59,7 +59,7 @@ describe("the node's usable cores", () => {
       (root) =>
         Effect.gen(function* () {
           const cores = sysfsCores(root);
-          const usable = yield* cores.usable;
+          const usable = (yield* cores.usable).cores;
           assert.deepStrictEqual(usable, [0, 1, 2, 3]);
           NodeFS.rmSync(NodePath.join(root, "sys/devices/system/cpu/cpu0"), { recursive: true });
           const topology = yield* cores.topology;
@@ -68,6 +68,26 @@ describe("the node's usable cores", () => {
             siblings: [[0], [1, 3], [2]],
           });
         }),
+    ),
+  );
+
+  it.effect("keeps the last cores it read when sysfs fails, and never guesses them", () =>
+    withTree({}, (root) =>
+      Effect.gen(function* () {
+        const cores = sysfsCores(root);
+        const online = NodePath.join(root, "sys/devices/system/cpu/online");
+        const unread = yield* cores.usable;
+        assert.deepStrictEqual(unread, { cores: [], fresh: false });
+        NodeFS.mkdirSync(NodePath.dirname(online), { recursive: true });
+        NodeFS.writeFileSync(online, "0-1,3\n");
+        const read = yield* cores.usable;
+        assert.deepStrictEqual(read, { cores: [0, 1, 3], fresh: true });
+        NodeFS.rmSync(online);
+        const kept = yield* cores.usable;
+        assert.deepStrictEqual(kept, { cores: [0, 1, 3], fresh: false });
+        const topology = yield* cores.topology;
+        assert.deepStrictEqual(topology.usable, [0, 1, 3]);
+      }),
     ),
   );
 

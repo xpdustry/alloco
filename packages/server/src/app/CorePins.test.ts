@@ -340,6 +340,60 @@ layer(TestStore.platform, { buildPerTest: true })("core pinning", (it) => {
         { cores: host.cores },
       );
     });
+
+    it.effect(
+      "starts anyway when the node's cores cannot be read, on a host whose IDs skip",
+      () => {
+        const host = TestLifecycle.settableCores({ usable: [0, 1, 3] });
+        return TestLifecycle.world(
+          ({ org }) =>
+            Effect.gen(function* () {
+              const { send } = yield* harness;
+              const admin = yield* signIn(send);
+              const { first } = yield* seed(send, admin, org);
+              yield* TestLifecycle.desire(first.id);
+              yield* answers(pin(send, admin, first.id, { cpuPins: [3] }), 200);
+              yield* host.unreadable;
+
+              yield* TestLifecycle.startNow(first.id);
+              yield* TestLifecycle.started(first.id);
+              const { unit } = yield* send(`/v1/units/${first.id}`, { cookie: admin }).pipe(
+                Effect.flatMap((sent) => decodeSnapshot(sent.json)),
+              );
+              assert.strictEqual(unit.observedState, "running");
+              const failures = yield* startsFailed(send, admin, first.id);
+              assert.strictEqual(failures, 0);
+              const control = yield* FakeEngineControl;
+              const created = yield* control.created;
+              assert.deepStrictEqual(
+                Arr.map(created, (body) => body.body.HostConfig.CpusetCpus),
+                ["3"],
+                "Docker decides",
+              );
+            }),
+          { cores: host.cores },
+        );
+      },
+    );
+
+    it.effect("still checks an edit against the cores last read when sysfs fails", () => {
+      const host = TestLifecycle.settableCores({ usable: [0, 1, 3] });
+      return TestLifecycle.world(
+        ({ org }) =>
+          Effect.gen(function* () {
+            const { send } = yield* harness;
+            const admin = yield* signIn(send);
+            const { first } = yield* seed(send, admin, org);
+            yield* host.unreadable;
+            const gap = yield* pin(send, admin, first.id, { cpuPins: [2] }).pipe(
+              Effect.flatMap((sent) => as(PinsRefusal)(sent.json)),
+            );
+            assert.deepStrictEqual(gap.cores.outOfRange, [2]);
+            yield* answers(pin(send, admin, first.id, { cpuPins: [3] }), 200);
+          }),
+        { cores: host.cores },
+      );
+    });
   });
 
   describe("GET /v1/node/cores", () => {

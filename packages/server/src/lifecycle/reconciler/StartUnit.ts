@@ -4,10 +4,12 @@
  * back Docker's `StartedAt`. The caller records the resulting run.
  */
 import { Ids } from "@alloco/contract";
+import { CpuSet } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 
 import * as HostPorts from "#catalog/HostPorts.ts";
@@ -147,14 +149,26 @@ export const make = Effect.fn("StartUnit.make")(function* (options: Options = {}
     });
   });
 
-  /** Refuses a start pinned to cores the node no longer offers, as after a VM shrank. */
+  const unreadCores = yield* Ref.make(false);
+
+  /**
+   * Refuses a start pinned to cores the node no longer offers, as after a VM shrank. When the
+   * node's cores cannot be read, a core it lacks cannot be told from a failed read: Docker decides.
+   */
   const refuseMissingPins = Effect.fn("StartUnit.refuseMissingPins")(function* (
     unitId: Ids.UnitId,
   ) {
     const unit = yield* readDb.read(ReconcileRows.readUnit(unitId));
     const pins = Option.getOrNull(Option.map(unit, (row) => row.cpuPins));
     if (pins === null) return;
-    const usable = yield* hostCores.usable;
+    const { cores: usable, fresh } = yield* hostCores.usable;
+    if (!fresh) {
+      if (!(yield* Ref.getAndSet(unreadCores, true))) {
+        yield* logger.emit("node.cores.unread", { unitId, pins: CpuSet.format(pins) }, "warn");
+      }
+      return;
+    }
+    yield* Ref.set(unreadCores, false);
     const missing = missingPins(pins, { usable });
     if (missing.length === 0) return;
     return yield* PinsUnavailable.make({ unitId, missing, usable });

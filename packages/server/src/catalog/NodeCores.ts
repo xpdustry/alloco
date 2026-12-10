@@ -3,7 +3,6 @@
  */
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- small sysfs and cgroup files, read synchronously by the `Context.Reference` default.
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 
 import { Access, Catalog, Ids } from "@alloco/contract";
 import { CpuSet } from "@alloco/contract/pure";
@@ -28,10 +27,17 @@ export interface CoreSet {
   readonly siblings?: ReadonlyArray<ReadonlyArray<number>> | undefined;
 }
 
+export interface UsableCores {
+  /** `CoreSet["usable"]`; empty until the node's cores were first read. */
+  readonly cores: CoreSet["usable"];
+  /** `false` when the node's cores could not be read just now: `cores` are the last read that could. */
+  readonly fresh: boolean;
+}
+
 /** Read now each time: a VM or a cgroup may take cores away while alloco runs. */
 export interface HostCores {
-  /** `CoreSet["usable"]`, from two small files: what a start or an edit checks pins against. */
-  readonly usable: Effect.Effect<CoreSet["usable"]>;
+  /** From two small files: what a start or an edit checks pins against. */
+  readonly usable: Effect.Effect<UsableCores>;
   /** The usable cores with their SMT siblings, one more file per core: for the core map. */
   readonly topology: Effect.Effect<CoreSet>;
 }
@@ -92,14 +98,16 @@ export const siblingsOf = (
  */
 export const sysfsCores = (root: string): HostCores => {
   const sysCpu = `${root}/sys/devices/system/cpu`;
-  const usable = Effect.sync(() => {
-    const online =
-      readList(`${sysCpu}/online`) ?? Arr.range(0, Math.max(NodeOS.cpus().length, 1) - 1);
-    return usableOf(online, readList(`${root}/sys/fs/cgroup/cpuset.cpus.effective`));
+  let last: CoreSet["usable"] = [];
+  const usable = Effect.sync((): UsableCores => {
+    const online = readList(`${sysCpu}/online`);
+    if (online === undefined) return { cores: last, fresh: false };
+    last = usableOf(online, readList(`${root}/sys/fs/cgroup/cpuset.cpus.effective`));
+    return { cores: last, fresh: true };
   });
   return {
     usable,
-    topology: Effect.map(usable, (cores) => ({
+    topology: Effect.map(usable, ({ cores }) => ({
       usable: cores,
       siblings: siblingsOf(cores, (core) =>
         readList(`${sysCpu}/cpu${core}/topology/thread_siblings_list`),
@@ -108,9 +116,12 @@ export const sysfsCores = (root: string): HostCores => {
   };
 };
 
-/** Cores read from `now()`, as tests and the fake node declare them. */
-export const declaredCores = (now: () => CoreSet): HostCores => ({
-  usable: Effect.sync(() => now().usable),
+/** Cores read from `now()`, as tests and the fake node declare them; `fresh()` says whether that read worked. */
+export const declaredCores = (
+  now: () => CoreSet,
+  fresh: () => boolean = () => true,
+): HostCores => ({
+  usable: Effect.sync(() => ({ cores: now().usable, fresh: fresh() })),
   topology: Effect.sync(now),
 });
 

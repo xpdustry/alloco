@@ -349,8 +349,10 @@ const admitPins = Effect.fn("UnitEdits.admitPins")(function* (
   const repinned = !samePins(pins, unit.cpuPins);
   if (repinned || limits !== undefined) {
     // Pins a node no longer has stay until they change: they keep a limit edit possible.
-    const offered = { usable: yield* cores.usable };
-    yield* checkPins(pins, (limits ?? unit.limits).cpuMillis, offered, repinned);
+    // Before the node's cores were ever read, nothing tells which exist: Docker decides at start.
+    const offered = yield* cores.usable;
+    const ranged = repinned && offered.cores.length > 0;
+    yield* checkPins(pins, (limits ?? unit.limits).cpuMillis, { usable: offered.cores }, ranged);
   }
   return repinned;
 });

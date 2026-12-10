@@ -94,16 +94,23 @@ export interface Options {
   readonly cores?: HostCores;
 }
 
-/** Cores a test changes while the node runs, as a VM that loses some. */
+/** Cores a test changes while the node runs, as a VM that loses some, or whose sysfs fails a read. */
 export const settableCores = (initial: CoreSet) => {
-  const now = { cores: initial };
-  const cores = declaredCores(() => now.cores);
+  const now = { cores: initial, fresh: true };
   return {
-    cores,
+    cores: declaredCores(
+      () => now.cores,
+      () => now.fresh,
+    ),
     set: (next: CoreSet) =>
       Effect.sync(() => {
         now.cores = next;
+        now.fresh = true;
       }),
+    /** The next reads fail: the node's cores stay as last read. */
+    unreadable: Effect.sync(() => {
+      now.fresh = false;
+    }),
   };
 };
 

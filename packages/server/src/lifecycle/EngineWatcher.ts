@@ -129,7 +129,8 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
 
   /** Docker counts CPUs its own way; a count unlike the usable cores is worth one line, once. */
   const noteCores = Effect.fn("EngineWatcher.noteCores")(function* (engineCpus: number) {
-    const usable = yield* hostCores.usable;
+    const { cores: usable, fresh } = yield* hostCores.usable;
+    if (!fresh) return;
     const seen = `${engineCpus}/${CpuSet.format(usable)}`;
     if (engineCpus === 0 || engineCpus === usable.length) return;
     if ((yield* Ref.getAndSet(coresSeen, seen)) === seen) return;
