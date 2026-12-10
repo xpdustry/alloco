@@ -10,11 +10,16 @@ import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { Reactivity } from "effect/reactivity";
+import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
 import * as Preflight from "./Preflight.ts";
 import { LATEST_MIGRATION, migrationsThrough } from "./Schema.ts";
 import * as TestStore from "./TestStore.ts";
+
+const HostnamesJson = Schema.fromJsonString(Schema.Array(Schema.String));
+const encodeHostnames = Schema.encodeEffect(HostnamesJson);
+const decodeHostnames = Schema.decodeUnknownEffect(HostnamesJson);
 
 /** Migrations `1` to `last`. */
 const through = (last: number) => Array.from({ length: last }, (_, index) => index + 1);
@@ -219,6 +224,11 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
             assert.notProperty(after, table, `${table} is gone`);
             continue;
           }
+          // Migration 9 carries its rows over into domain_approval.
+          if (table === "domain_verification_override") {
+            assert.notProperty(after, table, `${table} is gone`);
+            continue;
+          }
           const added = id < 2 && table === "role" ? NODE_ROLES : 0;
           assert.strictEqual(after[table], Number(count) + added, `rows of ${table}`);
         }
@@ -335,6 +345,115 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
     }),
   );
 
+  it.effect(
+    "drops first_claim_wins and exemptions, keeping verified claims and approving listed names",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const file = TestStore.databaseFile(directory);
+        yield* builtThrough(directory, 5);
+        const claims = `SELECT id, verified_at, acme_state, verification_method FROM domain_claim
+          ORDER BY id`;
+        withFile(file, (db) => {
+          for (const statement of [...SEED, ...DOMAINS]) db.exec(statement);
+          db.exec(
+            `INSERT INTO organisation
+               (id, name, budget_cpu_millis, budget_memory_bytes, budget_disk_bytes, created_at,
+                 updated_at)
+             VALUES ('org_00000000000000000000000002', 'globex', 1000, 1048576, NULL, 1, 1),
+               ('org_00000000000000000000000003', 'initech', 1000, 1048576, NULL, 1, 1)`,
+          );
+          db.exec(
+            `UPDATE domain_claim SET verification_method = 'first_claim'
+             WHERE id = 'dom_00000000000000000000000004'`,
+          );
+          db.exec(
+            `UPDATE installation SET settings_json = json_set(settings_json, '$.domains',
+               json('{"domainVerification":"first_claim_wins","dnsResolvers":["9.9.9.9"]}'))`,
+          );
+          db.exec(
+            `INSERT INTO domain_verification_override
+               (organisation_id, exempt, hostnames_json, revision, updated_at)
+             VALUES ('org_00000000000000000000000001', 'listed', '["example.org","shop.example.co.uk"]', 2, 5),
+               ('org_00000000000000000000000002', 'all', '[]', 1, 6),
+               ('org_00000000000000000000000003', 'none', '[]', 3, 7)`,
+          );
+        });
+        const before = rowsOf(file, claims);
+
+        yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+        assert.deepStrictEqual(rowsOf(file, claims), before, "every claim stays as it was");
+        assert.deepStrictEqual(rowsOf(file, "SELECT settings_json FROM installation"), [
+          { settings_json: '{"domains":{"dnsResolvers":["9.9.9.9"]}}' },
+        ]);
+        assert.deepStrictEqual(
+          rowsOf(
+            file,
+            "SELECT organisation_id, hostnames_json, revision, updated_at FROM domain_approval ORDER BY organisation_id",
+          ),
+          [
+            {
+              organisation_id: "org_00000000000000000000000001",
+              hostnames_json:
+                '["*.example.org","*.shop.example.co.uk","example.org","shop.example.co.uk"]',
+              revision: 3,
+              updated_at: 5,
+            },
+            {
+              organisation_id: "org_00000000000000000000000002",
+              hostnames_json: "[]",
+              revision: 2,
+              updated_at: 6,
+            },
+            {
+              organisation_id: "org_00000000000000000000000003",
+              hostnames_json: "[]",
+              revision: 4,
+              updated_at: 7,
+            },
+          ],
+          "listed names approve themselves and every name beneath; a whole-organisation exemption approves nothing",
+        );
+        assert.deepStrictEqual(
+          rowsOf(
+            file,
+            "SELECT name FROM sqlite_schema WHERE name = 'domain_verification_override'",
+          ),
+          [],
+        );
+      }),
+  );
+
+  it.effect("keeps migrated approvals within 64 entries of at most 253 characters", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 5);
+      const names = Array.from(
+        { length: 40 },
+        (_, at) => `n${String(at).padStart(2, "0")}.example.org`,
+      );
+      const long = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(57)}.org`;
+      assert.strictEqual(long.length, 253);
+      const listed = yield* encodeHostnames([long, ...names]);
+      withFile(file, (db) => {
+        for (const statement of SEED) db.exec(statement);
+        db.prepare(
+          `INSERT INTO domain_verification_override
+             (organisation_id, exempt, hostnames_json, revision, updated_at)
+           VALUES ('org_00000000000000000000000001', 'listed', ?, 1, 5)`,
+        ).run(listed);
+      });
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+      const [row] = rowsOf(file, "SELECT hostnames_json FROM domain_approval");
+      const approved = yield* decodeHostnames(row?.["hostnames_json"]);
+      const wildcards = names.slice(0, 23).map((name) => `*.${name}`);
+      assert.deepStrictEqual(approved, [...wildcards, ...names, long].toSorted());
+    }),
+  );
   it.effect(
     "carries a direct claim over holding nothing, beside the claims that share its name",
     () =>

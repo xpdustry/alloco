@@ -13,7 +13,6 @@ import { DEFAULT_RECURSIVE } from "./DnsCheck.ts";
 
 /** Fields are optional on disk: a node that never changed them stores none. */
 const Stored = Schema.Struct({
-  domainVerification: Schema.optionalKey(Gateway.DomainVerificationPolicy),
   dnsResolvers: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
@@ -32,7 +31,6 @@ export const read = SqlClient.SqlClient.use(
 ).pipe(
   Rows.one(SettingsRow),
   Effect.map((row): Gateway.DomainSettings => ({
-    domainVerification: row.domains?.domainVerification ?? "required",
     dnsResolvers: row.domains?.dnsResolvers ?? DEFAULT_RECURSIVE,
     revision: row.domain_settings_revision,
   })),
@@ -60,13 +58,7 @@ export const write = Effect.fn("DomainSettings.write")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const current = yield* read;
-  const next = {
-    domainVerification: edit.domainVerification ?? current.domainVerification,
-    dnsResolvers:
-      edit.dnsResolvers === undefined
-        ? current.dnsResolvers
-        : yield* checkResolvers(edit.dnsResolvers),
-  };
+  const next = { dnsResolvers: yield* checkResolvers(edit.dnsResolvers) };
   const json = yield* Effect.orDie(encodeStored(next));
   const updated = yield* sql`
     UPDATE installation

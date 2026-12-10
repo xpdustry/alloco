@@ -511,7 +511,7 @@ const DomainsEdit = Schema.Union([
     "`claim` attaches a hostname to a unit port; `update` changes its DNS integration, origin lock, managed DNS settings, or routing (fields left out stay); `redirect` (`{ to, status, preservePath }`) makes an `http` domain answer every request with a redirect (apex to www, old name to new), and `routes` (`[{ path: \"/api/*\", portId, stripPrefix }]`, replaced whole, `[]` clears) sends path prefixes to other HTTP ports of the organisation, longest prefix first, the rest staying on the domain's own port; a refused field is named by the problem's `pointer`; `retry` checks the domain's DNS and ownership now (a check that still fails answers normally: read `lastCheck`) and re-syncs its Cloudflare DNS records; `verify` marks the claim verified without proof (needs Node full on the node); `release` removes it. HTTP ports create `http` domains routed over HTTPS (with optional Cloudflare `provisionDns` and `proxied`); published TCP/UDP ports create `direct` domains (`hostname:hostPort`) with DNS-only A/AAAA records managed through a required Cloudflare `dnsIntegrationId` (`originLock`, `proxied`, and `provisionDns: false` are rejected, and `update` only switches integrations).",
 });
 
-const DOMAIN_DIAGNOSTICS = `An \`http\` domain is served once its ownership is verified (\`verification.verifiedAt\`, and \`method\` says how: its TXT record, the organisation's Cloudflare zone, a zone the organisation proved, an exemption, the node's \`first_claim_wins\` policy, or someone holding Node full) and its DNS points at this node. \`lastCheck\` holds what the latest DNS check found: a \`summary\`, and per check what it expected, what it found (at most ${CHECK_BOUNDS.records} records, each value cut at ${CHECK_BOUNDS.chars} characters, with \`omitted\` counting the records left out; records marked \`matches: false\` are the stale ones), who answered, and any error (control and text-direction characters DNS published are spelled \`\\u{hex}\`), plus \`warnings\` such as \`origin_lock_unproxied\`. While unverified, \`verification.name\` and \`value\` is the TXT record to publish for this domain, and \`verification.zoneRecord\` the one that proves its whole zone.`;
+const DOMAIN_DIAGNOSTICS = `An \`http\` domain is served once its ownership is verified (\`verification.verifiedAt\`, and \`method\` says how: its TXT record, the organisation's Cloudflare zone, a zone the organisation proved, a domain a node admin approved, or someone holding Node full) and its DNS points at this node. \`lastCheck\` holds what the latest DNS check found: a \`summary\`, and per check what it expected, what it found (at most ${CHECK_BOUNDS.records} records, each value cut at ${CHECK_BOUNDS.chars} characters, with \`omitted\` counting the records left out; records marked \`matches: false\` are the stale ones), who answered, and any error (control and text-direction characters DNS published are spelled \`\\u{hex}\`), plus \`warnings\` such as \`origin_lock_unproxied\`. While unverified, \`verification.name\` and \`value\` is the TXT record to publish for this domain, and \`verification.zoneRecord\` the one that proves its whole zone.`;
 
 const domainsEdit = Tool.make("alloco_domains_edit", {
   description: `Claim, update, retry, verify, or release one unit domain per call (\`http\` for HTTP ports, \`direct\` for published TCP/UDP ports). Returns the domain (null on release), with \`next\` saying what an unverified one waits for. ${DOMAIN_DIAGNOSTICS} Inspect domains via alloco_unit_get; find Cloudflare integration IDs via alloco_overview.`,
@@ -522,7 +522,7 @@ const domainsEdit = Tool.make("alloco_domains_edit", {
 
 const domainVerificationGet = Tool.make("alloco_domain_verification_get", {
   description:
-    "Get how an organisation's domain claims are verified: its `exempt` setting (`none`, `all`, or `listed` with `exemptHostnames`, names covering themselves and those beneath them), the `zones` it has proven, `zoneRecordValue` (the value of its TXT record at `_alloco-verify.` before a zone's apex, which proves that zone for all its claims), and the `revision` alloco_domain_verification_edit takes (0 until first set).",
+    "Get how an organisation's domain claims are verified: the domains a node admin approved (exact hostnames, and `*.` suffixes covering every name beneath but not the apex; claims they cover are verified at once without a TXT record), the `zones` it has proven, `zoneRecordValue` (the value of its TXT record at `_alloco-verify.` before a zone's apex, which proves that zone for all its claims), and the `revision` alloco_domain_verification_edit takes (0 until first set).",
   parameters: Schema.Struct({ orgId: OrgId }),
   success: Gateway.OrgDomainVerification,
   failure: Refused,
@@ -537,11 +537,11 @@ const DomainVerificationEdit = Schema.Union([
   }),
 ]).annotate({
   description:
-    "`set` the organisation's exemption from domain verification with the `revision` you read: `none`, `all`, or `listed` with `exemptHostnames`; `revoke_zone` stops trusting a zone the organisation proved, so its claims there need proof again.",
+    "`set` replaces the organisation's `approvedDomains` (at most 64) with the `revision` you read; removing one unverifies no claim. `revoke_zone` stops trusting a zone the organisation proved, so its claims there need proof again.",
 });
 
 const domainVerificationEdit = Tool.make("alloco_domain_verification_edit", {
-  description: `Change an organisation's domain verification: exempt its claims, or revoke a zone it proved. Returns the settings (null on revoke). ${needsNode("full")}`,
+  description: `Change an organisation's domain verification: set the domains approved for it, or revoke a zone it proved. Returns the settings (null on revoke). ${needsNode("full")}`,
   parameters: Schema.Struct({ orgId: OrgId, edit: DomainVerificationEdit }),
   success: changed(Schema.NullOr(Gateway.OrgDomainVerification)),
   failure: Refused,
@@ -813,13 +813,13 @@ const systemBuildsSet = Tool.make("alloco_system_builds_set", {
 }).annotateMerge(CHANGES);
 
 const systemDomainsGet = Tool.make("alloco_system_domains_get", {
-  description: `Get how this node verifies domain claims (\`required\`: a claim is served once its ownership is established; \`first_claim_wins\`: the first claim of a name is served without proof) and the \`dnsResolvers\` its DNS checks fall back to, with the \`revision\` alloco_system_domains_set takes. ${needsNode("full")}`,
+  description: `Get the \`dnsResolvers\` this node's domain checks fall back to, with the \`revision\` alloco_system_domains_set takes. ${needsNode("full")}`,
   success: Gateway.DomainSettings,
   failure: Refused,
 }).annotateMerge(READS);
 
 const systemDomainsSet = Tool.make("alloco_system_domains_set", {
-  description: `Change how this node verifies domain claims and looks up their DNS, with the \`revision\` from alloco_system_domains_get; fields left out keep their value. \`first_claim_wins\` suits a node whose organisations trust one another. ${needsNode("full")}`,
+  description: `Change the \`dnsResolvers\` this node's domain checks fall back to, with the \`revision\` from alloco_system_domains_get. ${needsNode("full")}`,
   parameters: Schema.Struct(Gateway.DomainSettingsUpdate.fields),
   success: changed(Gateway.DomainSettings),
   failure: Refused,

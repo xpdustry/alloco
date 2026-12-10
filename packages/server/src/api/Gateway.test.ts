@@ -298,7 +298,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
   });
 
   describe("domain verification", () => {
-    it.effect("lets a node admin verify a claim, exempt an organisation and set the policy", () =>
+    it.effect("lets a node admin verify a claim, approve domains and set the resolvers", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
           const { send } = yield* harness;
@@ -330,26 +330,48 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
           const standing = yield* send(own, { cookie }).pipe(
             Effect.flatMap((sent) => decodeOrg(sent.json)),
           );
-          assert.deepInclude(standing, { exempt: "none", exemptHostnames: [], revision: 0 });
+          assert.deepInclude(standing, { approvedDomains: [], revision: 0 });
           assert.match(standing.zoneRecordValue, /^alloco-verify=[0-9a-f]{32}$/u);
           const listed = yield* send(own, {
             method: "PUT",
             cookie,
-            json: { exempt: "listed", exemptHostnames: ["example.org"], revision: 0 },
+            json: {
+              approvedDomains: ["*.Example.org.", "example.org", "example.org"],
+              revision: 0,
+            },
           }).pipe(Effect.flatMap((sent) => decodeOrg(sent.json)));
           assert.deepInclude(listed, {
-            exempt: "listed",
-            exemptHostnames: ["example.org"],
+            approvedDomains: ["*.example.org", "example.org"],
             revision: 1,
           });
-          yield* refused(
+          for (const bad of ["co.uk", "*.co.uk", "*.github.io", "ex*ample.org", "192.0.2.1"]) {
+            yield* refused(
+              send(own, { method: "PUT", cookie, json: { approvedDomains: [bad], revision: 1 } }),
+              422,
+            );
+          }
+          yield* answersProblem(
             send(own, {
               method: "PUT",
               cookie,
-              json: { exempt: "listed", exemptHostnames: ["co.uk"], revision: 1 },
+              json: {
+                approvedDomains: Array.from({ length: 65 }, (_, at) => `n${at}.example.org`),
+                revision: 1,
+              },
             }),
-            422,
+            400,
           );
+          const approved = yield* send(base, {
+            method: "POST",
+            cookie,
+            json: { portId: port.id, hostname: "shop.example.org" },
+          }).pipe(Effect.flatMap((sent) => decodeDomain(sent.json)));
+          assert.strictEqual(approved.kind === "http" && approved.acmeState, "active");
+          assert.deepInclude(approved.kind === "http" ? approved.verification : {}, {
+            method: "org_override",
+            zone: "*.example.org",
+            by: null,
+          });
           yield* answersProblem(
             send(`${own}/zones/example.net`, { method: "DELETE", cookie }),
             404,
@@ -360,17 +382,13 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
           const defaults = yield* send(node, { cookie }).pipe(
             Effect.flatMap((sent) => decodeSettings(sent.json)),
           );
-          assert.deepStrictEqual(defaults, {
-            domainVerification: "required",
-            dnsResolvers: ["1.1.1.1", "8.8.8.8"],
-            revision: 1,
-          });
+          assert.deepStrictEqual(defaults, { dnsResolvers: ["1.1.1.1", "8.8.8.8"], revision: 1 });
           const changed = yield* send(node, {
             method: "PUT",
             cookie,
-            json: { domainVerification: "first_claim_wins", revision: 1 },
+            json: { dnsResolvers: ["9.9.9.9"], revision: 1 },
           }).pipe(Effect.flatMap((sent) => decodeSettings(sent.json)));
-          assert.deepInclude(changed, { domainVerification: "first_claim_wins", revision: 2 });
+          assert.deepInclude(changed, { dnsResolvers: ["9.9.9.9"], revision: 2 });
 
           const other = yield* elsewhere(send, cookie);
           const joined = yield* inviteBob(
@@ -385,7 +403,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
             send(`/v1/orgs/${other.org.id}/domain-verification`, {
               method: "PUT",
               cookie: bob,
-              json: { exempt: "all", revision: 0 },
+              json: { approvedDomains: ["example.net"], revision: 0 },
             }),
             403,
           );
@@ -404,12 +422,12 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
           const read = yield* send(node, { cookie: bob }).pipe(
             Effect.flatMap((sent) => decodeSettings(sent.json)),
           );
-          assert.deepInclude(read, { domainVerification: "first_claim_wins", revision: 2 });
+          assert.deepInclude(read, { dnsResolvers: ["9.9.9.9"], revision: 2 });
           yield* answersProblem(
             send(node, {
               method: "PUT",
               cookie: bob,
-              json: { domainVerification: "required", revision: 2 },
+              json: { dnsResolvers: ["1.1.1.1"], revision: 2 },
             }),
             403,
           );

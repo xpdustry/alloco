@@ -747,7 +747,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           ]);
           assert.strictEqual(names.length, 60);
           const changing = Arr.filter(listed.tools, (tool) => !tool.annotations.readOnlyHint);
-          assert.isFalse(Arr.some(listed.tools, (tool) => /approv/iu.test(tool.description)));
+          assert.isFalse(Arr.some(listed.tools, (tool) => /\bapproval/iu.test(tool.description)));
           assert.includeMembers(
             Arr.map(changing, (tool) => tool.name),
             ["alloco_unit_power", "alloco_files_write", "alloco_unit_edit"],

@@ -1,6 +1,7 @@
 /**
  * What `domain` prints of a DNS check, so an operator sees what to fix without reading JSON, and
- * what the verification commands send: the org's exemption and proven zones, and the node's policy.
+ * what the verification commands send: the org's approved domains and proven zones, and the node's
+ * fallback resolvers.
  */
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -132,8 +133,7 @@ const domainJson = (verified: boolean) => ({
 
 const verificationJson = (revision: number) => ({
   organisationId: ORG,
-  exempt: "listed",
-  exemptHostnames: ["example.com", "lab.example.org"],
+  approvedDomains: ["*.example.com", "lab.example.org"],
   zoneRecordValue: "zone-1",
   zones: [{ zone: "example.com", verifiedAt: AT }],
   revision,
@@ -141,7 +141,6 @@ const verificationJson = (revision: number) => ({
 });
 
 const settingsJson = (revision: number) => ({
-  domainVerification: "required",
   dnsResolvers: ["1.1.1.1", "9.9.9.9"],
   revision,
 });
@@ -339,12 +338,12 @@ describe("cli/api domain diagnostics", () => {
 });
 
 describe("cli/api domain verification settings", () => {
-  it.effect("shows an organisation's exemption, proven zones and zone record value", () =>
+  it.effect("shows an organisation's approved domains, proven zones and zone record value", () =>
     Effect.gen(function* () {
       const ran = yield* alloco(["org", "domain-verification", "show", ORG], server());
       assert.deepStrictEqual(ran.out, [
         "organisation:      org_01m83gn9e8ef7bz15dxksj99sv",
-        "exempt:            listed: example.com, lab.example.org",
+        "approved domains:  *.example.com, lab.example.org",
         "zone record value: zone-1",
         "revision:          2",
         "updated at:        2026-12-09T10:00:00.000Z",
@@ -355,61 +354,88 @@ describe("cli/api domain verification settings", () => {
     }),
   );
 
-  it.effect("sets an exemption on the revision it reads, or the one given, even 0", () =>
+  it.effect("lists approved domains", () =>
     Effect.gen(function* () {
-      const read = server();
-      yield* alloco(["org", "domain-verification", "set", ORG, "--exempt", "all"], read);
-      assert.deepStrictEqual(calls(read), [
-        ["GET", `/v1/orgs/${ORG}/domain-verification`, undefined],
-        ["PUT", `/v1/orgs/${ORG}/domain-verification`, { revision: 2, exempt: "all" }],
-      ]);
-      const listed = server();
+      const ran = yield* alloco(["org", "approved-domains", "list", ORG], server());
+      assert.deepStrictEqual(ran.out, ["APPROVED DOMAIN", "*.example.com", "lab.example.org"]);
+    }),
+  );
+
+  it.effect("adds and removes approved domains on the revision it reads", () =>
+    Effect.gen(function* () {
+      const added = server();
       yield* alloco(
-        [
-          "org",
-          "domain-verification",
-          "set",
-          ORG,
-          "--hostname",
-          "a.example.com",
-          "--hostname",
-          "b.example.com",
-          "--revision",
-          "0",
-        ],
-        listed,
+        ["org", "approved-domains", "add", "Example.ORG.", "*.shop.example.org", "--org", ORG],
+        added,
       );
-      assert.deepStrictEqual(calls(listed), [
+      assert.deepStrictEqual(calls(added), [
+        ["GET", `/v1/orgs/${ORG}/domain-verification`, undefined],
         [
           "PUT",
           `/v1/orgs/${ORG}/domain-verification`,
-          { revision: 0, exempt: "listed", exemptHostnames: ["a.example.com", "b.example.com"] },
+          {
+            revision: 2,
+            approvedDomains: [
+              "*.example.com",
+              "lab.example.org",
+              "example.org",
+              "*.shop.example.org",
+            ],
+          },
         ],
       ]);
-      const cleared = server();
-      yield* alloco(["org", "domain-verification", "set", ORG, "--exempt", "none"], cleared);
-      assert.deepStrictEqual(writesOf(cleared), [
-        ["PUT", `/v1/orgs/${ORG}/domain-verification`, { revision: 2, exempt: "none" }],
+      const removed = server();
+      yield* alloco(
+        ["org", "approved-domains", "remove", "lab.example.org", "--org", ORG],
+        removed,
+      );
+      assert.deepStrictEqual(writesOf(removed), [
+        [
+          "PUT",
+          `/v1/orgs/${ORG}/domain-verification`,
+          { revision: 2, approvedDomains: ["*.example.com"] },
+        ],
       ]);
     }),
   );
 
-  it.effect(
-    "refuses an exemption that names no mode, or names hostnames without listing them",
-    () =>
-      Effect.gen(function* () {
-        for (const argv of [
-          ["set", ORG],
-          ["set", ORG, "--exempt", "listed"],
-          ["set", ORG, "--exempt", "all", "--hostname", "example.com"],
-          ["set", ORG, "--exempt", "some"],
-        ]) {
-          const fake = server();
-          const ran = yield* alloco(["org", "domain-verification", ...argv], fake);
-          assert.strictEqual(ran.code, EXIT.invalid, argv.join(" "));
-          assert.deepStrictEqual(writesOf(fake), [], argv.join(" "));
-        }
-      }),
+  it.effect("adds each name once, and sends nothing when all are approved already", () =>
+    Effect.gen(function* () {
+      const twice = server();
+      yield* alloco(
+        ["org", "approved-domains", "add", "example.org", "Example.org.", "--org", ORG],
+        twice,
+      );
+      assert.deepStrictEqual(writesOf(twice), [
+        [
+          "PUT",
+          `/v1/orgs/${ORG}/domain-verification`,
+          { revision: 2, approvedDomains: ["*.example.com", "lab.example.org", "example.org"] },
+        ],
+      ]);
+      const again = server();
+      const ran = yield* alloco(
+        ["org", "approved-domains", "add", "lab.example.org", "*.Example.com", "--org", ORG],
+        again,
+      );
+      assert.strictEqual(ran.code, EXIT.ok);
+      assert.deepStrictEqual(ran.out, [
+        `already approved for ${ORG}: lab.example.org, *.example.com`,
+      ]);
+      assert.deepStrictEqual(writesOf(again), []);
+    }),
+  );
+
+  it.effect("refuses to remove a domain that is not approved, sending nothing", () =>
+    Effect.gen(function* () {
+      const fake = server();
+      const ran = yield* alloco(
+        ["org", "approved-domains", "remove", "example.com", "--org", ORG],
+        fake,
+      );
+      assert.strictEqual(ran.code, EXIT.invalid);
+      assert.deepStrictEqual(writesOf(fake), []);
+    }),
   );
 
   it.effect("revokes a proven zone by name within its organisation", () =>
@@ -431,40 +457,18 @@ describe("cli/api domain verification settings", () => {
     }),
   );
 
-  it.effect("shows the node's policy, and changes it on the revision it reads", () =>
+  it.effect("shows the node's resolvers, and changes them on the revision it reads", () =>
     Effect.gen(function* () {
       const shown = yield* alloco(["gateway", "domain-settings", "get"], server());
-      assert.deepStrictEqual(shown.out, [
-        "verification:  required",
-        "dns resolvers: 1.1.1.1, 9.9.9.9",
-        "revision:      2",
-      ]);
+      assert.deepStrictEqual(shown.out, ["dns resolvers: 1.1.1.1, 9.9.9.9", "revision:      2"]);
       const fake = server();
       yield* alloco(
-        [
-          "gateway",
-          "domain-settings",
-          "set",
-          "--verification",
-          "first_claim_wins",
-          "--resolver",
-          "8.8.8.8",
-          "--resolver",
-          "8.8.4.4",
-        ],
+        ["gateway", "domain-settings", "set", "--resolver", "8.8.8.8", "--resolver", "8.8.4.4"],
         fake,
       );
       assert.deepStrictEqual(calls(fake), [
         ["GET", "/v1/node/gateway/domains", undefined],
-        [
-          "PUT",
-          "/v1/node/gateway/domains",
-          {
-            revision: 2,
-            domainVerification: "first_claim_wins",
-            dnsResolvers: ["8.8.8.8", "8.8.4.4"],
-          },
-        ],
+        ["PUT", "/v1/node/gateway/domains", { revision: 2, dnsResolvers: ["8.8.8.8", "8.8.4.4"] }],
       ]);
       const only = server();
       yield* alloco(

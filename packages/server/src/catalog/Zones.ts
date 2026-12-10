@@ -4,8 +4,6 @@
  * zone's apex stands for every name beneath it, so a public suffix is never a zone: whoever may
  * publish a record there is not the owner of the names under it.
  */
-import * as Arr from "effect/Array";
-import * as Order from "effect/Order";
 import * as Str from "effect/String";
 import * as Tldts from "tldts";
 
@@ -27,10 +25,10 @@ export const covers = (name: string, hostname: string): boolean => {
   return bare === name || Str.endsWith(`.${name}`)(bare);
 };
 
-const byLength = Order.mapInput(Order.Number, (name: string) => name.length);
-
-/** The entry of `names` closest to `hostname` among those covering it. */
-export const covering = (names: ReadonlyArray<string>, hostname: string): string | undefined => {
-  const found = Arr.filter(names, (name) => covers(name, hostname));
-  return Arr.isReadonlyArrayNonEmpty(found) ? Arr.max(found, byLength) : undefined;
-};
+/**
+ * Returns true if `hostname` names anything in `zone`: what `covers` finds, and for a wildcard
+ * also a zone strictly beneath its base, which the wildcard stands for in part.
+ */
+export const touches = (zone: string, hostname: string): boolean =>
+  covers(zone, hostname) ||
+  (hostname.startsWith("*.") && Str.endsWith(`.${withoutWildcard(hostname)}`)(zone));

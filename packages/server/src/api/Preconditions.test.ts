@@ -801,16 +801,16 @@ const STALE: Readonly<
     function* (stage: Stage) {
       const url = `/v1/orgs/${stage.org}/domain-verification`;
       const read = reading(stage, url, Gateway.OrgDomainVerification, (verification) => ({
-        exempt: verification.exempt,
+        approvedDomains: verification.approvedDomains,
         revision: verification.revision,
       }));
       const { revision } = yield* read;
-      const save = (exempt: "all" | "none"): Request => ({
+      const save = (approvedDomains: ReadonlyArray<string>): Request => ({
         method: "PUT",
-        json: { exempt, revision },
+        json: { approvedDomains, revision },
       });
-      yield* theirs(stage, url, save("all"), Gateway.OrgDomainVerification);
-      return { read, url, request: save("none"), code: "stale_revision" } satisfies Stale;
+      yield* theirs(stage, url, save(["example.com"]), Gateway.OrgDomainVerification);
+      return { read, url, request: save([]), code: "stale_revision" } satisfies Stale;
     },
   ),
   "gateway.updateDomainSettings": Effect.fn("Preconditions.staleUpdateDomainSettings")(function* (

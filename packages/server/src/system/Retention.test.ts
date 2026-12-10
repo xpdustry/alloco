@@ -627,9 +627,9 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
             "domain_claim",
             // One row per path a domain routes to another port, gone with the domain or the port.
             "domain_route",
-            // One row per zone an organisation proved, and one per organisation a node admin exempted.
+            // One row per zone an organisation proved, and one per organisation a node admin approved domains for.
             "domain_zone",
-            "domain_verification_override",
+            "domain_approval",
             // One row per record kept at Cloudflare for a domain, gone with it.
             "dns_record",
             "effective_spec",

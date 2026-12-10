@@ -29,10 +29,14 @@ describe("catalog/Zones", () => {
     assert.isTrue(Zones.covers("example.com", "*.example.com"));
     assert.isFalse(Zones.covers("example.com", "badexample.com"));
     assert.isFalse(Zones.covers("a.example.com", "example.com"));
-    assert.strictEqual(
-      Zones.covering(["example.com", "lab.example.com", "example.org"], "x.lab.example.com"),
-      "lab.example.com",
-    );
-    assert.isUndefined(Zones.covering(["example.org"], "example.com"));
+  });
+
+  it("touches a zone a wildcard holds in part, beneath its base", () => {
+    assert.isTrue(Zones.touches("sub.example.com", "*.example.com"));
+    assert.isTrue(Zones.touches("a.sub.example.com", "*.example.com"));
+    assert.isTrue(Zones.touches("example.com", "*.example.com"));
+    assert.isFalse(Zones.touches("example.com", "*.sub.badexample.com"));
+    assert.isFalse(Zones.touches("sub.example.com", "play.example.com"));
+    assert.isFalse(Zones.touches("subexample.com", "*.example.com"));
   });
 });

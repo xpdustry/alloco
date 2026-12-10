@@ -442,11 +442,14 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "gateway.getOrgDomainVerification": SEEN,
   "gateway.setOrgDomainVerification": {
     ...ORG_ADMIN,
-    request: body({ exempt: "none", revision: 0 }),
+    request: body({ approvedDomains: [], revision: 0 }),
   },
   "gateway.revokeProvenZone": { ...ORG_ADMIN, params: () => ({ zone: "example.com" }) },
   "gateway.getDomainSettings": NODE,
-  "gateway.updateDomainSettings": { ...NODE, request: body({ revision: 1 }) },
+  "gateway.updateDomainSettings": {
+    ...NODE,
+    request: body({ revision: 1, dnsResolvers: ["1.1.1.1"] }),
+  },
   "gateway.getGateway": NODE,
   "gateway.setPanelHostname": { ...NODE, request: body({ hostname: null }) },
   "gateway.reconcileGateway": NODE,

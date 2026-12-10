@@ -167,8 +167,8 @@ const METHOD: { readonly [M in Gateway.VerificationMethod]: string } = {
   txt: "its TXT record",
   cloudflare: "the organisation's Cloudflare zone",
   zone: "the zone the organisation proved",
-  org_override: "a node admin's exemption for the organisation",
-  first_claim: "being the first claim of the name",
+  org_override: "a domain a node admin approved for the organisation",
+  first_claim: "the former first_claim_wins policy",
   manual: "a node admin",
 };
 

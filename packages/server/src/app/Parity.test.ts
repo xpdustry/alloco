@@ -191,7 +191,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
     mcp: "alloco_domain_verification_get",
   },
   "gateway.setOrgDomainVerification": {
-    cli: "org domain-verification set",
+    cli: "org approved-domains add",
     mcp: "alloco_domain_verification_edit",
   },
   "gateway.revokeProvenZone": {

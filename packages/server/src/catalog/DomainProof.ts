@@ -1,14 +1,14 @@
 /**
  * What stands for a hostname's ownership besides a claim's own TXT record: a zone its organisation
- * proved, a Cloudflare zone its organisation holds, a node admin's exemption, or the node's
- * `first_claim_wins` policy. None of them reaches into what another organisation has shown to be
- * its own: a zone it proved, or one Cloudflare calls active in its integration's account.
+ * proved, a Cloudflare zone its organisation holds, or a domain a node admin approved for it. None
+ * of them reaches into what another organisation has shown to be its own: a zone it proved, or one
+ * Cloudflare calls active in its integration's account.
  *
  * Naming a zone in an integration shows nothing: anyone may add any name to a Cloudflare account
  * as a `pending` zone and mint a token that reads it. What counts is the status Cloudflare last
  * gave the zone through the integration's token, kept on the integration when it is saved and
  * asked again by a check it could decide:
- * - `active` keeps exemptions and `first_claim_wins` out of the zone, however old the answer: it
+ * - `active` keeps approvals out of the zone, however old the answer: it
  *   is asked again once older than `ACTIVE_FRESH_MS`, and an answer that cannot be had leaves it
  *   standing;
  * - any other status, or `unseen` once the token read no such zone, keeps nothing out, but only
@@ -19,7 +19,7 @@
  * claim that holds the name or a proven zone of another organisation stops it.
  */
 import { Access, type Events, type Gateway, Ids } from "@alloco/contract";
-import type { HistoryVerbs } from "@alloco/contract/pure";
+import { ApprovedDomains, type HistoryVerbs } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -36,7 +36,7 @@ import * as Zones from "./Zones.ts";
 
 export interface Proof {
   readonly method: Gateway.VerificationMethod;
-  /** The proven zone, the Cloudflare zone, or the exempt name the method rests on. */
+  /** The proven zone, the Cloudflare zone, or the approved domain the method rests on. */
   readonly zone: string | null;
 }
 
@@ -78,8 +78,8 @@ export interface Facts {
   readonly foreign: Foreign | null;
   /** Every other organisation's Cloudflare integration whose zone holds the hostname, whatever its status. */
   readonly rivals: ReadonlyArray<Rival>;
-  /** The exempt name covering the hostname, `null` for an exemption of the whole organisation. */
-  readonly exemption: Option.Option<string | null>;
+  /** The organisation's approved domain matching the hostname, `null` when none does. */
+  readonly approval: string | null;
   /** The organisation's own Cloudflare zones holding the hostname, the claim's attached one first. */
   readonly cloudflare: ReadonlyArray<CloudflareZone>;
 }
@@ -96,35 +96,32 @@ const CloudflareRow = Schema.Struct({
   zone_status: Schema.NullOr(Schema.String),
   zone_status_at: Schema.NullOr(Schema.Int),
 });
-const OverrideRow = Schema.Struct({
-  exempt: Schema.Literals(["none", "all", "listed"]),
+const ApprovalRow = Schema.Struct({
   hostnames: Schema.fromJsonString(Schema.Array(Schema.String)),
   revision: Schema.Int,
   updated_at: Schema.Int,
 });
 
-interface Override {
-  readonly exempt: Gateway.DomainExemption;
+interface Approval {
   readonly hostnames: ReadonlyArray<string>;
-  /** `0` until an exemption was first set. */
+  /** `0` until the approved domains were first set. */
   readonly revision: number;
   readonly updatedAt: number | null;
 }
 
-const NO_OVERRIDE: Override = { exempt: "none", hostnames: [], revision: 0, updatedAt: null };
+const NO_APPROVAL: Approval = { hostnames: [], revision: 0, updatedAt: null };
 
-export const overrideOf = (org: Ids.OrgId) =>
+export const approvalOf = (org: Ids.OrgId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT exempt, hostnames_json AS hostnames, revision, updated_at
-      FROM domain_verification_override WHERE organisation_id = ${org}
+      SELECT hostnames_json AS hostnames, revision, updated_at
+      FROM domain_approval WHERE organisation_id = ${org}
     `.pipe(
-      Rows.oneOption(OverrideRow),
+      Rows.oneOption(ApprovalRow),
       Effect.map(
         Option.match({
-          onNone: () => NO_OVERRIDE,
-          onSome: (row): Override => ({
-            exempt: row.exempt,
+          onNone: () => NO_APPROVAL,
+          onSome: (row): Approval => ({
             hostnames: row.hostnames,
             revision: row.revision,
             updatedAt: row.updated_at,
@@ -171,12 +168,6 @@ export const revokeZone = (org: Ids.OrgId, zone: string) =>
       (rows) => rows.length > 0,
     ),
   );
-
-const exemptionOf = (override: Override, hostname: string): Option.Option<string | null> => {
-  if (override.exempt === "all") return Option.some(null);
-  if (override.exempt === "none") return Option.none();
-  return Option.fromUndefinedOr(Zones.covering(override.hostnames, hostname));
-};
 
 /** The status of a zone delegated to Cloudflare, in Cloudflare's own word. */
 const ACTIVE = "active";
@@ -228,18 +219,15 @@ export const foreignOf = (
   );
 };
 
-const proofless = (facts: Facts, policy: Gateway.DomainVerificationPolicy) =>
-  Option.isSome(facts.exemption) || policy === "first_claim_wins";
-
 /**
  * What a waiting claim is told of `facts.foreign`. A question Cloudflare has yet to answer is no
  * news to a claim that could not go without proof whatever the answer.
  */
-export const hindrance = (facts: Facts, policy: Gateway.DomainVerificationPolicy) => {
+export const hindrance = (facts: Facts) => {
   const { foreign } = facts;
   if (foreign === null) return null;
   if (foreign.by !== "unanswered") return `${foreign.detail} This claim needs a proof of its own.`;
-  return proofless(facts, policy)
+  return facts.approval !== null
     ? `${foreign.detail} alloco asks again within a minute; a proof of the claim's own, such as its TXT record, waits for no such answer.`
     : null;
 };
@@ -247,17 +235,16 @@ export const hindrance = (facts: Facts, policy: Gateway.DomainVerificationPolicy
 const bySeen = Order.mapInput(Order.Number, (rival: Rival) => rival.seenAt ?? -1);
 
 /**
- * The rivals whose zone Cloudflare is asked about before `facts` decide a waiting claim that
- * could otherwise go without proof: a few of those whose last answer no longer stands, the
+ * The rivals whose zone Cloudflare is asked about before `facts` decide whether a waiting approved
+ * claim goes without its DNS or a proof of its own, even inside a zone its organisation proved: a few of those whose last answer no longer stands, the
  * longest unanswered first, leaving out any asked less than `RECHECK_MS` before `now` (`askedAt`).
  */
 export const unsettled = (
   facts: Facts,
-  policy: Gateway.DomainVerificationPolicy,
   now: number,
   askedAt: ReadonlyMap<Ids.IntegrationId, number>,
 ): ReadonlyArray<Rival> => {
-  if (facts.proven || facts.foreign?.by === "zone" || !proofless(facts, policy)) return [];
+  if (facts.foreign?.by === "zone" || facts.approval === null) return [];
   const open = Arr.filter(facts.rivals, (rival) => {
     const asked = askedAt.get(rival.id);
     return !stands(rival, now) && (asked === undefined || now - asked >= RECHECK_MS);
@@ -316,7 +303,10 @@ export const factsOf = Effect.fn("DomainProof.factsOf")(function* (
   `.pipe(Rows.all(CloudflareRow));
   const holding = Arr.filter(integrations, (row) => Zones.covers(row.address, hostname));
   const rivals = Arr.map(
-    Arr.filter(holding, (row) => row.organisation_id !== org),
+    Arr.filter(
+      integrations,
+      (row) => row.organisation_id !== org && Zones.touches(row.address, hostname),
+    ),
     (row): Rival => ({
       id: row.id,
       zone: row.address,
@@ -326,13 +316,13 @@ export const factsOf = Effect.fn("DomainProof.factsOf")(function* (
     }),
   );
   const proven = Option.exists(holder, (row) => row.organisation_id === org);
-  const override = yield* overrideOf(org);
+  const approval = yield* approvalOf(org);
   const facts: Facts = {
     zone,
     proven,
     foreign: foreignOf(Option.isSome(holder) && !proven, zone, rivals, now),
     rivals,
-    exemption: exemptionOf(override, hostname),
+    approval: ApprovedDomains.approving(approval.hostnames, hostname) ?? null,
     cloudflare: Arr.sort(
       Arr.map(
         Arr.filter(holding, (row) => row.organisation_id === org),
@@ -368,35 +358,29 @@ export const stillHolds = (org: Ids.OrgId, hostname: string, seen: CloudflareZon
   );
 
 /**
- * The proof the node's own records give a claim, with no question asked of DNS or Cloudflare.
- * `first` says no other project claimed an overlapping name before it.
+ * Whether a node admin approved the hostname for the organisation and nothing another organisation
+ * holds stands in the way: its claim is verified as it is made, whatever its DNS says, even when
+ * `standing` names a proven zone.
  */
-export const standing = (
-  facts: Facts,
-  policy: Gateway.DomainVerificationPolicy,
-  first: boolean,
-): Proof | null => {
+export const approved = (facts: Facts) => facts.approval !== null && facts.foreign === null;
+
+/** The proof the node's own records give a claim, with no question asked of DNS or Cloudflare. */
+export const standing = (facts: Facts): Proof | null => {
   if (facts.proven && facts.zone !== null) return { method: "zone", zone: facts.zone };
-  if (facts.foreign !== null) return null;
-  if (Option.isSome(facts.exemption))
-    return { method: "org_override", zone: facts.exemption.value };
-  return policy === "first_claim_wins" && first ? { method: "first_claim", zone: null } : null;
+  return approved(facts) ? { method: "org_override", zone: facts.approval } : null;
 };
 
 const invalid = (detail: string) => Invalid.make({ code: "invalid_domain", detail });
 
-const checkExempt = (input: string) => {
+const checkApproved = (input: string) => {
   const checked = Hostnames.check(input);
   if ("problem" in checked) return Effect.fail(invalid(`${input}: ${checked.problem}`));
-  if (checked.wildcard) {
-    return Effect.fail(
-      invalid(`${input}: Name the hostname itself: it already stands for every name beneath it.`),
-    );
-  }
   return Zones.of(checked.hostname) === null
     ? Effect.fail(
         invalid(
-          `${input}: A public suffix holds other owners' names, so it cannot be exempt. Name a domain beneath it.`,
+          checked.wildcard
+            ? `${input}: A public suffix holds other owners' names, so names beneath it cannot be approved. Name a domain beneath it.`
+            : `${input}: A public suffix holds other owners' names, so it cannot be approved. Name a domain beneath it.`,
         ),
       )
     : Effect.succeed(checked.hostname);
@@ -404,39 +388,33 @@ const checkExempt = (input: string) => {
 
 const encodeHostnames = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 
-/** Saves the exemption `input` asks for, against the revision it was read at. */
-export const writeOverride = Effect.fn("DomainProof.writeOverride")(function* (
+/** Saves the approved domains `input` lists, against the revision they were read at. */
+export const writeApproval = Effect.fn("DomainProof.writeApproval")(function* (
   org: Ids.OrgId,
   input: Gateway.OrgDomainVerificationUpdate,
   now: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const current = yield* overrideOf(org);
+  const current = yield* approvalOf(org);
   if (current.revision !== input.revision) {
     return yield* Conflict.make({
       code: "stale_revision",
-      detail: `The organisation's domain verification changed (revision ${current.revision}). Reload and retry.`,
+      detail: `The organisation's approved domains changed (revision ${current.revision}). Reload and retry.`,
     });
   }
-  const asked = input.exemptHostnames ?? [];
-  if (input.exempt === "listed" ? asked.length === 0 : asked.length > 0) {
-    return yield* invalid(
-      input.exempt === "listed"
-        ? "List at least one hostname to exempt."
-        : `Hostnames are listed with "listed" only.`,
-    );
-  }
-  const checked = yield* Effect.forEach(asked, checkExempt, { concurrency: 1 });
+  const checked = yield* Effect.forEach(input.approvedDomains, checkApproved, { concurrency: 1 });
   const hostnames = Arr.sort(Arr.dedupe(checked), Order.String);
+  if (hostnames.length > ApprovedDomains.MAX_ENTRIES) {
+    return yield* invalid(`Approve at most ${ApprovedDomains.MAX_ENTRIES} domains.`);
+  }
   const json = yield* Effect.orDie(encodeHostnames(hostnames));
   yield* sql`
-    INSERT INTO domain_verification_override (organisation_id, exempt, hostnames_json, updated_at)
-    VALUES (${org}, ${input.exempt}, ${json}, ${now})
-    ON CONFLICT (organisation_id) DO UPDATE SET exempt = excluded.exempt,
-      hostnames_json = excluded.hostnames_json, revision = revision + 1,
-      updated_at = excluded.updated_at
+    INSERT INTO domain_approval (organisation_id, hostnames_json, updated_at)
+    VALUES (${org}, ${json}, ${now})
+    ON CONFLICT (organisation_id) DO UPDATE SET hostnames_json = excluded.hostnames_json,
+      revision = revision + 1, updated_at = excluded.updated_at
   `;
-  return { before: current, after: yield* overrideOf(org) };
+  return { before: current, after: yield* approvalOf(org) };
 });
 
 type Detail = Readonly<Record<string, string | number | boolean | null>>;

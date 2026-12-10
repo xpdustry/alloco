@@ -1,7 +1,9 @@
 export * as Capabilities from "./Capabilities.ts";
+export * as ApprovedDomains from "./ApprovedDomains.ts";
 export * as Archives from "./Archives.ts";
 export * as BuiltInRoles from "./BuiltInRoles.ts";
 export * as Bytes from "./Bytes.ts";
+export * as DnsWarnings from "./DnsWarnings.ts";
 export * as FileMode from "./FileMode.ts";
 export * as HistoryVerbs from "./HistoryVerbs.ts";
 export * as IdPrefixes from "./IdPrefixes.ts";

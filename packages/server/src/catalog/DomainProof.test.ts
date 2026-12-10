@@ -1,6 +1,5 @@
 import { Ids } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
-import * as Option from "effect/Option";
 
 import {
   type Facts,
@@ -16,10 +15,10 @@ const NOTHING: Facts = {
   proven: false,
   foreign: null,
   rivals: [],
-  exemption: Option.none(),
+  approval: null,
   cloudflare: [],
 };
-const EXEMPT: Facts = { ...NOTHING, exemption: Option.some(null) };
+const EXEMPT: Facts = { ...NOTHING, approval: "*.example.com" };
 const PROVEN = { by: "zone", detail: "Another organisation has proven example.com." } as const;
 
 const MINUTE = 60_000;
@@ -33,35 +32,22 @@ const rival = (number: number, status: string | null, seenAt: number | null): Ri
 
 describe("catalog/DomainProof", () => {
   it("gives no proof by default", () => {
-    assert.isNull(standing(NOTHING, "required", true));
-    assert.isNull(standing(NOTHING, "first_claim_wins", false));
+    assert.isNull(standing(NOTHING));
   });
 
-  it("prefers the zone the organisation proved to anything a node admin granted", () => {
-    assert.deepStrictEqual(standing({ ...EXEMPT, proven: true }, "first_claim_wins", true), {
+  it("prefers the zone the organisation proved to anything a node admin approved", () => {
+    assert.deepStrictEqual(standing({ ...EXEMPT, proven: true }), {
       method: "zone",
       zone: "example.com",
     });
   });
 
-  it("names the exemption a claim rests on", () => {
-    assert.deepStrictEqual(standing(EXEMPT, "required", false), {
-      method: "org_override",
-      zone: null,
-    });
-    assert.deepStrictEqual(
-      standing({ ...NOTHING, exemption: Option.some("lab.example.com") }, "required", false),
-      { method: "org_override", zone: "lab.example.com" },
-    );
-    assert.deepStrictEqual(standing(NOTHING, "first_claim_wins", true), {
-      method: "first_claim",
-      zone: null,
-    });
+  it("names the approved domain a claim rests on", () => {
+    assert.deepStrictEqual(standing(EXEMPT), { method: "org_override", zone: "*.example.com" });
   });
 
   it("gives no proofless way into what another organisation has shown to be its own", () => {
-    assert.isNull(standing({ ...EXEMPT, foreign: PROVEN }, "first_claim_wins", true));
-    assert.isNull(standing({ ...NOTHING, foreign: PROVEN }, "first_claim_wins", true));
+    assert.isNull(standing({ ...EXEMPT, foreign: PROVEN }));
   });
 
   it("counts another organisation's Cloudflare zone while Cloudflare calls it active, or has no standing answer", () => {
@@ -105,21 +91,20 @@ describe("catalog/DomainProof", () => {
 
   it("gives no proofless way while Cloudflare has an answer to give, and tells only whom it could help", () => {
     const open = foreignOf(false, "example.com", [rival(1, "pending", 0)], 2 * MINUTE);
-    assert.isNull(standing({ ...EXEMPT, foreign: open }, "first_claim_wins", true));
+    assert.isNull(standing({ ...EXEMPT, foreign: open }));
     assert.strictEqual(
-      hindrance({ ...EXEMPT, foreign: open }, "required"),
+      hindrance({ ...EXEMPT, foreign: open }),
       "Another organisation's Cloudflare integration names example.com, and Cloudflare has not said whether it holds it now. alloco asks again within a minute; a proof of the claim's own, such as its TXT record, waits for no such answer.",
     );
-    assert.isNotNull(hindrance({ ...NOTHING, foreign: open }, "first_claim_wins"));
-    assert.isNull(hindrance({ ...NOTHING, foreign: open }, "required"), "no answer would help it");
+    assert.isNull(hindrance({ ...NOTHING, foreign: open }), "no answer would help it");
     assert.strictEqual(
-      hindrance({ ...NOTHING, foreign: PROVEN }, "required"),
+      hindrance({ ...NOTHING, foreign: PROVEN }),
       "Another organisation has proven example.com. This claim needs a proof of its own.",
     );
-    assert.isNull(hindrance(EXEMPT, "required"));
+    assert.isNull(hindrance(EXEMPT));
   });
 
-  it("asks Cloudflare again only of what could change a proofless claim's standing", () => {
+  it("asks Cloudflare again only of what could change an approved claim's standing", () => {
     const now = 60 * MINUTE;
     const never = new Map<Ids.IntegrationId, number>();
     const rivals = [
@@ -132,21 +117,21 @@ describe("catalog/DomainProof", () => {
     ];
     const facts = { ...EXEMPT, rivals };
     assert.deepStrictEqual(
-      unsettled(facts, "required", now, never).map((asked) => asked.id),
+      unsettled(facts, now, never).map((asked) => asked.id),
       [rivals[2]?.id, rivals[1]?.id, rivals[3]?.id, rivals[5]?.id],
       "the never asked first, then the oldest answer; an active one stands longer than any other",
     );
-    assert.deepStrictEqual(
-      unsettled({ ...NOTHING, rivals }, "first_claim_wins", now, never).length,
-      4,
-    );
     // Nothing Cloudflare could say changes these.
-    assert.deepStrictEqual(unsettled({ ...NOTHING, rivals }, "required", now, never), []);
-    assert.deepStrictEqual(unsettled({ ...facts, proven: true }, "required", now, never), []);
-    assert.deepStrictEqual(unsettled({ ...facts, foreign: PROVEN }, "required", now, never), []);
+    assert.deepStrictEqual(unsettled({ ...NOTHING, rivals }, now, never), []);
+    assert.deepStrictEqual(unsettled({ ...facts, foreign: PROVEN }, now, never), []);
+    assert.deepStrictEqual(
+      unsettled({ ...facts, proven: true }, now, never),
+      unsettled(facts, now, never),
+      "a proven zone gives a proof, not a claim served before its DNS points here",
+    );
     const crowd = Array.from({ length: 9 }, (_, index) => rival(index, "pending", index));
     assert.deepStrictEqual(
-      unsettled({ ...EXEMPT, rivals: crowd }, "required", now, never).map((asked) => asked.seenAt),
+      unsettled({ ...EXEMPT, rivals: crowd }, now, never).map((asked) => asked.seenAt),
       [0, 1, 2, 3],
       "a few per check, oldest first",
     );
@@ -155,7 +140,7 @@ describe("catalog/DomainProof", () => {
       crowd.slice(0, 4).map((each, index) => [each.id, now - (index === 0 ? MINUTE : 1)] as const),
     );
     assert.deepStrictEqual(
-      unsettled({ ...EXEMPT, rivals: crowd }, "required", now, asked).map((each) => each.seenAt),
+      unsettled({ ...EXEMPT, rivals: crowd }, now, asked).map((each) => each.seenAt),
       [0, 4, 5, 6],
     );
   });

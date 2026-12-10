@@ -255,15 +255,22 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     tone: "plain",
     note: text(detail["despite"]),
   }),
-  "domain.exemption.changed": (detail) => ({
-    before: "Changed which domains skip verification",
+  "domain.verified.approved": (detail) => ({
+    before: `Verified ${text(detail["hostname"]) ?? "a domain"}, approved by node policy`,
+    after: "",
+    glyph: "other",
+    tone: "plain",
+    note: text(detail["approvedDomain"]),
+  }),
+  "domain.approved.changed": (detail) => ({
+    before: "Changed the approved domains",
     after: "",
     glyph: "other",
     tone: "plain",
     note: detailLine(detail),
   }),
   "domain.settings.changed": (detail) => ({
-    before: "Changed the node's domain verification",
+    before: "Changed the node's domain settings",
     after: "",
     glyph: "other",
     tone: "plain",
