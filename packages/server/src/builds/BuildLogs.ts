@@ -8,7 +8,6 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Ref from "effect/Ref";
 
 import { randomHex } from "#crypto/Crypto.ts";
 
@@ -28,24 +27,14 @@ const MAX_LINES = 20_000;
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_LINE_CHARS = 16_384;
 const PAGE = 1000;
-const encoder = new TextEncoder();
 
-const bounded = (lines: ReadonlyArray<Line>) => {
-  let bytes = 0;
-  let start = lines.length;
-  while (start > 0 && lines.length - start < MAX_LINES) {
-    const line = lines[start - 1];
-    if (line === undefined) break;
-    bytes += encoder.encode(line.text).length;
-    if (bytes > MAX_BYTES) break;
-    start -= 1;
-  }
-  return lines.slice(start);
-};
+const bytesOf = (line: Line) => Buffer.byteLength(line.text, "utf8");
 
+/** A build's newest lines, appended and trimmed in place so each line is measured twice at most. */
 interface Kept {
-  readonly lines: ReadonlyArray<Line>;
-  readonly nextSeq: number;
+  readonly lines: Array<Line>;
+  bytes: number;
+  nextSeq: number;
 }
 
 /** Epoch identifier for finished build logs read from the operation journal. */
@@ -73,35 +62,45 @@ export const pageOf = (lines: ReadonlyArray<Line>, after: number): Page => {
 
 const make = Effect.gen(function* () {
   // Insertion order is recency: a build appended to moves to the end.
-  const rings = yield* Ref.make<ReadonlyMap<Ids.BuildId, Kept>>(new Map());
+  const rings = new Map<Ids.BuildId, Kept>();
   const epoch = yield* Effect.sync(() => `live-${randomHex(8)}`);
 
   const append: Shape["append"] = (build, lines) =>
     lines.length === 0
       ? Effect.void
-      : Ref.update(rings, (current) => {
-          const kept = current.get(build) ?? { lines: [], nextSeq: 1 };
-          const numbered = Arr.map(lines, (text, index) => ({
-            seq: kept.nextSeq + index,
-            text:
-              text.length > MAX_LINE_CHARS ? `${text.slice(0, MAX_LINE_CHARS)} [truncated]` : text,
-          }));
-          const next = new Map(current);
-          next.delete(build);
-          next.set(build, {
-            lines: bounded([...kept.lines, ...numbered]),
-            nextSeq: kept.nextSeq + lines.length,
-          });
-          for (const old of next.keys()) {
-            if (next.size <= MAX_BUILDS) break;
-            next.delete(old);
+      : Effect.sync(() => {
+          const kept = rings.get(build) ?? { lines: [], bytes: 0, nextSeq: 1 };
+          rings.delete(build);
+          rings.set(build, kept);
+          for (const text of lines) {
+            const line = {
+              seq: kept.nextSeq,
+              text:
+                text.length > MAX_LINE_CHARS
+                  ? `${text.slice(0, MAX_LINE_CHARS)} [truncated]`
+                  : text,
+            };
+            kept.lines.push(line);
+            kept.bytes += bytesOf(line);
+            kept.nextSeq += 1;
           }
-          return next;
+          let dropped = 0;
+          while (kept.lines.length - dropped > MAX_LINES || kept.bytes > MAX_BYTES) {
+            const oldest = kept.lines[dropped];
+            if (oldest === undefined) break;
+            kept.bytes -= bytesOf(oldest);
+            dropped += 1;
+          }
+          kept.lines.splice(0, dropped);
+          for (const old of rings.keys()) {
+            if (rings.size <= MAX_BUILDS) break;
+            rings.delete(old);
+          }
         });
 
   const read: Shape["read"] = (build, after) =>
-    Effect.map(Ref.get(rings), (current) =>
-      Option.map(Option.fromNullishOr(current.get(build)), (kept) => pageOf(kept.lines, after)),
+    Effect.sync(() =>
+      Option.map(Option.fromNullishOr(rings.get(build)), (kept) => pageOf(kept.lines, after)),
     );
 
   return BuildLogs.of({ epoch, append, read });
