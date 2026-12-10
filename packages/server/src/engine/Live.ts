@@ -520,6 +520,29 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
     return yield* requireOwned(operation, "container", target, raw.Config.Labels ?? {}, raw);
   });
 
+  /**
+   * Full IDs of containers already seen carrying this installation's label: labels never change
+   * and Docker never reuses an ID, so `stats`, sampled every 2 seconds per running unit, skips
+   * re-inspecting the whole container just to check whose it is.
+   */
+  const ownedContainers = new Set<ContainerId>();
+
+  const ownedContainer = (operation: string, id: ContainerId) =>
+    Effect.suspend(() =>
+      ownedContainers.has(id)
+        ? Effect.asVoid(node)
+        : rawContainer(operation, id).pipe(
+            Effect.tap((raw) =>
+              Effect.sync(() => {
+                if (raw.Id === id) ownedContainers.add(id);
+              }),
+            ),
+            Effect.asVoid,
+          ),
+    );
+
+  const forgetContainer = (id: ContainerId) => Effect.sync(() => ownedContainers.delete(id));
+
   const containerAction = (
     operation: string,
     id: ContainerId,
@@ -997,6 +1020,7 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
             query: { force: String(remove?.force === true), v: "true" },
           }),
         ),
+        Effect.ensuring(forgetContainer(id)),
         Effect.asVoid,
         bounded("remove container"),
       ),
@@ -1029,7 +1053,7 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
         ),
       ),
     stats: (id) =>
-      rawContainer("stats", id).pipe(
+      ownedContainer("stats", id).pipe(
         Effect.andThen(
           get("stats", dockerPath`/containers/${id}/stats`, {
             target: { kind: "container", id },
@@ -1049,6 +1073,7 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
             pids: raw.pids_stats?.current ?? 0,
           };
         }),
+        Effect.tapError(() => forgetContainer(id)),
         bounded("stats"),
       ),
     logs: (id, logOptions) =>
