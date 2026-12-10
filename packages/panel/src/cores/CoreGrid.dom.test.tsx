@@ -115,6 +115,17 @@ describe("PinGrid", () => {
     );
   });
 
+  it("names every core in a tooltip, though above 64 cores most cells drop their number", async () => {
+    const wide = Array.from({ length: 72 }, (_, core) => core);
+    const host = await mount(<Pins map={node({}, wide)} seed={[]} />);
+    expect(cell(host, 70)?.textContent).toBe("");
+    expect(cell(host, 70)?.parentElement?.tagName).toBe("SPAN");
+    await act(async () => {
+      cell(host, 70)?.focus();
+    });
+    expect(document.body.textContent).toContain("Core 70");
+  });
+
   it("clears every pin with Pin none", async () => {
     const host = await mount(<Pins map={node({})} seed={[0, 1, 3]} />);
     const none = [...host.querySelectorAll("button")].find((b) => b.textContent === "Pin none");

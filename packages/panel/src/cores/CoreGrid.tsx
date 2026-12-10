@@ -76,7 +76,7 @@ export function ToggleCell({
 }) {
   const held = others.length > 0 ? `, also pinned: ${othersText(others)}` : "";
   return (
-    <Tooltip key={core} content={others.length > 0 ? `Core ${core}${held}` : null}>
+    <Tooltip key={core} content={`Core ${core}${held}`}>
       <button
         type="button"
         aria-pressed={on}
