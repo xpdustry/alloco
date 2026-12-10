@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { Authorizer } from "#access/Authorizer.ts";
+import { NodeCores } from "#catalog/NodeCores.ts";
 import { NodeHealth } from "#catalog/NodeHealth.ts";
 import { NodeIdentity } from "#catalog/NodeIdentity.ts";
 import { parentOf } from "#catalog/Parents.ts";
@@ -37,6 +38,7 @@ export const layer = HttpApiBuilder.group(
     const recipes = yield* Recipes;
     const variables = yield* Variables;
     const health = yield* NodeHealth;
+    const cores = yield* NodeCores;
     const readiness = yield* Effect.context<Effect.Services<typeof Readiness.check>>();
     const caddySync = yield* CaddySync;
     /** Checks evaluated on every read: what an operator changed shows at once, not at the next probe. */
@@ -239,6 +241,7 @@ export const layer = HttpApiBuilder.group(
           ),
         ),
       )
+      .handle("getNodeCores", () => asCaller((principal) => problems(cores.read(principal))))
       .handle("getNodeHealth", () =>
         asCaller((principal) =>
           problems(

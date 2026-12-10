@@ -1216,6 +1216,7 @@ describe("mcp/Handlers", () => {
       recipeId: null,
       bridgeIp: "10.80.0.2",
       limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
+      cpuPins: null,
       wantedState: "stopped",
       observedState: null,
       runtime: {

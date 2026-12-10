@@ -15,6 +15,7 @@ const unit = (name: string, revision: number): Schemas["Unit"] => ({
   recipeId: null,
   bridgeIp: "10.42.1.2",
   limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
+  cpuPins: null,
   wantedState: "running",
   observedState: "running",
   runtime: {

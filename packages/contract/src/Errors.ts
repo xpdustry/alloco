@@ -90,6 +90,8 @@ export const ConflictCode = Schema.Literals([
 export type ConflictCode = typeof ConflictCode.Type;
 
 export const ValidationCode = Schema.Literals([
+  "cpu_limit_exceeds_pins",
+  "cpu_pin_out_of_range",
   "dependency_cycle",
   "files_command_failed",
   "invalid_backup_policy",
@@ -108,7 +110,11 @@ export const ValidationCode = Schema.Literals([
   "path_refused",
   "template_error",
   "version_required",
-]).annotate({ identifier: "ValidationCode" });
+]).annotate({
+  identifier: "ValidationCode",
+  description:
+    "`cpu_pin_out_of_range`: a pinned core is not on the node; `cpu_limit_exceeds_pins`: the CPU limit is more than 1000 millicores per pinned core. Both come with `cores`.",
+});
 export type ValidationCode = typeof ValidationCode.Type;
 
 const Amount = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -162,6 +168,19 @@ export class Busy extends HttpApiError.Problem<Busy>()(
   },
 ) {}
 
+export const CorePinsIssue = Schema.Struct({
+  count: Schema.Int.annotate({ description: "How many logical cores the node has." }),
+  outOfRange: Schema.Array(Schema.Int).annotate({
+    description: "The pinned cores the node does not have.",
+  }),
+  pinned: Schema.Int.annotate({ description: "How many cores the request pins." }),
+  cpuMillis: Schema.Int.annotate({ description: "The CPU limit the pins are weighed against." }),
+}).annotate({
+  identifier: "CorePinsIssue",
+  description: "What a refused core pinning asked for, against the node's cores.",
+});
+export type CorePinsIssue = typeof CorePinsIssue.Type;
+
 export class ValidationProblem extends HttpApiError.Problem<ValidationProblem>()(
   "ValidationProblem",
   {
@@ -169,7 +188,11 @@ export class ValidationProblem extends HttpApiError.Problem<ValidationProblem>()
     status: 422,
     title: "Invalid request values",
   },
-  { code: ValidationCode, detail: Schema.String },
+  {
+    code: ValidationCode,
+    detail: Schema.String,
+    cores: CorePinsIssue.pipe(Schema.optionalKey),
+  },
 ) {}
 
 export class TooManyRequests extends HttpApiError.Problem<TooManyRequests>()(

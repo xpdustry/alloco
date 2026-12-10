@@ -9,7 +9,7 @@
  * container could have started with.
  */
 import { Catalog, Ids } from "@alloco/contract";
-import { OperationSteps } from "@alloco/contract/pure";
+import { CpuSet, OperationSteps } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -38,6 +38,8 @@ const Fingerprint = Schema.Struct({
     files: Schema.String,
   }),
   limits: Schema.String,
+  /** The pinned cores as a cpulist; left out when the unit runs on any core, as before pinning existed. */
+  cpuPins: Schema.optionalKey(Schema.String),
   written: Schema.Array(Schema.String),
   /** The size derived from memory, and the paths that take it. */
   tmp: Schema.Struct({ bytes: Schema.Int, paths: Schema.Array(Schema.String) }),
@@ -129,6 +131,9 @@ const splitSpec = (spec: Readonly<Record<string, unknown>>) => {
 };
 
 const LimitsRow = Schema.Struct({ limits_json: Schema.fromJsonString(Catalog.UnitLimits) });
+const PinsRow = Schema.Struct({
+  cpu_pins_json: Schema.NullOr(Schema.fromJsonString(Catalog.CpuPins)),
+});
 
 const templated = (unitId: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
@@ -165,6 +170,14 @@ const read = Effect.fn("UnitConfig.read")(function* (unitId: Ids.UnitId) {
   const limits = yield* sql`SELECT limits_json FROM unit WHERE id = ${unitId}`.pipe(
     Rows.oneOption(LimitsRow),
     Effect.map(Option.map((row) => row.limits_json)),
+  );
+  const pins = yield* sql`SELECT cpu_pins_json FROM unit WHERE id = ${unitId}`.pipe(
+    Rows.oneOption(PinsRow),
+    Effect.map((row) =>
+      Option.isSome(row) && row.value.cpu_pins_json !== null
+        ? CpuSet.format(row.value.cpu_pins_json)
+        : undefined,
+    ),
   );
   // Matches `ContainerSpec.readInputs` mount selection.
   const mounts = yield* sql`
@@ -211,6 +224,7 @@ const read = Effect.fn("UnitConfig.read")(function* (unitId: Ids.UnitId) {
   return {
     unit,
     limits,
+    pins,
     mounts,
     ports,
     variables,
@@ -247,6 +261,7 @@ const currentOf = Effect.fnUntraced(function* (saved: Saved) {
   const current: Fingerprint = {
     sections: yield* sectionsOf(saved),
     limits: Option.match(saved.limits, { onNone: () => "-", onSome: limitsPart }),
+    ...(saved.pins === undefined ? {} : { cpuPins: saved.pins }),
     written: saved.written,
     tmp: tmpOf(saved, workloadTmpBytes(memory)),
   };
@@ -309,9 +324,11 @@ const addsWritten = (was: ReadonlyArray<string>, now: ReadonlyArray<string>) =>
 const reasonsOf = (
   changed: (section: Section) => boolean,
   limitsDiffer: boolean,
+  pinsDiffer: boolean,
 ): ReadonlyArray<Catalog.PendingRestartReason> => [
   ...Arr.filter(SECTIONS, changed),
   ...(limitsDiffer ? (["limits_live_failed"] as const) : []),
+  ...(pinsDiffer ? (["cpu_pins"] as const) : []),
 ];
 
 const staleTmp = (was: Fingerprint, now: Fingerprint): ReadonlyArray<Catalog.RestartNote> => {
@@ -334,6 +351,7 @@ const between = (was: Fingerprint, now: Fingerprint): Difference => ({
       was.sections[section] !== now.sections[section] ||
       (section === "files" && addsWritten(was.written, now.written)),
     was.limits !== now.limits,
+    was.cpuPins !== now.cpuPins,
   ),
   notes: staleTmp(was, now),
 });
@@ -372,6 +390,8 @@ const legacyDifference = Effect.fnUntraced(function* (
         (section === "process" && process) ||
         (section === "files" && files),
       legacy.limits !== limits,
+      // A legacy fingerprint predates pinning: its container ran on any core.
+      saved.pins !== undefined,
     ),
     notes: [],
   };

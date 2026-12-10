@@ -4,6 +4,7 @@
  * transaction so the written plan always matches current state.
  */
 import { Access, Catalog, type Events, Ids } from "@alloco/contract";
+import { CpuSet } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -13,10 +14,11 @@ import { SqlClient } from "effect/sql";
 import * as Struct from "effect/Struct";
 
 import { refuseCustomProcess, refuseUnallowedRecipe } from "#access/Organisations.ts";
+import { checkPins, type HostCores } from "#catalog/NodeCores.ts";
 import { checkedBy } from "#catalog/RecipeRevisions.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { fetchUnit, type Located, processInput, sameProcess } from "#catalog/UnitRows.ts";
-import { type RecordUpdate, type Sees, updateRecord } from "#catalog/Units.ts";
+import { type RecordUpdate, samePins, type Sees, updateRecord } from "#catalog/Units.ts";
 import { resourceChanged } from "#events/Drafts.ts";
 import * as Alerts from "#ops/Alerts.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
@@ -30,6 +32,7 @@ import * as Rows from "#store/Rows.ts";
 import type { Secrets } from "#store/Secrets.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
+import { appendHistory } from "./reconciler/ReconcileRows.ts";
 import { writeDesired } from "./UnitContainers.ts";
 import {
   type AskedSpec,
@@ -86,6 +89,9 @@ export interface Applying {
   readonly secrets: Secrets["Service"];
   /** `null` during pre-step dry-run validation before the image is pinned. */
   readonly pinned: Pinned | null;
+  /** Who History names for a change of pinned cores. */
+  readonly actor: string;
+  readonly cores: HostCores;
 }
 
 export const mountRefusal = (refused: { readonly message: string }) =>
@@ -333,6 +339,34 @@ const writeEditedMounts = Effect.fn("UnitEdits.writeEditedMounts")(function* (
   );
 });
 
+/** Refuses pins the node lacks or a CPU limit beyond them; returns whether the pins change. */
+const admitPins = Effect.fn("UnitEdits.admitPins")(function* (
+  unit: Catalog.Unit,
+  pins: Catalog.Unit["cpuPins"],
+  limits: Catalog.UnitUpdate["limits"],
+  cores: HostCores,
+) {
+  const repinned = !samePins(pins, unit.cpuPins);
+  if (repinned || limits !== undefined) {
+    // Pins a node no longer has stay until they change: they keep a limit edit possible.
+    const within = repinned ? cores : { count: Number.MAX_SAFE_INTEGER };
+    yield* checkPins(pins, (limits ?? unit.limits).cpuMillis, within);
+  }
+  return repinned;
+});
+
+const filePins = (unit: Catalog.Unit, pins: Catalog.Unit["cpuPins"], actor: string, at: number) =>
+  appendHistory({
+    unitId: unit.id,
+    actor,
+    verb: "unit.pins.changed",
+    detail: {
+      from: unit.cpuPins === null ? null : CpuSet.format(unit.cpuPins),
+      to: pins === null ? null : CpuSet.format(pins),
+    },
+    at,
+  });
+
 /**
  * Writes the edit plan inside the caller's transaction and returns events to publish.
  * Optimistic revision checking rejects concurrent modifications; dropped secret managed files are
@@ -351,11 +385,14 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
     name: input.name,
     revision: input.revision,
     limits: input.limits,
+    cpuPins: input.cpuPins,
     startsAfter: input.startsAfter,
   };
   const touched = Option.isSome(plan.spec) || plan.mounts !== null;
   const changed = yield* updateRecord(applying.sees, located, record, touched);
   if (!changed) return [];
+  const pins = input.cpuPins === undefined ? located.unit.cpuPins : input.cpuPins;
+  const repinned = yield* admitPins(located.unit, pins, input.limits, applying.cores);
   if (input.limits !== undefined && !sameLimits(input.limits, located.unit.limits)) {
     yield* BudgetUsage.admitGrowth(unitId, input.limits, located.unit.limits);
   }
@@ -392,6 +429,7 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
   yield* recordRedactions(unitId, before);
   const updated = yield* fetchUnit(unitId);
   const settled = input.startsAfter === undefined ? [] : yield* Alerts.settleWaits(now);
+  const pinsFiled = repinned ? [yield* filePins(located.unit, pins, applying.actor, now)] : [];
   const events: ReadonlyArray<Events.EventDraft> = [
     resourceChanged({
       scope: Access.unitScope(unitId),
@@ -403,6 +441,7 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
     ...written.events,
     ...adopted,
     ...settled,
+    ...pinsFiled,
   ];
   return events;
 });

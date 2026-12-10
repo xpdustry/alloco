@@ -952,6 +952,7 @@ export const layer = (api: V1, origin: string) =>
     alloco_capabilities_check: ({ checks }) => call(api.access.check({ payload: { checks } })),
     alloco_token_extend_url: (params) => extendUrl(api, origin, params),
     alloco_node_status: () => call(api.health.nodeStatus()),
+    alloco_node_cores: () => call(api.catalog.getNodeCores()),
     alloco_node_health: () =>
       call(api.catalog.getNodeHealth()).pipe(
         Effect.mapError((failure) =>

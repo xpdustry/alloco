@@ -11,6 +11,7 @@ import { gateway, port } from "./Gateway.ts";
 import { health } from "./Health.ts";
 import { integration } from "./Integrations.ts";
 import { keyPatch, managed } from "./Managed.ts";
+import { node } from "./Node.ts";
 import { history, operation } from "./Operations.ts";
 import { org, project } from "./Orgs.ts";
 import { recipe } from "./Recipes.ts";
@@ -23,6 +24,7 @@ import { variable } from "./Variables.ts";
 
 const commands = [
   health,
+  node,
   auth,
   org,
   member,

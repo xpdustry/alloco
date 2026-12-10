@@ -24,6 +24,7 @@ const server = (id: string, over: Partial<Unit> = {}): Unit => ({
   recipeId: null,
   bridgeIp: "10.42.1.2",
   limits: { cpuMillis: 2000, memoryMiB: 2048, pidsLimit: 512 },
+  cpuPins: null,
   wantedState: "running",
   observedState: "running",
   runtime: {

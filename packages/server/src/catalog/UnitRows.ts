@@ -45,6 +45,7 @@ const UnitRow = Schema.Struct({
   recipe_id: Schema.NullOr(Ids.RecipeId),
   bridge_ip: Schema.String,
   limits_json: Schema.fromJsonString(Catalog.UnitLimits),
+  cpu_pins_json: Schema.NullOr(Schema.fromJsonString(Catalog.CpuPins)),
   wanted_state: Catalog.WantedState,
   observed_state: Schema.NullOr(Events.UnitState),
   observed_cause: Schema.NullOr(Schema.String),
@@ -282,7 +283,8 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql`
     SELECT u.id, u.project_id, p.organisation_id, u.name, u.kind, u.recipe_id, u.bridge_ip,
-      u.limits_json, u.wanted_state, u.observed_state, u.observed_cause, u.observed_run_id,
+      u.limits_json, u.cpu_pins_json, u.wanted_state, u.observed_state, u.observed_cause,
+      u.observed_run_id,
       r.started_at AS run_started_at, r.ready_at AS run_ready_at,
       r.ready_probe_json AS run_ready_probe, u.observed_at, u.observed_unconfirmed, s.spec_json, s.image_digest, s.recipe_revision_id,
       u.applied_config, c.id AS setup_id, c.state AS setup_state, c.error AS setup_error,
@@ -314,6 +316,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
       recipeId: row.recipe_id,
       bridgeIp: row.bridge_ip,
       limits: row.limits_json,
+      cpuPins: row.cpu_pins_json,
       wantedState: row.wanted_state,
       observedState: observedOf(row),
       setup: setupOf(row),

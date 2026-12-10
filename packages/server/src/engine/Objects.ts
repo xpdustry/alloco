@@ -261,6 +261,8 @@ interface ContainerCreateBase {
   readonly workingDir?: string;
   readonly env?: Readonly<Record<string, EnvValue>>;
   readonly resources: LiveResourceUpdate;
+  /** The only cores it may run on, as a cpulist (`0-3,6`); left out, it may run on any. */
+  readonly cpusetCpus?: string;
   readonly tmpfs?: ReadonlyArray<TmpfsMount>;
   readonly shmSizeBytes?: number;
   readonly mounts?: ReadonlyArray<Mount>;

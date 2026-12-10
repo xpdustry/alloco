@@ -366,6 +366,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   },
   "catalog.getNode": ANY_NODE,
   "catalog.getNodeHealth": NODE,
+  "catalog.getNodeCores": ANY_NODE,
   "storage.listVolumes": {},
   "storage.createVolume": {
     ...ADMINISTERS,

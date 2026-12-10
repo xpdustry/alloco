@@ -1,4 +1,4 @@
-import { Catalog, Ids } from "@alloco/contract";
+import { Catalog, Ids, Ownership } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Redacted from "effect/Redacted";
@@ -6,8 +6,9 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import * as Environment from "#catalog/Environment.ts";
+import * as Hardening from "#engine/Hardening.ts";
 
-import { UnitSpec, envValueOf, openEnv } from "./ContainerSpec.ts";
+import { build, type SpecInputs, UnitSpec, envValueOf, openEnv } from "./ContainerSpec.ts";
 
 const decode = Schema.decodeUnknownExit(UnitSpec);
 
@@ -90,5 +91,61 @@ describe("lifecycle/ContainerSpec.envValueOf", () => {
       ),
     );
     assert.isTrue(Result.isSuccess(openEnv(many.slice(0, 2), long)));
+  });
+});
+
+describe("lifecycle/ContainerSpec.build", () => {
+  const inputsWith = (cpuPins: Catalog.CpuPins | null): SpecInputs => ({
+    unit: {
+      facts: {
+        unitId: Ids.UnitId.make("unt_00000000000000000000000001"),
+        projectId: Ids.ProjectId.make("prj_00000000000000000000000001"),
+        organisationId: Ids.OrgId.make("org_00000000000000000000000001"),
+        desiredSpecId: null,
+        appliedSpecId: null,
+        appliedContainerId: null,
+      },
+      name: "survival",
+      projectName: "mc",
+      organisationName: "friends",
+      bridgeIp: "10.80.0.2",
+      subnet: "10.80.0.0/24",
+      limits: { cpuMillis: 2000, memoryMiB: 4096, pidsLimit: 512 },
+      cpuPins,
+    },
+    specId: Ids.SpecId.make("spc_00000000000000000000000001"),
+    specHash: "",
+    imageDigest: "sha256:0000",
+    spec: {
+      image: "itzg/minecraft-server:java21",
+      user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+    },
+    mounts: [],
+    ports: [],
+    variables: [],
+    environment: { own: [], project: [] },
+  });
+  const built = (cpuPins: Catalog.CpuPins | null) =>
+    build(inputsWith(cpuPins), { installation: "inst1", managed: [], env: {} });
+  const node: Hardening.NodeContext = { installation: "inst1", lsm: "apparmor" };
+
+  it("pins the container to its cores as a cpulist, beside its CPU quota", () => {
+    const body = Hardening.createBody(built([0, 1, 4, 5, 6, 7]), node);
+    assert.strictEqual(body.HostConfig.CpusetCpus, "0-1,4-7");
+    assert.strictEqual(body.HostConfig.CpuQuota, 200_000);
+    assert.strictEqual(body.HostConfig.CpuPeriod, 100_000);
+  });
+
+  it("leaves an unpinned container's spec, and so its hash, as before pinning existed", () => {
+    const unpinned = built(null);
+    assert.isFalse("cpusetCpus" in unpinned);
+    assert.isUndefined(Hardening.createBody(unpinned, node).HostConfig.CpusetCpus);
+  });
+
+  it("recreates a container whose pins changed: they are in its spec hash", () => {
+    const hashes = Arr.map([null, [0, 1], [0, 2], [0, 1, 2]] as const, (pins) =>
+      Hardening.specHash(built(pins)),
+    );
+    assert.strictEqual(new Set(hashes).size, hashes.length);
   });
 });

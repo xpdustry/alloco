@@ -22,6 +22,7 @@ import { NodePorts, refuseUnallowedRecipe } from "#access/Organisations.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { ActionTargets } from "#access/Targets.ts";
 import * as HostPorts from "#catalog/HostPorts.ts";
+import { HostCores } from "#catalog/NodeCores.ts";
 import { fetchProject } from "#catalog/Projects.ts";
 import { fetchUnit } from "#catalog/UnitRows.ts";
 import { callerSees, insertPort, insertUnit, refuseDependants } from "#catalog/Units.ts";
@@ -249,6 +250,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
   const nodePorts = yield* NodePorts;
   const hostPorts = yield* HostPorts.HostPorts;
   const managedFiles = yield* ManagedFiles;
+  const cores = yield* HostCores;
 
   /**
    * Commits `change` as one authorized transaction, together with its follow-up operation (steps
@@ -571,17 +573,24 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     return change;
   });
 
-  const applyFresh = (
+  const applyFresh = Effect.fn("UnitChanges.applyFresh")(function* (
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
     input: Catalog.UnitUpdate,
-  ) =>
-    fetchUnit(unitId).pipe(
-      Effect.flatMap((current) => UnitEdits.planEdit(current, input)),
-      Effect.flatMap((plan) =>
-        UnitEdits.applyEdit(plan, input, { sees: callerSees(principal), secrets, pinned: null }),
-      ),
+  ) {
+    const plan = yield* Effect.flatMap(fetchUnit(unitId), (current) =>
+      UnitEdits.planEdit(current, input),
     );
+    const now = yield* Clock.currentTimeMillis;
+    const { actor } = yield* PrincipalLoader.loadSubject(principal, now);
+    return yield* UnitEdits.applyEdit(plan, input, {
+      sees: callerSees(principal),
+      secrets,
+      pinned: null,
+      actor: PrincipalLoader.actorKey(actor),
+      cores,
+    });
+  });
 
   /**
    * Edits a server against the revision the caller read.

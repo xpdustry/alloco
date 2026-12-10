@@ -113,7 +113,10 @@ const problemOf = (error: Known): Problem | Outage | undefined =>
   Match.valueTags(error, {
     NotFound: (missing) => notFound(missing.resource),
     Conflict: (clash) => conflict(clash.code, clash.detail),
-    Invalid: (bad) => invalid(bad.code, bad.detail),
+    Invalid: (bad) =>
+      bad.cores === undefined
+        ? invalid(bad.code, bad.detail)
+        : Errors.ValidationProblem.make({ code: bad.code, detail: bad.detail, cores: bad.cores }),
     Unauthenticated: unauthenticated,
     InvalidCredentials: unauthenticated,
     InvalidBootstrapToken: unauthenticated,

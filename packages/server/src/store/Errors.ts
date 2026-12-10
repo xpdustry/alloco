@@ -20,6 +20,7 @@ export class Conflict extends Schema.TaggedError<Conflict>()("Conflict", {
 export class Invalid extends Schema.TaggedError<Invalid>()("Invalid", {
   code: Errors.ValidationCode,
   detail: Schema.String,
+  cores: Schema.optionalKey(Errors.CorePinsIssue),
 }) {
   override get message() {
     return this.detail;

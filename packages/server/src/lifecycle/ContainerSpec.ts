@@ -3,6 +3,7 @@
  * (limits, static bridge address, mounts, ports, environment, and cgroup path resolution).
  */
 import { Catalog, FileMode, Ids, Runtime } from "@alloco/contract";
+import { CpuSet } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Num from "effect/Number";
@@ -307,6 +308,7 @@ export const build = (
     ...(spec.workingDir === undefined ? {} : { workingDir: spec.workingDir }),
     env: { ...context.env, ...spec.env },
     resources: liveLimits(unit.limits),
+    ...(unit.cpuPins === null ? {} : { cpusetCpus: CpuSet.format(unit.cpuPins) }),
     ...(spec.tmpfs === undefined ? {} : { tmpfs: spec.tmpfs }),
     ...(spec.shmSizeBytes === undefined ? {} : { shmSizeBytes: spec.shmSizeBytes }),
     mounts: mountsOf(context.installation, inputs, context.managed),

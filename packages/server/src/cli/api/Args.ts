@@ -1,4 +1,5 @@
 import { Access, Catalog, Console, Ids, Runtime } from "@alloco/contract";
+import { CpuSet } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
@@ -288,6 +289,24 @@ export const memory = quantity(
   "a size with its unit, such as 512M, 2GiB or 1.5G (powers of 1024)",
   mibOf,
   Catalog.UnitLimits.fields.memoryMiB,
+);
+
+/** `0,1,4-7`: the cores `--pin-cores` names, sorted and distinct. */
+export const pinCores = Flag.String("pin-cores").pipe(
+  Flag.withMetavar("CORES"),
+  Flag.withDescription(
+    "Pin the server to these logical cores, as a list with ranges (0,1,4-7); applies on the next restart",
+  ),
+  Flag.mapEffect((given) => {
+    const parsed = CpuSet.parse(given);
+    return parsed.ok
+      ? Effect.succeed(parsed.cores)
+      : Effect.fail(
+          CliError.ValidationError.make({
+            message: `invalid --pin-cores "${given}": ${parsed.reason}`,
+          }),
+        );
+  }),
 );
 
 export const some = <const K extends string, A>(key: K, value: Option.Option<A>) =>

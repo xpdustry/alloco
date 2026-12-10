@@ -13,6 +13,7 @@ const CHIPS: Readonly<Record<Reason, string>> = {
   ports: "Ports",
   files: "Files",
   startup_memory_flags: "Memory start settings",
+  cpu_pins: "Pinned cores",
 };
 
 /** One chip per kind of change a restart applies, in the order the server reports them. */

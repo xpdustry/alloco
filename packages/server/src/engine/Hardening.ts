@@ -75,6 +75,7 @@ export interface HostConfigBody {
   readonly MemorySwap?: number;
   readonly CpuPeriod?: number;
   readonly CpuQuota?: number;
+  readonly CpusetCpus?: string;
   readonly PidsLimit: number;
   readonly Sysctls?: Readonly<Record<string, string>>;
   readonly Mounts: ReadonlyArray<DockerMount>;
@@ -319,6 +320,7 @@ const hostConfigOf = (spec: ContainerCreateSpec, node: NodeContext): HostConfigB
       spec.shmSizeBytes ??
       (isWorkload ? workloadTmpBytesOf(spec.resources.memoryBytes) : DEFAULT_SHM_BYTES),
     ...updateResourcesBody(spec.resources),
+    ...(spec.cpusetCpus === undefined ? {} : { CpusetCpus: spec.cpusetCpus }),
     ...sysctlsOf(spec.network),
     Mounts: Arr.map(spec.mounts ?? [], mountOf),
     NetworkMode: networkModeOf(spec.network),

@@ -43,6 +43,7 @@ export interface UnitRow {
   readonly bridgeIp: string;
   readonly subnet: string;
   readonly limits: Catalog.UnitLimits;
+  readonly cpuPins: Catalog.CpuPins | null;
 }
 
 const UnitRowSchema = Schema.Struct({
@@ -55,6 +56,7 @@ const UnitRowSchema = Schema.Struct({
   bridge_ip: Schema.String,
   subnet: Schema.String,
   limits_json: Schema.fromJsonString(Catalog.UnitLimits),
+  cpu_pins_json: Schema.NullOr(Schema.fromJsonString(Catalog.CpuPins)),
   desired_spec_id: Schema.NullOr(Ids.SpecId),
   applied_spec_id: Schema.NullOr(Ids.SpecId),
   applied_container_id: Schema.NullOr(Schema.String),
@@ -64,7 +66,8 @@ export const readUnit = (unitId: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
       SELECT u.id, u.project_id, p.organisation_id, u.name, p.name AS project_name,
-        o.name AS organisation_name, u.bridge_ip, p.subnet, u.limits_json, u.desired_spec_id,
+        o.name AS organisation_name, u.bridge_ip, p.subnet, u.limits_json, u.cpu_pins_json,
+        u.desired_spec_id,
         u.applied_spec_id, u.applied_container_id
       FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
         JOIN organisation o ON o.id = p.organisation_id
@@ -87,6 +90,7 @@ export const readUnit = (unitId: Ids.UnitId) =>
           bridgeIp: row.bridge_ip,
           subnet: row.subnet,
           limits: row.limits_json,
+          cpuPins: row.cpu_pins_json,
         })),
       ),
     ),

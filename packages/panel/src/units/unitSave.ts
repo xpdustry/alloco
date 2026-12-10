@@ -71,6 +71,7 @@ const FIELD_WORDS = {
   "process.shmSizeBytes": "shared memory",
   mounts: "volumes",
   startsAfter: "start order",
+  cpuPins: "pinned cores",
 } as const;
 
 type Field = keyof typeof FIELD_WORDS;
@@ -148,6 +149,9 @@ export const rebase = (edit: Edit, before: Unit, now: Unit) => {
       : {
           startsAfter: pick("startsAfter", edit.startsAfter, before.startsAfter, now.startsAfter),
         }),
+    ...(edit.cpuPins === undefined
+      ? {}
+      : { cpuPins: pick("cpuPins", edit.cpuPins, before.cpuPins, now.cpuPins) }),
     ...(edit.mounts === undefined || was === null || is === null
       ? edit.mounts === undefined
         ? {}
@@ -189,6 +193,9 @@ export const seedOf = (now: Unit, edit: Edit): Unit => ({
   ...(edit.name === undefined ? {} : { name: edit.name }),
   ...(edit.limits === undefined ? {} : { limits: edit.limits }),
   ...(edit.startsAfter === undefined ? {} : { startsAfter: [...edit.startsAfter] }),
+  ...(edit.cpuPins === undefined
+    ? {}
+    : { cpuPins: edit.cpuPins === null ? null : [...edit.cpuPins] }),
   config:
     now.config === null || edit.process === undefined || now.config.process === null
       ? now.config

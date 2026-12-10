@@ -135,6 +135,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   },
   "catalog.getNode": { cli: "system node", mcp: NODE },
   "catalog.getNodeHealth": { cli: "health node", mcp: "alloco_node_health" },
+  "catalog.getNodeCores": { cli: "node cores", mcp: "alloco_node_cores" },
 
   "storage.listVolumes": { cli: "volume list", mcp: "alloco_volumes_list" },
   "storage.createVolume": { cli: "volume create", mcp: "alloco_volume_edit" },

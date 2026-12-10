@@ -192,5 +192,9 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
       success: Catalog.NodeHealthSnapshot,
       error: Refusals,
     }),
+    HttpApiEndpoint.get("getNodeCores", "/node/cores", {
+      success: Catalog.NodeCores,
+      error: Refusals,
+    }),
   )
   .middleware(Authentication) {}

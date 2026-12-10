@@ -70,6 +70,17 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     tone: "plain",
     note: null,
   }),
+  "unit.pins.changed": (detail) => {
+    const to = text(detail["to"]);
+    const from = text(detail["from"]);
+    return {
+      before: to === null ? "Unpinned" : `Pinned to cores ${to}`,
+      after: "",
+      glyph: "other",
+      tone: "plain",
+      note: from === null ? "Ran on any core" : `Was pinned to cores ${from}`,
+    };
+  },
   "unit.start": () => ({ before: "Started", after: "", glyph: "start", tone: "up", note: null }),
   "unit.start.now": () => ({
     before: "Started",

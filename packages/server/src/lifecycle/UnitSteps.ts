@@ -20,6 +20,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
 import { refuseCustomProcess } from "#access/Organisations.ts";
+import { HostCores } from "#catalog/NodeCores.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { fetchUnit, type Located } from "#catalog/UnitRows.ts";
 import { refuseDependants, retireUnit } from "#catalog/Units.ts";
@@ -35,6 +36,7 @@ import { claimVolume, settleOwnership } from "#storage/VolumeMounts.ts";
 import { fetchVolume } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/Volumes.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
@@ -130,6 +132,7 @@ const make = Effect.gen(function* () {
   const volumes = yield* Volumes;
   const { runtimeOf } = yield* VolumeMounters.make;
   const { pinOnce, digestIn, concrete } = yield* ImagePins.make;
+  const cores = yield* HostCores;
 
   /**
    * Records the pinned process as the unit's desired spec and claims every mounted volume for the
@@ -355,10 +358,16 @@ const make = Effect.gen(function* () {
     const located = yield* fetchUnit(input.unitId);
     const plan = yield* UnitEdits.planEdit(located, input.request);
     const pinned = yield* pinnedFor(operationId, plan);
+    const sql = yield* SqlClient.SqlClient;
+    const actor = yield* sql`SELECT actor FROM operation WHERE id = ${operationId}`.pipe(
+      Rows.one(Schema.Struct({ actor: Schema.String })),
+    );
     const events = yield* UnitEdits.applyEdit(plan, input.request, {
       sees: ALREADY_CHECKED,
       secrets,
       pinned,
+      actor: actor.actor,
+      cores,
     });
     yield* Journal.writeStepStateInTx(operationId, stepIdx, '{"committed":true}');
     return { result: undefined, events };

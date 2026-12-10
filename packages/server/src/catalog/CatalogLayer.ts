@@ -3,6 +3,7 @@ import * as Layer from "effect/Layer";
 import * as RouteSignal from "#gateway/RouteSignal.ts";
 
 import * as Integrations from "./Integrations.ts";
+import * as NodeCores from "./NodeCores.ts";
 import * as NodeHealth from "./NodeHealth.ts";
 import * as Projects from "./Projects.ts";
 import * as Recipes from "./Recipes.ts";
@@ -17,4 +18,5 @@ export const layer = Layer.mergeAll(
   Variables.layer,
   Integrations.layer,
   NodeHealth.layer,
+  NodeCores.layer,
 ).pipe(Layer.provideMerge(RouteSignal.layer));

@@ -11,6 +11,7 @@ import { builtImage } from "./Builds.ts";
 import { Cursor, OperationState, UnitState } from "./Events.ts";
 import * as Ids from "./Ids.ts";
 import { UNIT_CAPABILITIES } from "./pure/Capabilities.ts";
+import * as CpuSet from "./pure/CpuSet.ts";
 import * as VariableValues from "./pure/VariableValues.ts";
 import { ContainerGid, ContainerUid } from "./Runtime.ts";
 import { Name, Port, Revision } from "./Scalars.ts";
@@ -55,6 +56,31 @@ export const UnitLimits = Schema.Struct({
 export type UnitLimits = typeof UnitLimits.Type;
 
 export const DEFAULT_LIMITS: UnitLimits = { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 };
+
+export const CoreIndex = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: CpuSet.MAX_CORE_INDEX }),
+).annotate({
+  identifier: "CoreIndex",
+  description: "A logical core of the node, numbered as its kernel numbers them, from 0.",
+});
+export type CoreIndex = typeof CoreIndex.Type;
+
+export const CpuPins = CoreIndex.pipe(
+  Schema.Array,
+  Schema.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(CpuSet.MAX_PINS),
+    Schema.makeFilter((cores: ReadonlyArray<number>) =>
+      cores.every((core, at) => at === 0 || core > (cores[at - 1] ?? -1))
+        ? undefined
+        : "list each core once, in ascending order",
+    ),
+  ),
+).annotate({
+  identifier: "CpuPins",
+  description: `The only logical cores a server's processes may run on: 1 to ${CpuSet.MAX_PINS} of them, ascending, each below the node's core count. Its CPU limit still applies within them, and may not exceed 1000 millicores per pinned core (\`cpu_limit_exceeds_pins\`).`,
+});
+export type CpuPins = typeof CpuPins.Type;
 
 export const UnitKind = Schema.Literals(["app", "game"]).annotate({ identifier: "UnitKind" });
 export type UnitKind = typeof UnitKind.Type;
@@ -192,10 +218,11 @@ export const PendingRestartReason = Schema.Literals([
   "files",
   "limits_live_failed",
   "startup_memory_flags",
+  "cpu_pins",
 ]).annotate({
   identifier: "PendingRestartReason",
   description:
-    "What a restart would apply. `image`: the image reference, build or digest. `process`: command, user, tmpfs, shared memory, capabilities, other process settings and the server's name; it also stands for any change to a server an earlier alloco started that cannot be told apart. `variables`, `mounts`, published `ports`, managed `files`. `limits_live_failed`: Docker did not take the saved limits on the running server. `startup_memory_flags`: start settings rendered from the memory limit changed; reserved, as no setting is rendered from it today.",
+    "What a restart would apply. `image`: the image reference, build or digest. `process`: command, user, tmpfs, shared memory, capabilities, other process settings and the server's name; it also stands for any change to a server an earlier alloco started that cannot be told apart. `variables`, `mounts`, published `ports`, managed `files`. `limits_live_failed`: Docker did not take the saved limits on the running server. `startup_memory_flags`: start settings rendered from the memory limit changed; reserved, as no setting is rendered from it today. `cpu_pins`: the cores the server is pinned to.",
 });
 export type PendingRestartReason = typeof PendingRestartReason.Type;
 
@@ -271,6 +298,9 @@ export const Unit = Schema.Struct({
   recipeId: Schema.NullOr(Ids.RecipeId),
   bridgeIp: Schema.String,
   limits: UnitLimits,
+  cpuPins: Schema.NullOr(CpuPins).annotate({
+    description: "The cores the server is pinned to, or `null` when it may run on any.",
+  }),
   wantedState: WantedState,
   observedState: Schema.NullOr(UnitState),
   runtime: UnitRuntime,
@@ -664,6 +694,10 @@ export const UnitUpdate = Schema.Struct({
   name: Schema.optionalKey(Name),
   revision: Revision,
   limits: Schema.optionalKey(UnitLimits),
+  cpuPins: Schema.optionalKey(Schema.NullOr(CpuPins)).annotate({
+    description:
+      "Pins the server to these cores, or with `null` lets it run on any. Changing them takes what its limits take and applies on the next restart. Refused as `cpu_pin_out_of_range` for a core the node lacks.",
+  }),
   process: Schema.optionalKey(ProcessPatch),
   recipeRevisionId: Schema.optionalKey(Ids.RecipeRevisionId),
   startsAfter: Ids.UnitId.pipe(Schema.Array, Schema.optionalKey),
@@ -763,6 +797,52 @@ export const RecipeRevisionSnapshot = Schema.Struct({
   cursor: Cursor,
   revision: RecipeRevision,
 }).annotate({ identifier: "RecipeRevisionSnapshot" });
+
+export const CorePinner = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("unit"),
+    unitId: Ids.UnitId,
+    name: Name,
+    projectId: Ids.ProjectId,
+    projectName: Name,
+    running: Schema.Boolean,
+    cpuMillis: Schema.Int,
+  }),
+  Schema.Struct({ kind: Schema.Literal("hidden"), running: Schema.Boolean }),
+]).annotate({
+  identifier: "CorePinner",
+  description:
+    "A server pinned to a core: one the caller can see, or `hidden`, a server of an organisation the caller does not see, named by nothing but whether it runs.",
+});
+export type CorePinner = typeof CorePinner.Type;
+
+export const CoreUse = Schema.Struct({
+  core: CoreIndex,
+  pinned: Schema.Array(CorePinner),
+  oversubscribed: Schema.Boolean.annotate({
+    description:
+      "More than one running server is pinned to this core, so they compete for it whatever their CPU limits say.",
+  }),
+}).annotate({ identifier: "CoreUse" });
+export type CoreUse = typeof CoreUse.Type;
+
+export const NodeCores = Schema.Struct({
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+    description: "How many logical cores the node has; pins name cores below it.",
+  }),
+  siblings: CoreIndex.pipe(Schema.Array, Schema.Array, Schema.optionalKey).annotate({
+    description:
+      "Cores that share a physical core (SMT threads), one group per physical core, when the node can tell.",
+  }),
+  cores: Schema.Array(CoreUse).annotate({
+    description: "Every core, in order, with what is pinned to it.",
+  }),
+}).annotate({
+  identifier: "NodeCores",
+  description:
+    "The node's logical cores and the servers pinned to each. For any member of the node: servers the caller cannot see show as `hidden`.",
+});
+export type NodeCores = typeof NodeCores.Type;
 
 export const NodeHealthSnapshot = Schema.Struct({
   cursor: Cursor,

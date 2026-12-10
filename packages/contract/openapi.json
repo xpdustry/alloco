@@ -8952,6 +8952,112 @@
         }
       }
     },
+    "/v1/node/cores": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "catalog.getNodeCores",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The node's logical cores and the servers pinned to each. For any member of the node: servers the caller cannot see show as `hidden`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeCores"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/projects/{projectId}/volumes": {
       "get": {
         "tags": [
@@ -22644,6 +22750,9 @@
           "code": {
             "$ref": "#/components/schemas/ValidationCode"
           },
+          "cores": {
+            "$ref": "#/components/schemas/CorePinsIssue"
+          },
           "type": {
             "type": "string",
             "enum": [
@@ -22670,9 +22779,51 @@
         ],
         "additionalProperties": false
       },
+      "CorePinsIssue": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "How many logical cores the node has."
+          },
+          "outOfRange": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "description": "The pinned cores the node does not have."
+          },
+          "pinned": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "How many cores the request pins."
+          },
+          "cpuMillis": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "The CPU limit the pins are weighed against."
+          }
+        },
+        "required": [
+          "count",
+          "outOfRange",
+          "pinned",
+          "cpuMillis"
+        ],
+        "additionalProperties": false,
+        "description": "What a refused core pinning asked for, against the node's cores."
+      },
       "ValidationCode": {
         "type": "string",
         "enum": [
+          "cpu_limit_exceeds_pins",
+          "cpu_pin_out_of_range",
           "dependency_cycle",
           "files_command_failed",
           "invalid_backup_policy",
@@ -22691,7 +22842,8 @@
           "path_refused",
           "template_error",
           "version_required"
-        ]
+        ],
+        "description": "`cpu_pin_out_of_range`: a pinned core is not on the node; `cpu_limit_exceeds_pins`: the CPU limit is more than 1000 millicores per pinned core. Both come with `cores`."
       },
       "BusyEncoded": {
         "type": "object",
@@ -28166,6 +28318,135 @@
         ],
         "additionalProperties": false
       },
+      "NodeCores": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "How many logical cores the node has; pins name cores below it."
+          },
+          "siblings": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/CoreIndex"
+              }
+            },
+            "description": "Cores that share a physical core (SMT threads), one group per physical core, when the node can tell."
+          },
+          "cores": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CoreUse"
+            },
+            "description": "Every core, in order, with what is pinned to it."
+          }
+        },
+        "required": [
+          "count",
+          "cores"
+        ],
+        "additionalProperties": false,
+        "description": "The node's logical cores and the servers pinned to each. For any member of the node: servers the caller cannot see show as `hidden`."
+      },
+      "CoreUse": {
+        "type": "object",
+        "properties": {
+          "core": {
+            "$ref": "#/components/schemas/CoreIndex"
+          },
+          "pinned": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CorePinner"
+            }
+          },
+          "oversubscribed": {
+            "type": "boolean",
+            "description": "More than one running server is pinned to this core, so they compete for it whatever their CPU limits say."
+          }
+        },
+        "required": [
+          "core",
+          "pinned",
+          "oversubscribed"
+        ],
+        "additionalProperties": false
+      },
+      "CorePinner": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "unit"
+                ]
+              },
+              "unitId": {
+                "$ref": "#/components/schemas/UnitId"
+              },
+              "name": {
+                "$ref": "#/components/schemas/Name"
+              },
+              "projectId": {
+                "$ref": "#/components/schemas/ProjectId"
+              },
+              "projectName": {
+                "$ref": "#/components/schemas/Name"
+              },
+              "running": {
+                "type": "boolean"
+              },
+              "cpuMillis": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "kind",
+              "unitId",
+              "name",
+              "projectId",
+              "projectName",
+              "running",
+              "cpuMillis"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "hidden"
+                ]
+              },
+              "running": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "running"
+            ],
+            "additionalProperties": false
+          }
+        ],
+        "description": "A server pinned to a core: one the caller can see, or `hidden`, a server of an organisation the caller does not see, named by nothing but whether it runs."
+      },
+      "CoreIndex": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4095,
+        "description": "A logical core of the node, numbered as its kernel numbers them, from 0."
+      },
       "NodeHealthSnapshot": {
         "type": "object",
         "properties": {
@@ -28912,6 +29193,17 @@
           "limits": {
             "$ref": "#/components/schemas/UnitLimits"
           },
+          "cpuPins": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CpuPins"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The cores the server is pinned to, or `null` when it may run on any."
+          },
           "wantedState": {
             "$ref": "#/components/schemas/WantedState"
           },
@@ -28969,6 +29261,7 @@
           "recipeId",
           "bridgeIp",
           "limits",
+          "cpuPins",
           "wantedState",
           "observedState",
           "runtime",
@@ -29082,9 +29375,10 @@
           "ports",
           "files",
           "limits_live_failed",
-          "startup_memory_flags"
+          "startup_memory_flags",
+          "cpu_pins"
         ],
-        "description": "What a restart would apply. `image`: the image reference, build or digest. `process`: command, user, tmpfs, shared memory, capabilities, other process settings and the server's name; it also stands for any change to a server an earlier alloco started that cannot be told apart. `variables`, `mounts`, published `ports`, managed `files`. `limits_live_failed`: Docker did not take the saved limits on the running server. `startup_memory_flags`: start settings rendered from the memory limit changed; reserved, as no setting is rendered from it today."
+        "description": "What a restart would apply. `image`: the image reference, build or digest. `process`: command, user, tmpfs, shared memory, capabilities, other process settings and the server's name; it also stands for any change to a server an earlier alloco started that cannot be told apart. `variables`, `mounts`, published `ports`, managed `files`. `limits_live_failed`: Docker did not take the saved limits on the running server. `startup_memory_flags`: start settings rendered from the memory limit changed; reserved, as no setting is rendered from it today. `cpu_pins`: the cores the server is pinned to."
       },
       "UnitProcess": {
         "type": "object",
@@ -29574,6 +29868,14 @@
           "stopped"
         ]
       },
+      "CpuPins": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/CoreIndex"
+        },
+        "minItems": 1,
+        "maxItems": 256
+      },
       "UnitLimits": {
         "type": "object",
         "properties": {
@@ -29619,6 +29921,17 @@
           },
           "limits": {
             "$ref": "#/components/schemas/UnitLimits"
+          },
+          "cpuPins": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CpuPins"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pins the server to these cores, or with `null` lets it run on any. Changing them takes what its limits take and applies on the next restart. Refused as `cpu_pin_out_of_range` for a core the node lacks."
           },
           "process": {
             "$ref": "#/components/schemas/ProcessPatch"

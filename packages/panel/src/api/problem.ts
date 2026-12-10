@@ -209,6 +209,8 @@ const UNAVAILABLE: Readonly<Record<Unavailable["service"], string>> = {
 };
 
 const VALIDATION: Readonly<Record<Schemas["ValidationCode"], string>> = {
+  cpu_limit_exceeds_pins: "The CPU limit is more than the pinned cores can give.",
+  cpu_pin_out_of_range: "A pinned core is not on this node.",
   dependency_cycle: "This start order would create a circular dependency.",
   files_command_failed: "The file operation failed.",
   invalid_backup_policy: "Invalid backup policy.",

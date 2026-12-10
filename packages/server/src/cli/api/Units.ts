@@ -1,5 +1,5 @@
 import { Catalog, Console, type Ids } from "@alloco/contract";
-import { Bytes } from "@alloco/contract/pure";
+import { Bytes, CpuSet } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, Command, Flag } from "effect/cli";
 import type * as DateTime from "effect/DateTime";
@@ -89,6 +89,7 @@ const unitLines = (unit: Catalog.Unit, now: DateTime.DateTime) =>
       "limits",
       `${unit.limits.cpuMillis} mCPU, ${Bytes.format(unit.limits.memoryMiB * Bytes.MiB)} memory, ${unit.limits.pidsLimit} processes`,
     ],
+    ["cores", unit.cpuPins === null ? "any" : CpuSet.format(unit.cpuPins)],
     ["image", Render.orDash(unit.config?.process?.image)],
     [
       "mounts",
@@ -171,7 +172,12 @@ interface Shorthand extends Readiness.Given {
   readonly image: Option.Option<string>;
   readonly cpu: Option.Option<number>;
   readonly memory: Option.Option<number>;
+  readonly pinCores: Option.Option<Catalog.CpuPins>;
+  readonly unpinCores: boolean;
 }
+
+const pinsOf = (flags: Shorthand): Option.Option<Catalog.CpuPins | null> =>
+  flags.unpinCores ? Option.some(null) : flags.pinCores;
 
 const withImage = (edit: typeof EditFile.Type, image: Option.Option<string>) =>
   Option.match(image, {
@@ -227,7 +233,13 @@ const editRequest = Effect.fn("Units.editRequest")(function* (
     imaged.revision === undefined || resizes(flags) || readsCheck
       ? (yield* api.catalog.getUnit({ params: { unitId } })).unit
       : undefined;
-  const sized = current === undefined ? imaged : withLimits(imaged, flags, current.limits);
+  const sized = Option.match(pinsOf(flags), {
+    onNone: () => (current === undefined ? imaged : withLimits(imaged, flags, current.limits)),
+    onSome: (cpuPins) => ({
+      ...(current === undefined ? imaged : withLimits(imaged, flags, current.limits)),
+      cpuPins,
+    }),
+  });
   const checked = yield* withCheck(sized, flags, current);
   return yield* decodeEdit({ revision: current?.revision, ...checked }).pipe(
     Effect.catchTags({ SchemaError: (error) => usage(error.message) }),
@@ -248,19 +260,28 @@ const unitEdit = Command.make(
     ),
     cpu: Args.cpu.pipe(Flag.optional),
     memory: Args.memory.pipe(Flag.optional),
+    pinCores: Args.pinCores.pipe(Flag.optional),
+    unpinCores: Flag.Boolean("unpin-cores").pipe(
+      Flag.withDescription("Let the server run on any core again (on the next restart)"),
+      Flag.withDefault(false),
+    ),
     ...Readiness.flags,
     revision: Args.revision,
   },
   ({ unit, file, revision, ...flags }) =>
     Effect.gen(function* () {
+      if (flags.unpinCores && Option.isSome(flags.pinCores)) {
+        return yield* usage("--pin-cores and --unpin-cores contradict each other: pass one");
+      }
       if (
         Option.isNone(file) &&
         Option.isNone(flags.image) &&
         !resizes(flags) &&
+        Option.isNone(pinsOf(flags)) &&
         !Readiness.given(flags)
       ) {
         return yield* usage(
-          "name what to change: an edit.json, --image, --cpu, --memory, --ready or --ready-timeout",
+          "name what to change: an edit.json, --image, --cpu, --memory, --pin-cores, --unpin-cores, --ready or --ready-timeout",
         );
       }
       const given = Option.isNone(file) ? {} : yield* Input.json(EditFile, file.value, "strict");
@@ -276,7 +297,7 @@ const unitEdit = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Change a server's name, limits, process, recipe revision, start order or mounts, from a file, flags or both (flags win); restart to apply what needs a new container (a new --ready applies from the next start). Without --revision or one in the file, the current one is read first. --ready replaces the check; --ready-timeout alone changes only the timeout of the check it has",
+    "Change a server's name, limits, pinned cores, process, recipe revision, start order or mounts, from a file, flags or both (flags win); restart to apply what needs a new container (a new --ready applies from the next start). Without --revision or one in the file, the current one is read first. --ready replaces the check; --ready-timeout alone changes only the timeout of the check it has",
   ),
 );
 

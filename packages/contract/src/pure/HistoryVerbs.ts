@@ -4,6 +4,7 @@
  */
 export type Verb =
   | "unit.created"
+  | "unit.pins.changed"
   | "unit.start"
   | "unit.start.now"
   | "unit.start.waitTimedOut"

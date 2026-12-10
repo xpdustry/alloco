@@ -70,6 +70,25 @@ describe("cli/api unit edit", () => {
     }),
   );
 
+  it.effect("pins cores from a list with ranges, and unpins them", () =>
+    Effect.gen(function* () {
+      const pinned = yield* run(["--pin-cores", "4-7,0,1", "--revision", "4"]);
+      assert.strictEqual(pinned.code, EXIT.ok);
+      assert.deepStrictEqual(pinned.calls, [patch({ revision: 4, cpuPins: [0, 1, 4, 5, 6, 7] })]);
+      const unpinned = yield* run(["--unpin-cores"]);
+      assert.deepStrictEqual(unpinned.calls, [READ, patch({ revision: 4, cpuPins: null })]);
+      for (const argv of [
+        ["--pin-cores", "3-1"],
+        ["--pin-cores", "a"],
+        ["--pin-cores", "0", "--unpin-cores"],
+      ]) {
+        const refused = yield* run(argv);
+        assert.strictEqual(refused.code, EXIT.invalid, argv.join(" "));
+        assert.deepStrictEqual(refused.calls, []);
+      }
+    }),
+  );
+
   it.effect("lays flags over a file whose revision is its own", () =>
     Effect.gen(function* () {
       const file = `{

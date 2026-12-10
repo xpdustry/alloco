@@ -1,0 +1,216 @@
+/**
+ * Pinning a server to cores: Configuration write on it to change, as its limits take, checked
+ * against the node's cores and the server's CPU limit, filed in History, handed to Docker as a cpuset, and shown per core to every
+ * member of the node without naming another organisation's servers.
+ */
+import { Access, Catalog, History } from "@alloco/contract";
+import { assert, describe, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+import {
+  answers,
+  as,
+  elsewhere,
+  forbidden,
+  harness,
+  inviteBob,
+  seed,
+  type Send,
+  signIn,
+} from "#api/TestHttp.ts";
+import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import * as TestStore from "#store/TestStore.ts";
+
+const decodeChange = as(Catalog.UnitChange);
+const decodeSnapshot = as(Catalog.UnitSnapshot);
+const decodeCores = as(Catalog.NodeCores);
+
+const PinsRefusal = Schema.Struct({
+  status: Schema.Literal(422),
+  code: Schema.String,
+  cores: Schema.Struct({
+    count: Schema.Int,
+    outOfRange: Schema.Array(Schema.Int),
+    pinned: Schema.Int,
+    cpuMillis: Schema.Int,
+  }),
+});
+
+const pin = Effect.fn("CorePins.pin")(function* (
+  send: Send,
+  cookie: string,
+  unitId: string,
+  body: object,
+) {
+  const { unit } = yield* send(`/v1/units/${unitId}`, { cookie }).pipe(
+    Effect.flatMap((sent) => decodeSnapshot(sent.json)),
+  );
+  return yield* send(`/v1/units/${unitId}`, {
+    method: "PATCH",
+    cookie,
+    json: { revision: unit.revision, ...body },
+  });
+});
+
+layer(TestStore.platform, { buildPerTest: true })("core pinning", (it) => {
+  describe("PATCH /v1/units/:unitId cpuPins", () => {
+    it.effect("takes Configuration write on the server, as its limits do", () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const admin = yield* signIn(send);
+          const { first } = yield* seed(send, admin, org);
+          const member = yield* inviteBob(send, admin, Access.orgScope(org));
+          const bob = yield* signIn(send, "bob");
+
+          const denied = yield* forbidden(pin(send, bob, first.id, { cpuPins: [0, 1] }));
+          assert.deepStrictEqual(denied.missing, [
+            {
+              kind: "level",
+              category: "config",
+              level: "write",
+              scope: Access.unitScope(first.id),
+            },
+          ]);
+
+          yield* answers(
+            send("/v1/memberships", {
+              method: "POST",
+              cookie: admin,
+              json: {
+                personId: member.person.id,
+                scope: Access.unitScope(first.id),
+                roleId: Access.HOST_ROLE_ID,
+              },
+            }),
+            201,
+          );
+          const sent = yield* pin(send, bob, first.id, { cpuPins: [0, 1] });
+          assert.strictEqual(sent.status, 200);
+          const { unit } = yield* decodeChange(sent.json);
+          assert.deepStrictEqual(unit.cpuPins, [0, 1]);
+        }),
+      ),
+    );
+
+    it.effect("names the cores a pinning lacks, and a CPU limit its cores cannot hold", () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const admin = yield* signIn(send);
+          const { first } = yield* seed(send, admin, org);
+
+          const missing = yield* pin(send, admin, first.id, { cpuPins: [0, 4000, 4001] }).pipe(
+            Effect.flatMap((sent) => as(PinsRefusal)(sent.json)),
+          );
+          assert.strictEqual(missing.code, "cpu_pin_out_of_range");
+          assert.deepStrictEqual(missing.cores.outOfRange, [4000, 4001]);
+          assert.isBelow(missing.cores.count, 4000);
+
+          const crowded = yield* pin(send, admin, first.id, {
+            cpuPins: [0],
+            limits: { cpuMillis: 1500, memoryMiB: 512, pidsLimit: 256 },
+          }).pipe(Effect.flatMap((sent) => as(PinsRefusal)(sent.json)));
+          assert.strictEqual(crowded.code, "cpu_limit_exceeds_pins");
+          assert.deepStrictEqual([crowded.cores.pinned, crowded.cores.cpuMillis], [1, 1500]);
+
+          const unsorted = yield* pin(send, admin, first.id, { cpuPins: [1, 0] });
+          assert.strictEqual(unsorted.status, 400);
+
+          yield* answers(pin(send, admin, first.id, { cpuPins: [0] }), 200);
+          const raised = yield* pin(send, admin, first.id, {
+            limits: { cpuMillis: 2000, memoryMiB: 1024, pidsLimit: 512 },
+          }).pipe(Effect.flatMap((sent) => as(PinsRefusal)(sent.json)));
+          assert.strictEqual(raised.code, "cpu_limit_exceeds_pins");
+        }),
+      ),
+    );
+
+    it.effect("files the change in History and starts the container on its cores", () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const admin = yield* signIn(send);
+          const { first } = yield* seed(send, admin, org);
+          yield* TestLifecycle.desire(first.id);
+          yield* answers(pin(send, admin, first.id, { cpuPins: [0, 1] }), 200);
+          yield* answers(pin(send, admin, first.id, { cpuPins: [1] }), 200);
+
+          const history = yield* send(`/v1/history?scope=${Access.unitScope(first.id)}`, {
+            cookie: admin,
+          }).pipe(Effect.flatMap((sent) => as(History.HistoryPage)(sent.json)));
+          assert.deepStrictEqual(
+            Arr.map(
+              Arr.filter(history.entries, (entry) => entry.verb === "unit.pins.changed"),
+              (entry) => entry.detail,
+            ),
+            [
+              { from: "0-1", to: "1" },
+              { from: null, to: "0-1" },
+            ],
+          );
+
+          yield* answers(
+            send(`/v1/units/${first.id}/actions/start`, { method: "POST", cookie: admin }),
+            200,
+          );
+          yield* TestLifecycle.started(first.id);
+          const control = yield* FakeEngineControl;
+          const created = yield* control.created;
+          assert.deepStrictEqual(
+            Arr.map(created, (body) => body.body.HostConfig.CpusetCpus),
+            ["1"],
+          );
+
+          yield* answers(pin(send, admin, first.id, { cpuPins: null }), 200);
+          const { unit } = yield* send(`/v1/units/${first.id}`, { cookie: admin }).pipe(
+            Effect.flatMap((sent) => decodeSnapshot(sent.json)),
+          );
+          assert.isNull(unit.cpuPins);
+          assert.deepStrictEqual(unit.config?.pendingRestartReasons, ["cpu_pins"]);
+        }),
+      ),
+    );
+  });
+
+  describe("GET /v1/node/cores", () => {
+    it.effect("lists every core, and hides servers of organisations the caller cannot see", () =>
+      TestLifecycle.world(({ org }) =>
+        Effect.gen(function* () {
+          const { send } = yield* harness;
+          const admin = yield* signIn(send);
+          const { first, second } = yield* seed(send, admin, org);
+          const other = yield* elsewhere(send, admin);
+          yield* answers(pin(send, admin, first.id, { cpuPins: [0] }), 200);
+          yield* answers(pin(send, admin, second.id, { cpuPins: [0, 1] }), 200);
+          yield* answers(pin(send, admin, other.unit.id, { cpuPins: [1] }), 200);
+          yield* inviteBob(send, admin, Access.orgScope(org), Access.VIEWER_ROLE_ID);
+          const viewer = yield* signIn(send, "bob");
+
+          const seen = yield* send("/v1/node/cores", { cookie: viewer }).pipe(
+            Effect.flatMap((sent) => decodeCores(sent.json)),
+          );
+          assert.strictEqual(seen.cores.length, seen.count);
+          const named = (core: number) =>
+            Arr.map(seen.cores[core]?.pinned ?? [], (pinner) =>
+              pinner.kind === "unit" ? pinner.name : "hidden",
+            );
+          assert.deepStrictEqual(named(0), ["first", "second"]);
+          assert.deepStrictEqual(named(1), ["hidden", "second"]);
+          assert.isFalse(seen.cores[0]?.oversubscribed, "neither runs");
+
+          const all = yield* send("/v1/node/cores", { cookie: admin }).pipe(
+            Effect.flatMap((sent) => decodeCores(sent.json)),
+          );
+          assert.isTrue(
+            Arr.every(all.cores[1]?.pinned ?? [], (pinner) => pinner.kind === "unit"),
+            "the node admin sees every organisation",
+          );
+        }),
+      ),
+    );
+  });
+});

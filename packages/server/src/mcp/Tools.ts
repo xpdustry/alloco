@@ -397,7 +397,7 @@ const unitCreate = Tool.make("alloco_unit_create", {
 }).annotateMerge(CREATES);
 
 const unitEdit = Tool.make("alloco_unit_edit", {
-  description: `Edit a server's name, limits, process, recipe revision, start order or full mount list. Send the \`revision\` from alloco_unit_get. If the server changed, returns \`stale_revision\` without changes. \`process\` changes only the fields you send (lists replace whole; \`null\` resets one), so \`{"image": …}\` keeps cmd, user and tmpfs. Limits apply immediately. Process, recipe and mount changes apply on the next restart (\`config.pendingRestart\`). ${READINESS} ${WAITS}`,
+  description: `Edit a server's name, limits, process, recipe revision, start order or full mount list. Send the \`revision\` from alloco_unit_get. If the server changed, returns \`stale_revision\` without changes. \`process\` changes only the fields you send (lists replace whole; \`null\` resets one), so \`{"image": …}\` keeps cmd, user and tmpfs. Limits apply immediately. \`cpuPins\` (see alloco_node_cores) and process, recipe and mount changes apply on the next restart (\`config.pendingRestart\`). ${READINESS} ${WAITS}`,
   parameters: awaitable({ ...UnitParams, ...Catalog.UnitUpdate.fields }),
   success: started(Catalog.UnitChange),
   failure: Refused,
@@ -754,6 +754,13 @@ const nodeStatus = Tool.make("alloco_node_status", {
   failure: Refused,
 }).annotateMerge(READS);
 
+const nodeCores = Tool.make("alloco_node_cores", {
+  description:
+    "Get the node's logical cores (`count`, SMT `siblings` when known) and, per core, the servers pinned to it and whether it is `oversubscribed` (more than one running server pinned there). For any member of the node: servers of organisations you cannot see show as `hidden`. Pin a server with alloco_unit_edit `cpuPins`.",
+  success: Catalog.NodeCores,
+  failure: Refused,
+}).annotateMerge(READS);
+
 const nodeHealth = Tool.make("alloco_node_health", {
   description: `Get the full node health report: each check's status, findings, and fixes. ${needsNode("read")} A caller refused it can still read alloco_node_status.`,
   success: Catalog.NodeHealthSnapshot,
@@ -882,6 +889,7 @@ export const tools = Toolkit.make(
   tokenExtendUrl,
   nodeStatus,
   nodeHealth,
+  nodeCores,
   systemBuildsGet,
   systemBuildsSet,
   systemDomainsGet,

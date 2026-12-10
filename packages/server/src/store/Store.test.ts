@@ -101,6 +101,7 @@ const SECRET_REF_EXEMPT: Readonly<Record<string, string>> = {
   "recipe.share_groups_json": "group names and ids",
   "run.ready_probe_json": "a readiness check's answer",
   "unit.applied_limits_json": "resource limits",
+  "unit.cpu_pins_json": "core indices",
   "unit.limits_json": "resource limits",
   "volume_allocation.preparation_json": "how a volume was prepared",
 };

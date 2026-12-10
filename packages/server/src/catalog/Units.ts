@@ -157,6 +157,10 @@ const checkLimits = (limits: Catalog.UnitLimits) =>
 const limitsJson = (limits: Catalog.UnitLimits) =>
   encodeLimits(limits).pipe(Effect.catchTags({ SchemaError: Effect.die }));
 
+const encodePins = Schema.encodeEffect(Schema.fromJsonString(Catalog.CpuPins));
+const pinsJson = (pins: Catalog.CpuPins) =>
+  encodePins(pins).pipe(Effect.catchTags({ SchemaError: Effect.die }));
+
 /** Allocates the lowest unused and unfenced IP in `project.subnet`. */
 const freeAddress = Effect.fn("Units.freeAddress")(function* (project: Catalog.Project) {
   const sql = yield* SqlClient.SqlClient;
@@ -443,8 +447,14 @@ export interface RecordUpdate {
   readonly name?: string | undefined;
   readonly revision: number;
   readonly limits?: Catalog.UnitLimits | undefined;
+  readonly cpuPins?: Catalog.CpuPins | null | undefined;
   readonly startsAfter?: ReadonlyArray<Ids.UnitId> | undefined;
 }
+
+export const samePins = (a: Catalog.CpuPins | null, b: Catalog.CpuPins | null) =>
+  a === null || b === null
+    ? a === b
+    : a.length === b.length && Arr.every(a, (core, at) => core === b[at]);
 
 const sameLimits = (a: Catalog.UnitLimits, b: Catalog.UnitLimits) =>
   a.cpuMillis === b.cpuMillis && a.memoryMiB === b.memoryMiB && a.pidsLimit === b.pidsLimit;
@@ -458,6 +468,7 @@ const sameUnits = (a: ReadonlyArray<Ids.UnitId>, b: ReadonlyArray<Ids.UnitId>) =
 const recordChanges = (unit: Catalog.Unit, input: RecordUpdate) =>
   (input.name !== undefined && input.name !== unit.name) ||
   (input.limits !== undefined && !sameLimits(input.limits, unit.limits)) ||
+  (input.cpuPins !== undefined && !samePins(input.cpuPins, unit.cpuPins)) ||
   (input.startsAfter !== undefined && !sameUnits(input.startsAfter, unit.startsAfter));
 
 /**
@@ -492,9 +503,11 @@ export const updateRecord = Effect.fn("Units.updateRecord")(function* (
     );
     yield* writeDependencies(unit.id, wanted);
   }
+  const pins = input.cpuPins === undefined ? unit.cpuPins : input.cpuPins;
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
     UPDATE unit SET name = ${name}, limits_json = ${yield* limitsJson(limits)},
+      cpu_pins_json = ${pins === null ? null : yield* pinsJson(pins)},
       revision = revision + 1, updated_at = ${now}
     WHERE id = ${unit.id}
   `;
