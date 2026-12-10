@@ -1,7 +1,7 @@
 import { Catalog } from "@alloco/contract";
 import { CpuSet } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
-import { Command } from "effect/cli";
+import { Command, Flag } from "effect/cli";
 import * as Option from "effect/Option";
 
 import * as Calls from "./Calls.ts";
@@ -31,26 +31,49 @@ const siblingsOf = (cores: Catalog.NodeCores, core: number) =>
     { onNone: () => "-", onSome: CpuSet.format },
   );
 
-const coreRows = (cores: Catalog.NodeCores) => [
-  ...Render.table(
-    ["CORE", "SIBLINGS", "UNITS", "FLAGS"],
-    Arr.map(cores.cores, (use) => [
-      String(use.core),
-      siblingsOf(cores, use.core),
-      Arr.join(Arr.map(use.pinned, pinnerOf), ", ") || "-",
-      flagsOf(use),
-    ]),
-  ),
-  `${cores.count} cores: ${Arr.filter(cores.cores, (use) => use.pinned.length > 0).length} pinned, ${Arr.filter(cores.cores, (use) => use.oversubscribed).length} oversubscribed`,
-];
+const listed = (cores: ReadonlyArray<number>) => CpuSet.format(cores).replaceAll(",", ", ");
 
-const showCores = Render.answer(Catalog.NodeCores, coreRows);
+/** Every core with what is pinned to it, or with `all` off only the pinned ones and a line for the free ones. */
+const coreRows = (cores: Catalog.NodeCores, all: boolean) => {
+  const pinned = Arr.filter(cores.cores, (use) => use.pinned.length > 0);
+  const free = Arr.map(
+    Arr.filter(cores.cores, (use) => use.pinned.length === 0),
+    (use) => use.core,
+  );
+  const shown = all ? cores.cores : pinned;
+  return [
+    ...(shown.length === 0
+      ? []
+      : Render.table(
+          ["CORE", "SIBLINGS", "UNITS", "FLAGS"],
+          Arr.map(shown, (use) => [
+            String(use.core),
+            siblingsOf(cores, use.core),
+            Arr.join(Arr.map(use.pinned, pinnerOf), ", ") || "-",
+            flagsOf(use),
+          ]),
+        )),
+    ...(all || free.length === 0 ? [] : [`${listed(free)} free`]),
+    `${cores.count} cores: ${pinned.length} pinned, ${Arr.filter(cores.cores, (use) => use.oversubscribed).length} oversubscribed`,
+  ];
+};
 
-const nodeCores = Command.make("cores", {}, () =>
-  Calls.read((api) => api.catalog.getNodeCores(), showCores),
+const nodeCores = Command.make(
+  "cores",
+  {
+    all: Flag.Boolean("all").pipe(
+      Flag.withDescription("List every core, free ones too, one row each"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ all }) =>
+    Calls.read(
+      (api) => api.catalog.getNodeCores(),
+      Render.answer(Catalog.NodeCores, (cores) => coreRows(cores, all)),
+    ),
 ).pipe(
   Command.withDescription(
-    "Show the node's logical cores and the servers pinned to each; servers you cannot see show as pinned by another organisation (any member)",
+    "Show the node's logical cores and the servers pinned to each, with free cores collapsed into ranges (--all lists each); servers you cannot see show as pinned by another organisation (any member)",
   ),
 );
 
