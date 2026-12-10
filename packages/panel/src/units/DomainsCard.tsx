@@ -1,3 +1,4 @@
+import { DnsWarnings } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
@@ -26,6 +27,7 @@ import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { DomainChip } from "./Addresses.tsx";
+import { ApprovalHint } from "./ApprovalHint.tsx";
 import {
   addressRecords,
   claimOf,
@@ -371,14 +373,17 @@ function ClaimDomain({
           onChange={setTyped}
         />
         {direct === null ? (
-          <DomainSettings
-            hostname={hostname}
-            draft={draft}
-            cloudflare={cloudflare}
-            keep={null}
-            error={atPicker ? said : null}
-            onChange={setPicked}
-          />
+          <>
+            <ApprovalHint org={cloudflare.org} hostname={hostname} />
+            <DomainSettings
+              hostname={hostname}
+              draft={draft}
+              cloudflare={cloudflare}
+              keep={null}
+              error={atPicker ? said : null}
+              onChange={setPicked}
+            />
+          </>
         ) : (
           <DirectOptions
             hostname={hostname}
@@ -622,8 +627,10 @@ function DomainDetail({ domain, facts }: { readonly domain: Domain; readonly fac
       )}
       {facts.warning === null ? null : (
         <p className="text-xs break-words text-warning">
-          Since <Time at={facts.warning.since} />: {facts.warning.detail} The site stays up
-          meanwhile.
+          Since <Time at={facts.warning.since} />: {facts.warning.detail}
+          {facts.warning.detail === DnsWarnings.NOT_POINTING
+            ? null
+            : " The site stays up meanwhile."}
         </p>
       )}
       {facts.manual && domain.kind === "http" ? (

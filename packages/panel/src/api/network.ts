@@ -139,7 +139,7 @@ export const orgDomainVerificationQuery = (org: string) =>
 export const useSetOrgDomainVerification = (org: string) =>
   useAction(
     (body: Based<Schemas["OrgDomainVerificationUpdate"]>) =>
-      send(
+      read(
         api.PUT("/v1/orgs/{orgId}/domain-verification", {
           params: { path: { orgId: org } },
           body,
@@ -147,7 +147,7 @@ export const useSetOrgDomainVerification = (org: string) =>
       ),
     {
       inline: true,
-      success: "Domain verification saved",
+      success: "Approved domains saved",
       invalidates: () => [keys.orgDomainVerification(org), roots.domains],
     },
   );

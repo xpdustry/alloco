@@ -14,6 +14,7 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
+import { ApprovedDomainsCard } from "./ApprovedDomainsCard.tsx";
 import { DomainVerificationCard } from "./DomainVerificationCard.tsx";
 import { RecipePolicyCard } from "./RecipePolicy.tsx";
 
@@ -127,6 +128,7 @@ export function SettingsTab({ organisation }: { readonly organisation: Organisat
       <NameCard organisation={organisation} />
       <RecipePolicyCard organisation={organisation} />
       <DomainVerificationCard org={organisation.id} />
+      <ApprovedDomainsCard org={organisation.id} />
       <BackupPolicies org={organisation.id} />
       <DeleteCard organisation={organisation} />
     </div>

@@ -80,7 +80,7 @@ const METHODS: Readonly<Record<Schemas["VerificationMethod"], string>> = {
   txt: "TXT record",
   cloudflare: "Cloudflare zone",
   zone: "Proven zone",
-  org_override: "Lifted verification",
+  org_override: "Approved domain",
   first_claim: "First claim",
   manual: "Skipped by a node admin",
 };
