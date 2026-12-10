@@ -192,9 +192,12 @@ const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   update_in_progress: "An update is already under way. Wait for it to finish or roll back.",
   update_unavailable: "There is no newer release to update to. Check for updates first.",
   update_unsupported: "This node cannot update itself.",
+  upload_in_progress:
+    "An archive is already uploading into this volume. Wait for it, or cancel it.",
   upload_rejected: "The upload was rejected.",
   volume_has_backups:
     "Delete this volume’s backups before deleting the volume, or delete both together.",
+  volume_changed: "The volume changed while the archive uploaded. Import it again.",
   volume_in_use: "This volume is still mounted by a server.",
   volume_unmeasurable:
     "This volume's size could not be measured. Reduce its file count or folder depth, then try the backup again.",
@@ -228,6 +231,7 @@ const VALIDATION: Readonly<Record<Schemas["ValidationCode"], string>> = {
   invalid_variable_edit: "One or more variable changes are invalid.",
   invalid_volume: "This volume cannot be used here.",
   key_patch_error: "Could not apply the managed key changes.",
+  length_required: "The upload must state its size.",
   managed_file_too_large: "Managed files cannot exceed 4 MiB.",
   path_refused: "That path is outside the server's mounted volumes.",
   template_error: "Failed to render the template.",
@@ -294,6 +298,7 @@ const DESCRIBERS: { readonly [K in keyof ProblemOf]: (problem: ProblemOf[K]) => 
     plain(UNAVAILABLE[problem.service], ["Try again in a moment."]),
   "https://alloco.dev/problems/engine-offline": () =>
     plain("The container engine is offline.", ["alloco will reconnect automatically."]),
+  "https://alloco.dev/problems/payload-too-large": () => plain("The file is too large."),
   "https://alloco.dev/problems/not-ready": () =>
     plain("alloco is not ready yet.", ["Check Node Health for details."]),
   "https://alloco.dev/problems/too-many-requests": (problem) =>

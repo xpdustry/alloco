@@ -50,7 +50,9 @@ function Drawer({ title, description, children, footer, dismissible }: DialogPro
     >
       <SheetHeader className="border-b pr-12">
         <SheetTitle className="break-words">{title}</SheetTitle>
-        {description === undefined ? null : <SheetDescription>{description}</SheetDescription>}
+        {description === undefined ? null : (
+          <SheetDescription className="wrap-anywhere">{description}</SheetDescription>
+        )}
       </SheetHeader>
       <ScrollArea className="min-h-0 flex-1" viewportClassName="p-4">
         {children}
@@ -71,13 +73,15 @@ function Modal({ title, description, children, footer, dismissible, side }: Dial
     >
       <DialogHeader className="pr-8">
         <DialogTitle className="leading-snug break-words">{title}</DialogTitle>
-        {description === undefined ? null : <DialogDescription>{description}</DialogDescription>}
+        {description === undefined ? null : (
+          <DialogDescription className="wrap-anywhere">{description}</DialogDescription>
+        )}
       </DialogHeader>
       <ScrollArea className="-mx-4 -my-2 min-h-0 flex-1" viewportClassName="px-4 py-2">
         {children}
       </ScrollArea>
       {footer === undefined ? null : (
-        <DialogFooter className="flex-wrap items-center">{footer}</DialogFooter>
+        <DialogFooter className="flex-wrap sm:items-center">{footer}</DialogFooter>
       )}
     </DialogContent>
   );

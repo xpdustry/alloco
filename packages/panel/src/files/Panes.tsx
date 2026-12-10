@@ -194,6 +194,7 @@ export function FilePane({
   shown,
   browsable,
   onVolume,
+  shared,
   notable,
   read,
   config,
@@ -208,6 +209,8 @@ export function FilePane({
   readonly shown: SelectedEntry;
   readonly browsable: boolean;
   readonly onVolume: boolean;
+  /** Whether the file's volume is shared between servers, which can all read it. */
+  readonly shared: boolean;
   readonly notable: Notable | undefined;
   readonly read: boolean;
   readonly config: Capability;
@@ -246,6 +249,7 @@ export function FilePane({
       unit={unit}
       file={managed}
       onVolume={onVolume}
+      shared={shared}
       write={config}
       actions={pin}
       back={back}

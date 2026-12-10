@@ -1,7 +1,8 @@
-import { queryOptions } from "@tanstack/react-query";
+import { queryOptions, useQueryClient } from "@tanstack/react-query";
 
 import { api, read, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
+import { ProblemError } from "./problem.ts";
 import type { Based, SeenRevision } from "./seen.ts";
 
 export const volumesQuery = (project: string) =>
@@ -202,7 +203,10 @@ export const useBackUpVolume = () =>
     { success: "Backup started", invalidates: () => [roots.backups, roots.operations] },
   );
 
-export const useRestoreBackup = () =>
+/** Restores a backup; an `uploaded` one is an import, and its toast says so. */
+export const useRestoreBackup = (
+  started: "Restore started" | "Import started" = "Restore started",
+) =>
   useAction(
     ({
       backup,
@@ -221,7 +225,7 @@ export const useRestoreBackup = () =>
       ),
     {
       inline: true,
-      success: "Restore started",
+      success: started,
       invalidates: () => [roots.backups, roots.operations, roots.units],
     },
   );
@@ -229,7 +233,7 @@ export const useRestoreBackup = () =>
 export const backupArchiveHref = (backup: string) =>
   `/v1/backups/${encodeURIComponent(backup)}/archive`;
 
-export const useDeleteBackup = () =>
+export const useDeleteBackup = (deleted = "Backup deleted") =>
   useAction(
     (backup: string) =>
       send(
@@ -237,7 +241,7 @@ export const useDeleteBackup = () =>
           params: { path: { backupId: backup } },
         }),
       ),
-    { success: "Backup deleted", invalidates: () => [roots.backups] },
+    { success: deleted, invalidates: () => [roots.backups] },
   );
 
 export const managedFilesQuery = (unit: string) =>
@@ -331,3 +335,80 @@ export const useDeleteKeyPatch = (unit: string) =>
       ),
     { success: "Managed keys removed", invalidates: () => [keys.keyPatches(unit)] },
   );
+
+/**
+ * Starts an export of `volume`: a copy without managed files, kept on the node for its download
+ * and listed among the project's backups once stored.
+ */
+export const useExportVolume = () =>
+  useAction(
+    (volume: string) =>
+      read(
+        api.POST("/v1/volumes/{volumeId}/backups", {
+          params: { path: { volumeId: volume }, query: { kind: "export" } },
+        }),
+      ),
+    { inline: true, invalidates: () => [roots.operations, roots.backups] },
+  );
+
+interface ArchiveUpload {
+  readonly volume: string;
+  readonly file: File;
+  readonly onProgress: (sent: number) => void;
+  /** Called once the whole body is sent: from then on, alloco may keep it whatever happens here. */
+  readonly onSent: () => void;
+  readonly signal: AbortSignal;
+}
+
+const isBackup = (answer: unknown): answer is Schemas["Backup"] =>
+  typeof answer === "object" &&
+  answer !== null &&
+  "id" in answer &&
+  typeof answer.id === "string" &&
+  "kind" in answer;
+
+/** Sends `file` as one body, since `fetch` reports no upload progress and XHR does. */
+const uploadArchive = ({ volume, file, onProgress, onSent, signal }: ArchiveUpload) =>
+  new Promise<Schemas["Backup"]>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", `/v1/volumes/${encodeURIComponent(volume)}/uploads`);
+    request.setRequestHeader("content-type", "application/octet-stream");
+    request.responseType = "json";
+    request.upload.addEventListener("progress", (event) => onProgress(event.loaded));
+    request.upload.addEventListener("load", onSent);
+    request.addEventListener("load", () => {
+      const answer: unknown = request.response;
+      if (request.status >= 200 && request.status < 300 && isBackup(answer)) {
+        resolve(answer);
+      } else {
+        const reference = request.getResponseHeader("x-request-id");
+        reject(new ProblemError(answer, request.status, reference));
+      }
+    });
+    request.addEventListener("error", () => reject(new ProblemError(undefined, 0)));
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    signal.addEventListener("abort", () => {
+      request.abort();
+      reject(signal.reason);
+    });
+    request.send(file);
+  });
+
+/** Uploads an archive into `volume`'s backups as `uploaded`, to restore from. */
+export const useUploadArchive = () =>
+  useAction(uploadArchive, { inline: true, invalidates: () => [roots.backups] });
+
+/**
+ * Reloads what an upload whose answer was lost may have left: its stored row, and any operation
+ * it started. `useAction` only invalidates on success.
+ */
+export const useRecheckUpload = () => {
+  const client = useQueryClient();
+  return () => {
+    void client.invalidateQueries({ queryKey: roots.backups });
+    void client.invalidateQueries({ queryKey: roots.operations });
+  };
+};

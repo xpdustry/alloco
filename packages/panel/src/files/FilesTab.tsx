@@ -5,7 +5,7 @@ import { useCapability, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { fileRootsQuery, filesQuery } from "../api/files.ts";
 import { dataOf, remoteOf, type QueryResult, type RemoteData } from "../api/remote.ts";
-import { keyPatchesQuery, managedFilesQuery } from "../api/storage.ts";
+import { keyPatchesQuery, managedFilesQuery, volumesQuery } from "../api/storage.ts";
 import { useMe } from "../navigation/me.ts";
 import { guarded, navigate, useRoutePath, useSearchParam } from "../navigation/router.ts";
 import { togglePin, usePins } from "../pins/pins.ts";
@@ -118,6 +118,10 @@ function VolumePane({
   onShow,
 }: PaneProps) {
   const write = useCapability({ action: "files.write", targets: { unit: unit.id } });
+  const volumes = useQuery(volumesQuery(unit.projectId)).data?.volumes;
+  const root = rootOf(mounts, shown.path);
+  const volume = mounts.find((mount) => mount.target === root)?.volumeId;
+  const shared = volumes?.some((each) => each.id === volume && each.shareGroupGid !== null);
   return shown.folder ? (
     <FolderPane
       unit={unit.id}
@@ -138,7 +142,8 @@ function VolumePane({
       unit={unit.id}
       shown={shown}
       browsable={browsable}
-      onVolume={rootOf(mounts, shown.path) !== null}
+      onVolume={root !== null}
+      shared={shared === true}
       notable={notable.notables.get(shown.path)}
       read={notable.kept.state === "read"}
       config={config}

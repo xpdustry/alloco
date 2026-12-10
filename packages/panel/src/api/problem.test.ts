@@ -83,6 +83,16 @@ const SAMPLES: { readonly [T in WireProblem["type"]]: Sample<T> } = {
     title: "The container engine is offline.",
     points: ["alloco will reconnect automatically."],
   },
+  "https://alloco.dev/problems/payload-too-large": {
+    body: {
+      type: "https://alloco.dev/problems/payload-too-large",
+      detail: "too large",
+      limitBytes: 1024,
+    },
+    status: 413,
+    title: "The file is too large.",
+    points: [],
+  },
   "https://alloco.dev/problems/not-ready": {
     body: {
       type: "https://alloco.dev/problems/not-ready",

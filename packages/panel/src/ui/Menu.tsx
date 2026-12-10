@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 import { Button } from "./Button.tsx";
 import { cn } from "./cn.ts";
@@ -7,6 +7,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./shadcn/dropdown-menu.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./shadcn/tooltip.tsx";
@@ -20,6 +21,8 @@ export interface MenuEntry {
   readonly current?: boolean;
   readonly disabled?: boolean;
   readonly reason?: string | null;
+  /** Entries whose group differs from the one before them start after a separator. */
+  readonly group?: string;
 }
 
 const triggerOf = (trigger: ReactNode, className: string | undefined) =>
@@ -84,8 +87,13 @@ export function Menu({
         {trigger ?? <Icon name={icon} />}
       </DropdownMenuTrigger>
       <DropdownMenuContent align={align} className="w-auto min-w-44">
-        {entries.map((entry) => (
-          <Entry key={entry.key} entry={entry} />
+        {entries.map((entry, index) => (
+          <Fragment key={entry.key}>
+            {index > 0 && entry.group !== entries[index - 1]?.group ? (
+              <DropdownMenuSeparator />
+            ) : null}
+            <Entry entry={entry} />
+          </Fragment>
         ))}
       </DropdownMenuContent>
     </DropdownMenu>

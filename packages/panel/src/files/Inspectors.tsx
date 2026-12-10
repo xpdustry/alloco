@@ -49,9 +49,11 @@ type Inspecting = "edit" | "remove" | null;
 function ManagedFacts({
   file,
   onVolume,
+  shared,
 }: {
   readonly file: Schemas["ManagedFile"];
   readonly onVolume: boolean;
+  readonly shared: boolean;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 text-xs text-muted-foreground">
@@ -67,6 +69,11 @@ function ManagedFacts({
       <span className="tabular-nums">{Bytes.format(file.bytes)}</span>
       {file.templated ? <Badge tone="info">Templated</Badge> : null}
       {file.executable ? <Badge tone="outline">Executable</Badge> : null}
+      {onVolume && shared ? (
+        <span className="basis-full">
+          Servers sharing this volume can read the managed files stored in it, secrets included.
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -120,6 +127,7 @@ export function ManagedInspector({
   unit,
   file,
   onVolume,
+  shared,
   write,
   actions,
   back,
@@ -127,6 +135,7 @@ export function ManagedInspector({
   readonly unit: string;
   readonly file: Schemas["ManagedFile"];
   readonly onVolume: boolean;
+  readonly shared: boolean;
   readonly write: Capability;
   readonly actions: ReactNode;
   readonly back: ReactNode;
@@ -152,7 +161,7 @@ export function ManagedInspector({
           <Icon name="trash" />
         </GatedButton>
       </div>
-      <ManagedFacts file={file} onVolume={onVolume} />
+      <ManagedFacts file={file} onVolume={onVolume} shared={shared} />
       <ManagedContent file={file} />
       <InspectorDialog unit={unit} file={file} asking={asking} onClose={() => setAsking(null)} />
     </section>

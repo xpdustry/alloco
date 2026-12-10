@@ -22,6 +22,10 @@ const LOOKS = {
     variant: "outline",
     className: "border-tone-service/25 bg-tone-service/12 text-tone-service",
   },
+  transfer: {
+    variant: "outline",
+    className: "border-tone-transfer/25 bg-tone-transfer/12 text-tone-transfer",
+  },
 } satisfies Record<string, { readonly variant: Variant; readonly className?: string }>;
 
 export type BadgeTone = keyof typeof LOOKS;

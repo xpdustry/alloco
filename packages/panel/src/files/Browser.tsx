@@ -603,8 +603,8 @@ export function Browser({
       </ScrollArea>
       {write.allowed ? (
         <p className="shrink-0 border-t border-border px-3 py-2 text-xs text-muted-foreground">
-          Drop files here to upload them. To bring a world, upload it as a .zip, then choose Extract
-          here from its menu.
+          Drop files here to upload them. To bring a whole world or server, use Import archive… on
+          its volume.
         </p>
       ) : null}
       {dropping ? (

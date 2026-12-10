@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
+import { operationQuery } from "../api/operations.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import {
   backupArchiveHref,
@@ -27,7 +28,7 @@ import { Checkbox } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { Menu } from "../ui/Menu.tsx";
+import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import {
   DropdownMenu,
@@ -35,7 +36,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
-import { Time } from "../ui/Time.tsx";
+import { Time, useNow } from "../ui/Time.tsx";
 import { destinationOf } from "./Policies.tsx";
 
 type Backup = Schemas["Backup"];
@@ -47,6 +48,8 @@ const KINDS: Readonly<
   scheduled: { label: "Scheduled", tone: "neutral" },
   manual: { label: "Manual", tone: "info" },
   safety: { label: "Safety", tone: "warning" },
+  export: { label: "Export", tone: "outline" },
+  uploaded: { label: "Uploaded", tone: "transfer" },
 };
 
 const STATES: Readonly<
@@ -58,6 +61,18 @@ const STATES: Readonly<
   deleting: { label: "Deleting", tone: "neutral" },
   missing: { label: "Archive missing", tone: "danger" },
 };
+
+/** An upload still arriving is not a backup being taken. */
+const stateOf = (backup: Backup) =>
+  backup.kind === "uploaded" && backup.state === "running"
+    ? { label: "Uploading", tone: "info" as const }
+    : STATES[backup.state];
+
+/** What a row is called in prose: exports and uploads are transfers, not backups. */
+const nounOf = (backup: Pick<Backup, "kind">) =>
+  backup.kind === "uploaded" ? "upload" : backup.kind === "export" ? "export" : "backup";
+
+const capitalized = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
 const sizeOf = (backup: Backup) =>
   backup.sizeBytes === null ? "–" : Bytes.format(backup.sizeBytes);
@@ -86,38 +101,56 @@ const destinationSource = (destination: Schemas["BackupDestination"]) =>
   destination.kind === "local" ? "this node" : `S3 bucket ${destination.bucket}`;
 
 const consequenceOf = (backup: Backup, servers: ReadonlyArray<string>, startAgain: boolean) => {
-  const holds = `A safety backup of ${backup.volume.name} will be taken first, then its contents will be replaced.`;
+  const importing = backup.kind === "uploaded";
+  const holds = importing
+    ? `All files in ${backup.volume.name} will be deleted and replaced with the archive. A safety backup is taken first.`
+    : `A safety backup of ${backup.volume.name} will be taken first, then its contents will be replaced.`;
   if (servers.length === 0) return holds;
   const after = startAgain ? "restart afterwards" : "stay stopped afterwards";
-  return `${listed(servers)} will stop during the restore and ${after}. ${holds}`;
+  return `${listed(servers)} will stop during the ${importing ? "import" : "restore"} and ${after}. ${holds}`;
 };
 
 function RestoreFooter({
+  label,
   accepted,
   pending,
   onRestore,
   onClose,
 }: {
+  readonly label: "Restore" | "Import";
   readonly accepted: boolean;
   readonly pending: boolean;
   readonly onRestore: () => void;
   readonly onClose: () => void;
 }) {
   if (accepted) return <Button onClick={onClose}>Close</Button>;
+  const importing = label === "Import";
   return (
     <>
       <Button variant="ghost" onClick={onClose}>
         Cancel
       </Button>
-      <Button variant="default" loading={pending} onClick={onRestore}>
-        Restore
+      <Button variant={importing ? "destructive" : "default"} loading={pending} onClick={onRestore}>
+        {label}
       </Button>
     </>
   );
 }
 
-const titleOf = (backup: Backup, started: boolean) =>
-  started ? `Restoring backup from ${takenAt(backup)}` : `Restore backup from ${takenAt(backup)}?`;
+const titleOf = (backup: Backup, state: Schemas["OperationState"] | "unsent" | undefined) => {
+  if (backup.kind === "uploaded") {
+    const into = backup.volume.name;
+    if (state === "unsent") return `Import into ${into}?`;
+    if (state === "done") return `Imported into ${into}`;
+    if (state === undefined || state === "running") return `Importing into ${into}…`;
+    return `Import into ${into} did not finish`;
+  }
+  const what = `backup from ${takenAt(backup)}`;
+  if (state === "unsent") return `Restore ${what}?`;
+  if (state === "done") return `Restored ${what}`;
+  if (state === undefined || state === "running") return `Restoring ${what}…`;
+  return `Restore of ${what} did not finish`;
+};
 
 function RestoreDialog({
   backup,
@@ -128,17 +161,23 @@ function RestoreDialog({
   readonly servers: ReadonlyArray<string>;
   readonly onClose: () => void;
 }) {
-  const restore = useRestoreBackup();
+  const importing = backup.kind === "uploaded";
+  const restore = useRestoreBackup(importing ? "Import started" : "Restore started");
   const [startAgain, setStartAgain] = useState(true);
   const accepted = restore.data;
+  const state = useQuery({
+    ...operationQuery(accepted?.operationId ?? ""),
+    enabled: accepted !== undefined,
+  }).data?.operation.state;
   return (
     <Dialog
       open
       onClose={onClose}
-      title={titleOf(backup, accepted !== undefined)}
-      description={consequenceOf(backup, servers, startAgain)}
+      title={titleOf(backup, accepted === undefined ? "unsent" : state)}
+      description={accepted === undefined ? consequenceOf(backup, servers, startAgain) : undefined}
       footer={
         <RestoreFooter
+          label={importing ? "Import" : "Restore"}
           accepted={accepted !== undefined}
           pending={restore.isPending}
           onRestore={() => restore.mutate({ backup: backup.id, keepStopped: !startAgain })}
@@ -153,6 +192,12 @@ function RestoreDialog({
             {backup.sizeBytes === null ? "" : ` (${Bytes.format(backup.sizeBytes)})`}, stored{" "}
             {destinationLocation(backup.destination)}.
           </p>
+          {importing ? (
+            <p>
+              This archive was uploaded, not taken by alloco. Its files replace the volume's as they
+              were sent; managed files are written again when its servers start.
+            </p>
+          ) : null}
           {backup.includesManagedFiles ? (
             <p>
               This backup includes managed files that may contain secret values. Restoring it
@@ -161,7 +206,7 @@ function RestoreDialog({
           ) : null}
           {servers.length === 0 ? null : (
             <Checkbox
-              label={`Restart ${listed(servers)} after restoring`}
+              label={`Restart ${listed(servers)} after ${importing ? "importing" : "restoring"}`}
               checked={startAgain}
               onCheckedChange={(checked) => setStartAgain(checked)}
             />
@@ -175,18 +220,21 @@ function RestoreDialog({
   );
 }
 
-const unfinishedReason = (state: Schemas["BackupState"]): string | null => {
-  switch (state) {
+const unfinishedReason = (backup: Pick<Backup, "kind" | "state">): string | null => {
+  const noun = nounOf(backup);
+  switch (backup.state) {
     case "done":
       return null;
     case "running":
-      return "The backup is still running.";
+      return backup.kind === "uploaded"
+        ? "The upload is still arriving."
+        : `The ${noun} is still running.`;
     case "failed":
-      return "The backup failed.";
+      return `The ${noun} failed.`;
     case "deleting":
-      return "The backup is being deleted.";
+      return `The ${noun} is being deleted.`;
     case "missing":
-      return "The backup's archive is missing from its destination.";
+      return `The ${noun}'s archive is missing from its destination.`;
   }
 };
 
@@ -197,11 +245,11 @@ interface BackupAction {
 
 /** Backups with managed files may contain rendered secrets, so restore and download require an additional capability. */
 const actionOn = (
-  backup: Pick<Backup, "state" | "includesManagedFiles">,
+  backup: Pick<Backup, "kind" | "state" | "includesManagedFiles">,
   own: Capability,
   extra: { readonly gate: Capability; readonly why: string },
 ): BackupAction => {
-  const unfinished = unfinishedReason(backup.state);
+  const unfinished = unfinishedReason(backup);
   if (unfinished !== null) return { allowed: false, reason: unfinished };
   if (!own.allowed) return { allowed: false, reason: own.reason };
   if (backup.includesManagedFiles && !extra.gate.allowed) {
@@ -231,7 +279,7 @@ const useBackupActions = (project: string, backup: Backup) => {
     action: "secret.reveal",
     targets: { scope: `project:${project}` },
   });
-  const removing = backup.state === "running" ? "The backup is still running." : remove.reason;
+  const removing = backup.state === "running" ? unfinishedReason(backup) : remove.reason;
   return {
     restore: actionOn(backup, restoreVolume, {
       gate: editConfig,
@@ -251,6 +299,22 @@ const BACKUP_SORTS = {
   Size: (backup: Backup) => backup.sizeBytes,
 };
 
+/** When a transfer expires; one already gone (restored, or superseded) reads as such. */
+function Expiry({ at }: { readonly at: string }) {
+  const now = useNow();
+  return (
+    <span className="mt-1 block text-xs text-muted-foreground">
+      {Date.parse(at) <= now ? (
+        "Expired"
+      ) : (
+        <>
+          Expires <Time at={at} />
+        </>
+      )}
+    </span>
+  );
+}
+
 function BackupRow({
   project,
   backup,
@@ -263,8 +327,36 @@ function BackupRow({
   readonly onDelete: () => void;
 }) {
   const kind = KINDS[backup.kind];
-  const state = STATES[backup.state];
+  const state = stateOf(backup);
   const { restore, remove, download } = useBackupActions(project, backup);
+  // An export is a copy to download, not a restore point; an upload is what someone sent.
+  const restoring: ReadonlyArray<MenuEntry> =
+    backup.kind === "export"
+      ? []
+      : [
+          {
+            key: "restore",
+            label: backup.kind === "uploaded" ? "Import…" : "Restore…",
+            icon: "restart",
+            disabled: !restore.allowed,
+            reason: restore.reason,
+            onSelect: onRestore,
+          },
+        ];
+  const downloading: ReadonlyArray<MenuEntry> =
+    backup.kind === "uploaded"
+      ? []
+      : [
+          {
+            key: "download",
+            label: "Download archive",
+            icon: "download",
+            disabled: !download.allowed,
+            reason: download.reason,
+            // Stream directly via browser navigation because archives can exceed in-memory Blob limits.
+            onSelect: () => window.location.assign(backupArchiveHref(backup.id)),
+          },
+        ];
   return (
     <Tr>
       <Td className="whitespace-nowrap">
@@ -276,6 +368,7 @@ function BackupRow({
           <Badge tone={state.tone}>{state.label}</Badge>
           {backup.includesManagedFiles ? <Badge tone="warning">Managed files</Badge> : null}
         </span>
+        {backup.expiresAt === null ? null : <Expiry at={backup.expiresAt} />}
       </Td>
       <Td className="font-mono text-xs text-muted-foreground">{backup.volume.name}</Td>
       <Td className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
@@ -287,23 +380,8 @@ function BackupRow({
           label="Backup actions"
           align="end"
           entries={[
-            {
-              key: "restore",
-              label: "Restore…",
-              icon: "restart",
-              disabled: !restore.allowed,
-              reason: restore.reason,
-              onSelect: onRestore,
-            },
-            {
-              key: "download",
-              label: "Download archive",
-              icon: "download",
-              disabled: !download.allowed,
-              reason: download.reason,
-              // Stream directly via browser navigation because archives can exceed in-memory Blob limits.
-              onSelect: () => window.location.assign(backupArchiveHref(backup.id)),
-            },
+            ...restoring,
+            ...downloading,
             {
               key: "delete",
               label: "Delete…",
@@ -327,17 +405,18 @@ function DeleteBackupDialog({
   readonly backup: Backup;
   readonly onClose: () => void;
 }) {
-  const remove = useDeleteBackup();
+  const noun = nounOf(backup);
+  const remove = useDeleteBackup(`${capitalized(noun)} deleted`);
   return (
     <ConfirmDialog
-      title="Delete this backup?"
-      confirmLabel="Delete backup"
+      title={`Delete this ${noun}?`}
+      confirmLabel={`Delete ${noun}`}
       pending={remove.isPending}
       error={remove.error}
       onClose={onClose}
       onConfirm={() => remove.mutate(backup.id, { onSuccess: onClose })}
     >
-      The backup from {takenAt(backup)} ({backup.volume.name}
+      The {noun} from {takenAt(backup)} ({backup.volume.name}
       {backup.sizeBytes === null ? "" : `, ${Bytes.format(backup.sizeBytes)}`}) will be permanently
       deleted from {destinationSource(backup.destination)}.
     </ConfirmDialog>

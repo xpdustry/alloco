@@ -8,6 +8,7 @@ import type { Schemas } from "../api/client.ts";
 import { useBackUpVolume, volumeUsageQuery } from "../api/storage.ts";
 import { useManagedFilesSetting } from "../backups/ManagedFilesSetting.tsx";
 import { PolicyPicker } from "../backups/PolicyPicker.tsx";
+import { useVolumeTransfers } from "../backups/VolumeTransfers.tsx";
 import { Link } from "../navigation/Link.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { allOf } from "../org/gates.ts";
@@ -64,6 +65,7 @@ const projectEntries = (
     {
       key: "delete",
       label: "Delete…",
+      group: "danger",
       icon: "trash",
       danger: true,
       ...(mounted
@@ -86,12 +88,14 @@ const serverEntries = (
   {
     key: "files",
     label: "Open in Files",
+    group: "mount",
     icon: "folder",
     ...gated(gates.files),
     onSelect: on.onBrowse,
   },
   {
     key: "move",
+    group: "mount",
     label: "Change mount path…",
     icon: "edit",
     ...gated(gates.replace),
@@ -99,6 +103,7 @@ const serverEntries = (
   },
   {
     key: "readonly",
+    group: "mount",
     label: mount.readOnly ? "Make writable…" : "Make read-only…",
     icon: "lock",
     ...gated(gates.replace),
@@ -106,6 +111,7 @@ const serverEntries = (
   },
   {
     key: "unmount",
+    group: "danger",
     label: "Unmount…",
     icon: "trash",
     danger: true,
@@ -130,6 +136,7 @@ const useRowGates = (volume: Volume, server: Unit | undefined) => ({
 
 const backUpEntry = (gate: Capability, pending: boolean, start: () => void): MenuEntry => ({
   key: "backup",
+  group: "backup",
   label: pending ? "Starting backup…" : "Back up now",
   icon: "archive",
   disabled: !gate.allowed || pending,
@@ -167,11 +174,14 @@ function VolumeActions({
   const backUp = useBackUpVolume();
   const replace = allOf([unitUpdate, gates.update]);
   const managedFiles = useManagedFilesSetting(volume);
+  const transfers = useVolumeTransfers(volume);
   const entries: ReadonlyArray<MenuEntry> = [
     backUpEntry(gates.backUp, backUp.isPending, () => backUp.mutate(volume.id)),
-    managedFiles.entry,
+    ...transfers.entries,
+    { ...managedFiles.entry, group: "settings" },
     {
       key: "resize",
+      group: "settings",
       label: "Change disk limit…",
       icon: "edit",
       ...gated(gates.update),
@@ -183,9 +193,11 @@ function VolumeActions({
     <span className="flex items-center gap-1">
       <span role="status" className="sr-only">
         {backUp.isPending ? `Starting backup of ${volume.name}` : ""}
+        {transfers.exporting ? `Exporting ${volume.name}` : ""}
       </span>
       <Menu label={`Actions for ${volume.name}`} align="end" entries={entries} />
       {managedFiles.dialog}
+      {transfers.dialog}
     </span>
   );
 }
