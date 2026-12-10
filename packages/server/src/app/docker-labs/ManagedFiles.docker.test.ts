@@ -153,7 +153,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: managed files", (
           const backups = yield* Backups;
           const operationRunner = yield* OperationRunner;
           const backingUp = yield* backups.backup(signed.admin, volume.id);
-          const taken = yield* operationRunner.awaitOperation(backingUp);
+          const taken = yield* operationRunner.awaitOperation(backingUp.operationId);
           assert.strictEqual(taken.state, "done", taken.error ?? "");
           const listed = yield* backups.list(signed.admin, signed.project.id);
           const backup = yield* Effect.fromOption(
@@ -189,7 +189,9 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: managed files", (
             revision: read.value.revision,
           });
           const backingUpIncluded = yield* backups.backup(signed.admin, volume.id);
-          const takenIncluded = yield* operationRunner.awaitOperation(backingUpIncluded);
+          const takenIncluded = yield* operationRunner.awaitOperation(
+            backingUpIncluded.operationId,
+          );
           assert.strictEqual(takenIncluded.state, "done", takenIncluded.error ?? "");
           const listedIncluded = yield* backups.list(signed.admin, signed.project.id);
           const includedBackup = yield* Effect.fromOption(

@@ -125,7 +125,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Storage failure qualif
 
         yield* fs.remove(holes);
         const again = yield* backups.backup(scene.admin, scene.volume.id);
-        const useful = yield* operationRunner.awaitOperation(again);
+        const useful = yield* operationRunner.awaitOperation(again.operationId);
         assert.strictEqual(useful.state, "done", useful.error ?? "");
         yield* Lab.noLockOrderViolations;
       }),
@@ -150,7 +150,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Storage failure qualif
           const backups = yield* Backups;
           const operationRunner = yield* OperationRunner;
           const backingUp = yield* backups.backup(scene.admin, scene.volume.id);
-          const taken = yield* operationRunner.awaitOperation(backingUp);
+          const taken = yield* operationRunner.awaitOperation(backingUp.operationId);
           assert.strictEqual(taken.state, "done", taken.error ?? "");
           const listed = yield* backups.list(scene.admin, scene.project.id);
           const backup = yield* Effect.fromOption(Arr.head(listed.value));

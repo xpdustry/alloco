@@ -39,9 +39,15 @@ const serverOf = Effect.fn("serverOf")(function* (unit: Ids.UnitId) {
 });
 
 /** Submits an operation and waits for it to end, however it ends. */
-const ran = <E, R>(submit: Effect.Effect<Ids.OperationId, E, R>) =>
+const ran = <E, R>(
+  submit: Effect.Effect<Ids.OperationId | { readonly operationId: Ids.OperationId }, E, R>,
+) =>
   Effect.flatMap(submit, (submitted) =>
-    Effect.flatMap(OperationRunner, (operationRunner) => operationRunner.awaitOperation(submitted)),
+    Effect.flatMap(OperationRunner, (operationRunner) =>
+      operationRunner.awaitOperation(
+        typeof submitted === "string" ? submitted : submitted.operationId,
+      ),
+    ),
   );
 
 const listed = (scene: Lab.Scene) =>
