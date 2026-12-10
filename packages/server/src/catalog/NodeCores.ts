@@ -22,7 +22,7 @@ import { Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
 export interface CoreSet {
-  /** The cores alloco may pin to, ascending: online, and within the cpuset alloco itself runs under. IDs may skip (`0-1,3`). */
+  /** The cores alloco may pin to, ascending: online, and within the node's root cpuset. IDs may skip (`0-1,3`). */
   readonly usable: ReadonlyArray<number>;
   /** SMT sibling groups among `usable`, one per physical core; absent when the node cannot tell or has no SMT. */
   readonly siblings?: ReadonlyArray<ReadonlyArray<number>> | undefined;
@@ -32,9 +32,6 @@ export interface HostCores {
   /** Reads the cores now: a VM or a cgroup may take some away while alloco runs. */
   readonly read: Effect.Effect<CoreSet>;
 }
-
-const SYS_CPU = "/sys/devices/system/cpu";
-const CGROUP = "/sys/fs/cgroup";
 
 const readText = (path: string) => {
   try {
@@ -84,37 +81,33 @@ export const siblingsOf = (
     : undefined;
 };
 
-/** cgroup v2: `0::/path` in `/proc/self/cgroup`; the root cgroup's list when alloco's own has none. */
-const effectiveCpuset = () => {
-  const own = readText("/proc/self/cgroup")
-    ?.split("\n")
-    .find((line) => line.startsWith("0::"))
-    ?.slice(3)
-    .trim();
-  const ownList =
-    own === undefined || own === "/"
-      ? undefined
-      : readList(`${CGROUP}${own}/cpuset.cpus.effective`);
-  return ownList ?? readList(`${CGROUP}/cpuset.cpus.effective`);
-};
-
-const readHostCores = (): CoreSet => {
-  const online =
-    readList(`${SYS_CPU}/online`) ?? Arr.range(0, Math.max(NodeOS.cpus().length, 1) - 1);
-  const usable = usableOf(online, effectiveCpuset());
-  return {
-    usable,
-    siblings: siblingsOf(usable, (core) =>
-      readList(`${SYS_CPU}/cpu${core}/topology/thread_siblings_list`),
-    ),
+/**
+ * Reads the cores under `root` (`/` on a node; a fake tree in tests). The cpuset is the cgroup
+ * root's, not alloco's own: game containers run under dockerd's cgroups, so a cpuset that confines
+ * alloco alone (`AllowedCPUs=` on its service) does not confine them, while the root's (what a VPS
+ * or LXC host delegates) confines both.
+ */
+export const sysfsCores = (root: string): HostCores => {
+  const sysCpu = `${root}/sys/devices/system/cpu`;
+  const read = (): CoreSet => {
+    const online =
+      readList(`${sysCpu}/online`) ?? Arr.range(0, Math.max(NodeOS.cpus().length, 1) - 1);
+    const usable = usableOf(online, readList(`${root}/sys/fs/cgroup/cpuset.cpus.effective`));
+    return {
+      usable,
+      siblings: siblingsOf(usable, (core) =>
+        readList(`${sysCpu}/cpu${core}/topology/thread_siblings_list`),
+      ),
+    };
   };
+  return { read: Effect.sync(read) };
 };
 
 /** Cores that never change, as tests and the fake node declare them. */
 export const fixedCores = (cores: CoreSet): HostCores => ({ read: Effect.succeed(cores) });
 
 export const HostCores = Context.Reference<HostCores>("alloco/catalog/HostCores", {
-  defaultValue: () => ({ read: Effect.sync(readHostCores) }),
+  defaultValue: () => sysfsCores(""),
 });
 
 /** The pins `cores` lacks. */

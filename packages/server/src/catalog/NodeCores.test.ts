@@ -1,8 +1,12 @@
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { CpuSet } from "@alloco/contract/pure";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { checkPins, missingPins, siblingsOf, usableOf } from "./NodeCores.ts";
+import { checkPins, missingPins, siblingsOf, sysfsCores, usableOf } from "./NodeCores.ts";
 
 const list = (text: string) => {
   const parsed = CpuSet.parseList(text);
@@ -10,13 +14,47 @@ const list = (text: string) => {
   return parsed.cores;
 };
 
+/** A fake `/` holding the given files, removed after `use`. */
+const withTree = <A, E>(
+  files: Readonly<Record<string, string>>,
+  use: (root: string) => Effect.Effect<A, E>,
+) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "alloco-cores-"));
+      for (const [path, text] of Object.entries(files)) {
+        NodeFS.mkdirSync(NodePath.dirname(NodePath.join(root, path)), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(root, path), text);
+      }
+      return root;
+    }),
+    use,
+    (root) => Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true })),
+  );
+
 describe("the node's usable cores", () => {
+  it.effect("reads the root cpuset, not the narrower one alloco itself runs under", () =>
+    withTree(
+      {
+        "sys/devices/system/cpu/online": "0-7\n",
+        "sys/fs/cgroup/cpuset.cpus.effective": "0-5\n",
+        "proc/self/cgroup": "0::/system.slice/alloco.service\n",
+        "sys/fs/cgroup/system.slice/alloco.service/cpuset.cpus.effective": "0\n",
+      },
+      (root) =>
+        Effect.gen(function* () {
+          const { usable } = yield* sysfsCores(root).read;
+          assert.deepStrictEqual(usable, [0, 1, 2, 3, 4, 5]);
+        }),
+    ),
+  );
+
   it("reads an online list whose IDs skip", () => {
     assert.deepStrictEqual(list("0-1,3"), [0, 1, 3]);
     assert.deepStrictEqual(list("0-3,8-11"), [0, 1, 2, 3, 8, 9, 10, 11]);
   });
 
-  it("keeps the online cores within alloco's cpuset, or every online core without one", () => {
+  it("keeps the online cores within the node's cpuset, or every online core without one", () => {
     assert.deepStrictEqual(usableOf(list("0-1,3"), list("0-7")), [0, 1, 3]);
     assert.deepStrictEqual(usableOf(list("0-7"), list("2-3,6")), [2, 3, 6]);
     assert.deepStrictEqual(usableOf(list("0-1,3"), undefined), [0, 1, 3]);
