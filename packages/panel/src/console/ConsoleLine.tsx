@@ -8,6 +8,7 @@ import { cn } from "../ui/cn.ts";
 import { Clock } from "../ui/Time.tsx";
 import { describeRun } from "../units/runs.ts";
 import { ansiSpans } from "./ansi.ts";
+import { LogLine } from "./LogView.tsx";
 import type { RunMark } from "./runMarks.ts";
 
 const STREAM_INK: Readonly<Record<Schemas["ConsoleStream"], string>> = {
@@ -39,24 +40,10 @@ export function ConsoleLineRow({
   readonly stamps: boolean;
 }) {
   return (
-    <div className="flex gap-3">
-      {stamps ? (
-        <Clock
-          at={line.at}
-          precision="seconds"
-          className="shrink-0 text-muted-foreground select-none"
-        />
-      ) : null}
-      <span
-        className={cn(
-          wrap ? "min-w-0 break-all whitespace-pre-wrap" : "shrink-0 whitespace-pre",
-          STREAM_INK[line.stream],
-        )}
-      >
-        {line.stream === "stdin" ? "> " : ""}
-        <AnsiText text={line.text} />
-      </span>
-    </div>
+    <LogLine at={line.at} wrap={wrap} stamps={stamps} className={STREAM_INK[line.stream]}>
+      {line.stream === "stdin" ? "> " : ""}
+      <AnsiText text={line.text} />
+    </LogLine>
   );
 }
 

@@ -9,6 +9,7 @@ import {
   refreshSystemLogs,
   systemLogsQuery,
 } from "../api/system.ts";
+import { LogToggles, useLogLook } from "../console/LogView.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
@@ -339,7 +340,7 @@ const useSearch = () => {
 export function LogsTab() {
   const client = useQueryClient();
   const [levels, setLevels] = useState<Levels>(LOG_LEVELS);
-  const [wrap, setWrap] = useState(false);
+  const look = useLogLook();
   const search = useSearch();
   const top = useRef<HTMLDivElement>(null);
   const filter: LogFilter = { levels, search: search.search };
@@ -360,18 +361,7 @@ export function LogsTab() {
           onClear={search.clear}
         />
         <span className="hidden flex-1 sm:block" />
-        <Tooltip content="Wrap long lines">
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label="Wrap long lines"
-            aria-pressed={wrap}
-            className="aria-pressed:bg-muted aria-pressed:text-foreground aria-pressed:ring-1 aria-pressed:ring-input"
-            onClick={() => setWrap((current) => !current)}
-          >
-            <Icon name="wrap" />
-          </Button>
-        </Tooltip>
+        <LogToggles look={look} stamps={false} />
         <Tooltip content="Refresh">
           <Button
             size="icon-sm"
@@ -396,7 +386,7 @@ export function LogsTab() {
             entries={loaded.pages.flatMap((page) => page.entries)}
             filtered={isFiltered(levels, search.search)}
             needle={search.search}
-            wrap={wrap}
+            wrap={look.wrap}
             stale={logs.isPlaceholderData}
             logs={logs}
             onShowEverything={() => {
