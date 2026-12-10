@@ -184,7 +184,8 @@ const CELL_INSET = 24;
 
 /**
  * A full-width row under another row (details, records, problems): its content stays as wide as
- * the visible frame and in view while the table scrolls sideways, so prose wraps on a phone.
+ * the visible frame and in view while the table scrolls sideways, so prose wraps on a phone. Its
+ * content never sizes the columns, so opening or closing it leaves the rows above in place.
  */
 export function TableDetail({
   columns,
@@ -200,7 +201,7 @@ export function TableDetail({
     <Tr className="hover:bg-transparent">
       <Td colSpan={columns} className={cn("h-auto whitespace-normal", className)}>
         <div
-          className="sticky left-3 min-w-0"
+          className="sticky left-3 min-w-0 contain-inline-size"
           style={width === null ? undefined : { width: Math.max(0, width - CELL_INSET) }}
         >
           {children}
