@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   describeCore,
   groupsOf,
+  rowsOf,
   idsOf,
   labelled,
   legendOf,
@@ -48,6 +49,21 @@ describe("cores/coreMap", () => {
     ]);
     expect(groupsOf([0, 1, 2], undefined)).toEqual([[0], [1], [2]]);
     expect(groupsOf([0, 1, 2], [[2, 0]])).toEqual([[0, 2], [1]]);
+  });
+
+  it("cuts the grid into rows of sixteen logical cores without splitting a physical one", () => {
+    const pairs = Array.from({ length: 32 }, (_, i) => [i, i + 32]);
+    const rows = rowsOf(pairs);
+    expect(rows.length).toBe(4);
+    expect(rows[0]?.flat()).toEqual([0, 32, 1, 33, 2, 34, 3, 35, 4, 36, 5, 37, 6, 38, 7, 39]);
+    expect(rows[1]?.[0]).toEqual([8, 40]);
+    const singles = Array.from({ length: 20 }, (_, i) => [i]);
+    expect(rowsOf(singles).map((row) => row.length)).toEqual([16, 4]);
+    expect(rowsOf(rows[0] ?? [], 8).map((half) => half.flat())).toEqual([
+      [0, 32, 1, 33, 2, 34, 3, 35],
+      [4, 36, 5, 37, 6, 38, 7, 39],
+    ]);
+    expect(rowsOf([])).toEqual([]);
   });
 
   it("draws only the cores the node offers when their IDs skip", () => {

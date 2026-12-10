@@ -7,6 +7,8 @@ import {
   describeCore,
   groupsOf,
   labelled,
+  ROW_CORES,
+  rowsOf,
   type Legend,
   type NodeCores,
   type Pinner,
@@ -25,8 +27,9 @@ export const HATCHED: CSSProperties = {
 };
 
 /**
- * The node's cores, one block per physical core with its SMT siblings side by side, wrapping to
- * the width there is. Each cell is drawn by `cell`.
+ * The node's cores, one block per physical core with its SMT siblings side by side, in rows of
+ * sixteen logical cores so the numbers line up; a row too wide for the screen breaks into its
+ * two halves of eight, which still line up. Each cell is drawn by `cell`.
  */
 export function CoreGrid({
   cores,
@@ -42,16 +45,24 @@ export function CoreGrid({
 }) {
   const size = cellSize(cores.length);
   return (
-    <div role="group" aria-label={label} className="flex flex-wrap gap-1.5">
-      {groupsOf(cores, siblings).map((group) => (
-        <div
-          key={group[0]}
-          className={cn(
-            "flex gap-0.5",
-            group.length > 1 && "rounded-md bg-muted/50 p-0.5 ring-1 ring-border",
-          )}
-        >
-          {group.map((core) => cell(core, size))}
+    <div role="group" aria-label={label} className="flex flex-col gap-2.5">
+      {rowsOf(groupsOf(cores, siblings)).map((row) => (
+        <div key={row[0]?.[0]} className="flex flex-wrap gap-x-3 gap-y-1.5">
+          {rowsOf(row, ROW_CORES / 2).map((half) => (
+            <div key={half[0]?.[0]} className="flex shrink-0 gap-1.5">
+              {half.map((group) => (
+                <div
+                  key={group[0]}
+                  className={cn(
+                    "flex gap-0.5",
+                    group.length > 1 && "rounded-md bg-muted/50 p-0.5 ring-1 ring-border",
+                  )}
+                >
+                  {group.map((core) => cell(core, size))}
+                </div>
+              ))}
+            </div>
+          ))}
         </div>
       ))}
     </div>

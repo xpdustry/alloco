@@ -35,6 +35,30 @@ export const groupsOf = (
   return groups.sort((a, b) => (a[0] ?? 0) - (b[0] ?? 0));
 };
 
+/** How many logical cores a grid row holds, so rows line up by sixteens whatever the width. */
+export const ROW_CORES = 16;
+
+/** `groups` cut into rows of at most `size` logical cores; a physical core never splits. */
+export const rowsOf = (
+  groups: ReadonlyArray<ReadonlyArray<number>>,
+  size: number = ROW_CORES,
+): ReadonlyArray<ReadonlyArray<ReadonlyArray<number>>> => {
+  const rows: Array<Array<ReadonlyArray<number>>> = [];
+  let row: Array<ReadonlyArray<number>> = [];
+  let held = 0;
+  for (const group of groups) {
+    if (held > 0 && held + group.length > size) {
+      rows.push(row);
+      row = [];
+      held = 0;
+    }
+    row.push(group);
+    held += group.length;
+  }
+  if (row.length > 0) rows.push(row);
+  return rows;
+};
+
 /** The core IDs the map offers, ascending. */
 export const idsOf = (map: NodeCores) => map.cores.map((use) => use.core);
 

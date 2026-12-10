@@ -35,6 +35,7 @@ function EditDialog({
   description,
   valid,
   edit,
+  side,
   onClose,
   children,
 }: {
@@ -43,6 +44,7 @@ function EditDialog({
   readonly description: string;
   readonly valid: boolean;
   readonly edit: () => Edit;
+  readonly side?: "center" | "wide";
   readonly onClose: () => void;
   readonly children: ReactNode;
 }) {
@@ -52,6 +54,7 @@ function EditDialog({
       onClose={onClose}
       title={title}
       description={description}
+      side={side}
       dismissible={save.pending === null}
       footer={<SaveFooter save={save} valid={valid} edit={edit} onClose={onClose} />}
     >
@@ -162,7 +165,7 @@ export function PinGrid({
           {kept.length === 0 ? "Any core" : `${kept.length} of ${map.count} cores`}
         </p>
         <Button variant="ghost" size="sm" disabled={kept.length === 0} onClick={() => onChange([])}>
-          Pin none
+          Unpin all
         </Button>
       </div>
       <CoreGrid
@@ -215,6 +218,7 @@ export function PinCoresDialog({
       description={`Only the cores you pick run ${unit.name}, within its CPU limit. Applies when it next starts or restarts.`}
       valid={problem === null && cores.data !== undefined}
       edit={() => ({ cpuPins: kept.length === 0 ? null : [...kept] })}
+      side="wide"
       onClose={onClose}
     >
       <Loaded query={cores} className="sm:col-span-3">

@@ -82,7 +82,7 @@ describe("PinGrid", () => {
 
   it("groups SMT siblings side by side", async () => {
     const host = await mount(<Pins map={node({})} seed={[]} />);
-    const groups = [...host.querySelectorAll('[role="group"] > div')].map((group) =>
+    const groups = [...host.querySelectorAll('[role="group"] > div > div > div')].map((group) =>
       [...group.querySelectorAll("button")].map((button) => button.textContent),
     );
     expect(groups).toEqual([
@@ -104,7 +104,7 @@ describe("PinGrid", () => {
 
   it("offers only the cores the node has when their IDs skip, labelled by ID", async () => {
     const host = await mount(<Pins map={node({ 3: [MAP] }, [0, 1, 3])} seed={[2, 3, 4]} />);
-    const groups = [...host.querySelectorAll('[role="group"] > div')].map((group) =>
+    const groups = [...host.querySelectorAll('[role="group"] > div > div > div')].map((group) =>
       [...group.querySelectorAll("button")].map((button) => button.textContent),
     );
     expect(groups).toEqual([["0"], ["1", "3"]]);
@@ -120,7 +120,7 @@ describe("PinGrid", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(
       "Cores 2-3 are no longer on this node: saving unpins the server.",
     );
-    const none = [...host.querySelectorAll("button")].find((b) => b.textContent === "Pin none");
+    const none = [...host.querySelectorAll("button")].find((b) => b.textContent === "Unpin all");
     expect(none?.hasAttribute("disabled")).toBe(true);
   });
 
@@ -142,9 +142,9 @@ describe("PinGrid", () => {
     expect(host.textContent).toContain("Shares cores with hub/map (0-1,3).");
   });
 
-  it("clears every pin with Pin none", async () => {
+  it("clears every pin with Unpin all", async () => {
     const host = await mount(<Pins map={node({})} seed={[0, 1, 3]} />);
-    const none = [...host.querySelectorAll("button")].find((b) => b.textContent === "Pin none");
+    const none = [...host.querySelectorAll("button")].find((b) => b.textContent === "Unpin all");
     await press(none);
     expect(host.textContent).toContain("Any core");
     expect(none?.hasAttribute("disabled")).toBe(true);
