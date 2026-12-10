@@ -1,7 +1,7 @@
 import { Bytes } from "@alloco/contract/pure";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { CircleX, LoaderCircle, Play, TriangleAlert } from "lucide-react";
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import { metricsQuery, unitRunsQuery } from "../api/catalog.ts";
@@ -12,9 +12,8 @@ import { Feed } from "../history/Feed.tsx";
 import { CardLinkHeader } from "../navigation/CardLinkHeader.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
-import type { Series } from "../ui/AreaChart.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
+import { Card, CardBody } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -26,18 +25,24 @@ import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/reui/alert.tsx";
 import { Card as Tile, CardContent } from "../ui/shadcn/card.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
-import { Duration, Time, useNow } from "../ui/Time.tsx";
+import { Sparkline, TONE, type Line } from "../ui/Sparkline.tsx";
+import { dayHeading, Duration, Time, useNow } from "../ui/Time.tsx";
 import { cores } from "../ui/Usage.tsx";
 import { ADDRESS_WORD, AddressLine, useAddressRead } from "./Addresses.tsx";
+import { useRecent } from "./freshness.ts";
 import { ImageCard } from "./ImageCard.tsx";
 import { DeleteServerDialog, RecipeRunDialog } from "./Maintenance.tsx";
 import {
-  hasData,
+  alignedEnd,
+  currentOf,
+  hasPoints,
+  nextCeiling,
+  peakOf,
+  pointsOf,
   RANGES,
   readingsOf,
   statsOf,
-  windowOf,
-  type MetricWindow,
+  type MetricPoints,
   type Range,
 } from "./metrics.ts";
 import { useUnitPower } from "./PowerControls.tsx";
@@ -45,13 +50,7 @@ import { RestartAlert, RestartNotes } from "./RestartNeeded.tsx";
 import { outOfMemory } from "./runs.ts";
 import { isActive, stateView } from "./UnitState.tsx";
 
-/** Lazy-loads Recharts in a separate chunk because it outweighs the rest of the server page. */
-const AreaChart = lazy(() =>
-  import("../ui/AreaChart.tsx").then((module) => ({ default: module.AreaChart })),
-);
-
 type Unit = Schemas["Unit"];
-type Sample = Schemas["MetricSample"];
 
 function PowerButton({
   unit,
@@ -172,7 +171,7 @@ function SetupAlert({ org, unit }: { readonly org: string; readonly unit: Unit }
 }
 
 function MemoryAlert({ org, unit }: { readonly org: string; readonly unit: Unit }) {
-  // oxlint-disable-next-line alloco/no-empty-query-fallback -- the alert only adds a hint; History shows the runs and their failure.
+  // oxlint-disable-next-line alloco/no-empty-query-fallback -- the alert only adds a hint; Activity shows the runs and their failure.
   const runs = useInfiniteQuery(unitRunsQuery(unit.id)).data?.pages[0]?.runs ?? [];
   const edit = useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } });
   if (!outOfMemory(runs)) return null;
@@ -268,251 +267,371 @@ const useDisk = (unit: Unit) => {
   };
 };
 
-function StatCard({ label, children }: { readonly label: string; readonly children: ReactNode }) {
+function StatCard({
+  label,
+  legend,
+  chart,
+  className,
+  children,
+}: {
+  readonly label: string;
+  readonly legend?: ReactNode;
+  readonly chart?: ReactNode;
+  readonly className?: string | undefined;
+  readonly children: ReactNode;
+}) {
   return (
-    <Tile size="sm">
-      <CardContent className="flex flex-1 flex-col gap-3">
+    <Tile size="sm" className={className}>
+      <CardContent className="flex flex-col gap-1.5">
         <span className="text-sm text-muted-foreground">{label}</span>
         {children}
+        {legend}
+      </CardContent>
+      {chart === undefined ? null : <div className="mt-auto -mb-(--card-spacing)">{chart}</div>}
+    </Tile>
+  );
+}
+
+function Figure({ value, of }: { readonly value: string; readonly of?: string }) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-1.5">
+      <span className="text-xl font-medium tracking-tight whitespace-nowrap tabular-nums sm:text-2xl">
+        {value}
+      </span>
+      {of === undefined ? null : (
+        <span className="text-sm whitespace-nowrap text-muted-foreground tabular-nums">{of}</span>
+      )}
+    </div>
+  );
+}
+
+/** Each line's current value, beside its colour. */
+function Legend({
+  lines,
+  values,
+}: {
+  readonly lines: ReadonlyArray<Line>;
+  readonly values: ReadonlyArray<number | null>;
+}) {
+  return (
+    <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+      {lines.map((line, index) => {
+        const value = values[index] ?? null;
+        return (
+          <span key={line.key} className="flex items-center gap-1.5 whitespace-nowrap">
+            <span aria-hidden className={cn("size-2 rounded-xs", TONE[line.tone])} />
+            <span className="text-muted-foreground">{line.label}</span>
+            <span className="tabular-nums">{value === null ? "–" : line.format(value)}</span>
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+const CHART = "h-24";
+
+/** What a card's chart area says while it has nothing to draw. */
+function Quiet({ children }: { readonly children: ReactNode }) {
+  return (
+    <div
+      className={cn(
+        "flex items-center justify-center border-t border-dashed border-border/60 text-xs text-muted-foreground",
+        CHART,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+const coresExact = (value: number) => `${value.toFixed(2)} cores`;
+const rate = (value: number) => `${Bytes.format(value)}/s`;
+const LAG_MS = 2_500;
+/** How long a rate chart's peak must stay low before its ceiling drops. */
+const HOLD_MS = 4_000;
+
+interface Plot {
+  readonly seconds: number;
+  /** How far apart the drawn points are. */
+  readonly stepMs: number;
+  readonly words: string;
+  readonly end: number;
+  readonly live: boolean;
+  readonly stamp: (at: number) => string;
+  /** Says why there is nothing to draw, or `null` when there is. */
+  readonly quiet: ReactNode;
+}
+
+function Chart({
+  plot,
+  lines,
+  max,
+  label,
+  ceiling,
+}: {
+  readonly plot: Plot;
+  readonly lines: ReadonlyArray<Line>;
+  readonly max: number;
+  readonly label: string;
+  readonly ceiling: string;
+}) {
+  if (!lines.some((line) => hasPoints(line.points))) return <Quiet>{plot.quiet}</Quiet>;
+  return (
+    <Sparkline
+      lines={lines}
+      max={max}
+      seconds={plot.seconds}
+      end={plot.end}
+      live={plot.live}
+      lagMs={LAG_MS}
+      stepMs={plot.stepMs}
+      label={`${label} over ${plot.words}`}
+      ceiling={ceiling}
+      stamp={plot.stamp}
+      className={CHART}
+    />
+  );
+}
+
+const stampOf = (range: Range) => {
+  const time = new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(range === "1m" ? { second: "2-digit" } : {}),
+    hourCycle: "h23",
+  });
+  const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+  return range === "7d"
+    ? (at: number) => `${day.format(at)} ${time.format(at)}`
+    : (at: number) => time.format(at);
+};
+
+const CLOCK = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+/** When the server started, by the clock: the uptime beside it already says how long ago. */
+function StartedAt({ at }: { readonly at: string }) {
+  const day = dayHeading(at, useNow());
+  return (
+    <span className="text-sm text-muted-foreground">
+      Started{" "}
+      {day === null || day.isToday
+        ? null
+        : `${day.label === "Yesterday" ? "yesterday" : day.label} `}
+      at{" "}
+      <time dateTime={at} className="tabular-nums">
+        {CLOCK.format(Date.parse(at))}
+      </time>
+    </span>
+  );
+}
+
+/** Alone on its row below 1440 px, so it lays out sideways there rather than as a tall column. */
+function UptimeCard({ unit, className }: { readonly unit: Unit; readonly className?: string }) {
+  const view = stateView(unit.observedState);
+  const started = unit.observedState === "running" ? unit.runtime.startedAt : null;
+  const seen = unit.runtime.observedAt;
+  return (
+    <Tile size="sm" className={className}>
+      <CardContent className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1.5 min-[90rem]:flex-col min-[90rem]:flex-nowrap min-[90rem]:items-start">
+        <div className="flex flex-col gap-1.5">
+          <span className="text-sm text-muted-foreground">
+            {started === null ? view.label : "Uptime"}
+          </span>
+          {started === null ? (
+            <span className="text-lg font-medium tracking-tight">
+              {seen === null ? (
+                "Not seen yet"
+              ) : (
+                <>
+                  Last seen <Time at={seen} />
+                </>
+              )}
+            </span>
+          ) : (
+            <span className="text-xl font-medium tracking-tight whitespace-nowrap tabular-nums sm:text-2xl">
+              <Duration since={started} />
+            </span>
+          )}
+        </div>
+        {started === null ? null : <StartedAt at={started} />}
       </CardContent>
     </Tile>
   );
 }
 
-function Stats({ unit, last }: { readonly unit: Unit; readonly last: Sample | undefined }) {
-  const view = stateView(unit.observedState);
-  const started = unit.observedState === "running" ? unit.runtime.startedAt : null;
-  const seen = unit.runtime.observedAt;
+/** A rate chart's ceiling for the peak it shows, held through dips; starts over for a new range. */
+const useCeiling = (
+  range: Range,
+  plot: Plot,
+  ...columns: ReadonlyArray<ReadonlyArray<{ readonly at: number; readonly value: number | null }>>
+) => {
+  const from = plot.end - plot.seconds * 1000 - (plot.live ? LAG_MS : 0);
+  const [held, setHeld] = useState<{ readonly range: Range; readonly ceiling: number } | null>(
+    null,
+  );
+  const ceiling = nextCeiling(
+    held?.range === range ? held.ceiling : null,
+    peakOf(from, ...columns),
+    peakOf(from - HOLD_MS, ...columns),
+  );
+  if (held?.range !== range || held.ceiling !== ceiling) setHeld({ range, ceiling });
+  return ceiling;
+};
+
+const sumOf = (values: ReadonlyArray<number | null>) =>
+  values.every((value) => value === null)
+    ? null
+    : values.reduce<number>((total, value) => total + (value ?? 0), 0);
+
+function Cards({
+  unit,
+  current,
+  range,
+  points,
+  plot,
+}: {
+  readonly unit: Unit;
+  readonly current: ReturnType<typeof currentOf>;
+  readonly range: Range;
+  readonly points: MetricPoints;
+  readonly plot: Plot;
+}) {
+  const cpus = unit.limits.cpuMillis / 1000;
+  const memory = unit.limits.memoryMiB * Bytes.MiB;
+  const [cpu, ram, disk] = statsOf(unit, current?.sample, useDisk(unit));
+  const live = current?.values;
+  const network: ReadonlyArray<Line> = [
+    { key: "rx", label: "In", tone: 3, points: points.rx, format: rate },
+    { key: "tx", label: "Out", tone: 4, points: points.tx, format: rate },
+  ];
+  const io: ReadonlyArray<Line> = [
+    { key: "read", label: "Read", tone: 5, points: points.read, format: rate },
+    { key: "write", label: "Write", tone: 1, points: points.write, format: rate },
+  ];
+  const netMax = useCeiling(range, plot, points.rx, points.tx);
+  const ioMax = useCeiling(range, plot, points.read, points.write);
+  const throughput = [live?.rx ?? null, live?.tx ?? null];
+  const transfer = [live?.read ?? null, live?.write ?? null];
+  const total = sumOf(throughput);
   return (
-    <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-      {statsOf(unit, last, useDisk(unit)).map((stat) => (
-        <StatCard key={stat.label} label={stat.label}>
-          <div className="flex flex-wrap items-baseline gap-x-1.5">
-            <span className="text-xl font-medium tracking-tight whitespace-nowrap tabular-nums sm:text-2xl">
-              {stat.value}
-            </span>
-            <span className="text-sm whitespace-nowrap text-muted-foreground tabular-nums">
-              {stat.of}
-            </span>
-          </div>
-          <Meter value={stat.part} max={1} label={stat.label} className="mt-auto" />
-        </StatCard>
-      ))}
-      <StatCard label={started === null ? view.label : "Uptime"}>
-        {started === null ? (
-          <span className="text-lg font-medium tracking-tight">
-            {seen === null ? (
-              "Not seen yet"
-            ) : (
-              <>
-                Last seen <Time at={seen} />
-              </>
-            )}
-          </span>
-        ) : (
-          <span className="text-xl font-medium tracking-tight whitespace-nowrap tabular-nums sm:text-2xl">
-            <Duration since={started} />
-          </span>
-        )}
-        <div className="mt-auto h-1.5" />
+    <div className="grid gap-4 sm:grid-cols-2 min-[90rem]:grid-cols-5">
+      <StatCard
+        label="CPU"
+        chart={
+          <Chart
+            plot={plot}
+            max={cpus}
+            ceiling={cores(cpus)}
+            label="CPU usage"
+            lines={[
+              {
+                key: "cpu",
+                label: "CPU",
+                tone: 1,
+                points: points.cpuCores,
+                format: (value) => `${coresExact(value)} (${Math.round((value / cpus) * 100)}%)`,
+              },
+            ]}
+          />
+        }
+      >
+        <Figure value={cpu?.value ?? "–"} of={cpu?.of ?? `of ${cores(cpus)}`} />
       </StatCard>
+      <StatCard
+        label="Memory"
+        chart={
+          <Chart
+            plot={plot}
+            max={memory}
+            ceiling={Bytes.format(memory)}
+            label="Memory usage"
+            lines={[
+              {
+                key: "memory",
+                label: "Memory",
+                tone: 2,
+                points: points.memoryBytes,
+                format: (value) =>
+                  `${Bytes.format(value, 2)} (${Math.round((value / memory) * 100)}%)`,
+              },
+            ]}
+          />
+        }
+      >
+        <Figure value={ram?.value ?? "–"} of={ram?.of ?? `of ${Bytes.format(memory)}`} />
+      </StatCard>
+      <StatCard
+        label="Network"
+        legend={<Legend lines={network} values={throughput} />}
+        chart={
+          <Chart
+            plot={plot}
+            max={netMax}
+            ceiling={rate(netMax)}
+            label="Network I/O"
+            lines={network}
+          />
+        }
+      >
+        <Figure value={total === null ? "–" : rate(total)} of="in + out" />
+      </StatCard>
+      <StatCard
+        label="Disk"
+        legend={
+          <>
+            <Legend lines={io} values={transfer} />
+            {disk === undefined || disk.of === "no volumes" ? null : (
+              <Meter value={disk.part} max={1} label="Disk" className="mt-0.5" />
+            )}
+          </>
+        }
+        chart={<Chart plot={plot} max={ioMax} ceiling={rate(ioMax)} label="Disk I/O" lines={io} />}
+      >
+        {disk === undefined ? (
+          <Figure value="–" of="usage hidden" />
+        ) : (
+          <Figure value={disk.value} of={disk.of} />
+        )}
+      </StatCard>
+      <UptimeCard unit={unit} className="sm:col-span-2 min-[90rem]:col-span-1" />
     </div>
   );
 }
 
-type Height = "h-36" | "h-44";
-
-function ChartCard({
-  title,
-  legend,
-  height,
-  children,
-}: {
-  readonly title: string;
-  readonly height: Height;
-  readonly legend: ReadonlyArray<{
-    readonly label: string;
-    readonly figure: string;
-    readonly tone: string;
-  }>;
-  readonly children: ReactNode;
-}) {
-  return (
-    <Card>
-      <CardHeader
-        title={title}
-        actions={
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-            {legend.map((item) => (
-              <span key={item.label} className="flex items-center gap-1.5">
-                <span aria-hidden className={cn("size-2 rounded-xs", item.tone)} />
-                <span className="text-muted-foreground">{item.label}</span>
-                <span className="tabular-nums">{item.figure}</span>
-              </span>
-            ))}
-          </div>
-        }
-      />
-      <CardBody>
-        <Suspense fallback={<div className={height} />}>{children}</Suspense>
-      </CardBody>
-    </Card>
-  );
-}
-
-const coresAxis = (value: number) => (value === 0 ? "0" : cores(value));
-const coresExact = (value: number) => `${value.toFixed(2)} cores`;
-const rate = (value: number) => `${Bytes.format(value)}/s`;
-const perSecond = (value: number | null | undefined) =>
-  value === null || value === undefined ? "–" : rate(value);
-const TONE = {
-  1: "bg-chart-1",
-  2: "bg-chart-2",
-  3: "bg-chart-3",
-  4: "bg-chart-4",
-  5: "bg-chart-5",
-};
-const ceilingOf = (series: ReadonlyArray<Series>) =>
-  Math.max(1024, ...series.flatMap((each) => each.values.filter((value) => value !== null)));
-
-function RateChart({
-  title,
-  series,
-  seconds,
-  endAtMs,
-  words,
-}: {
-  readonly title: string;
-  readonly series: readonly [Series, Series];
-  readonly seconds: number;
-  readonly endAtMs: number;
-  readonly words: string;
-}) {
-  return (
-    <ChartCard
-      title={title}
-      height="h-36"
-      legend={series.map((each) => ({
-        label: each.label,
-        figure: perSecond(each.values.at(-1)),
-        tone: TONE[each.tone],
-      }))}
-    >
-      <AreaChart
-        series={series}
-        axis={{ max: ceilingOf(series), format: Bytes.format }}
-        seconds={seconds}
-        endAtMs={endAtMs}
-        label={`${title} over ${words}`}
-        className="h-36"
-      />
-    </ChartCard>
-  );
-}
-
-function NoGraphs({ children }: { readonly children: ReactNode }) {
-  return (
-    <Card>
-      <div className="flex min-h-16 items-center justify-center text-sm text-muted-foreground">
-        {children}
-      </div>
-    </Card>
-  );
-}
-
-function Graphs({
-  unit,
-  window,
-  range,
-  endAtMs,
-}: {
-  readonly unit: Unit;
-  readonly window: MetricWindow;
-  readonly range: Range;
-  readonly endAtMs: number;
-}) {
-  if (!hasData(window)) {
-    return <NoGraphs>{isActive(unit.observedState) ? "No metrics yet" : "Not running"}</NoGraphs>;
-  }
-  const cpus = unit.limits.cpuMillis / 1000;
-  const memory = unit.limits.memoryMiB * Bytes.MiB;
-  const { seconds, words } = RANGES[range];
-  return (
-    <>
-      <ChartCard
-        title="CPU & memory"
-        height="h-44"
-        legend={[
-          { label: "CPU", figure: `of ${cores(cpus)}`, tone: "bg-chart-1" },
-          { label: "Memory", figure: `of ${Bytes.format(memory)}`, tone: "bg-chart-2" },
-        ]}
-      >
-        <AreaChart
-          series={[
-            {
-              key: "cpu",
-              label: "CPU",
-              tone: 1,
-              values: window.cpuCores,
-              format: coresExact,
-              of: cpus,
-            },
-            {
-              key: "memory",
-              label: "Memory",
-              tone: 2,
-              axis: "right",
-              values: window.memoryBytes,
-              format: (value) => Bytes.format(value, 2),
-              of: memory,
-            },
-          ]}
-          axis={{ max: cpus, format: coresAxis, tone: 1 }}
-          rightAxis={{ max: memory, format: Bytes.format, tone: 2 }}
-          seconds={seconds}
-          endAtMs={endAtMs}
-          label={`CPU and memory usage over ${words}`}
-          className="h-44"
-        />
-      </ChartCard>
-      <div className="grid gap-6 lg:grid-cols-2">
-        <RateChart
-          title="Network I/O"
-          seconds={seconds}
-          endAtMs={endAtMs}
-          words={words}
-          series={[
-            { key: "rx", label: "In", tone: 3, values: window.rx, format: rate },
-            { key: "tx", label: "Out", tone: 4, values: window.tx, format: rate },
-          ]}
-        />
-        <RateChart
-          title="Disk I/O"
-          seconds={seconds}
-          endAtMs={endAtMs}
-          words={words}
-          series={[
-            { key: "read", label: "Read", tone: 5, values: window.read, format: rate },
-            { key: "write", label: "Write", tone: 1, values: window.write, format: rate },
-          ]}
-        />
-      </div>
-    </>
-  );
-}
-
-function Metrics({ unit }: { readonly unit: Unit }) {
+function Usage({ unit }: { readonly unit: Unit }) {
   const metrics = useQuery(metricsQuery(unit.id));
   const [range, setRange] = useState<Range>("1m");
   const now = useNow();
   const data = metrics.data?.metrics;
   const newest = data?.samples.at(-1);
-  const end =
-    isActive(unit.observedState) && newest !== undefined ? Date.parse(newest.sampledAt) : now;
-  const window = windowOf(data === undefined ? [] : readingsOf(data), range, end);
+  const active = isActive(unit.observedState);
+  const latest = currentOf(data?.samples ?? [], active ? unit.runtime.runId : null);
+  const fresh = useRecent(latest === undefined ? null : latest.sample.sampledAt);
+  const current = fresh ? latest : undefined;
+  const end = active && newest !== undefined ? Date.parse(newest.sampledAt) : now;
+  const readings = data === undefined ? [] : readingsOf(data);
+  const points = pointsOf(readings, range, end, LAG_MS + 10_000);
+  const { seconds, words, points: count } = RANGES[range];
+  const plot: Plot = {
+    seconds,
+    stepMs: range === "1m" ? (newest?.intervalMs ?? 2000) : (seconds * 1000) / count,
+    words,
+    end: range === "1m" ? end : alignedEnd(range, end),
+    live: range === "1m" && active && newest !== undefined,
+    stamp: stampOf(range),
+    quiet:
+      data === undefined && !metrics.isError ? (
+        <Spinner />
+      ) : active ? (
+        "No metrics yet"
+      ) : (
+        "Not running"
+      ),
+  };
   return (
-    <>
-      <div className="-mb-2 flex flex-wrap items-center justify-between gap-2">
+    <section aria-label="Usage" className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-medium">Usage</h2>
         <Pills
           label="Time range"
@@ -521,21 +640,16 @@ function Metrics({ unit }: { readonly unit: Unit }) {
           onChange={setRange}
         />
       </div>
-      {data !== undefined ? (
-        <Graphs unit={unit} window={window} range={range} endAtMs={end} />
-      ) : metrics.isError ? (
+      <Cards unit={unit} current={current} range={range} points={points} plot={plot} />
+      {metrics.isError ? (
         <ProblemBanner
           error={metrics.error}
           title="Could not load metrics"
           onRetry={() => void metrics.refetch()}
           retrying={metrics.isFetching}
         />
-      ) : (
-        <NoGraphs>
-          <Spinner />
-        </NoGraphs>
-      )}
-    </>
+      ) : null}
+    </section>
   );
 }
 
@@ -596,10 +710,6 @@ function Activity({ org, unit }: { readonly org: string; readonly unit: Unit }) 
 }
 
 export function Overview({ org, unit }: { readonly org: string; readonly unit: Unit }) {
-  const metrics = useQuery(metricsQuery(unit.id));
-  const last = isActive(unit.observedState)
-    ? metrics.data?.metrics.samples.findLast((sample) => sample.runId === unit.runtime.runId)
-    : undefined;
   return (
     <>
       <SetupAlert org={org} unit={unit} />
@@ -609,8 +719,7 @@ export function Overview({ org, unit }: { readonly org: string; readonly unit: U
       <WaitingAlert unit={unit} />
       <RestartAlert unit={unit} />
       <RestartNotes unit={unit} />
-      <Stats unit={unit} last={last} />
-      <Metrics unit={unit} />
+      <Usage unit={unit} />
       <div className="grid gap-6 lg:grid-cols-2">
         <ImageCard org={org} unit={unit} />
         <AddressesCard org={org} unit={unit} />

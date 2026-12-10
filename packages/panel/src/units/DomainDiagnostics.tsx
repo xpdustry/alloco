@@ -116,7 +116,7 @@ function SkipVerification({
           onConfirm={() => skip.mutate(domain.id, { onSuccess: () => setAsking(false) })}
         >
           This claim then counts as its organisation's without a TXT record, and routes once its DNS
-          points here. It is recorded in History under your name.
+          points here. It is recorded in Activity under your name.
         </ConfirmDialog>
       ) : null}
     </>

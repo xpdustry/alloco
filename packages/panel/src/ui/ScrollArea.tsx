@@ -33,12 +33,12 @@ export function ScrollArea({
   readonly axis?: ScrollAxis;
   readonly className?: string;
   readonly viewportClassName?: string;
-  readonly viewportRef?: RefObject<HTMLDivElement | null>;
+  readonly viewportRef?: RefObject<HTMLDivElement | null> | undefined;
   readonly role?: string;
   readonly "aria-label"?: string;
   readonly "aria-live"?: "off" | "polite" | "assertive";
   readonly tabIndex?: number;
-  readonly onScroll?: UIEventHandler<HTMLDivElement>;
+  readonly onScroll?: UIEventHandler<HTMLDivElement> | undefined;
   readonly children: ReactNode;
 }) {
   return (

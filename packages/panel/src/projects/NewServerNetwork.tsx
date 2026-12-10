@@ -242,7 +242,7 @@ function Variables({
     <section className="flex flex-col gap-3">
       <Heading
         title="Environment variables"
-        hint="Server-specific overrides on top of project variables. Secrets are stored encrypted, and every reveal is recorded in History."
+        hint="Server-specific overrides on top of project variables. Secrets are stored encrypted, and every reveal is recorded in Activity."
       />
       {rows.length === 0 ? null : (
         <ul ref={focus.list} aria-label="Environment variables" className="flex flex-col gap-2">

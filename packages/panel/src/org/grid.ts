@@ -119,7 +119,7 @@ const NODE_CATEGORY: CategoryInfo = {
   icon: "server",
   means: {
     none: "No access",
-    read: "View node health, logs, history and builds",
+    read: "View node health, logs, activity and builds",
     write: "Create organisations, set budgets, ports and recipe policies; edit recipes",
     full: "Change node settings, update the node, delete organisations",
   },

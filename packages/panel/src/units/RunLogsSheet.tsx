@@ -4,10 +4,10 @@ import { useLayoutEffect, useRef } from "react";
 import type { Schemas } from "../api/client.ts";
 import { runLogsQuery } from "../api/console.ts";
 import { ConsoleLineRow } from "../console/ConsoleLine.tsx";
+import { LogArea, LogToggles, useLogLook, type LogLook } from "../console/LogView.tsx";
 import { CopyButton } from "../ui/CopyButton.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { ScrollArea } from "../ui/ScrollArea.tsx";
 import {
   Sheet,
   SheetContent,
@@ -21,7 +21,7 @@ import { logsNotice, logsText, type RunDescription } from "./runs.ts";
 
 type RunLogs = Schemas["RunLogs"];
 
-function LogLines({ lines }: { readonly lines: RunLogs["lines"] }) {
+function LogLines({ lines, look }: { readonly lines: RunLogs["lines"]; readonly look: LogLook }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- opens the log scrolled to its last line, where a crash explains itself.
   useLayoutEffect(() => {
@@ -29,18 +29,16 @@ function LogLines({ lines }: { readonly lines: RunLogs["lines"] }) {
     if (box !== null && lines.length > 0) box.scrollTop = box.scrollHeight;
   }, [lines]);
   return (
-    <ScrollArea
+    <LogArea
+      wrap={look.wrap}
+      label="Run output"
       viewportRef={viewportRef}
-      role="log"
-      aria-label="Run output"
-      tabIndex={0}
-      className="min-h-0 flex-1 rounded-md border border-border bg-background"
-      viewportClassName="px-4 py-3 font-mono text-xs leading-relaxed"
+      className="flex-1 overflow-hidden rounded-md border border-border bg-background"
     >
       {lines.map((line) => (
-        <ConsoleLineRow key={line.seq} line={line} wrap stamps />
+        <ConsoleLineRow key={line.seq} line={line} wrap={look.wrap} stamps={look.stamps} />
       ))}
-    </ScrollArea>
+    </LogArea>
   );
 }
 
@@ -49,6 +47,7 @@ const cutNotice = (shown: number) =>
 
 function Logs({ logs }: { readonly logs: RunLogs }) {
   const notice = logsNotice(logs);
+  const look = useLogLook();
   if (notice?.kind === "aged_out") {
     return (
       <EmptyState icon="history" title="Logs no longer available">
@@ -61,10 +60,15 @@ function Logs({ logs }: { readonly logs: RunLogs }) {
   }
   return (
     <>
-      {notice?.kind === "cut" ? (
-        <p className="text-xs text-muted-foreground">{cutNotice(notice.shown)}</p>
-      ) : null}
-      <LogLines lines={logs.lines} />
+      <div className="flex min-h-8 items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">
+          {notice?.kind === "cut" ? cutNotice(notice.shown) : null}
+        </p>
+        <div className="flex shrink-0 items-center gap-1">
+          <LogToggles look={look} />
+        </div>
+      </div>
+      <LogLines lines={logs.lines} look={look} />
     </>
   );
 }

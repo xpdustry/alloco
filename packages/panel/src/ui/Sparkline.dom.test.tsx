@@ -1,0 +1,103 @@
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { Sparkline, type Point } from "./Sparkline.tsx";
+
+const END = 600_000;
+
+/** The tooltip, portalled next to the chart's host rather than inside the card. */
+const tip = () =>
+  [...document.body.children].find(
+    (child): child is HTMLElement =>
+      child instanceof HTMLElement && child.querySelector("[role=img]") === null,
+  );
+
+const mount = async (points: ReadonlyArray<Point>, max = 10) => {
+  const host = document.body.appendChild(document.createElement("div"));
+  await act(async () =>
+    createRoot(host).render(
+      <Sparkline
+        lines={[{ key: "cpu", label: "CPU", tone: 1, points, format: (value) => `${value}` }]}
+        max={max}
+        seconds={60}
+        end={END}
+        live={false}
+        lagMs={0}
+        stepMs={2000}
+        label="CPU"
+        stamp={(at) => `t${at}`}
+      />,
+    ),
+  );
+  const chart = host.querySelector<HTMLElement>("[role=img]");
+  if (chart === null) throw new Error("no chart");
+  let box = DOMRect.fromRect({ x: 0, y: 0, width: 600, height: 100 });
+  chart.getBoundingClientRect = () => box;
+  const drawn = [...host.querySelectorAll("path")].filter((path) => path.getAttribute("d"));
+  const paths = drawn.map((path) => path.getAttribute("d") ?? "");
+  const hoverAt = async (clientX: number) => {
+    await act(async () =>
+      chart.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX })),
+    );
+    return tip()?.textContent ?? null;
+  };
+  const resize = async (to: DOMRect) => {
+    box = to;
+    await act(async () => globalThis.dispatchEvent(new Event("resize")));
+  };
+  return { drawn, paths, hoverAt, tip, resize };
+};
+
+afterEach(() => {
+  document.body.innerHTML = "";
+});
+
+describe("a sparkline", () => {
+  it("draws a lone point as a dot rather than a hairline stub", async () => {
+    const { drawn } = await mount([
+      { at: END - 30_000, value: null },
+      { at: END - 20_000, value: 5 },
+      { at: END - 10_000, value: null },
+    ]);
+    expect(drawn).toHaveLength(1);
+    const [dot] = drawn;
+    expect(dot?.getAttribute("stroke-linecap")).toBe("round");
+    expect(Number(dot?.getAttribute("stroke-width"))).toBeGreaterThan(1.5);
+    expect(dot?.getAttribute("d")).not.toMatch(/L/u);
+  });
+
+  it("never writes NaN into a path, whatever the values or ceiling", async () => {
+    for (const max of [0, -1, Number.NaN]) {
+      const { paths } = await mount(
+        [
+          { at: END - 4000, value: 1 },
+          { at: END - 2000, value: Number.NaN },
+          { at: END, value: Number.POSITIVE_INFINITY },
+        ],
+        max,
+      );
+      expect(paths.join("")).not.toMatch(/NaN|Infinity/u);
+    }
+  });
+
+  it("shows a value only within half a step of a point", async () => {
+    const { hoverAt } = await mount([
+      { at: END - 20_000, value: 5 },
+      { at: END - 18_000, value: 7 },
+    ]);
+    expect(await hoverAt(400)).toBe(`t${END - 20_000}CPU 5`);
+    expect(await hoverAt(380)).toBe(`t${END - 22_000}CPU –`);
+  });
+
+  it("keeps its tooltip on the chart through a resize, and drops it once the pointer is off it", async () => {
+    const { hoverAt, resize } = await mount([{ at: END - 20_000, value: 5 }]);
+    await hoverAt(400);
+    expect(tip()?.style.right).toBe(`${globalThis.innerWidth - 400 + 8}px`);
+    await resize(DOMRect.fromRect({ x: 200, y: 0, width: 400, height: 100 }));
+    expect(tip()?.style.left).toBe(`${400 + 8}px`);
+    expect(tip()?.textContent).toContain(`t${END - 30_000}`);
+    await resize(DOMRect.fromRect({ x: 500, y: 0, width: 400, height: 100 }));
+    expect(tip()).toBeUndefined();
+  });
+});

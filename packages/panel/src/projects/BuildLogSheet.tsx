@@ -5,6 +5,15 @@ import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { stripAnsi } from "../console/ansi.ts";
 import { AnsiText } from "../console/ConsoleLine.tsx";
+import {
+  atBottom,
+  FollowToggle,
+  LogArea,
+  LogLine,
+  LogToggles,
+  useLogLook,
+  type LogLook,
+} from "../console/LogView.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { CopyButton } from "../ui/CopyButton.tsx";
@@ -12,7 +21,6 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { ScrollArea } from "../ui/ScrollArea.tsx";
 import {
   Sheet,
   SheetContent,
@@ -28,42 +36,50 @@ import { RebuildButton } from "./RebuildButton.tsx";
 
 type Build = Schemas["Build"];
 
-const PINNED_PX = 24;
-
-function Lines({ log }: { readonly log: LogSoFar }) {
+function Lines({
+  log,
+  look,
+  follow,
+  onFollow,
+}: {
+  readonly log: LogSoFar;
+  readonly look: LogLook;
+  readonly follow: boolean;
+  readonly onFollow: (follow: boolean) => void;
+}) {
   const viewportRef = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
+  const pinnedAt = useRef<number | null>(null);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keeps a live log scrolled to its newest line while the person follows it.
   useLayoutEffect(() => {
     const box = viewportRef.current;
-    if (box !== null && following.current && log.lines.length > 0) {
+    if (box !== null && follow && log.lines.length > 0) {
       box.scrollTop = box.scrollHeight;
+      pinnedAt.current = box.scrollTop;
     }
-  }, [log.lines]);
+  }, [log.lines, follow]);
   if (log.lines.length === 0) {
     return <EmptyState icon="terminal" title={log.done ? "No build output" : "Starting build…"} />;
   }
   return (
-    <ScrollArea
-      axis="both"
+    <LogArea
+      wrap={look.wrap}
+      label="Build output"
       viewportRef={viewportRef}
-      role="log"
-      aria-label="Build output"
-      aria-live="off"
-      tabIndex={0}
       onScroll={(event) => {
         const box = event.currentTarget;
-        following.current = box.scrollHeight - box.scrollTop - box.clientHeight < PINNED_PX;
+        if (follow && box.scrollTop === pinnedAt.current) return;
+        const bottom = atBottom(box);
+        if (bottom !== follow) onFollow(bottom);
       }}
-      className="min-h-0 flex-1 rounded-md border border-border bg-background text-foreground"
-      viewportClassName="px-4 py-3 font-mono text-xs leading-relaxed"
+      onLatest={follow ? null : () => onFollow(true)}
+      className="flex-1 overflow-hidden rounded-md border border-border bg-background text-foreground"
     >
       {log.lines.map((line) => (
-        <div key={line.seq} className="whitespace-pre">
-          {line.text === "" ? " " : <AnsiText text={line.text} />}
-        </div>
+        <LogLine key={line.seq} wrap={look.wrap} stamps={false}>
+          <AnsiText text={line.text} />
+        </LogLine>
       ))}
-    </ScrollArea>
+    </LogArea>
   );
 }
 
@@ -122,6 +138,9 @@ function LogBody({
   readonly cancelling: boolean;
 }) {
   const log = useBuildLog(build.id);
+  const look = useLogLook();
+  const [follow, setFollow] = useState(true);
+  const live = isActive(build.state);
   const cancel = useCapability({
     action: "build.cancel",
     targets: { project: build.projectId, resource: build.id },
@@ -139,18 +158,24 @@ function LogBody({
         <Loaded query={log}>
           {(data) => (
             <>
-              {data.trimmed === 0 ? null : (
+              <div className="flex min-h-8 items-center justify-between gap-2">
                 <p className="text-xs text-muted-foreground">
-                  Showing the latest {LOG_KEPT.toLocaleString("en")} lines.
+                  {data.trimmed === 0
+                    ? null
+                    : `Showing the latest ${LOG_KEPT.toLocaleString("en")} lines.`}
                 </p>
-              )}
-              <Lines log={data} />
+                <div className="flex shrink-0 items-center gap-1">
+                  <LogToggles look={look} stamps={false} />
+                  {live ? <FollowToggle follow={follow} onFollow={setFollow} /> : null}
+                </div>
+              </div>
+              <Lines log={data} look={look} follow={follow} onFollow={setFollow} />
             </>
           )}
         </Loaded>
       </div>
       <SheetFooter className="flex-row flex-wrap justify-end border-t">
-        {isActive(build.state) ? (
+        {live ? (
           <GatedButton
             gate={cancel}
             size="sm"

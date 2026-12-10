@@ -9,7 +9,10 @@ export function OrgHistory({ org }: { readonly org: string }) {
   const name = useQuery(orgQuery(org)).data?.organisation.name;
   const { rows } = useOrgUnits(org);
   return (
-    <Page title="History" description={name === undefined ? undefined : `All activity in ${name}.`}>
+    <Page
+      title="Activity"
+      description={name === undefined ? undefined : `All activity in ${name}.`}
+    >
       <HistoryList scope={`org:${org}`} units={unitNamesOf(org, rows)} />
     </Page>
   );

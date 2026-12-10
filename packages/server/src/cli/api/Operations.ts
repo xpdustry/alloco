@@ -213,11 +213,11 @@ const historyList = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "List audit entries of an organisation, project, unit or the node, newest first (the node's own need Node read)",
+    "List activity entries of an organisation, project, unit or the node, newest first (the node's own need Node read)",
   ),
 );
 
 export const history = Command.make("history").pipe(
-  Command.withDescription("View the audit log"),
+  Command.withDescription("View the activity log"),
   Command.withSubcommands([historyList]),
 );

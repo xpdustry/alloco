@@ -194,7 +194,7 @@ const screenOf = <P extends keyof RouteOf>(page: P, route: RouteOf[P], frame: Fr
 const SECTIONS: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => string } = {
   root: () => "Home",
   home: () => "Home",
-  history: () => "History",
+  history: () => "Activity",
   project: () => "Projects",
   "new-server": () => "New server",
   server: () => "Servers",

@@ -1,5 +1,5 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ChevronDown, Clock, CornerDownLeft, Eraser, WrapText } from "lucide-react";
+import { ChevronDown, CornerDownLeft, Eraser } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -19,7 +19,6 @@ import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Badge } from "../ui/reui/badge.tsx";
-import { ScrollArea } from "../ui/ScrollArea.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -29,16 +28,15 @@ import {
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
 import { RunLogsSheet, type RunSummary } from "../units/RunLogsSheet.tsx";
 import { describeRun, linkedRunOf, type RunDescription, type RunLink } from "../units/runs.ts";
 import { isActive } from "../units/UnitState.tsx";
 import { ConsoleLineRow, HoleRow, RunMarkRow } from "./ConsoleLine.tsx";
+import { atBottom, FollowToggle, LogArea, LogToggles, useLogLook } from "./LogView.tsx";
 import { repliesTo } from "./replies.ts";
 import { withRunMarks } from "./runMarks.ts";
-import { useConsoleView } from "./viewPrefs.ts";
 
 type Line = Schemas["ConsoleLine"];
 
@@ -86,7 +84,6 @@ function PastRunsMenu({
   readonly onOpen: (past: PastRun) => void;
 }) {
   const now = useNow();
-  if (runs.length === 0) return null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={<Button size="sm" variant="ghost" />}>
@@ -153,8 +150,6 @@ const BADGE: Readonly<
 
 const statusAs = <K extends keyof StatusOf>(kind: K, status: StatusOf[K]) => STATUSES[kind](status);
 
-const NEAR_BOTTOM_PX = 24;
-
 function Output({
   lines,
   holes,
@@ -187,21 +182,18 @@ function Output({
     pinnedAt.current = box.scrollTop;
   }, [lines, holes, follow]);
   return (
-    <ScrollArea
-      axis={wrap ? "y" : "both"}
+    <LogArea
+      wrap={wrap}
+      label="Console output"
       viewportRef={viewportRef}
-      role="log"
-      aria-live="off"
-      aria-label="Console output"
-      tabIndex={0}
       onScroll={(event) => {
         const box = event.currentTarget;
         if (follow && box.scrollTop === pinnedAt.current) return;
-        const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_BOTTOM_PX;
-        if (atBottom !== follow) onFollow(atBottom);
+        const bottom = atBottom(box);
+        if (bottom !== follow) onFollow(bottom);
       }}
+      onLatest={follow || lines.length + holes.length === 0 ? null : () => onFollow(true)}
       className="h-console bg-background"
-      viewportClassName="px-4 py-3 font-mono text-xs leading-relaxed outline-none"
     >
       {lines.length + holes.length === 0 && !connecting ? (
         <div className="flex flex-col items-start gap-2">
@@ -223,7 +215,7 @@ function Output({
           <RunMarkRow key={`${row.mark.kind}-${row.mark.run.id}`} mark={row.mark} />
         ),
       )}
-    </ScrollArea>
+    </LogArea>
   );
 }
 
@@ -327,37 +319,6 @@ function CommandBar({
   );
 }
 
-function ViewToggle({
-  pressed,
-  label,
-  onToggle,
-  children,
-}: {
-  readonly pressed: boolean;
-  readonly label: string;
-  readonly onToggle: () => void;
-  readonly children: ReactNode;
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            size="icon-sm"
-            variant={pressed ? "secondary" : "ghost"}
-            aria-label={label}
-            aria-pressed={pressed}
-            onClick={onToggle}
-          />
-        }
-      >
-        {children}
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
-  );
-}
-
 function Header({
   view,
   notice,
@@ -390,24 +351,20 @@ function Header({
             <span className="text-xs text-warning-foreground">{notice}</span>
           )}
         </span>
-        <div className="shrink-0 sm:hidden">{pastRuns}</div>
+        {pastRuns === null ? null : <div className="shrink-0 sm:hidden">{pastRuns}</div>}
       </div>
       <div className="flex items-center justify-between gap-2 border-t border-border/60 px-2 py-1.5 sm:justify-end sm:border-t-0 sm:p-0">
         <div className="flex items-center gap-1">
-          <div className="hidden sm:block">{pastRuns}</div>
-          <span aria-hidden className="mx-0.5 hidden h-4 w-px bg-border sm:block" />
+          {pastRuns === null ? null : (
+            <>
+              <div className="hidden sm:block">{pastRuns}</div>
+              <span aria-hidden className="mx-0.5 hidden h-4 w-px bg-border sm:block" />
+            </>
+          )}
           {toggles}
         </div>
         <div className="flex items-center gap-1">
-          <Button
-            size="sm"
-            variant={follow ? "secondary" : "ghost"}
-            aria-pressed={follow}
-            onClick={() => onFollow(!follow)}
-          >
-            <Icon name="arrowDown" />
-            {follow ? "Following" : "Follow"}
-          </Button>
+          <FollowToggle follow={follow} onFollow={onFollow} />
           <Button size="sm" variant="ghost" onClick={onClear}>
             <Eraser aria-hidden />
             Clear
@@ -490,7 +447,7 @@ const useRunLogs = (history: ReturnType<typeof useRuns>, quiet: boolean) => {
   const described = describedOf(runs);
   const past = pastOf(runs);
   const [opened, setOpened] = useState<Opened>(null);
-  // A History line about a crash links here naming its run: open that run's logs once they load.
+  // An Activity line about a crash links here naming its run: open that run's logs once they load.
   const link: RunLink = { run: useSearchParam("run"), crashed: useSearchParam("crashed") };
   const asked = link.run ?? link.crashed;
   const [followed, setFollowed] = useState<string | null>(null);
@@ -558,23 +515,16 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const history = useRuns(unit.id);
   const logs = useRunLogs(history, !running && shown.length === 0 && !connecting);
   const offered = logs.offered;
-  const look = useConsoleView();
+  const look = useLogLook();
   return (
     <Card className="overflow-hidden">
       <Header
         view={viewOf(status, running)}
         notice={notice}
-        pastRuns={<PastRunsMenu runs={logs.past} onOpen={logs.open} />}
-        toggles={
-          <>
-            <ViewToggle pressed={look.wrap} label="Wrap long lines" onToggle={look.toggleWrap}>
-              <WrapText />
-            </ViewToggle>
-            <ViewToggle pressed={look.stamps} label="Show timestamps" onToggle={look.toggleStamps}>
-              <Clock />
-            </ViewToggle>
-          </>
+        pastRuns={
+          logs.past.length === 0 ? null : <PastRunsMenu runs={logs.past} onOpen={logs.open} />
         }
+        toggles={<LogToggles look={look} />}
         follow={follow}
         onFollow={setFollow}
         onClear={() => {

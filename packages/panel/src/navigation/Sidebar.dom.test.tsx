@@ -153,7 +153,7 @@ describe("Sidebar (7C)", () => {
       "true",
     );
     const links = [...sidebar.host.querySelectorAll("a")].map((each) => each.textContent?.trim());
-    expect(links).toEqual(expect.arrayContaining(["Home", "History", "Recipes"]));
+    expect(links).toEqual(expect.arrayContaining(["Home", "Activity", "Recipes"]));
     expect(links).not.toContain("Node");
     await sidebar.unmount();
   });

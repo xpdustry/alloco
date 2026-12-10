@@ -412,7 +412,7 @@ export type VariableEdit = typeof VariableEdit.Type;
 
 export const RevealedSecret = Schema.Struct({ value: Schema.String }).annotate({
   identifier: "RevealedSecret",
-  description: "A secret's plaintext, shown to a person at their request and recorded in History.",
+  description: "A secret's plaintext, shown to a person at their request and recorded in Activity.",
 });
 export type RevealedSecret = typeof RevealedSecret.Type;
 

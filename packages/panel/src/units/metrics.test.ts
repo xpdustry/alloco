@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
-import { hasData, rates, readingsOf, statsOf, windowOf } from "./metrics.ts";
+import {
+  alignedEnd,
+  ceilingOf,
+  currentOf,
+  hasPoints,
+  nextCeiling,
+  peakOf,
+  pointsOf,
+  rates,
+  readingsOf,
+  statsOf,
+  windowOf,
+} from "./metrics.ts";
 
 const NOW = Date.parse("2026-11-23T12:00:00.000Z");
 const MIN = 60_000;
@@ -156,7 +168,72 @@ describe("a range of metrics", () => {
     expect(window.cpuCores).toHaveLength(168);
     expect(nulls(window.cpuCores)).toHaveLength(167);
     expect(window.cpuCores[168 - 72]).toBe(0.25);
-    expect(hasData(window)).toBe(true);
-    expect(hasData(windowOf([], "7d", NOW))).toBe(false);
+  });
+});
+
+describe("what a usage card draws", () => {
+  it("draws the minute sample by sample on their own times, breaking where samples stop", () => {
+    const samples = [sample(-10, 0), sample(-8, 2048), sample(-2, 4096), sample(0, 6144)];
+    const { rx } = pointsOf(readingsOf({ samples, rollups: [] }), "1m", NOW);
+    expect(rx.map((point) => point.value && Math.round(point.value))).toEqual([
+      null,
+      1024,
+      null,
+      null,
+      341,
+      1024,
+    ]);
+    expect(rx.slice(2, 4).map((point) => point.at - NOW)).toEqual([-7999, -4000]);
+    expect(rx.at(-1)?.at).toBe(NOW);
+    expect(hasPoints(rx)).toBe(true);
+  });
+
+  it("keeps longer ranges on whole buckets, so a new sample changes only the newest", () => {
+    const readings = readingsOf({ samples: [sample(-60, 0), sample(-58, 0)], rollups: [] });
+    expect(alignedEnd("1h", NOW + 1000)).toBe(NOW + 30_000);
+    const early = pointsOf(readings, "1h", NOW + 1000).cpuCores.map((point) => point.at);
+    const later = pointsOf(readings, "1h", NOW + 3000).cpuCores.map((point) => point.at);
+    expect(later).toEqual(early);
+  });
+
+  it("puts a rate ceiling on a 1-2-5 step with room above the peak, never under 1 KiB/s", () => {
+    expect(ceilingOf(0)).toBe(1024);
+    expect(ceilingOf(1500)).toBe(2048);
+    expect(ceilingOf(1800)).toBe(5 * 1024);
+    expect(ceilingOf(40_000)).toBe(50 * 1024);
+    expect(ceilingOf(900 * 1024)).toBe(2 * 1024 * 1024);
+  });
+
+  it("raises the ceiling at once but lowers it only once the peak stays well under a step", () => {
+    expect(nextCeiling(null, 3000, 3000)).toBe(5 * 1024);
+    expect(nextCeiling(5 * 1024, 30_000, 30_000)).toBe(50 * 1024);
+    expect(nextCeiling(50 * 1024, 1000, 30_000)).toBe(50 * 1024);
+    expect(nextCeiling(50 * 1024, 1000, 15_000)).toBe(50 * 1024);
+    expect(nextCeiling(50 * 1024, 1000, 10_000)).toBe(20 * 1024);
+    expect(nextCeiling(50 * 1024, 100, 100)).toBe(1024);
+  });
+
+  it("finds the peak inside the window only", () => {
+    const points = [
+      { at: 0, value: 9000 },
+      { at: 10, value: null },
+      { at: 20, value: 300 },
+    ];
+    expect(peakOf(5, points, [{ at: 30, value: 200 }])).toBe(300);
+    expect(peakOf(50, points)).toBe(0);
+  });
+});
+
+describe("what the cards say now", () => {
+  it("reads the current run's newest sample, its rates against the one before", () => {
+    const samples = [sample(-4, 0, "run_0"), sample(-2, 0), sample(0, 4096)];
+    expect(currentOf(samples, "run_1")?.values.rx).toBe(2048);
+    expect(currentOf(samples.slice(0, 2), "run_1")?.values.rx).toBeNull();
+  });
+
+  it("says nothing while stopped or for another run", () => {
+    const samples = [sample(-2, 0), sample(0, 4096)];
+    expect(currentOf(samples, null)).toBeUndefined();
+    expect(currentOf(samples, "run_2")).toBeUndefined();
   });
 });

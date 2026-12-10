@@ -4,12 +4,12 @@ import { useState } from "react";
 import type { Schemas } from "../api/client.ts";
 import { operationLogQuery, operationQuery, useRecoverOperation } from "../api/operations.ts";
 import { AnsiText } from "../console/ConsoleLine.tsx";
+import { LogArea, LogLine, LogToggles, useLogLook, type LogLook } from "../console/LogView.tsx";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
@@ -178,7 +178,13 @@ const outcomeOf = (entry: Schemas["OperationOutput"]) =>
     ? { text: "Timed out", className: "text-warning-foreground" }
     : { text: `Exit code ${entry.exitCode ?? "?"}`, className: "text-muted-foreground" };
 
-function LogEntry({ entry }: { readonly entry: Schemas["OperationOutput"] }) {
+function LogEntry({
+  entry,
+  look,
+}: {
+  readonly entry: Schemas["OperationOutput"];
+  readonly look: LogLook;
+}) {
   const outcome = outcomeOf(entry);
   return (
     <div className="overflow-hidden rounded-md border border-border">
@@ -191,31 +197,63 @@ function LogEntry({ entry }: { readonly entry: Schemas["OperationOutput"] }) {
         </span>
         <span className={outcome.className}>{outcome.text}</span>
       </div>
-      <ScrollArea axis="both" className="max-h-72 bg-background">
-        <pre className="px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap">
-          {entry.output === "" ? "(no output)" : <AnsiText text={entry.output} />}
-        </pre>
-      </ScrollArea>
+      <LogArea wrap={look.wrap} label="Step output" className="max-h-72 bg-background">
+        {entry.output === "" ? (
+          <p className="text-muted-foreground">(no output)</p>
+        ) : (
+          entry.output.split("\n").map((line, index) => (
+            // oxlint-disable-next-line react/no-array-index-key -- lines are positional within one finished output.
+            <LogLine key={index} wrap={look.wrap} stamps={false}>
+              <AnsiText text={line} />
+            </LogLine>
+          ))
+        )}
+      </LogArea>
     </div>
   );
 }
 
-function LogEntries({ entries }: { readonly entries: ReadonlyArray<Schemas["OperationOutput"]> }) {
+function LogEntries({
+  entries,
+  look,
+}: {
+  readonly entries: ReadonlyArray<Schemas["OperationOutput"]>;
+  readonly look: LogLook;
+}) {
   if (entries.length === 0) {
     return <p className="text-xs text-muted-foreground">No step output yet</p>;
   }
   return (
     <div className="flex flex-col gap-3">
       {entries.map((entry) => (
-        <LogEntry key={`${entry.step}:${entry.attempts}`} entry={entry} />
+        <LogEntry key={`${entry.step}:${entry.attempts}`} entry={entry} look={look} />
       ))}
     </div>
   );
 }
 
-function OperationLog({ operation }: { readonly operation: string }) {
+function OperationLog({
+  operation,
+  onHide,
+}: {
+  readonly operation: string;
+  readonly onHide: () => void;
+}) {
   const log = useQuery(operationLogQuery(operation));
-  return <Loaded query={log}>{({ entries }) => <LogEntries entries={entries} />}</Loaded>;
+  const look = useLogLook();
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <Button size="sm" variant="ghost" onClick={onHide}>
+          Hide output
+        </Button>
+        <div className="flex items-center gap-1">
+          <LogToggles look={look} stamps={false} />
+        </div>
+      </div>
+      <Loaded query={log}>{({ entries }) => <LogEntries entries={entries} look={look} />}</Loaded>
+    </>
+  );
 }
 
 function LogToggle({
@@ -229,12 +267,15 @@ function LogToggle({
   const open = chosen ?? opened;
   return (
     <>
-      <div>
-        <Button size="sm" variant="ghost" onClick={() => setOpen(!open)}>
-          {open ? "Hide output" : "Show output"}
-        </Button>
-      </div>
-      {open ? <OperationLog operation={operation} /> : null}
+      {open ? (
+        <OperationLog operation={operation} onHide={() => setOpen(false)} />
+      ) : (
+        <div>
+          <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+            Show output
+          </Button>
+        </div>
+      )}
     </>
   );
 }
