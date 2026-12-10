@@ -78,7 +78,7 @@ export const CpuPins = CoreIndex.pipe(
   ),
 ).annotate({
   identifier: "CpuPins",
-  description: `The only logical cores a server's processes may run on: 1 to ${CpuSet.MAX_PINS} of them, ascending, each below the node's core count. Its CPU limit still applies within them, and may not exceed 1000 millicores per pinned core (\`cpu_limit_exceeds_pins\`).`,
+  description: `The only logical cores a server's processes may run on: 1 to ${CpuSet.MAX_PINS} of them, ascending, each one the node offers (its \`NodeCores\`). Its CPU limit still applies within them, and may not exceed 1000 millicores per pinned core (\`cpu_limit_exceeds_pins\`).`,
 });
 export type CpuPins = typeof CpuPins.Type;
 
@@ -696,7 +696,7 @@ export const UnitUpdate = Schema.Struct({
   limits: Schema.optionalKey(UnitLimits),
   cpuPins: Schema.optionalKey(Schema.NullOr(CpuPins)).annotate({
     description:
-      "Pins the server to these cores, or with `null` lets it run on any. Changing them takes what its limits take and applies on the next restart. Refused as `cpu_pin_out_of_range` for a core the node lacks.",
+      "Pins the server to these cores, or with `null` lets it run on any. Changing them takes what its limits take and applies on the next restart. Refused as `cpu_pin_out_of_range` for a core the node does not offer.",
   }),
   process: Schema.optionalKey(ProcessPatch),
   recipeRevisionId: Schema.optionalKey(Ids.RecipeRevisionId),
@@ -828,14 +828,16 @@ export type CoreUse = typeof CoreUse.Type;
 
 export const NodeCores = Schema.Struct({
   count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
-    description: "How many logical cores the node has; pins name cores below it.",
+    description:
+      "How many logical cores the node offers to pin to: those online, within the cpuset alloco runs under.",
   }),
   siblings: CoreIndex.pipe(Schema.Array, Schema.Array, Schema.optionalKey).annotate({
     description:
       "Cores that share a physical core (SMT threads), one group per physical core, when the node can tell.",
   }),
   cores: Schema.Array(CoreUse).annotate({
-    description: "Every core, in order, with what is pinned to it.",
+    description:
+      "Every core the node offers, ascending by the ID its kernel gives it (IDs may skip, as in `0-1,3`), with what is pinned to it.",
   }),
 }).annotate({
   identifier: "NodeCores",

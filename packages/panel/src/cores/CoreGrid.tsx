@@ -29,20 +29,21 @@ export const HATCHED: CSSProperties = {
  * the width there is. Each cell is drawn by `cell`.
  */
 export function CoreGrid({
-  count,
+  cores,
   siblings,
   label,
   cell,
 }: {
-  readonly count: number;
+  /** The core IDs the node offers, ascending; they may skip. */
+  readonly cores: ReadonlyArray<number>;
   readonly siblings: ReadonlyArray<ReadonlyArray<number>> | undefined;
   readonly label: string;
   readonly cell: (core: number, size: string) => ReactNode;
 }) {
-  const size = cellSize(count);
+  const size = cellSize(cores.length);
   return (
     <div role="group" aria-label={label} className="flex flex-wrap gap-1.5">
-      {groupsOf(count, siblings).map((group) => (
+      {groupsOf(cores, siblings).map((group) => (
         <div
           key={group[0]}
           className={cn(

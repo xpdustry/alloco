@@ -11,11 +11,13 @@ import { Alert, AlertDescription } from "../ui/reui/alert.tsx";
 import { CoreGrid, HATCHED, inksOf, MapCell } from "./CoreGrid.tsx";
 import {
   describeCore,
+  idsOf,
   legendOf,
   type Legend,
   type NodeCores,
   tallyOf,
   type Tally,
+  coreUse,
 } from "./coreMap.ts";
 
 const listed = (cores: ReadonlyArray<number>) =>
@@ -102,17 +104,17 @@ export function CoreMap({ map }: { readonly map: NodeCores }) {
   const legend = legendOf(map);
   const inks = inksOf(legend);
   const tally = tallyOf(map);
-  const chosen = selected === null ? undefined : map.cores[selected];
+  const chosen = selected === null ? undefined : coreUse(map, selected);
   return (
     <div className="flex flex-col gap-4">
       <Counts tally={tally} />
       <Oversubscribed cores={tally.oversubscribed} />
       <CoreGrid
-        count={map.count}
+        cores={idsOf(map)}
         siblings={map.siblings}
         label="Cores"
         cell={(core, size) => {
-          const use = map.cores[core];
+          const use = coreUse(map, core);
           return use === undefined ? null : (
             <MapCell
               key={core}

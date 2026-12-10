@@ -33,6 +33,7 @@ const PinsRefusal = Schema.Struct({
   code: Schema.String,
   cores: Schema.Struct({
     count: Schema.Int,
+    usable: Schema.String,
     outOfRange: Schema.Array(Schema.Int),
     pinned: Schema.Int,
     cpuMillis: Schema.Int,
@@ -108,7 +109,7 @@ layer(TestStore.platform, { buildPerTest: true })("core pinning", (it) => {
           );
           assert.strictEqual(missing.code, "cpu_pin_out_of_range");
           assert.deepStrictEqual(missing.cores.outOfRange, [4000, 4001]);
-          assert.isBelow(missing.cores.count, 4000);
+          assert.deepStrictEqual([missing.cores.count, missing.cores.usable], [8, "0-7"]);
 
           const crowded = yield* pin(send, admin, first.id, {
             cpuPins: [0],
@@ -125,8 +126,56 @@ layer(TestStore.platform, { buildPerTest: true })("core pinning", (it) => {
             limits: { cpuMillis: 2000, memoryMiB: 1024, pidsLimit: 512 },
           }).pipe(Effect.flatMap((sent) => as(PinsRefusal)(sent.json)));
           assert.strictEqual(raised.code, "cpu_limit_exceeds_pins");
+          assert.deepStrictEqual(
+            [raised.cores.count, raised.cores.usable],
+            [8, "0-7"],
+            "the node's real count, though the pins did not change",
+          );
         }),
       ),
+    );
+
+    it.effect(
+      "checks pins against the cores the node offers when they skip IDs, read at each edit",
+      () => {
+        const host = TestLifecycle.settableCores({ usable: [0, 1, 3] });
+        return TestLifecycle.world(
+          ({ org }) =>
+            Effect.gen(function* () {
+              const { send } = yield* harness;
+              const admin = yield* signIn(send);
+              const { first } = yield* seed(send, admin, org);
+
+              const gap = yield* pin(send, admin, first.id, { cpuPins: [2, 3] }).pipe(
+                Effect.flatMap((sent) => as(PinsRefusal)(sent.json)),
+              );
+              assert.strictEqual(gap.code, "cpu_pin_out_of_range");
+              assert.deepStrictEqual(
+                [gap.cores.count, gap.cores.usable, gap.cores.outOfRange],
+                [3, "0-1,3", [2]],
+              );
+              yield* answers(pin(send, admin, first.id, { cpuPins: [1, 3] }), 200);
+
+              const map = yield* send("/v1/node/cores", { cookie: admin }).pipe(
+                Effect.flatMap((sent) => decodeCores(sent.json)),
+              );
+              assert.strictEqual(map.count, 3);
+              assert.deepStrictEqual(
+                Arr.map(map.cores, (use) => [use.core, use.pinned.length]),
+                [
+                  [0, 0],
+                  [1, 1],
+                  [3, 1],
+                ],
+              );
+
+              // The VM grows core 2 back: the next edit sees it without a restart.
+              yield* host.set({ usable: [0, 1, 2, 3] });
+              yield* answers(pin(send, admin, first.id, { cpuPins: [2, 3] }), 200);
+            }),
+          { cores: host.cores },
+        );
+      },
     );
 
     it.effect("files the change in History and starts the container on its cores", () =>

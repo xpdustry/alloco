@@ -6,6 +6,7 @@
  * reconciliation sweeps in between (including immediate sweeps on host wake or operation lock changes).
  * Rejects rootless daemons without mutating state.
  */
+import { CpuSet } from "@alloco/contract/pure";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -20,6 +21,7 @@ import * as Stream from "effect/Stream";
 
 import { BuildDisks } from "#builds/BuildDisks.ts";
 import * as BuildObjects from "#builds/BuildObjects.ts";
+import { HostCores } from "#catalog/NodeCores.ts";
 import { Engine } from "#engine/Engine.ts";
 import { EngineOffline } from "#engine/Errors.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
@@ -83,6 +85,8 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
   const readDb = yield* ReadDb;
   const buildDisks = yield* BuildDisks;
   const logger = yield* Logger;
+  const hostCores = yield* HostCores;
+  const coresSeen = yield* Ref.make<string | null>(null);
   const status = yield* Ref.make<EngineStatus>("offline");
   const passes = yield* Ref.make(0);
   const reconciles = yield* Ref.make(0);
@@ -123,6 +127,19 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
 
   const monoMillis = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n));
 
+  /** Docker counts CPUs its own way; a count unlike the usable cores is worth one line, once. */
+  const noteCores = Effect.fn("EngineWatcher.noteCores")(function* (engineCpus: number) {
+    const { usable } = yield* hostCores.read;
+    const seen = `${engineCpus}/${CpuSet.format(usable)}`;
+    if (engineCpus === 0 || engineCpus === usable.length) return;
+    if ((yield* Ref.getAndSet(coresSeen, seen)) === seen) return;
+    yield* logger.emit(
+      "node.cores.differ",
+      { engineCpus, usable: CpuSet.format(usable), count: usable.length },
+      "info",
+    );
+  });
+
   const verify = Effect.gen(function* () {
     const info = yield* engine.ping.pipe(Effect.andThen(engine.info), Effect.option);
     if (Option.isNone(info)) {
@@ -135,6 +152,7 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
       return false;
     }
     yield* Ref.set(status, "ready");
+    yield* noteCores(info.value.ncpu);
     return true;
   });
 

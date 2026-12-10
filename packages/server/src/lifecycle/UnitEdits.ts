@@ -349,8 +349,8 @@ const admitPins = Effect.fn("UnitEdits.admitPins")(function* (
   const repinned = !samePins(pins, unit.cpuPins);
   if (repinned || limits !== undefined) {
     // Pins a node no longer has stay until they change: they keep a limit edit possible.
-    const within = repinned ? cores : { count: Number.MAX_SAFE_INTEGER };
-    yield* checkPins(pins, (limits ?? unit.limits).cpuMillis, within);
+    const offered = yield* cores.read;
+    yield* checkPins(pins, (limits ?? unit.limits).cpuMillis, offered, repinned);
   }
   return repinned;
 });

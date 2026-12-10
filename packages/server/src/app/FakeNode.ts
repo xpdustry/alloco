@@ -2,6 +2,7 @@
 import * as NodeHttp from "node:http";
 
 import { type Catalog, type Ids, Ownership } from "@alloco/contract";
+import { CpuSet } from "@alloco/contract/pure";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -26,7 +27,7 @@ import * as WebSocketTransport from "#api/WebSocketTransport.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import * as DnsCheck from "#catalog/DnsCheck.ts";
 import * as GatewayLayer from "#catalog/GatewayLayer.ts";
-import { HostCores } from "#catalog/NodeCores.ts";
+import { type CoreSet, fixedCores, HostCores, siblingsOf } from "#catalog/NodeCores.ts";
 import * as NodeIdentity from "#catalog/NodeIdentity.ts";
 import { Projects } from "#catalog/Projects.ts";
 import { Recipes } from "#catalog/Recipes.ts";
@@ -102,20 +103,29 @@ export interface Options {
   readonly origins?: ReadonlyArray<URL> | undefined;
   /** How long a `*.slow.*` archive job and a release update take; 4 seconds unless given. */
   readonly slow?: Duration.Duration | undefined;
-  /** How many logical cores the node says it has, as SMT pairs (`n` and `n + count / 2`) when even; 16 unless given. */
-  readonly cores?: number | undefined;
+  /**
+   * The cores the node offers: a count (`16`, the default) or a cpulist whose IDs may skip
+   * (`0-1,3`). Cores `n` and `n + half` of the highest ID pair as SMT threads, as Linux numbers them on x86.
+   */
+  readonly cores?: string | undefined;
 }
 
-const DEFAULT_CORES = 16;
+const DEFAULT_CORES = "16";
 
-/** Pairs each core with the one half the count above it, as Linux numbers SMT threads on x86. */
-const fakeCores = (count: number): HostCores => {
-  const half = count / 2;
+const fakeCores = (spec: string): CoreSet => {
+  const parsed = CpuSet.parseList(spec);
+  const usable = /^\d+$/u.test(spec)
+    ? Arr.range(0, Math.max(Number(spec), 1) - 1)
+    : parsed.ok
+      ? parsed.cores
+      : [0];
+  const total = (usable.at(-1) ?? 0) + 1;
+  const half = total / 2;
   return {
-    count,
+    usable,
     siblings:
-      count >= 4 && count % 2 === 0
-        ? Arr.map(Arr.range(0, half - 1), (core) => [core, core + half])
+      total >= 4 && total % 2 === 0
+        ? siblingsOf(usable, (core) => [core % half, (core % half) + half])
         : undefined,
   };
 };
@@ -125,25 +135,25 @@ const pinSeeded = Effect.fn("FakeNode.pinSeeded")(function* (
   admin: PrincipalLoader.Principal,
   project: Ids.ProjectId,
 ) {
-  const { count } = yield* HostCores;
-  const half = Math.floor(count / 2);
-  const on = (cores: ReadonlyArray<number>) =>
-    [...new Set(Arr.map(cores, (core) => core % count))].sort((a, b) => a - b);
+  const { usable } = yield* (yield* HostCores).read;
+  const half = Math.floor(usable.length / 2);
+  const on = (at: ReadonlyArray<number>) =>
+    CpuSet.normalize(Arr.map(at, (index) => usable[index % usable.length] ?? 0));
   const pins: Readonly<Record<string, ReadonlyArray<number>>> = {
     paper: on([0, 1, half, half + 1]),
     map: on([half + 1, 2, half + 2]),
     lobby: on([3, half + 3]),
   };
   const changes = yield* UnitChanges;
+  const reconciler = yield* UnitReconciler;
   const { value: units } = yield* (yield* Units).list(admin, project);
   for (const unit of units) {
     const cpuPins = pins[unit.name];
     if (cpuPins === undefined) continue;
     yield* changes.update(admin, unit.id, { revision: unit.revision, cpuPins });
+    // Paper started before it was pinned: restart it onto its cores.
+    if (unit.name === "paper") yield* reconciler.restart(admin, unit.id);
   }
-  const paper = Arr.findFirst(units, (unit) => unit.name === "paper");
-  // Paper started before it was pinned: restart it onto its cores.
-  if (paper._tag === "Some") yield* (yield* UnitReconciler).restart(admin, paper.value.id);
 });
 
 const PASSWD = `root:x:0:0:root:/root:/bin/bash
@@ -432,7 +442,7 @@ export const layer = (options: Options) => {
     Layer.provide(Logger.keepingLayer(LogFile.writer(logDirOf(options)).write)),
     Layer.provideMerge(NodeFileSystem.layer),
     Layer.provideMerge(NodePath.layer),
-    Layer.provide(Layer.succeed(HostCores, fakeCores(options.cores ?? DEFAULT_CORES))),
+    Layer.provide(Layer.succeed(HostCores, fixedCores(fakeCores(options.cores ?? DEFAULT_CORES)))),
   );
 };
 

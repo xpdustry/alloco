@@ -1,0 +1,64 @@
+import { CpuSet } from "@alloco/contract/pure";
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+
+import { checkPins, missingPins, siblingsOf, usableOf } from "./NodeCores.ts";
+
+const list = (text: string) => {
+  const parsed = CpuSet.parseList(text);
+  if (!parsed.ok) throw new Error(parsed.reason);
+  return parsed.cores;
+};
+
+describe("the node's usable cores", () => {
+  it("reads an online list whose IDs skip", () => {
+    assert.deepStrictEqual(list("0-1,3"), [0, 1, 3]);
+    assert.deepStrictEqual(list("0-3,8-11"), [0, 1, 2, 3, 8, 9, 10, 11]);
+  });
+
+  it("keeps the online cores within alloco's cpuset, or every online core without one", () => {
+    assert.deepStrictEqual(usableOf(list("0-1,3"), list("0-7")), [0, 1, 3]);
+    assert.deepStrictEqual(usableOf(list("0-7"), list("2-3,6")), [2, 3, 6]);
+    assert.deepStrictEqual(usableOf(list("0-1,3"), undefined), [0, 1, 3]);
+    assert.deepStrictEqual(usableOf(list("0-1"), list("4-5")), [0, 1], "never no core at all");
+  });
+
+  it("groups SMT siblings among usable cores, and lets a core sysfs omits stand alone", () => {
+    const listed = (core: number) => (core === 3 ? undefined : [core % 2, (core % 2) + 2]);
+    assert.deepStrictEqual(siblingsOf([0, 1, 2, 3], listed), [
+      [0, 2],
+      [1, 3],
+    ]);
+    assert.deepStrictEqual(siblingsOf([0, 1, 3], listed), [[0], [1, 3]]);
+    assert.deepStrictEqual(siblingsOf([0, 1, 2], listed), [[0, 2], [1]]);
+    assert.isUndefined(siblingsOf([0, 1], () => undefined));
+  });
+
+  it.effect("validates pins against the usable set, not a count", () =>
+    Effect.gen(function* () {
+      const cores = { usable: [0, 1, 3] };
+      assert.deepStrictEqual(missingPins([1, 2, 3], cores), [2]);
+      yield* checkPins([0, 3], 2000, cores);
+      const refused = yield* Effect.flip(checkPins([2], 1000, cores));
+      assert.strictEqual(refused.code, "cpu_pin_out_of_range");
+      assert.deepStrictEqual(refused.cores, {
+        count: 3,
+        usable: "0-1,3",
+        outOfRange: [2],
+        pinned: 1,
+        cpuMillis: 1000,
+      });
+      assert.include(refused.detail, "offers cores 0-1,3; it has no core 2");
+    }),
+  );
+
+  it.effect("weighs a limit against pins the node lost, without refusing them", () =>
+    Effect.gen(function* () {
+      const cores = { usable: [0, 1] };
+      yield* checkPins([2], 1000, cores, false);
+      const refused = yield* Effect.flip(checkPins([2], 1500, cores, false));
+      assert.strictEqual(refused.code, "cpu_limit_exceeds_pins");
+      assert.strictEqual(refused.cores?.count, 2, "the real count, not a sentinel");
+    }),
+  );
+});

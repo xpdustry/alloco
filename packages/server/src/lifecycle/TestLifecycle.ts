@@ -18,6 +18,7 @@ import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as BuildLogs from "#builds/BuildLogs.ts";
 import * as BuildSteps from "#builds/BuildSteps.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
+import { type CoreSet, fixedCores, HostCores } from "#catalog/NodeCores.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import * as ConsoleBrokerLayer from "#console/ConsoleBroker.ts";
@@ -89,7 +90,22 @@ export interface Options {
   readonly readOverlay?: CaddySync.CaddySyncOptions["readOverlay"];
   /** The gateway's periodic pass, off unless a test watches for it. */
   readonly checkEvery?: CaddySync.CaddySyncOptions["checkEvery"];
+  /** The node's cores; eight, `0-7`, without SMT unless given, whatever the host running the test has. */
+  readonly cores?: HostCores;
 }
+
+/** Cores a test changes while the node runs, as a VM that loses some. */
+export const settableCores = (initial: CoreSet) => {
+  const now = { cores: initial };
+  const cores: HostCores = { read: Effect.sync(() => now.cores) };
+  return {
+    cores,
+    set: (next: CoreSet) =>
+      Effect.sync(() => {
+        now.cores = next;
+      }),
+  };
+};
 
 const workersOf = (helpers: Helpers | undefined) =>
   helpers === undefined
@@ -163,6 +179,9 @@ const zone = (directory: string, options: Options) => {
     Layer.provideMerge(workersOf(options.helpers)),
     Layer.provideMerge(FakeHost.layer),
     Layer.provideMerge(silent),
+    Layer.provideMerge(
+      Layer.succeed(HostCores, options.cores ?? fixedCores({ usable: Arr.range(0, 7) })),
+    ),
   );
 };
 

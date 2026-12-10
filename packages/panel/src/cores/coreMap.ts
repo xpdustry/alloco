@@ -16,22 +16,37 @@ export const labelled = (count: number, core: number) => !condensed(count) || co
 
 /**
  * The cores as the grid draws them: one group per physical core, its SMT siblings side by side,
- * ordered by its lowest core. Without sibling groups each core stands alone.
+ * ordered by its lowest core. Without sibling groups each core stands alone. `cores` are the IDs
+ * the node offers, which may skip (`0-1,3`).
  */
 export const groupsOf = (
-  count: number,
+  cores: ReadonlyArray<number>,
   siblings: ReadonlyArray<ReadonlyArray<number>> | undefined,
 ): ReadonlyArray<ReadonlyArray<number>> => {
+  const offered = new Set(cores);
   const placed = new Set<number>();
   const groups: Array<ReadonlyArray<number>> = [];
   for (const group of siblings ?? []) {
-    const inside = CpuSet.normalize(group.filter((core) => core < count && !placed.has(core)));
+    const inside = CpuSet.normalize(group.filter((core) => offered.has(core) && !placed.has(core)));
     for (const core of inside) placed.add(core);
     if (inside.length > 0) groups.push(inside);
   }
-  for (let core = 0; core < count; core++) if (!placed.has(core)) groups.push([core]);
+  for (const core of cores) if (!placed.has(core)) groups.push([core]);
   return groups.sort((a, b) => (a[0] ?? 0) - (b[0] ?? 0));
 };
+
+/** The core IDs the map offers, ascending. */
+export const idsOf = (map: NodeCores) => map.cores.map((use) => use.core);
+
+/** `pins` without the cores the node no longer offers. */
+export const offeredPins = (map: NodeCores, pins: ReadonlyArray<number>) => {
+  const offered = new Set(idsOf(map));
+  return pins.filter((core) => offered.has(core));
+};
+
+/** What `core` holds, by its ID. */
+export const coreUse = (map: NodeCores | undefined, core: number) =>
+  map?.cores.find((use) => use.core === core);
 
 /** Chart inks first, then the other theme tones; past them, colours repeat. */
 const INKS = [
@@ -103,7 +118,7 @@ export const describeCore = (use: Schemas["CoreUse"]) => {
 
 /** The other servers pinned to `core`, leaving out `self`. */
 export const othersOn = (map: NodeCores | undefined, core: number, self: string) =>
-  (map?.cores[core]?.pinned ?? []).filter(
+  (coreUse(map, core)?.pinned ?? []).filter(
     (pinner) => pinner.kind === "hidden" || pinner.unitId !== self,
   );
 

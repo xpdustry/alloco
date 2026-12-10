@@ -1,3 +1,4 @@
+import { CpuSet } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
@@ -5,7 +6,14 @@ import { useOrgUsageIfReadable } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { nodeCoresQuery } from "../api/node.ts";
 import { CoreGrid, ToggleCell } from "../cores/CoreGrid.tsx";
-import { othersOn, pinnerName, pinsProblem, togglePin } from "../cores/coreMap.ts";
+import {
+  idsOf,
+  offeredPins,
+  othersOn,
+  pinnerName,
+  pinsProblem,
+  togglePin,
+} from "../cores/coreMap.ts";
 import { limitsDraftOf, limitsOf } from "../org/budget.ts";
 import { LimitSliders } from "../org/LimitSliders.tsx";
 import { processesProblem } from "../projects/limits.ts";
@@ -145,18 +153,20 @@ export function PinGrid({
   readonly onChange: (pins: ReadonlyArray<number>) => void;
 }) {
   const shared = sharing(map, pins, self);
+  const kept = offeredPins(map, pins);
+  const gone = pins.filter((core) => !kept.includes(core));
   return (
     <div className="flex flex-col gap-3 sm:col-span-3">
       <div className="flex items-center justify-between gap-3">
         <p className="text-sm tabular-nums" aria-live="polite">
-          {pins.length === 0 ? "Any core" : `${pins.length} of ${map.count} cores`}
+          {kept.length === 0 ? "Any core" : `${kept.length} of ${map.count} cores`}
         </p>
         <Button variant="ghost" size="sm" disabled={pins.length === 0} onClick={() => onChange([])}>
           Pin none
         </Button>
       </div>
       <CoreGrid
-        count={map.count}
+        cores={idsOf(map)}
         siblings={map.siblings}
         label="Pinned cores"
         cell={(core, size) => (
@@ -176,6 +186,11 @@ export function PinGrid({
           ? "A dot marks a core other servers are pinned to."
           : `Shares cores with ${shared.join(", ")}.`}
       </p>
+      {gone.length === 0 ? null : (
+        <p role="alert" className="text-xs text-destructive">
+          {`Core ${CpuSet.format(gone)} ${gone.length === 1 ? "is" : "are"} no longer on this node: saving drops ${gone.length === 1 ? "it" : "them"}.`}
+        </p>
+      )}
     </div>
   );
 }
@@ -191,14 +206,15 @@ export function PinCoresDialog({
   const cores = useQuery(nodeCoresQuery);
   const save = useUnitSave(unit, { restarts: true, onDone: onClose });
   const [pins, setPins] = useSeeded(save, (basis): ReadonlyArray<number> => basis.cpuPins ?? []);
-  const problem = pinsProblem(pins, save.basis.limits.cpuMillis);
+  const kept = cores.data === undefined ? pins : offeredPins(cores.data, pins);
+  const problem = pinsProblem(kept, save.basis.limits.cpuMillis);
   return (
     <EditDialog
       save={save}
       title="Pin cores"
       description={`Only the cores you pick run ${unit.name}, within its CPU limit. Applies when it next starts or restarts.`}
       valid={problem === null && cores.data !== undefined}
-      edit={() => ({ cpuPins: pins.length === 0 ? null : [...pins] })}
+      edit={() => ({ cpuPins: kept.length === 0 ? null : [...kept] })}
       onClose={onClose}
     >
       <Loaded query={cores} className="sm:col-span-3">

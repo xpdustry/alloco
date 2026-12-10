@@ -3,9 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   describeCore,
   groupsOf,
+  idsOf,
   labelled,
   legendOf,
   type NodeCores,
+  offeredPins,
   pinsProblem,
   pinsText,
   tallyOf,
@@ -40,12 +42,23 @@ const map: NodeCores = {
 
 describe("cores/coreMap", () => {
   it("groups SMT siblings by physical core, and lone cores alone", () => {
-    expect(groupsOf(4, map.siblings)).toEqual([
+    expect(groupsOf([0, 1, 2, 3], map.siblings)).toEqual([
       [0, 2],
       [1, 3],
     ]);
-    expect(groupsOf(3, undefined)).toEqual([[0], [1], [2]]);
-    expect(groupsOf(3, [[2, 0]])).toEqual([[0, 2], [1]]);
+    expect(groupsOf([0, 1, 2], undefined)).toEqual([[0], [1], [2]]);
+    expect(groupsOf([0, 1, 2], [[2, 0]])).toEqual([[0, 2], [1]]);
+  });
+
+  it("draws only the cores the node offers when their IDs skip", () => {
+    expect(groupsOf([0, 1, 3], map.siblings)).toEqual([[0], [1, 3]]);
+    expect(groupsOf([0, 1, 3], undefined)).toEqual([[0], [1], [3]]);
+    const gapped: NodeCores = {
+      count: 2,
+      cores: map.cores.filter((use) => use.core === 0 || use.core === 3),
+    };
+    expect(idsOf(gapped)).toEqual([0, 3]);
+    expect(offeredPins(gapped, [0, 1, 3])).toEqual([0, 3]);
   });
 
   it("keeps every number up to 64 cores, then every eighth", () => {

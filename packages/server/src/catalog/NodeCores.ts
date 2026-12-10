@@ -1,7 +1,7 @@
 /**
  * The node's logical cores, the servers pinned to each, and the checks a pinning must pass.
  */
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- read once, synchronously, as a `Context.Reference` default.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- small sysfs and cgroup files, read synchronously by the `Context.Reference` default.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 
@@ -21,57 +21,133 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import { Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
-export interface HostCores {
-  readonly count: number;
-  /** SMT sibling groups, one per physical core; absent when the node cannot tell or has no SMT. */
+export interface CoreSet {
+  /** The cores alloco may pin to, ascending: online, and within the cpuset alloco itself runs under. IDs may skip (`0-1,3`). */
+  readonly usable: ReadonlyArray<number>;
+  /** SMT sibling groups among `usable`, one per physical core; absent when the node cannot tell or has no SMT. */
   readonly siblings?: ReadonlyArray<ReadonlyArray<number>> | undefined;
 }
 
-const SYS_CPU = "/sys/devices/system/cpu";
+export interface HostCores {
+  /** Reads the cores now: a VM or a cgroup may take some away while alloco runs. */
+  readonly read: Effect.Effect<CoreSet>;
+}
 
-const siblingsOf = (count: number): HostCores["siblings"] => {
-  const groups = new Map<string, ReadonlyArray<number>>();
-  for (let core = 0; core < count; core++) {
-    let text: string;
-    try {
-      text = NodeFS.readFileSync(`${SYS_CPU}/cpu${core}/topology/thread_siblings_list`, "utf8");
-    } catch {
-      return undefined;
-    }
-    const parsed = CpuSet.parse(text.trim());
-    if (!parsed.ok) return undefined;
-    groups.set(CpuSet.format(parsed.cores), parsed.cores);
+const SYS_CPU = "/sys/devices/system/cpu";
+const CGROUP = "/sys/fs/cgroup";
+
+const readText = (path: string) => {
+  try {
+    return NodeFS.readFileSync(path, "utf8");
+  } catch {
+    return undefined;
   }
-  const all = [...groups.values()];
+};
+
+const readList = (path: string) => {
+  const text = readText(path)?.trim();
+  if (text === undefined || text === "") return undefined;
+  const parsed = CpuSet.parseList(text);
+  return parsed.ok ? parsed.cores : undefined;
+};
+
+/** `online` within `effective`, as the kernel lets alloco's containers use them; `online` when they share none. */
+export const usableOf = (
+  online: ReadonlyArray<number>,
+  effective: ReadonlyArray<number> | undefined,
+): ReadonlyArray<number> => {
+  if (effective === undefined) return online;
+  const within = new Set(effective);
+  const both = Arr.filter(online, (core) => within.has(core));
+  return both.length > 0 ? both : online;
+};
+
+/** Groups `usable` by `listed(core)` (a `thread_siblings_list`); a core the kernel lists nothing for stands alone. */
+export const siblingsOf = (
+  usable: ReadonlyArray<number>,
+  listed: (core: number) => ReadonlyArray<number> | undefined,
+): CoreSet["siblings"] => {
+  const inside = new Set(usable);
+  const placed = new Set<number>();
+  const all: Array<ReadonlyArray<number>> = [];
+  for (const core of usable) {
+    if (placed.has(core)) continue;
+    const group = Arr.filter(
+      CpuSet.normalize([core, ...(listed(core) ?? [])]),
+      (each) => inside.has(each) && !placed.has(each),
+    );
+    for (const each of group) placed.add(each);
+    all.push(group);
+  }
   return Arr.some(all, (group) => group.length > 1)
     ? [...all].sort((a, b) => (a[0] ?? 0) - (b[0] ?? 0))
     : undefined;
 };
 
-/** What the kernel lists, read once: `os.cpus()` names every online core, whatever alloco's own affinity. */
-const readHostCores = (): HostCores => {
-  const count = Math.max(NodeOS.cpus().length, NodeOS.availableParallelism(), 1);
-  return { count, siblings: siblingsOf(count) };
+/** cgroup v2: `0::/path` in `/proc/self/cgroup`; the root cgroup's list when alloco's own has none. */
+const effectiveCpuset = () => {
+  const own = readText("/proc/self/cgroup")
+    ?.split("\n")
+    .find((line) => line.startsWith("0::"))
+    ?.slice(3)
+    .trim();
+  const ownList =
+    own === undefined || own === "/"
+      ? undefined
+      : readList(`${CGROUP}${own}/cpuset.cpus.effective`);
+  return ownList ?? readList(`${CGROUP}/cpuset.cpus.effective`);
 };
 
+const readHostCores = (): CoreSet => {
+  const online =
+    readList(`${SYS_CPU}/online`) ?? Arr.range(0, Math.max(NodeOS.cpus().length, 1) - 1);
+  const usable = usableOf(online, effectiveCpuset());
+  return {
+    usable,
+    siblings: siblingsOf(usable, (core) =>
+      readList(`${SYS_CPU}/cpu${core}/topology/thread_siblings_list`),
+    ),
+  };
+};
+
+/** Cores that never change, as tests and the fake node declare them. */
+export const fixedCores = (cores: CoreSet): HostCores => ({ read: Effect.succeed(cores) });
+
 export const HostCores = Context.Reference<HostCores>("alloco/catalog/HostCores", {
-  defaultValue: readHostCores,
+  defaultValue: () => ({ read: Effect.sync(readHostCores) }),
 });
 
-/** Refuses pins the node lacks, or a CPU limit more than a whole core per pinned core. */
+/** The pins `cores` lacks. */
+export const missingPins = (pins: Catalog.CpuPins, cores: CoreSet) => {
+  const usable = new Set(cores.usable);
+  return Arr.filter(pins, (core) => !usable.has(core));
+};
+
+/**
+ * Refuses pins the node lacks (unless `ranged` is off, for pins that did not change), or a CPU
+ * limit more than a whole core per pinned core.
+ */
 export const checkPins = (
   pins: Catalog.CpuPins | null,
   cpuMillis: number,
-  cores: HostCores,
+  cores: CoreSet,
+  ranged = true,
 ): Effect.Effect<void, Invalid> => {
   if (pins === null) return Effect.void;
-  const outOfRange = Arr.filter(pins, (core) => core >= cores.count);
-  const issue = { count: cores.count, outOfRange, pinned: pins.length, cpuMillis };
+  const outOfRange = ranged ? missingPins(pins, cores) : [];
+  const usable = CpuSet.format(cores.usable);
+  const issue = {
+    count: cores.usable.length,
+    usable,
+    outOfRange,
+    pinned: pins.length,
+    cpuMillis,
+  };
   if (outOfRange.length > 0) {
     return Effect.fail(
       Invalid.make({
         code: "cpu_pin_out_of_range",
-        detail: `The node has cores 0 to ${cores.count - 1}; it has no core ${CpuSet.format(outOfRange)}.`,
+        detail: `The node offers cores ${usable}; it has no core ${CpuSet.format(outOfRange)}.`,
         cores: issue,
       }),
     );
@@ -107,7 +183,7 @@ export class NodeCores extends Context.Service<NodeCores, Shape>()("alloco/catal
 
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
-  const cores = yield* HostCores;
+  const host = yield* HostCores;
 
   const pinned = SqlClient.SqlClient.use(
     (sql) => sql`
@@ -154,6 +230,7 @@ const make = Effect.gen(function* () {
               })),
             { concurrency: 1 },
           );
+          const cores = yield* host.read;
           return coreMap(cores, pinners);
         }),
       ),
@@ -163,17 +240,17 @@ const make = Effect.gen(function* () {
   return NodeCores.of({ read });
 });
 
-/** Every core in order, with the servers pinned to it; more than one running there oversubscribes it. */
+/** Every usable core in order, with the servers pinned to it; more than one running there oversubscribes it. */
 const coreMap = (
-  cores: HostCores,
+  cores: CoreSet,
   pinners: ReadonlyArray<{
     readonly pins: Catalog.CpuPins;
     readonly pinner: Catalog.CorePinner;
   }>,
 ): Catalog.NodeCores => ({
-  count: cores.count,
+  count: cores.usable.length,
   ...(cores.siblings === undefined ? {} : { siblings: cores.siblings }),
-  cores: Arr.map(Arr.range(0, cores.count - 1), (core) => {
+  cores: Arr.map(cores.usable, (core) => {
     const pinned = Arr.filterMap(pinners, (each) =>
       each.pins.includes(core) ? Result.succeed(each.pinner) : Result.failVoid,
     );

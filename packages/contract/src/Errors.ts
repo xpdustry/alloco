@@ -113,7 +113,7 @@ export const ValidationCode = Schema.Literals([
 ]).annotate({
   identifier: "ValidationCode",
   description:
-    "`cpu_pin_out_of_range`: a pinned core is not on the node; `cpu_limit_exceeds_pins`: the CPU limit is more than 1000 millicores per pinned core. Both come with `cores`.",
+    "`cpu_pin_out_of_range`: a pinned core is not one the node offers; `cpu_limit_exceeds_pins`: the CPU limit is more than 1000 millicores per pinned core. Both come with `cores`.",
 });
 export type ValidationCode = typeof ValidationCode.Type;
 
@@ -169,7 +169,10 @@ export class Busy extends HttpApiError.Problem<Busy>()(
 ) {}
 
 export const CorePinsIssue = Schema.Struct({
-  count: Schema.Int.annotate({ description: "How many logical cores the node has." }),
+  count: Schema.Int.annotate({ description: "How many logical cores the node offers to pin to." }),
+  usable: Schema.String.annotate({
+    description: "The cores the node offers to pin to, as a cpulist (`0-1,3`); IDs may skip.",
+  }),
   outOfRange: Schema.Array(Schema.Int).annotate({
     description: "The pinned cores the node does not have.",
   }),

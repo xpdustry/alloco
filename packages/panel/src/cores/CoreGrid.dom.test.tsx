@@ -22,13 +22,16 @@ const unit = (unitId: string, name: string, running = true): Pinner => ({
 const PAPER = unit(SELF, "paper");
 const MAP = unit("unt_02m83gn9e8ef7bz15dxksj99sv", "map");
 
-const node = (pinned: Record<number, Array<Pinner>>): NodeCores => ({
-  count: 4,
+const node = (
+  pinned: Record<number, Array<Pinner>>,
+  offered: ReadonlyArray<number> = [0, 1, 2, 3],
+): NodeCores => ({
+  count: offered.length,
   siblings: [
     [0, 2],
     [1, 3],
   ],
-  cores: [0, 1, 2, 3].map((core) => {
+  cores: offered.map((core) => {
     const on = pinned[core] ?? [];
     return {
       core,
@@ -99,6 +102,19 @@ describe("PinGrid", () => {
     expect(host.textContent).toContain("Shares cores with hub/map (1).");
   });
 
+  it("offers only the cores the node has when their IDs skip, labelled by ID", async () => {
+    const host = await mount(<Pins map={node({ 3: [MAP] }, [0, 1, 3])} seed={[2, 3]} />);
+    const groups = [...host.querySelectorAll('[role="group"] > div')].map((group) =>
+      [...group.querySelectorAll("button")].map((button) => button.textContent),
+    );
+    expect(groups).toEqual([["0"], ["1", "3"]]);
+    expect(cell(host, 2)).toBeUndefined();
+    expect(host.textContent).toContain("1 of 3 cores");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      "Core 2 is no longer on this node: saving drops it.",
+    );
+  });
+
   it("clears every pin with Pin none", async () => {
     const host = await mount(<Pins map={node({})} seed={[0, 1, 3]} />);
     const none = [...host.querySelectorAll("button")].find((b) => b.textContent === "Pin none");
@@ -121,6 +137,12 @@ describe("CoreMap", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("Core 1");
     expect(host.textContent).toContain("paper");
     expect(host.textContent).toContain("Another organisation");
+  });
+
+  it("finds a selected core by its ID when IDs skip", async () => {
+    const host = await mount(<CoreMap map={node({ 3: [MAP] }, [0, 1, 3])} />);
+    await press(cell(host, 3));
+    expect(host.querySelector('[aria-live="polite"]')?.textContent).toContain("map");
   });
 
   it("stays quiet without oversubscription", async () => {
