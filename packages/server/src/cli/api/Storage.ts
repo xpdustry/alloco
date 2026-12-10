@@ -10,6 +10,7 @@ import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
 import { usage } from "./Exit.ts";
 import * as Render from "./Render.ts";
+import { transfers } from "./VolumeTransfers.ts";
 
 const ownerText = (volume: Runtime.Volume) =>
   volume.ownerUid === null || volume.ownerGid === null
@@ -203,5 +204,6 @@ export const volume = Command.make("volume").pipe(
     volumeUsage,
     volumeDelete,
     volumeBackupPolicy,
+    ...transfers,
   ]),
 );

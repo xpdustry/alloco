@@ -21,7 +21,7 @@ const sizeText = (bytes: number | null) => (bytes === null ? "-" : Bytes.format(
 
 const showBackups = Render.answer(Backups.BackupList, (list) =>
   Render.table(
-    ["BACKUP", "KIND", "STATE", "VOLUME", "SIZE", "MANAGED FILES", "CREATED"],
+    ["BACKUP", "KIND", "STATE", "VOLUME", "SIZE", "MANAGED FILES", "CREATED", "EXPIRES"],
     Arr.map(list.backups, (backup) => [
       backup.id,
       backup.kind,
@@ -30,6 +30,7 @@ const showBackups = Render.answer(Backups.BackupList, (list) =>
       sizeText(backup.sizeBytes),
       backup.includesManagedFiles ? "included" : "-",
       Render.when(backup.createdAt),
+      Render.when(backup.expiresAt),
     ]),
   ),
 );
@@ -49,10 +50,12 @@ const showBackup = Render.answer(Backups.BackupSnapshot, ({ backup }) =>
     ["policy", Render.orDash(backup.policyId)],
     ["destination", destinationText(backup.destination)],
     ["size", sizeText(backup.sizeBytes)],
+    ["format", Render.orDash(backup.format)],
     ["sha-256", Render.orDash(backup.sha256)],
     ["managed files", backup.includesManagedFiles ? "included" : "excluded"],
     ["created", Render.when(backup.createdAt)],
     ["finished", Render.when(backup.finishedAt)],
+    ["expires", Render.when(backup.expiresAt)],
   ]),
 );
 
@@ -67,7 +70,7 @@ const backupGet = Command.make("get", { backup: backupId }, ({ backup }) =>
 ).pipe(Command.withDescription("Show a backup's state, size, checksum, and destination"));
 
 const backupCreate = Command.make("create", { volume: Args.volume }, ({ volume }) =>
-  Calls.send((api) => api.backups.backUpVolume({ params: { volumeId: volume } })).pipe(
+  Calls.send((api) => api.backups.backUpVolume({ params: { volumeId: volume }, query: {} })).pipe(
     Effect.flatMap(showAccepted),
   ),
 ).pipe(Command.withDescription("Start an immediate volume backup"));

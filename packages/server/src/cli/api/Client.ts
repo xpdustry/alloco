@@ -30,16 +30,27 @@ const authorize =
   };
 
 /** Disables automatic redirects so 307/308 responses cannot replay credentials or request bodies to another origin. */
+const transformFor = (connection: Credentials.Connection) => (client: HttpClient.HttpClient) =>
+  client.pipe(
+    HttpClient.mapRequest(authorize(connection)),
+    HttpClient.transformResponse((effect) =>
+      Effect.provideService(effect, FetchHttpClient.RequestInit, { redirect: "manual" }),
+    ),
+  );
+
 export const make = (connection: Credentials.Connection) =>
   HttpApiClient.make(Api, {
     baseUrl: connection.server.origin,
-    transformClient: (client) =>
-      client.pipe(
-        HttpClient.mapRequest(authorize(connection)),
-        HttpClient.transformResponse((effect) =>
-          Effect.provideService(effect, FetchHttpClient.RequestInit, { redirect: "manual" }),
-        ),
-      ),
+    transformClient: transformFor(connection),
   });
 
 export const connect = Effect.flatMap(Credentials.resolve, make);
+
+/** The same connection as a plain client, for a request body the typed client would buffer. */
+export const connectRaw = Effect.gen(function* () {
+  const connection = yield* Credentials.resolve;
+  const client = yield* HttpClient.HttpClient;
+  return transformFor(connection)(client).pipe(
+    HttpClient.mapRequest(HttpClientRequest.prependUrl(connection.server.origin)),
+  );
+});
