@@ -40,6 +40,11 @@ const IMAGE = ImageId.make(`sha256:${"a".repeat(64)}`);
 const STOPPED = 130;
 /** The line the HTTP server logs once it listens: the milestone a request may follow. */
 const LISTENING = "Listening on http://127.0.0.1:";
+/**
+ * Node's compile cache, shared by every boot: the first boot compiles the bundle's chunks and the
+ * rest reuse them. Entries are keyed by hash.
+ */
+const COMPILE_CACHE = `${SERVER}node_modules/.cache/boot-compile`;
 
 const freePort = Effect.callback<number>((resume) => {
   const probe = NodeNet.createServer();
@@ -113,6 +118,7 @@ const boot = Effect.fn("boot")(function* (
         env: {
           PATH: path,
           NODE_OPTIONS: "--disable-warning=ExperimentalWarning",
+          NODE_COMPILE_CACHE: COMPILE_CACHE,
           ALLOCO_DATA_DIR: dataDir,
           ALLOCO_PORT: String(port),
           ALLOCO_IMAGE: IMAGE,
@@ -191,7 +197,9 @@ const runScript = (script: string, args: ReadonlyArray<string>) =>
     },
   );
 
-describe.concurrent("the bundled node, run as the image runs it", () => {
+// One boot at a time: concurrent cold boots compile the same chunks side by side, and on a loaded
+// machine each then waits on all the others; in turn, the first warms the cache for the rest.
+describe("the bundled node, run as the image runs it", () => {
   it.live(
     "serves without Docker, alive but not ready, its first-run code private, and stops on SIGTERM",
     () =>
