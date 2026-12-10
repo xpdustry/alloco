@@ -58,7 +58,7 @@ function Choice({
       disabled={disabled}
       onClick={onPick}
       className={cn(
-        "flex min-w-0 items-center gap-3 rounded-lg border p-3 text-left transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring",
+        "flex min-w-0 items-center gap-3 rounded-lg border p-3 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/35",
         picked ? "border-primary bg-muted/50 ring-2 ring-primary/30" : "hover:bg-muted/50",
         disabled && "cursor-not-allowed opacity-60 hover:bg-transparent",
       )}
@@ -167,7 +167,7 @@ function Builds({
           type="button"
           disabled={!create.allowed}
           onClick={() => setCreating(true)}
-          className="flex min-w-0 items-center gap-3 rounded-lg border border-dashed p-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/50 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+          className="flex min-w-0 items-center gap-3 rounded-lg border border-dashed p-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/50 hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/35 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted [&_svg]:size-4">
             <Plus />

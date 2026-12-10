@@ -52,7 +52,7 @@ function Lines({ log }: { readonly log: LogSoFar }) {
         const box = event.currentTarget;
         following.current = box.scrollHeight - box.scrollTop - box.clientHeight < PINNED_PX;
       }}
-      className="min-h-0 flex-1 rounded-md border border-zinc-800 bg-zinc-950 text-zinc-200"
+      className="min-h-0 flex-1 rounded-md border border-border bg-background text-foreground"
       viewportClassName="px-4 py-3 font-mono text-xs leading-relaxed"
     >
       {log.lines.map((line) => (

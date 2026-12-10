@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 
+import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { Card } from "../ui/Card.tsx";
+import { cn } from "../ui/cn.ts";
 import { ScreenHeading } from "../ui/Page.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 
@@ -16,10 +18,15 @@ export function Doorway({
   return (
     <ScrollArea className="h-dvh">
       <main className="grid min-h-dvh place-items-center px-4 py-10">
-        <Card className={wide ? "w-full max-w-lg p-6" : "w-full max-w-sm p-6"}>
+        <Card
+          className={cn(
+            "relative w-full p-6 before:absolute before:inset-x-0 before:top-0 before:h-px before:bg-linear-to-r before:from-transparent before:via-brand/70 before:to-transparent",
+            wide ? "max-w-lg" : "max-w-sm",
+          )}
+        >
           <div className="mb-4">
-            <p className="font-mono text-sm text-muted-foreground">alloco</p>
-            <ScreenHeading className="mt-1 text-lg font-semibold">{title}</ScreenHeading>
+            <AllocoLogo open />
+            <ScreenHeading className="mt-4 text-lg">{title}</ScreenHeading>
           </div>
           {children}
         </Card>

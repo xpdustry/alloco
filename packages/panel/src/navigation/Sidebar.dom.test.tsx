@@ -83,7 +83,7 @@ const press = (target: Element) =>
     target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
   });
 
-const mount = async (me: Schemas["Me"], allowed: ReadonlyArray<string> = []) => {
+const mount = async (me: Schemas["Me"], allowed: ReadonlyArray<string> = [], open = true) => {
   vi.stubGlobal("fetch", (request: Request) => answer(request, allowed));
   globalThis.history.replaceState(null, "", `/o/${ORG}`);
   const host = document.body.appendChild(document.createElement("div"));
@@ -92,7 +92,7 @@ const mount = async (me: Schemas["Me"], allowed: ReadonlyArray<string> = []) => 
     root.render(
       <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
         <TooltipProvider>
-          <SidebarProvider>
+          <SidebarProvider defaultOpen={open}>
             <Sidebar me={me} org={ORG} route={{ page: "home", org: ORG }} />
           </SidebarProvider>
         </TooltipProvider>
@@ -130,9 +130,23 @@ describe("Sidebar (7C)", () => {
 
   it("shows Home, History and Recipes to everyone, and no Node outside the card", async () => {
     const sidebar = await mount(meWith({}));
+    const header = sidebar.host.querySelector('[data-slot="sidebar-header"]');
+    expect(header?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(header?.textContent?.trim()).toBe("alloco");
+    expect(header?.querySelector('[data-slot="alloco-logo"]')?.getAttribute("data-open")).toBe(
+      "true",
+    );
     const links = [...sidebar.host.querySelectorAll("a")].map((each) => each.textContent?.trim());
     expect(links).toEqual(expect.arrayContaining(["Home", "History", "Recipes"]));
     expect(links).not.toContain("Node");
+    await sidebar.unmount();
+  });
+
+  it("tucks the wordmark into its A on a collapsed rail", async () => {
+    const sidebar = await mount(meWith({}), [], false);
+    const logo = sidebar.host.querySelector('[data-slot="alloco-logo"]');
+    expect(logo?.getAttribute("data-open")).toBe("false");
+    expect(logo?.textContent?.trim()).toBe("alloco");
     await sidebar.unmount();
   });
 

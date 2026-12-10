@@ -184,7 +184,7 @@ export function AcceptInvite() {
   return (
     <div className="mx-auto w-full max-w-lg px-4 py-16">
       <Card className="p-6">
-        <ScreenHeading className="mb-4 text-lg font-semibold">You're invited</ScreenHeading>
+        <ScreenHeading className="mb-4 text-lg">You're invited</ScreenHeading>
         <WithInvite code={code}>
           <ProblemBanner className="mb-3" error={accept.error} />
           <Button

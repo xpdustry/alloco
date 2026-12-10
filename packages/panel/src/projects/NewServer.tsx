@@ -111,7 +111,7 @@ function StepItem({
         disabled={!open}
         aria-current={mark === "current" ? "step" : undefined}
         onClick={onPick}
-        className="flex w-full min-w-0 items-start gap-3 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring enabled:hover:opacity-80 disabled:cursor-default"
+        className="flex w-full min-w-0 items-start gap-3 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring enabled:hover:opacity-80 disabled:cursor-default"
       >
         <span
           className={cn(

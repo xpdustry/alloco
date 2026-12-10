@@ -163,7 +163,7 @@ function Track({
       <span
         aria-hidden
         className={cn(
-          "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 shadow-sm transition-all duration-150 peer-hover:scale-110 peer-focus-visible:ring-3 peer-focus-visible:ring-ring peer-disabled:opacity-50",
+          "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 shadow-sm transition-all duration-150 peer-hover:scale-110 peer-focus-visible:ring-3 peer-focus-visible:ring-ring/50 peer-disabled:opacity-50",
           thumbTone(view, uncapped),
         )}
         style={{ left: percent(at) }}
