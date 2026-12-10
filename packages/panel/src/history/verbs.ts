@@ -74,8 +74,8 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     const to = text(detail["to"]);
     const from = text(detail["from"]);
     return {
-      before: to === null ? "Unpinned" : `Pinned to cores ${to}`,
-      after: "",
+      before: to === null ? "Unpinned" : "Pinned",
+      after: to === null ? "from its cores" : `to cores ${to}`,
       glyph: "other",
       tone: "plain",
       note: from === null ? "Ran on any core" : `Was pinned to cores ${from}`,

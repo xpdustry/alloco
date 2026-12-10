@@ -17,6 +17,23 @@ describe("History lines about projects", () => {
   });
 });
 
+describe("History lines about pinned cores", () => {
+  it("name the server between the verb and the cores", () => {
+    const pinned = readVerb("unit.pins.changed", { from: null, to: "0-1,8-9" });
+    expect([pinned.before, pinned.after, pinned.note]).toEqual([
+      "Pinned",
+      "to cores 0-1,8-9",
+      "Ran on any core",
+    ]);
+    const unpinned = readVerb("unit.pins.changed", { from: "0-1", to: null });
+    expect([unpinned.before, unpinned.after, unpinned.note]).toEqual([
+      "Unpinned",
+      "from its cores",
+      "Was pinned to cores 0-1",
+    ]);
+  });
+});
+
 describe("the Console link of a History line", () => {
   const at = "2026-12-01T10:05:00.000Z";
 
