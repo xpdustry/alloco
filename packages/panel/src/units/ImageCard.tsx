@@ -3,16 +3,21 @@ import { useState, type ReactNode } from "react";
 
 import { buildsQuery, useCreateBuild } from "../api/builds.ts";
 import { useCapability } from "../api/capabilities.ts";
+import { useRedeploy } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { recipeQuery } from "../api/orgAdmin.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
+import { OperationDetail } from "../operations/OperationDetail.tsx";
+import { announce } from "../ui/Announcer.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
 import { CopyButton } from "../ui/CopyButton.tsx";
+import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
+import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { RecipeRunDialog } from "./Maintenance.tsx";
 
@@ -113,6 +118,103 @@ function Update({ unit }: { readonly unit: Unit }) {
   );
 }
 
+function RedeployDialog({ unit, onClose }: { readonly unit: Unit; readonly onClose: () => void }) {
+  const redeploy = useRedeploy(unit.id);
+  const running = unit.observedState === "running";
+  const image = unit.config?.process?.image ?? "its image";
+  const answer = redeploy.data;
+  const current = answer !== undefined && answer.operationId === null;
+  const ask = (force: boolean) =>
+    redeploy.mutate(force, {
+      onSuccess: (result) => {
+        if (result?.operationId === null) announce(`${unit.name} is up to date`);
+      },
+    });
+  if (answer !== undefined && answer.operationId !== null) {
+    return (
+      <Dialog
+        open
+        onClose={onClose}
+        title={`Redeploying ${unit.name}`}
+        footer={<Button onClick={onClose}>Close</Button>}
+      >
+        <OperationDetail operation={answer.operationId} />
+      </Dialog>
+    );
+  }
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      dismissible={!redeploy.isPending}
+      title={current ? `${unit.name} is up to date` : `Redeploy ${unit.name}?`}
+      footer={
+        <>
+          <Button
+            variant={current && !running ? "outline" : "ghost"}
+            disabled={redeploy.isPending}
+            onClick={onClose}
+          >
+            {current ? "Close" : "Cancel"}
+          </Button>
+          {current && !running ? null : (
+            <Button
+              variant={current ? "destructive" : "default"}
+              loading={redeploy.isPending}
+              onClick={() => ask(current)}
+            >
+              {current ? "Restart anyway" : "Redeploy"}
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div role="status" className="flex flex-col gap-3 text-sm">
+        {current ? (
+          <>
+            <p>
+              The registry still names the pinned digest{" "}
+              <span className="font-mono text-xs">{shortDigest(answer.imageDigest)}</span>.
+            </p>
+            {running ? (
+              <p className="text-muted-foreground">
+                Restart anyway pulls it again and restarts {unit.name}.
+              </p>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <p>
+              alloco asks the registry for <span className="font-mono text-xs">{image}</span> again.
+            </p>
+            <p className="text-muted-foreground">
+              {running
+                ? `If its digest moved, ${unit.name} restarts on the new image.`
+                : `If its digest moved, ${unit.name} runs the new image at its next start.`}
+            </p>
+          </>
+        )}
+        <ProblemBanner error={redeploy.error} />
+      </div>
+    </Dialog>
+  );
+}
+
+/** Re-resolves a registry tag, then follows the restart it leads to or says the pin is current. */
+function Redeploy({ unit }: { readonly unit: Unit }) {
+  const gate = useCapability({ action: "power.redeploy", targets: { unit: unit.id } });
+  const [asking, setAsking] = useState(false);
+  return (
+    <>
+      <GatedButton gate={gate} size="sm" variant="outline" onClick={() => setAsking(true)}>
+        <Icon name="refresh" />
+        Redeploy
+      </GatedButton>
+      {asking ? <RedeployDialog unit={unit} onClose={() => setAsking(false)} /> : null}
+    </>
+  );
+}
+
 function ImageAction({
   org,
   unit,
@@ -125,14 +227,17 @@ function ImageAction({
   if (unit.kind === "game") return <Update unit={unit} />;
   if (build !== undefined) return <Rebuild unit={unit} build={build} />;
   return (
-    <Button
-      size="sm"
-      variant="ghost"
-      nativeButton={false}
-      render={<Link to={paths.server(org, unit.id, "settings")} />}
-    >
-      Change image
-    </Button>
+    <span className="flex flex-wrap items-center gap-2">
+      {unit.config?.process?.buildId == null ? <Redeploy unit={unit} /> : null}
+      <Button
+        size="sm"
+        variant="ghost"
+        nativeButton={false}
+        render={<Link to={paths.server(org, unit.id, "settings")} />}
+      >
+        Change image
+      </Button>
+    </span>
   );
 }
 
@@ -172,10 +277,15 @@ function Image({
   return (
     <Card>
       <CardHeader
+        stack
         title={
           <>
             Image
-            {staged ? <Badge tone="info">New image staged</Badge> : null}
+            {staged ? (
+              <Badge tone="info" className="whitespace-nowrap">
+                New image staged
+              </Badge>
+            ) : null}
           </>
         }
         actions={<ImageAction org={org} unit={unit} build={build} />}

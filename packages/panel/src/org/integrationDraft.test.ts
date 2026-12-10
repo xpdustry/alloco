@@ -6,6 +6,7 @@ import {
   blankDraft,
   createOf,
   draftOf,
+  draftProblems,
   isReady,
   isUnencrypted,
   updateOf,
@@ -18,6 +19,7 @@ const minio: Schemas["Integration"] = {
   kind: "s3",
   address: "http://192.168.1.20:9000",
   accessKeyId: "minioadmin",
+  username: null,
   hasCredential: true,
   revision: 3,
   createdAt: "2026-11-24T00:00:00.000Z",
@@ -54,6 +56,24 @@ describe("integration drafts", () => {
     expect(isReady(zone, "create")).toBe(true);
   });
 
+  it("sends a registry's username, and needs one", () => {
+    const registry = {
+      ...blankDraft("registry"),
+      name: "GHCR",
+      address: " ghcr.io ",
+      secret: "token",
+    };
+    expect(isReady(registry, "create")).toBe(false);
+    expect(createOf({ ...registry, username: " phinner " })).toEqual({
+      name: "GHCR",
+      kind: "registry",
+      address: "ghcr.io",
+      username: "phinner",
+      credential: "token",
+    });
+    expect(createOf({ ...registry, kind: "git" as const })).not.toHaveProperty("username");
+  });
+
   it("warns only for an s3 store over plain http", () => {
     expect(isUnencrypted({ ...blankDraft("s3"), address: " HTTP://nas:9000" })).toBe(true);
     expect(isUnencrypted({ ...blankDraft("s3"), address: "https://nas:9000" })).toBe(false);
@@ -75,5 +95,24 @@ describe("integration drafts", () => {
       revision: 3,
       address: "https://s3.example.com",
     });
+  });
+
+  it("refuses spaces in a registry username or secret before the server does", () => {
+    const registry = {
+      ...blankDraft("registry"),
+      name: "GHCR",
+      address: "ghcr.io",
+      username: " octo ",
+      secret: "ghp_token",
+    };
+    expect(draftProblems(registry, "Access token")).toEqual({ username: null, secret: null });
+    expect(isReady(registry, "create")).toBe(true);
+    expect(draftProblems({ ...registry, username: "octo cat" }, "Access token").username).toBe(
+      "The username cannot contain spaces.",
+    );
+    expect(isReady({ ...registry, secret: "   " }, "create")).toBe(false);
+    expect(draftProblems({ ...registry, secret: "ghp token" }, "Access token").secret).toBe(
+      "The access token cannot contain spaces.",
+    );
   });
 });

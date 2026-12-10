@@ -7,6 +7,7 @@ export type Kind = Schemas["IntegrationKind"];
 export const MAX_NAME = 64;
 export const MAX_ADDRESS = 253;
 export const MAX_ACCESS_KEY_ID = 128;
+export const MAX_USERNAME = 256;
 export const MAX_SECRET = 1024;
 
 export interface Draft {
@@ -14,6 +15,7 @@ export interface Draft {
   readonly name: string;
   readonly address: string;
   readonly accessKeyId: string;
+  readonly username: string;
   readonly secret: string;
 }
 
@@ -22,6 +24,7 @@ export const blankDraft = (kind: Kind): Draft => ({
   name: "",
   address: "",
   accessKeyId: "",
+  username: "",
   secret: "",
 });
 
@@ -30,6 +33,7 @@ export const draftOf = (integration: Integration): Draft => ({
   name: integration.name,
   address: integration.address,
   accessKeyId: integration.accessKeyId ?? "",
+  username: integration.username ?? "",
   secret: "",
 });
 
@@ -37,15 +41,34 @@ const tooLong = (draft: Draft) =>
   draft.name.trim().length > MAX_NAME ||
   draft.address.trim().length > MAX_ADDRESS ||
   draft.accessKeyId.trim().length > MAX_ACCESS_KEY_ID ||
+  draft.username.trim().length > MAX_USERNAME ||
   draft.secret.length > MAX_SECRET;
 
 const isFilled = (draft: Draft) =>
   draft.name.trim() !== "" &&
   draft.address.trim() !== "" &&
-  (draft.kind !== "s3" || draft.accessKeyId.trim() !== "");
+  (draft.kind !== "s3" || draft.accessKeyId.trim() !== "") &&
+  (draft.kind !== "registry" || draft.username.trim() !== "");
+
+const SPACE = /\s/u;
+
+const usernameSpaced = (draft: Draft) =>
+  draft.kind === "registry" && SPACE.test(draft.username.trim());
+
+/** Mirrors the server: usernames and credentials cannot hold spaces, even when trimmed. */
+export const draftProblems = (draft: Draft, secretLabel: string) => ({
+  username: usernameSpaced(draft) ? "The username cannot contain spaces." : null,
+  secret: SPACE.test(draft.secret)
+    ? `The ${secretLabel.toLowerCase()} cannot contain spaces.`
+    : null,
+});
 
 export const isReady = (draft: Draft, mode: "create" | "edit") =>
-  isFilled(draft) && !tooLong(draft) && (mode === "edit" || draft.secret !== "");
+  isFilled(draft) &&
+  !tooLong(draft) &&
+  !usernameSpaced(draft) &&
+  !SPACE.test(draft.secret) &&
+  (mode === "edit" || draft.secret !== "");
 
 /** Plain http:// sends backups unencrypted; the node permits it for LAN stores. */
 export const isUnencrypted = (draft: Draft) =>
@@ -56,6 +79,7 @@ export const createOf = (draft: Draft): Schemas["IntegrationCreate"] => ({
   kind: draft.kind,
   address: draft.address.trim(),
   ...(draft.kind === "s3" ? { accessKeyId: draft.accessKeyId.trim() } : {}),
+  ...(draft.kind === "registry" ? { username: draft.username.trim() } : {}),
   credential: draft.secret,
 });
 
@@ -70,5 +94,8 @@ export const updateOf = (
   ...(integration.kind !== "s3" || draft.accessKeyId.trim() === (integration.accessKeyId ?? "")
     ? {}
     : { accessKeyId: draft.accessKeyId.trim() }),
+  ...(integration.kind !== "registry" || draft.username.trim() === (integration.username ?? "")
+    ? {}
+    : { username: draft.username.trim() }),
   ...(draft.secret === "" ? {} : { credential: draft.secret }),
 });

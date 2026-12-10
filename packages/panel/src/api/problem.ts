@@ -178,6 +178,7 @@ const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   recipe_in_use: "This recipe is still used by one or more servers.",
   recipe_not_allowed:
     "This organisation does not run this recipe. Ask the node admin to allow it, or pick another recipe.",
+  registry_taken: "That registry is already connected.",
   restore_refused: "This backup cannot be restored right now.",
   role_in_use: "This role is still assigned to members, tokens, or invites.",
   slug_taken: "That slug is already in use.",
