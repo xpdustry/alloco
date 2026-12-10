@@ -103,7 +103,7 @@ describe("PinGrid", () => {
   });
 
   it("offers only the cores the node has when their IDs skip, labelled by ID", async () => {
-    const host = await mount(<Pins map={node({ 3: [MAP] }, [0, 1, 3])} seed={[2, 3]} />);
+    const host = await mount(<Pins map={node({ 3: [MAP] }, [0, 1, 3])} seed={[2, 3, 4]} />);
     const groups = [...host.querySelectorAll('[role="group"] > div')].map((group) =>
       [...group.querySelectorAll("button")].map((button) => button.textContent),
     );
@@ -111,8 +111,17 @@ describe("PinGrid", () => {
     expect(cell(host, 2)).toBeUndefined();
     expect(host.textContent).toContain("1 of 3 cores");
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(
-      "Core 2 is no longer on this node: saving drops it.",
+      "Cores 2,4 are no longer on this node: saving drops them.",
     );
+  });
+
+  it("says saving unpins the server once every pin is gone, and has no pin to clear", async () => {
+    const host = await mount(<Pins map={node({}, [0, 1])} seed={[2, 3]} />);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      "Cores 2-3 are no longer on this node: saving unpins the server.",
+    );
+    const none = [...host.querySelectorAll("button")].find((b) => b.textContent === "Pin none");
+    expect(none?.hasAttribute("disabled")).toBe(true);
   });
 
   it("names every core in a tooltip, though above 64 cores most cells drop their number", async () => {

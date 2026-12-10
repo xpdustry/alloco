@@ -161,7 +161,7 @@ export function PinGrid({
         <p className="text-sm tabular-nums" aria-live="polite">
           {kept.length === 0 ? "Any core" : `${kept.length} of ${map.count} cores`}
         </p>
-        <Button variant="ghost" size="sm" disabled={pins.length === 0} onClick={() => onChange([])}>
+        <Button variant="ghost" size="sm" disabled={kept.length === 0} onClick={() => onChange([])}>
           Pin none
         </Button>
       </div>
@@ -188,7 +188,7 @@ export function PinGrid({
       </p>
       {gone.length === 0 ? null : (
         <p role="alert" className="text-xs text-destructive">
-          {`Core ${CpuSet.format(gone)} ${gone.length === 1 ? "is" : "are"} no longer on this node: saving drops ${gone.length === 1 ? "it" : "them"}.`}
+          {`${gone.length === 1 ? "Core" : "Cores"} ${CpuSet.format(gone)} ${gone.length === 1 ? "is" : "are"} no longer on this node: ${kept.length === 0 ? "saving unpins the server" : `saving drops ${gone.length === 1 ? "it" : "them"}`}.`}
         </p>
       )}
     </div>
