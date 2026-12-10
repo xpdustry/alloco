@@ -81,8 +81,10 @@ const conflict = (
   detail: string,
   capacity?: ReadonlyArray<Errors.Capacity>,
 ) => Errors.Conflict.make(capacity === undefined ? { code, detail } : { code, detail, capacity });
-const invalid = (code: Errors.ValidationCode, detail: string) =>
-  Errors.ValidationProblem.make({ code, detail });
+const invalid = (code: Errors.ValidationCode, detail: string, pointer?: string) =>
+  Errors.ValidationProblem.make(
+    pointer === undefined ? { code, detail } : { code, detail, pointer },
+  );
 
 const forbidden = (
   detail: string,
@@ -113,7 +115,7 @@ const problemOf = (error: Known): Problem | Outage | undefined =>
   Match.valueTags(error, {
     NotFound: (missing) => notFound(missing.resource),
     Conflict: (clash) => conflict(clash.code, clash.detail),
-    Invalid: (bad) => invalid(bad.code, bad.detail),
+    Invalid: (bad) => invalid(bad.code, bad.detail, bad.pointer),
     Unauthenticated: unauthenticated,
     InvalidCredentials: unauthenticated,
     InvalidBootstrapToken: unauthenticated,

@@ -596,3 +596,212 @@ describe("gateway/Config", () => {
     }),
   );
 });
+
+const PROXY = (dial: string) => ({
+  handler: "reverse_proxy",
+  upstreams: [{ dial }],
+  stream_close_delay: "24h",
+  headers: { request: { delete: FORGEABLE } },
+});
+
+/** The tenant route of `hostname`, as Caddy is sent it. */
+const tenantRoute = (config: unknown, hostname: string) =>
+  routesOf(config).find(
+    (route) =>
+      Arr.isArray(hostsOf(route)) &&
+      stringsOf(hostsOf(route)).includes(hostname) &&
+      at(route, "match", 0, "remote_ip") === undefined &&
+      at(route, "match", 0, "not") === undefined,
+  );
+
+describe("gateway/Config routing", () => {
+  it.effect("answers a redirect domain with its Location, the path kept or not", () =>
+    Effect.gen(function* () {
+      const config = yield* parse(
+        GatewayConfig.render(
+          desired({
+            domains: [
+              domain("example.com", {
+                redirect: { to: "https://www.example.com/", status: 308, preservePath: true },
+              }),
+              domain("old.example.com", {
+                redirect: {
+                  to: "https://new.example.com/landing?from=old",
+                  status: 302,
+                  preservePath: false,
+                },
+              }),
+              domain("bare.example.com", {
+                redirect: { to: "HTTPS://Www.Example.com:443", status: 301, preservePath: true },
+              }),
+              domain("base.example.com", {
+                redirect: { to: "https://www.example.com/base/", status: 307, preservePath: true },
+              }),
+            ],
+          }),
+        ),
+      );
+      assert.deepStrictEqual(tenantRoute(config, "example.com"), {
+        match: [{ host: ["example.com"] }],
+        handle: [
+          {
+            handler: "static_response",
+            status_code: 308,
+            headers: { Location: ["https://www.example.com{http.request.uri}"] },
+          },
+        ],
+        terminal: true,
+      });
+      assert.deepStrictEqual(at(tenantRoute(config, "old.example.com"), "handle"), [
+        {
+          handler: "static_response",
+          status_code: 302,
+          headers: { Location: ["https://new.example.com/landing?from=old"] },
+        },
+      ]);
+      assert.deepStrictEqual(at(tenantRoute(config, "bare.example.com"), "handle", 0, "headers"), {
+        Location: ["https://www.example.com{http.request.uri}"],
+      });
+      assert.deepStrictEqual(at(tenantRoute(config, "base.example.com"), "handle", 0, "headers"), {
+        Location: ["https://www.example.com/base{http.request.uri}"],
+      });
+    }),
+  );
+
+  it.effect("serves the port instead of a stored redirect the current rules refuse", () =>
+    Effect.gen(function* () {
+      const rendered = GatewayConfig.render(
+        desired({
+          domains: [
+            domain("old.example.com", {
+              redirect: { to: "https://{.example", status: 308, preservePath: true },
+            }),
+          ],
+        }),
+      );
+      assert.notInclude(Redacted.value(rendered.json), "{.example");
+      const config = yield* parse(rendered);
+      assert.deepStrictEqual(at(tenantRoute(config, "old.example.com"), "handle"), [
+        PROXY("10.42.1.2:8080"),
+      ]);
+    }),
+  );
+
+  it.effect("routes path prefixes longest first, stripping where asked, the rest to the port", () =>
+    Effect.gen(function* () {
+      const config = yield* parse(
+        GatewayConfig.render(
+          desired({
+            domains: [
+              domain("app.example.com", {
+                paths: [
+                  { path: "/api/*", upstream: { ip: "10.42.1.3", port: 3000 }, stripPrefix: true },
+                  {
+                    path: "/api/admin/*",
+                    upstream: { ip: "10.42.1.4", port: 9000 },
+                    stripPrefix: false,
+                  },
+                ],
+              }),
+            ],
+          }),
+        ),
+      );
+      assert.deepStrictEqual(tenantRoute(config, "app.example.com"), {
+        match: [{ host: ["app.example.com"] }],
+        handle: [
+          {
+            handler: "subroute",
+            routes: [
+              {
+                match: [{ path: ["/api/admin", "/api/admin/*"] }],
+                handle: [PROXY("10.42.1.4:9000")],
+                terminal: true,
+              },
+              {
+                match: [{ path: ["/api", "/api/*"] }],
+                handle: [
+                  { handler: "rewrite", strip_path_prefix: "/api" },
+                  PROXY("10.42.1.3:3000"),
+                ],
+                terminal: true,
+              },
+              { handle: [PROXY("10.42.1.2:8080")], terminal: true },
+            ],
+          },
+        ],
+        terminal: true,
+      });
+    }),
+  );
+
+  it.effect("keeps origin lock and the overlay in front of redirects and routes alike", () =>
+    Effect.gen(function* () {
+      const overlay = { handlers: [{ handler: "encode", encodings: { gzip: {} } }] };
+      const config = yield* parse(
+        GatewayConfig.render(
+          desired({
+            overlay,
+            domains: [
+              domain("app.example.com", {
+                originLock: true,
+                paths: [
+                  { path: "/api/*", upstream: { ip: "10.42.1.3", port: 3000 }, stripPrefix: false },
+                ],
+              }),
+              domain("example.com", {
+                originLock: true,
+                redirect: { to: "https://app.example.com", status: 301, preservePath: true },
+              }),
+              domain("plain.example.com"),
+            ],
+          }),
+        ),
+      );
+      for (const hostname of ["app.example.com", "example.com"]) {
+        assert.deepInclude(
+          handlerFor(config, hostname, "203.0.113.7"),
+          { handler: "static_response", status_code: 403, close: true },
+          `${hostname} refuses a peer outside Cloudflare`,
+        );
+        const edge = "173.245.48.7";
+        const handle = listOf(at(tenantRoute(config, hostname), "handle"));
+        assert.deepStrictEqual(handle[0], overlay.handlers[0], "the overlay runs first");
+        assert.strictEqual(handlerFor(config, hostname, edge), handle.at(-1));
+      }
+      assert.strictEqual(
+        at(tenantRoute(config, "example.com"), "handle", 1, "handler"),
+        "static_response",
+      );
+      assert.strictEqual(
+        at(tenantRoute(config, "app.example.com"), "handle", 1, "handler"),
+        "subroute",
+      );
+      assert.deepStrictEqual(
+        at(tenantRoute(config, "plain.example.com"), "handle", 1),
+        PROXY("10.42.1.2:8080"),
+        "a plain domain keeps its single proxy",
+      );
+    }),
+  );
+
+  it.effect("renders the same bytes whatever order a domain's routes arrive in", () =>
+    Effect.sync(() => {
+      const paths: ReadonlyArray<GatewayConfig.PathRoute> = [
+        { path: "/b/*", upstream: { ip: "10.42.1.3", port: 1 }, stripPrefix: false },
+        { path: "/a/*", upstream: { ip: "10.42.1.4", port: 2 }, stripPrefix: true },
+        { path: "/a/b/*", upstream: { ip: "10.42.1.5", port: 3 }, stripPrefix: false },
+      ];
+      const one = GatewayConfig.render(desired({ domains: [domain("x.example.com", { paths })] }));
+      const two = GatewayConfig.render(
+        desired({ domains: [domain("x.example.com", { paths: Arr.reverse(paths) })] }),
+      );
+      assert.strictEqual(one.hash, two.hash);
+      const none = GatewayConfig.render(
+        desired({ domains: [domain("x.example.com", { paths: [] })] }),
+      );
+      const plain = GatewayConfig.render(desired({ domains: [domain("x.example.com")] }));
+      assert.strictEqual(none.hash, plain.hash, "no routes renders as a plain domain");
+    }),
+  );
+});

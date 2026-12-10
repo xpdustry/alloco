@@ -27,6 +27,7 @@ import { NotFound, Conflict, Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
 import * as Deps from "./Deps.ts";
+import * as DomainRoutes from "./DomainRoutes.ts";
 import * as HostPorts from "./HostPorts.ts";
 import { fencedAddresses, fetchProject, networkOf, waitingOnGateway } from "./Projects.ts";
 import { endScope } from "./Scopes.ts";
@@ -417,7 +418,9 @@ export const retireUnit = Effect.fn("Units.retireUnit")(function* (located: Loca
     SELECT d.id, d.kind FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
     WHERE p.unit_id = ${located.unit.id}
   `.pipe(Rows.all(ReleasedRow));
-  const routed = Arr.filter(released, (row) => row.kind === "http").length;
+  // Path routes of other domains to this unit's ports go with them.
+  const rerouted = yield* DomainRoutes.rerouteReferrers({ unit: located.unit.id }, now);
+  const routed = Arr.filter(released, (row) => row.kind === "http").length + rerouted.length;
   const [rights, alerts] = yield* EndedAlerts.during(
     Effect.andThen(
       sql`
@@ -430,6 +433,7 @@ export const retireUnit = Effect.fn("Units.retireUnit")(function* (located: Loca
     ...rights,
     ...alerts,
     ...domainsGone(located.unit.id, released, now),
+    ...rerouted,
     resourceDeleted({
       scope: Access.projectScope(located.unit.projectId),
       resourceId: located.unit.id,
@@ -793,18 +797,22 @@ const make = Effect.gen(function* () {
         yield* Locks.assertUnlocked([Locks.unitLock(target)]);
         yield* refuseLiveHostPort(located, found);
         yield* sql`DELETE FROM port_claim WHERE port_id = ${found.id}`;
+        const now = yield* Clock.currentTimeMillis;
+        const rerouted = yield* DomainRoutes.rerouteReferrers({ port: found.id }, now);
         const released = yield* sql`
           DELETE FROM domain_claim WHERE port_id = ${found.id} RETURNING id, kind
         `.pipe(Rows.all(ReleasedRow));
         yield* sql`DELETE FROM unit_port WHERE id = ${found.id}`;
-        const now = yield* Clock.currentTimeMillis;
         return {
           result: undefined,
           events: [
             ...domainsGone(target, released, now),
+            ...rerouted,
             resourceDeleted({ scope: Access.unitScope(target), resourceId: found.id, now }),
           ],
-          hotUpdates: wakeGatewayIf(Arr.filter(released, (row) => row.kind === "http").length),
+          hotUpdates: wakeGatewayIf(
+            Arr.filter(released, (row) => row.kind === "http").length + rerouted.length,
+          ),
         };
       }),
     );

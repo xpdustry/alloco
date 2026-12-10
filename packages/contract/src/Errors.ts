@@ -174,7 +174,14 @@ export class ValidationProblem extends HttpApiError.Problem<ValidationProblem>()
     status: 422,
     title: "Invalid request values",
   },
-  { code: ValidationCode, detail: Schema.String },
+  {
+    code: ValidationCode,
+    detail: Schema.String,
+    pointer: Schema.String.pipe(Schema.optionalKey).annotate({
+      description:
+        "JSON Pointer (RFC 6901) to the refused field of the request body, such as `/routes/2/path`, when one field is at fault.",
+    }),
+  },
 ) {}
 
 export class TooManyRequests extends HttpApiError.Problem<TooManyRequests>()(

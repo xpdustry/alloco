@@ -625,6 +625,8 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
             "unit_port",
             "port_claim",
             "domain_claim",
+            // One row per path a domain routes to another port, gone with the domain or the port.
+            "domain_route",
             // One row per zone an organisation proved, and one per organisation a node admin exempted.
             "domain_zone",
             "domain_verification_override",

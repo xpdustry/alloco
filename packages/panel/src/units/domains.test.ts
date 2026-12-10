@@ -67,6 +67,8 @@ const http: Schemas["HttpDomain"] = {
   proxied: false,
   dns: null,
   routeRevision: 1,
+  redirect: null,
+  routes: [],
   verification: {
     name: "_alloco-verify.map.example.org",
     value: "v",

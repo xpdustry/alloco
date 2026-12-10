@@ -15,6 +15,7 @@ import * as Str from "effect/String";
 
 import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
+import type * as Policy from "#access/Policy.ts";
 import { type Principal, actorKey } from "#access/PrincipalLoader.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
@@ -35,6 +36,7 @@ import { DnsRecords, type DnsState, verificationOf } from "./DnsRecords.ts";
 import * as Diagnostics from "./DomainDiagnostics.ts";
 import * as DomainDirect from "./DomainDirect.ts";
 import * as DomainProof from "./DomainProof.ts";
+import * as DomainRoutes from "./DomainRoutes.ts";
 import * as DomainSettings from "./DomainSettings.ts";
 import * as Hostnames from "./Hostnames.ts";
 import { requireCloudflareZone } from "./Integrations.ts";
@@ -57,6 +59,8 @@ interface HttpDomain {
   readonly proxied: boolean;
   readonly dns: DnsProvisioning | null;
   readonly routeRevision: number;
+  readonly redirect: Gateway.DomainRedirect | null;
+  readonly routes: ReadonlyArray<Gateway.DomainRoute>;
   readonly verification: Verification;
   readonly certificate: Gateway.DomainCertificate;
   /** Set while an active claim's DNS no longer points here. */
@@ -99,6 +103,8 @@ interface DomainClaim {
   readonly provisionDns?: boolean;
   /** Serves the provisioned address records through Cloudflare's edge. */
   readonly proxied?: boolean;
+  readonly redirect?: Gateway.DomainRedirect | null;
+  readonly routes?: ReadonlyArray<Gateway.DomainPathRoute>;
 }
 
 interface DomainUpdate {
@@ -106,6 +112,10 @@ interface DomainUpdate {
   readonly originLock?: boolean;
   readonly provisionDns?: boolean;
   readonly proxied?: boolean;
+  /** `null` turns a redirect back into proxying. */
+  readonly redirect?: Gateway.DomainRedirect | null;
+  /** Replaces every path route. */
+  readonly routes?: ReadonlyArray<Gateway.DomainPathRoute>;
 }
 
 /** Tracks changes to a unit's primary domain (`ALLOCO_DOMAIN` / `ALLOCO_URL`), which require a restart. */
@@ -294,6 +304,7 @@ const HttpRow = Schema.Struct({
   dns_proxied: Schema.Literals([0, 1]),
   dns_state: Schema.NullOr(DnsStateRow),
   dns_detail: Schema.NullOr(Schema.String),
+  ...DomainRoutes.RoutingColumns,
   created_at: Schema.Int,
   updated_at: Schema.Int,
 });
@@ -419,6 +430,7 @@ const httpDomainOf = (row: HttpRow, { observed, zoneToken, checkedAt }: Beside):
   proxied: row.dns_proxied === 1,
   dns: row.dns_state === null ? null : { state: row.dns_state, detail: row.dns_detail },
   routeRevision: row.route_revision,
+  ...DomainRoutes.routingOf(row),
   verification: verificationOfRow(row, zoneToken),
   certificate: certificateOf(row, observed),
   dnsWarning:
@@ -455,7 +467,7 @@ const rowsWhere = (where: Where & { readonly kind?: Domain["kind"] }) =>
         d.verification_by, d.last_check_json AS last_check,
         d.acme_state, d.dns_integration_id, d.origin_lock, d.route_revision,
         d.dns_lost_at, d.dns_lost_detail, d.dns_provision, d.dns_proxied, d.dns_state, d.dns_detail,
-        d.created_at, d.updated_at
+        ${DomainRoutes.routingSql(sql)}, d.created_at, d.updated_at
       FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
       JOIN unit u ON u.id = p.unit_id
       JOIN project j ON j.id = u.project_id
@@ -546,6 +558,14 @@ const requireDirectIntegration = (org: Ids.OrgId, id: Ids.IntegrationId, hostnam
 
 /** Refuses settings only the gateway's HTTP serving has on a `direct` domain. */
 const refuseHttpOnly = (hostname: string, input: DomainUpdate) => {
+  if (DomainRoutes.asksRouting(input)) {
+    return Effect.fail(
+      invalid(
+        hostname,
+        "Redirects and path routes are the gateway's, which serves HTTP ports, not TCP or UDP ports.",
+      ),
+    );
+  }
   if (input.originLock === true) {
     return Effect.fail(
       invalid(hostname, "Origin lock guards HTTP ports the gateway serves, not TCP or UDP ports."),
@@ -584,6 +604,31 @@ const provisioningMoved = (current: Flags, next: Flags) =>
   current.provisionDns !== next.provisionDns ||
   current.proxied !== next.proxied ||
   (next.provisionDns && current.dnsIntegrationId !== next.dnsIntegrationId);
+
+/** Stores `next` when it moves anything, `route_revision` bumped when routing moved. */
+const writeFlags = Effect.fn("Domains.writeFlags")(function* (
+  current: HttpDomain,
+  next: Flags,
+  rerouted: boolean,
+  now: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const provisioning = provisioningMoved(current, next);
+  const moved = routingMoved(current, next) || rerouted;
+  if (!provisioning && !moved) return;
+  const dnsState = next.provisionDns ? "pending" : null;
+  yield* sql`
+    UPDATE domain_claim
+    SET dns_integration_id = ${next.dnsIntegrationId},
+      origin_lock = ${next.originLock ? 1 : 0},
+      route_revision = route_revision + ${moved ? 1 : 0},
+      dns_provision = ${next.provisionDns ? 1 : 0}, dns_proxied = ${next.proxied ? 1 : 0},
+      dns_state = ${provisioning ? dnsState : sql`dns_state`},
+      dns_detail = ${provisioning ? null : sql`dns_detail`},
+      updated_at = ${now}
+    WHERE id = ${current.id}
+  `;
+});
 
 const checkProvisioning = (hostname: string, flags: Flags) => {
   if (flags.provisionDns && flags.dnsIntegrationId === null) {
@@ -1115,7 +1160,31 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     return { hostname, integration };
   });
 
-  const claimed = (principal: Principal, unit: Ids.UnitId, input: DomainClaim) =>
+  /** Changing the network of every unit a path route sends requests to, beside the domain's own. */
+  const routeChecks = (input: DomainRoutes.Requested) =>
+    readDb.read(DomainRoutes.checksFor(input.routes));
+
+  /** Records who changed where a domain's requests go, as routing reaches other units. */
+  const routingHistory = (
+    actor: Access.Actor,
+    domain: HttpDomain,
+    routing: DomainRoutes.Routing,
+    now: number,
+  ) =>
+    DomainProof.appendHistory({
+      actor,
+      verb: "domain.routing.changed",
+      detail: { domainId: domain.id, hostname: domain.hostname, ...DomainRoutes.detailOf(routing) },
+      at: now,
+      place: { kind: "unit", unit: domain.unitId },
+    });
+
+  const claimed = (
+    principal: Principal,
+    unit: Ids.UnitId,
+    input: DomainClaim,
+    additionalChecks: ReadonlyArray<Policy.Check>,
+  ) =>
     authorizer.run(
       principal,
       "network.write",
@@ -1129,11 +1198,18 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         const before = yield* primaryDomain(target);
         const id = yield* Ids.make("dom");
         const now = yield* Clock.currentTimeMillis;
+        let routing = DomainRoutes.PROXIED;
         if (port.http) {
           if (port.protocol !== "tcp") {
             return yield* invalid(input.hostname, "Domains route to a TCP port marked as HTTP.");
           }
           const { hostname, integration } = yield* checkHttpClaim(place, input);
+          routing = yield* DomainRoutes.check(
+            place.organisationId,
+            hostname,
+            DomainRoutes.PROXIED,
+            input,
+          );
           const provision = input.provisionDns === true;
           yield* sql`
             INSERT INTO domain_claim
@@ -1144,6 +1220,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
               ${provision ? 1 : 0}, ${input.proxied === true ? 1 : 0},
               ${provision ? "pending" : null}, ${now}, ${now})
           `;
+          yield* DomainRoutes.write(id, DomainRoutes.PROXIED, routing);
         } else {
           const { hostname, integration } = yield* checkDirectClaim(place, port, input);
           yield* sql`
@@ -1157,9 +1234,13 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         const domain = yield* fetchDomain(target, id);
         const after = yield* primaryDomain(target);
         const primary = primaryChange(before, after);
+        const audited =
+          domain.kind === "http" && DomainRoutes.moved(DomainRoutes.PROXIED, routing)
+            ? [yield* routingHistory(actorKey(proof.actor), domain, routing, now)]
+            : [];
         return {
           result: { domain, primary },
-          events: [domainChanged(domain, now)],
+          events: [domainChanged(domain, now), ...audited],
           // A `direct` claim's zone is asked about before `claim` answers.
           hotUpdates: [
             routeSignal.wake,
@@ -1168,6 +1249,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           ],
         };
       }),
+      { additionalChecks },
     );
 
   const claim: Shape["claim"] = Effect.fn("Domains.claim")(function* (
@@ -1175,7 +1257,8 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     unit: Ids.UnitId,
     input: DomainClaim,
   ) {
-    const made = yield* claimed(principal, unit, input);
+    const checks = yield* routeChecks(input);
+    const made = yield* claimed(principal, unit, input, checks);
     if (made.domain.kind !== "direct") return made;
     yield* checkDirect(made.domain.id).pipe(
       Effect.catchCause((cause) => Effect.logWarning("direct domain zone check failed", cause)),
@@ -1185,12 +1268,22 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
   });
 
   const update: Shape["update"] = (principal, unit, id, input) =>
+    Effect.flatMap(routeChecks(input), (additionalChecks) =>
+      updated(principal, unit, id, input, additionalChecks),
+    );
+
+  const updated = (
+    principal: Principal,
+    unit: Ids.UnitId,
+    id: Ids.DomainClaimId,
+    input: DomainUpdate,
+    additionalChecks: ReadonlyArray<Policy.Check>,
+  ) =>
     authorizer.run(
       principal,
       "network.write",
       { scope: Access.unitScope(unit) },
       Effect.fn("Domains.update")(function* (proof) {
-        const sql = yield* SqlClient.SqlClient;
         const target = yield* unitIn(proof.targets.scope);
         const located = yield* fetchUnit(target);
         const current = yield* fetchDomain(target, id);
@@ -1202,30 +1295,29 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           yield* checkIntegrationChange(located.organisationId, current, next.dnsIntegrationId);
         }
         yield* checkProvisioning(current.hostname, next);
+        const routing = yield* DomainRoutes.check(
+          located.organisationId,
+          current.hostname,
+          current,
+          input,
+        );
         const now = yield* Clock.currentTimeMillis;
-        const provisioning = provisioningMoved(current, next);
-        const routing = routingMoved(current, next);
-        if (provisioning || routing) {
-          yield* sql`
-            UPDATE domain_claim
-            SET dns_integration_id = ${next.dnsIntegrationId},
-              origin_lock = ${next.originLock ? 1 : 0},
-              route_revision = route_revision + ${routing ? 1 : 0},
-              dns_provision = ${next.provisionDns ? 1 : 0}, dns_proxied = ${next.proxied ? 1 : 0},
-              dns_state = ${provisioning ? (next.provisionDns ? "pending" : null) : sql`dns_state`},
-              dns_detail = ${provisioning ? null : sql`dns_detail`},
-              updated_at = ${now}
-            WHERE id = ${id}
-          `;
-        }
+        const rerouted = DomainRoutes.moved(current, routing);
+        if (rerouted) yield* DomainRoutes.write(id, current, routing);
+        yield* writeFlags(current, next, rerouted, now);
         const domain = yield* fetchDomain(target, id);
+        const audited =
+          rerouted && domain.kind === "http"
+            ? [yield* routingHistory(actorKey(proof.actor), domain, routing, now)]
+            : [];
         return {
           result: domain,
-          events: [domainChanged(domain, now)],
+          events: [domainChanged(domain, now), ...audited],
           // A newly attached integration may hold the zone that proves a waiting claim.
           hotUpdates: [routeSignal.wake, dnsRecords.wake, checkSoon(id)],
         };
       }),
+      { additionalChecks },
     );
 
   const release: Shape["release"] = (principal, unit, id) =>

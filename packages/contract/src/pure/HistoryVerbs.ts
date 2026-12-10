@@ -27,6 +27,7 @@ export type Verb =
   | "domain.verified.manually"
   | "domain.exemption.changed"
   | "domain.settings.changed"
+  | "domain.routing.changed"
   | "person.created"
   | "person.updated"
   | "person.passwordReset"

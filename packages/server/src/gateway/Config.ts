@@ -1,4 +1,5 @@
 /** Pure Caddy JSON config renderer; deterministic output prevents spurious reloads. */
+import { DomainRouting } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
@@ -14,10 +15,32 @@ import * as Identity from "./Identity.ts";
 
 export type AcmeState = "waiting_for_dns" | "active";
 
+/** Static bridge IP from SQLite, never a container name or engine-assigned IP. */
+export interface Upstream {
+  readonly ip: string;
+  readonly port: number;
+}
+
+export interface Redirect {
+  /** Rendered only when `DomainRouting.redirectProblem` takes it: no Caddy placeholder can hide in it. */
+  readonly to: string;
+  readonly status: 301 | 302 | 307 | 308;
+  readonly preservePath: boolean;
+}
+
+export interface PathRoute {
+  /** A prefix such as `/api/*`, validated by `DomainRouting.pathProblem`. */
+  readonly path: string;
+  readonly upstream: Upstream;
+  readonly stripPrefix: boolean;
+}
+
 export interface DomainRoute {
   readonly hostname: string;
-  /** Static bridge IP from SQLite, never a container name or engine-assigned IP. */
-  readonly upstream: { readonly ip: string; readonly port: number };
+  /** Where requests no path route takes go; unused while `redirect` is set. */
+  readonly upstream: Upstream;
+  readonly redirect?: Redirect | null | undefined;
+  readonly paths?: ReadonlyArray<PathRoute> | undefined;
   readonly acmeState: AcmeState;
   /** Cloudflare `Zone:DNS:Edit` token for DNS-01 challenges, decrypted immediately before rendering. */
   readonly dnsToken: Redacted.Redacted<string> | null;
@@ -29,7 +52,7 @@ export interface DomainRoute {
 export interface Overlay {
   /** Merged under the rendered `apps`: alloco's own values win, and reserved paths are refused. */
   readonly apps?: Json;
-  /** Placed before `reverse_proxy` on every tenant route, never on the panel's. */
+  /** Placed before the proxy or redirect of every tenant route, never on the panel's. */
   readonly handlers?: ReadonlyArray<Json>;
 }
 
@@ -275,13 +298,59 @@ const originLock = (hostname: string, cloudflare: ReadonlyArray<string>): Json =
   terminal: true,
 });
 
+const dialOf = (upstream: Upstream) => `${upstream.ip}:${upstream.port}`;
+
+/** The request's path and query appended to `to` when kept, its trailing `/` dropped. */
+const locationOf = (redirect: Redirect): string => {
+  const to = DomainRouting.canonicalRedirect(redirect.to);
+  return redirect.preservePath ? `${to.replace(/\/$/u, "")}{http.request.uri}` : to;
+};
+
+const redirectTo = (redirect: Redirect): Json => ({
+  handler: "static_response",
+  status_code: redirect.status,
+  headers: { Location: [locationOf(redirect)] },
+});
+
+/** `/api/*` also matches `/api` itself; Caddy's path matcher ignores case. */
+const pathRoute = (route: PathRoute): Json => {
+  const prefix = route.path.slice(0, -2);
+  return {
+    match: [{ path: [prefix, route.path] }],
+    handle: [
+      ...(route.stripPrefix ? [{ handler: "rewrite", strip_path_prefix: prefix }] : []),
+      proxyTo(dialOf(route.upstream)),
+    ],
+    terminal: true,
+  };
+};
+
+const handlerOf = (domain: DomainRoute): Json => {
+  const { redirect } = domain;
+  // One stored under older rules may hold a Caddy placeholder: the domain serves its port instead.
+  if (
+    redirect !== undefined &&
+    redirect !== null &&
+    DomainRouting.redirectProblem(domain.hostname, redirect) === undefined
+  ) {
+    return redirectTo(redirect);
+  }
+  const paths = domain.paths ?? [];
+  if (paths.length === 0) return proxyTo(dialOf(domain.upstream));
+  return {
+    handler: "subroute",
+    routes: [
+      // Caddy runs the first route that matches: the longest prefix goes first.
+      ...Arr.map(DomainRouting.byPrecedence(paths), pathRoute),
+      { handle: [proxyTo(dialOf(domain.upstream))], terminal: true },
+    ],
+  };
+};
+
 const tenantRoutes = (desired: Desired, domain: DomainRoute): ReadonlyArray<Json> => {
   const route: Json = {
     match: [{ host: [domain.hostname] }],
-    handle: [
-      ...(desired.overlay?.handlers ?? []),
-      proxyTo(`${domain.upstream.ip}:${domain.upstream.port}`),
-    ],
+    handle: [...(desired.overlay?.handlers ?? []), handlerOf(domain)],
     terminal: true,
   };
   return domain.originLock ? [originLock(domain.hostname, desired.cloudflare), route] : [route];

@@ -26,6 +26,8 @@ const domain: Schemas["HttpDomain"] = {
   proxied: true,
   dns: { state: "synced", detail: null },
   routeRevision: 1,
+  redirect: null,
+  routes: [],
   verification: {
     name: "_alloco-verify.play.example.org",
     value: "alloco-verify=abc",

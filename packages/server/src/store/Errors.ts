@@ -20,6 +20,8 @@ export class Conflict extends Schema.TaggedError<Conflict>()("Conflict", {
 export class Invalid extends Schema.TaggedError<Invalid>()("Invalid", {
   code: Errors.ValidationCode,
   detail: Schema.String,
+  /** JSON Pointer to the refused request field, when one is at fault. */
+  pointer: Schema.optionalKey(Schema.String),
 }) {
   override get message() {
     return this.detail;
