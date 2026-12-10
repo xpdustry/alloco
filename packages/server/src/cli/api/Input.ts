@@ -17,15 +17,43 @@ const stdin = Effect.flatMap(Stdio.Stdio, (stdio) =>
   stdio.stdin.pipe(Stream.decodeText(), Stream.mkString),
 );
 
+const unreadable = (from: string) => (error: { readonly message: string }) =>
+  stop(EXIT.failed, `error: cannot read ${from === STDIN ? "stdin" : from}: ${error.message}`);
+
 /** The whole text of a local file, or of stdin for `-`. */
 export const text = Effect.fn("Input.text")(function* (from: string) {
   const fs = yield* FileSystem.FileSystem;
   const read = from === STDIN ? stdin : fs.readFileString(from);
-  return yield* read.pipe(
-    Effect.catch((error) =>
-      stop(EXIT.failed, `error: cannot read ${from === STDIN ? "stdin" : from}: ${error.message}`),
+  return yield* read.pipe(Effect.catch(unreadable(from)));
+});
+
+/**
+ * Like {@link text}, but reads at most `maxBytes + 1` bytes and is `None` when the source holds
+ * more than `maxBytes`, so a huge file or an endless pipe is never read whole.
+ */
+export const bounded = Effect.fn("Input.bounded")(function* (from: string, maxBytes: number) {
+  const fs = yield* FileSystem.FileSystem;
+  const bytes =
+    from === STDIN ? (yield* Stdio.Stdio).stdin : fs.stream(from, { bytesToRead: maxBytes + 1 });
+  const chunks = yield* bytes.pipe(
+    Stream.mapAccum(
+      () => 0,
+      (total, chunk: Uint8Array) =>
+        [total + chunk.length, [[total + chunk.length, chunk]]] as const,
     ),
+    Stream.takeUntil(([total]) => total > maxBytes),
+    Stream.runCollect,
+    Effect.catch(unreadable(from)),
   );
+  const total = chunks.at(-1)?.[0] ?? 0;
+  if (total > maxBytes) return Option.none<string>();
+  const joined = new Uint8Array(total);
+  let at = 0;
+  for (const [, chunk] of chunks) {
+    joined.set(chunk, at);
+    at += chunk.length;
+  }
+  return Option.some(new TextDecoder().decode(joined));
 });
 
 /**

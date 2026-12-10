@@ -5,14 +5,17 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
 
 import { PollInterval } from "./Calls.ts";
 import * as Commands from "./Commands.ts";
 import { EXIT, run } from "./Exit.ts";
+import * as Render from "./Render.ts";
 import { capturing, exitCode } from "./TestOutput.ts";
 
 const ORIGIN = "http://127.0.0.1:4180";
@@ -32,6 +35,7 @@ const wire = (overrides: Readonly<Record<string, unknown>> = {}) => ({
   context: ".",
   dockerfile: "Dockerfile",
   integrationId: null,
+  args: {},
   commit: null,
   imageId: null,
   imageBytes: null,
@@ -46,6 +50,7 @@ const wire = (overrides: Readonly<Record<string, unknown>> = {}) => ({
 });
 
 const SUCCEEDED = wire({
+  args: { VERSION: { value: "1", secret: false }, NPM_TOKEN: { value: null, secret: true } },
   commit: "a".repeat(40),
   imageId: `sha256:${"b".repeat(64)}`,
   imageBytes: 2048,
@@ -105,29 +110,43 @@ const node = (script: (sent: Sent) => Answer | undefined) => {
 
 type Node = ReturnType<typeof node>;
 
+interface Shell {
+  readonly env?: Readonly<Record<string, string>>;
+  readonly interactive?: boolean;
+  readonly stdin?: Stream.Stream<Uint8Array>;
+}
+
 /** `alloco argv` against `fake` as an agent token, printing into `printed`. */
-const running = (argv: ReadonlyArray<string>, fake: Node, printed: ReturnType<typeof capturing>) =>
+const running = (
+  argv: ReadonlyArray<string>,
+  fake: Node,
+  printed: ReturnType<typeof capturing>,
+  shell: Shell = {},
+) =>
   run(Commands.root([]), argv).pipe(
     Effect.provideService(Console.Console, printed.console),
+    Effect.provideService(Render.Interactive, shell.interactive ?? false),
     Effect.provide([
-      Stdio.layerTest({}),
       ConfigProvider.layer(
         ConfigProvider.fromEnvRecord({
           HOME: "/nonexistent",
           ALLOCO_CONFIG_DIR: "/nonexistent/alloco",
           ALLOCO_URL: ORIGIN,
           ALLOCO_TOKEN: "agent-secret",
+          ...shell.env,
         }),
       ),
       NodeServices.layer,
+      // After NodeServices, whose own Stdio would otherwise win.
+      Stdio.layerTest(shell.stdin === undefined ? {} : { stdin: shell.stdin }),
       fake.layer,
     ]),
   );
 
 /** One `alloco` run to its end: its exit code and what it printed. */
-const alloco = (argv: ReadonlyArray<string>, fake: Node) => {
+const alloco = (argv: ReadonlyArray<string>, fake: Node, shell: Shell = {}) => {
   const printed = capturing();
-  return running(argv, fake, printed).pipe(
+  return running(argv, fake, printed, shell).pipe(
     Effect.exit,
     Effect.map((exit) => ({ code: exitCode(exit), out: printed.out, err: printed.err })),
   );
@@ -156,6 +175,7 @@ describe("cli/api/Builds", () => {
       ]);
       const read = yield* alloco(["build", "get", BUILD], fake);
       assert.includeMembers(read.out, [
+        "args:        VERSION=1, NPM_TOKEN (secret)",
         `image:       sha256:${"b".repeat(64)} (2 KiB)`,
         "state:       succeeded",
         `operation:   ${OPERATION}`,
@@ -212,7 +232,128 @@ describe("cli/api/Builds", () => {
       });
       const posted = Arr.filter(fake.sent, (one) => one.method === "POST");
       assert.deepStrictEqual(posted[1]?.body, { repository: REPOSITORY, ref: "main" });
+
+      const withArgs = yield* alloco(
+        [
+          ...CREATE,
+          "--ref",
+          "main",
+          "--arg",
+          "VERSION=1.2=rc",
+          "--secret-arg",
+          "NPM_TOKEN=s3cret",
+          "--args-from",
+          BUILD,
+        ],
+        fake,
+      );
+      assert.strictEqual(withArgs.code, EXIT.ok);
+      assert.deepStrictEqual(fake.sent.at(-1)?.body, {
+        repository: REPOSITORY,
+        ref: "main",
+        args: { VERSION: { value: "1.2=rc" }, NPM_TOKEN: { value: "s3cret", secret: true } },
+        argsFrom: BUILD,
+      });
     }),
+  );
+
+  it.effect("reads argument values from the environment and from files", () =>
+    Effect.gen(function* () {
+      const fake = node(({ method, path }) =>
+        method === "POST" && path === `/v1/projects/${PROJECT}/builds`
+          ? { status: 202, json: { operationId: OPERATION, buildId: BUILD } }
+          : undefined,
+      );
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      yield* fs.writeFileString(`${dir}/token`, "from-a-file\n");
+      yield* fs.writeFileString(`${dir}/version`, "2.0\n");
+      const env = { NPM_TOKEN: "from-the-env" };
+      const read = yield* alloco(
+        [
+          ...CREATE,
+          "--ref",
+          "main",
+          "--arg",
+          `VERSION=@${dir}/version`,
+          "--secret-arg",
+          "NPM_TOKEN",
+          "--secret-arg",
+          `KEY=@${dir}/token`,
+        ],
+        fake,
+        { env, interactive: true },
+      );
+      assert.strictEqual(read.code, EXIT.ok);
+      assert.notInclude(read.err.join("\n"), "warning");
+      assert.deepStrictEqual(fake.sent.at(-1)?.body, {
+        repository: REPOSITORY,
+        ref: "main",
+        args: {
+          VERSION: { value: "2.0" },
+          NPM_TOKEN: { value: "from-the-env", secret: true },
+          KEY: { value: "from-a-file", secret: true },
+        },
+      });
+
+      const inline = [...CREATE, "--ref", "main", "--secret-arg", "NPM_TOKEN=typed"];
+      const onTerminal = yield* alloco(inline, fake, { interactive: true });
+      assert.strictEqual(onTerminal.code, EXIT.ok);
+      assert.include(
+        onTerminal.err.join("\n"),
+        "warning: --secret-arg NPM_TOKEN=VALUE stays in your shell history",
+      );
+      const piped = yield* alloco(inline, fake);
+      assert.deepStrictEqual(piped.err, []);
+
+      const sent = fake.sent.length;
+      const unset = yield* alloco([...CREATE, "--ref", "main", "--secret-arg", "NPM_TOKEN"], fake);
+      assert.strictEqual(unset.code, EXIT.invalid);
+      assert.include(unset.err.join("\n"), "environment variable NPM_TOKEN is not set");
+      const missing = yield* alloco(
+        [...CREATE, "--ref", "main", "--secret-arg", `KEY=@${dir}/nope`],
+        fake,
+      );
+      assert.notStrictEqual(missing.code, EXIT.ok);
+      assert.strictEqual(fake.sent.length, sent);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("reads at most one byte past the largest value from a file or stdin", () =>
+    Effect.gen(function* () {
+      const fake = node(({ method, path }) =>
+        method === "POST" && path === `/v1/projects/${PROJECT}/builds`
+          ? { status: 202, json: { operationId: OPERATION, buildId: BUILD } }
+          : undefined,
+      );
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const largest = "x".repeat(4096);
+      yield* fs.writeFileString(`${dir}/largest`, `${largest}\r\n`);
+      yield* fs.writeFileString(`${dir}/huge`, "x".repeat(1 << 20));
+
+      const fits = yield* alloco([...CREATE, "--ref", "main", "--arg", `A=@${dir}/largest`], fake);
+      assert.strictEqual(fits.code, EXIT.ok);
+      assert.deepStrictEqual(fake.sent.at(-1)?.body, {
+        repository: REPOSITORY,
+        ref: "main",
+        args: { A: { value: largest } },
+      });
+
+      const sent = fake.sent.length;
+      const huge = yield* alloco([...CREATE, "--ref", "main", "--arg", `A=@${dir}/huge`], fake);
+      assert.strictEqual(huge.code, EXIT.invalid);
+      assert.include(huge.err.join("\n"), `--arg A: ${dir}/huge holds more than 4096 bytes`);
+
+      // An endless pipe still ends: only the first bytes past the limit are read.
+      const endless = Stream.forever(Stream.make(new Uint8Array(1024).fill(120)));
+      const piped = yield* alloco([...CREATE, "--ref", "main", "--secret-arg", "KEY=@-"], fake, {
+        stdin: endless,
+      });
+      assert.strictEqual(piped.code, EXIT.invalid);
+      assert.include(piped.err.join("\n"), "--secret-arg KEY: stdin holds more than 4096 bytes");
+      assert.strictEqual(fake.sent.length, sent);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("cancels a build, and ends each refusal with its status's code", () =>
@@ -261,6 +402,11 @@ describe("cli/api/Builds", () => {
         [...CREATE, "--ref", ""],
         [...CREATE, "--ref", "main", "--context", "../up"],
         [...CREATE, "--ref", "main", "--integration", "github"],
+        [...CREATE, "--ref", "main", "--arg", "A=1", "--secret-arg", "A=2"],
+        [...CREATE, "--ref", "main", "--arg", "1A=1"],
+        [...CREATE, "--ref", "main", "--arg", "A"],
+        [...CREATE, "--ref", "main", "--arg", "A=1", "--arg", "A=2"],
+        [...CREATE, "--ref", "main", "--args-from", "bld"],
         ["build", "log", BUILD, "--after", "-1"],
       ];
       for (const argv of runs) {
