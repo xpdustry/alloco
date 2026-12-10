@@ -452,7 +452,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
               ["not yet", "not yet"],
             );
             yield* expect(held, [Locks.unitLock(paper), Locks.unitLock(lobby)].sort());
-            assert.deepStrictEqual(reasons, ["copy:attention", "wipe:attention"]);
+            assert.deepStrictEqual(reasons.toSorted(), ["copy:attention", "wipe:attention"]);
             breaks = false;
             yield* operationRunner.recover(admin, after, "retry");
             yield* operationRunner.recover(admin, during, "retry");
@@ -1094,6 +1094,36 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
           const finished = yield* operationRunner.awaitOperation(id);
           assert.strictEqual(finished.state, "done");
           yield* expect(Ref.get(actors), ["person"]);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("drives an operation whose submitter is interrupted while it commits", () =>
+    onNode((node0) =>
+      node0.boot(registry({ step: done }))(
+        Effect.gen(function* () {
+          const { admin, paper } = yield* scene();
+          const operationRunner = yield* OperationRunner;
+          const inserted = yield* Deferred.make<Ids.OperationId>();
+          const gate = yield* Deferred.make<void>();
+          const submitting = yield* Effect.forkChild(
+            submit(admin, paper, ["step"], {
+              afterInsert: (id) =>
+                Deferred.succeed(inserted, id).pipe(
+                  Effect.andThen(Deferred.await(gate)),
+                  Effect.as([]),
+                ),
+            }),
+          );
+          const id = yield* Deferred.await(inserted);
+          const interrupting = yield* Effect.forkChild(Fiber.interrupt(submitting));
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(gate, undefined);
+          yield* Fiber.join(interrupting);
+          const finished = yield* operationRunner.awaitOperation(id);
+          assert.strictEqual(finished.state, "done");
+          yield* expect(held, []);
         }),
       ),
     ),

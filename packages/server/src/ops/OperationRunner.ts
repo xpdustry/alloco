@@ -71,6 +71,10 @@ export interface Submission<E = never> {
         operationId: Ids.OperationId,
       ) => Effect.Effect<void, E, SqlClient.SqlClient>)
     | undefined;
+  /** A History entry filed with the operation, under the submitter and the operation's scope. */
+  readonly history?:
+    | { readonly verb: HistoryVerbs.Verb; readonly detail: Readonly<Record<string, string>> }
+    | undefined;
   /** Runs inside the submit transaction after inserting the operation and locks; returned events commit together. */
   readonly afterInsert?:
     | ((
@@ -204,6 +208,38 @@ const ancestryOf = Effect.fn("OperationRunner.ancestryOf")(function* (scope: Eve
     unit: place.kind === "unit" ? place.id : null,
   };
   return ancestry;
+});
+
+const encodeHistoryDetail = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+);
+
+/** Files a History entry about `operation` under its scope's org, project and unit. */
+const fileHistory = Effect.fn("OperationRunner.fileHistory")(function* (
+  actor: PrincipalLoader.Actor,
+  operation: { readonly id: Ids.OperationId; readonly scope: Events.EventScope },
+  verb: HistoryVerbs.Verb,
+  detailJson: string,
+  now: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const entryId = yield* Ids.make("aud");
+  const place = yield* ancestryOf(operation.scope);
+  yield* sql`
+    INSERT INTO history_entry
+      (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json, operation_id)
+    VALUES (${entryId}, ${now}, ${place.org}, ${place.project}, ${place.unit},
+      ${PrincipalLoader.actorKey(actor)}, ${verb}, ${detailJson}, ${operation.id})
+  `;
+  const appended: Events.EventDraft = {
+    type: "history.appended",
+    at: DateTime.makeUnsafe(now),
+    scope: operation.scope,
+    resourceId: entryId,
+    revision: null,
+    data: { entryId },
+  };
+  return appended;
 });
 
 const checksForSubmit = <E>(
@@ -920,8 +956,28 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
     });
     yield* Locks.acquire(id, submission.locks ?? [], now);
     const written = submission.afterInsert === undefined ? [] : yield* submission.afterInsert(id);
+    const history = submission.history;
+    const filed =
+      history === undefined
+        ? []
+        : [
+            yield* Effect.flatMap(Effect.orDie(encodeHistoryDetail(history.detail)), (detail) =>
+              fileHistory(actor, { id, scope: submission.scope }, history.verb, detail, now),
+            ),
+          ];
     const { events } = yield* announced(id, now);
-    return { result: id, events: [...written, ...events] };
+    const held = yield* unitsHeldBy(id);
+    // Launched after the commit, still inside it: an interrupt landing once the operation is
+    // durable must not leave it running with nobody driving it.
+    return {
+      result: id,
+      events: [...written, ...filed, ...events],
+      hotUpdates: [
+        announceHolds(held),
+        Initiated.started(id),
+        ...(submission.autoRun === false ? [] : [fork(id)]),
+      ],
+    };
   });
 
   /**
@@ -940,17 +996,6 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
       effect,
     );
 
-  const launch =
-    <E>(submission: Submission<E>) =>
-    (id: Ids.OperationId) =>
-      Effect.andThen(
-        Effect.andThen(
-          Effect.flatMap(readDb.read(unitsHeldBy(id)), announceHolds),
-          Initiated.started(id),
-        ),
-        submission.autoRun === false ? Effect.succeed(id) : Effect.as(fork(id), id),
-      );
-
   const submit: Shape["submit"] = (principal, action, targets, submission) => {
     const requiredChecks = checksForSubmit(action, targets, submission);
     return barred(
@@ -962,7 +1007,7 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
         (proof) => create(proof.actor, requiredChecks, submission),
         { additionalChecks: submission.requiredChecks },
       ),
-    ).pipe(Effect.flatMap(launch(submission)));
+    );
   };
 
   const submitSystem: Shape["submitSystem"] = (reason, action, targets, submission) => {
@@ -972,7 +1017,7 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
       authorizer.runSystem(reason, action, targets, (proof) =>
         create(proof.actor, requiredChecks, submission),
       ),
-    ).pipe(Effect.flatMap(launch(submission)));
+    );
   };
 
   const adopt = Effect.fn("OperationRunner.adopt")(function* (operationId: Ids.OperationId) {
@@ -1045,30 +1090,12 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
     decision: RecoveryDecision,
     now: number,
   ) {
-    const sql = yield* SqlClient.SqlClient;
-    const entryId = yield* Ids.make("aud");
     const tag = Arr.findFirst(operation.steps, (step) => step.idx === stepIdx).pipe(
       Option.map((step) => step.tag),
       Option.getOrNull,
     );
     const detail = yield* encodeRecovery({ decision, step: stepIdx, tag });
-    const place = yield* ancestryOf(operation.scope);
-    const verb: HistoryVerbs.Verb = "operation.recovered";
-    yield* sql`
-      INSERT INTO history_entry
-        (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json, operation_id)
-      VALUES (${entryId}, ${now}, ${place.org}, ${place.project}, ${place.unit},
-        ${PrincipalLoader.actorKey(actor)}, ${verb}, ${detail}, ${operation.id})
-    `;
-    const appended: Events.EventDraft = {
-      type: "history.appended",
-      at: DateTime.makeUnsafe(now),
-      scope: operation.scope,
-      resourceId: entryId,
-      revision: null,
-      data: { entryId },
-    };
-    return appended;
+    return yield* fileHistory(actor, operation, "operation.recovered", detail, now);
   });
 
   /**
