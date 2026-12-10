@@ -283,7 +283,7 @@ export function LogLine({
         open && "bg-muted/30",
       )}
     >
-      <Collapsible.Trigger className="flex w-full cursor-pointer items-baseline gap-2 py-1.5 pr-2.5 pl-3 text-left outline-none hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring focus-visible:ring-inset sm:gap-3 sm:pr-3">
+      <Collapsible.Trigger className="flex w-full cursor-pointer items-baseline gap-2 py-1.5 pr-2.5 pl-3 text-left focus-ring-inset hover:bg-muted/50 focus-visible:bg-muted/50 sm:gap-3 sm:pr-3">
         <span className="w-13 shrink-0 font-mono text-2xs text-muted-foreground">
           {entry.timestamp === null ? "–" : <Clock at={entry.timestamp} precision="seconds" />}
         </span>

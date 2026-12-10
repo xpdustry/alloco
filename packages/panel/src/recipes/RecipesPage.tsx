@@ -441,7 +441,12 @@ export function RecipesPage({
       title="Recipes"
       description={
         <>
-          {nodeName === undefined ? null : <span>{nodeName}</span>}
+          {nodeName === undefined || nodeName === "" ? null : (
+            <Badge tone="outline" className="max-w-full gap-1 text-muted-foreground">
+              <Icon name="server" />
+              <span className="truncate">{nodeName}</span>
+            </Badge>
+          )}
           <span>
             {gate === null
               ? "Server templates your organisations can run. The node admin adds and edits recipes."

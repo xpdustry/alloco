@@ -15,7 +15,6 @@ import { Badge } from "../ui/Badge.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { Meter } from "../ui/Meter.tsx";
-import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { mountedOf } from "./mounts.ts";
 
 type Volume = Schemas["Volume"];
@@ -182,11 +181,9 @@ function VolumeActions({
   ];
   return (
     <span className="flex items-center gap-1">
-      {backUp.isPending ? (
-        <span role="status" aria-label={`Starting backup of ${volume.name}`}>
-          <Spinner className="size-3.5 text-muted-foreground" />
-        </span>
-      ) : null}
+      <span role="status" className="sr-only">
+        {backUp.isPending ? `Starting backup of ${volume.name}` : ""}
+      </span>
       <Menu label={`Actions for ${volume.name}`} align="end" entries={entries} />
       {managedFiles.dialog}
     </span>

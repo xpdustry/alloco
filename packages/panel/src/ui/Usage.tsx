@@ -7,6 +7,18 @@ const HATCH: CSSProperties = {
     "repeating-linear-gradient(135deg, color-mix(in oklab, var(--muted-foreground) 30%, transparent) 0 1px, transparent 1px 4px)",
 };
 
+const usageBarTone = (part: number) => {
+  if (part >= 0.9) return "bg-destructive";
+  if (part >= 0.75) return "bg-warning";
+  return "bg-success";
+};
+
+export const usageValueTone = (part: number) => {
+  if (part >= 0.9) return "text-destructive-foreground";
+  if (part >= 0.75) return "text-warning-foreground";
+  return undefined;
+};
+
 export function Bar({ part, className }: { readonly part: number; readonly className?: string }) {
   return (
     <span
@@ -15,12 +27,59 @@ export function Bar({ part, className }: { readonly part: number; readonly class
       aria-hidden
     >
       <span
-        className={cn(
-          "absolute inset-y-0 left-0 rounded-full",
-          part > 0.8 ? "bg-warning" : "bg-foreground/80",
-        )}
-        style={{ width: `${Math.min(100, part * 100)}%` }}
+        className={cn("absolute inset-y-0 left-0 rounded-full", usageBarTone(part))}
+        style={{ width: `${Math.min(100, Math.max(0, part) * 100)}%` }}
       />
+    </span>
+  );
+}
+
+/** Two-way proportion bar on the same hatched track, e.g. inbound vs outbound throughput. */
+export function SplitBar({
+  first,
+  second,
+  firstClassName = "bg-chart-4",
+  secondClassName = "bg-chart-5",
+  className,
+}: {
+  readonly first: number;
+  readonly second: number;
+  readonly firstClassName?: string;
+  readonly secondClassName?: string;
+  readonly className?: string;
+}) {
+  const total = first + second;
+  const firstPct = total > 0 ? (first / total) * 100 : 0;
+  const secondPct = total > 0 ? (second / total) * 100 : 0;
+  return (
+    <span
+      className={cn(
+        "relative flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-muted/40",
+        className,
+      )}
+      style={HATCH}
+      aria-hidden
+    >
+      {firstPct > 0 ? (
+        <span
+          className={cn(
+            "h-full rounded-l-full",
+            secondPct === 0 && "rounded-r-full",
+            firstClassName,
+          )}
+          style={{ width: `${firstPct}%` }}
+        />
+      ) : null}
+      {secondPct > 0 ? (
+        <span
+          className={cn(
+            "h-full rounded-r-full",
+            firstPct === 0 && "rounded-l-full",
+            secondClassName,
+          )}
+          style={{ width: `${secondPct}%` }}
+        />
+      ) : null}
     </span>
   );
 }

@@ -6,6 +6,7 @@ import { orgsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { useSetPanelHostname } from "../api/node.ts";
 import { integrationsQuery } from "../api/orgAdmin.ts";
+import { CardBody } from "../ui/Card.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -77,7 +78,7 @@ const zoneHint = (hostname: string, zones: Zones): ReactNode => (
   </>
 );
 
-/** The panel's hostname, and how its certificate is issued and who may reach it. */
+/** The panel's hostname, and how its certificate is issued and who may reach it: a card section with its own save row. */
 export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
   const save = useSetPanelHostname();
   const gate = useCapability({ action: "node.settings.update", targets: {} });
@@ -105,54 +106,62 @@ export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayS
         body.originLock === gateway.panelOriginLock));
   return (
     <form
-      className="flex flex-col gap-3"
+      className="border-t"
       onSubmit={(event) => {
         event.preventDefault();
         save.mutate(body);
       }}
     >
-      <Field
-        label="Panel hostname"
-        hint="Must not be claimed by a server. Leave blank to serve the panel on loopback only."
-      >
-        {(id, hint) => (
-          <Input
-            id={id}
-            className="font-mono"
-            placeholder="panel.example.org"
-            aria-describedby={hint}
-            autoComplete="off"
-            spellCheck={false}
-            value={hostname}
-            onChange={(event) => setHostname(event.target.value)}
+      <CardBody className="flex flex-col gap-3">
+        <Field
+          label="Panel hostname"
+          hint="Must not be claimed by a server. Leave blank to serve the panel on loopback only."
+        >
+          {(id, hint) => (
+            <Input
+              id={id}
+              className="font-mono"
+              placeholder="panel.example.org"
+              aria-describedby={hint}
+              autoComplete="off"
+              spellCheck={false}
+              value={hostname}
+              onChange={(event) => setHostname(event.target.value)}
+            />
+          )}
+        </Field>
+        {next === "" ? null : (
+          <IntegrationPicker
+            choices={choices}
+            value={chosen}
+            none="None (HTTP validation)"
+            hint={zoneHint(next, zones)}
+            onChange={setIntegration}
           />
         )}
-      </Field>
-      {next === "" ? null : (
-        <IntegrationPicker
-          choices={choices}
-          value={chosen}
-          none="None (HTTP validation)"
-          hint={zoneHint(next, zones)}
-          onChange={setIntegration}
-        />
-      )}
-      {next === "" ? null : (
-        <CheckOption
-          label="Only allow traffic from Cloudflare (origin lock)"
-          checked={originLock}
-          onChange={setOriginLock}
+        {next === "" ? null : (
+          <CheckOption
+            label="Only allow traffic from Cloudflare (origin lock)"
+            checked={originLock}
+            onChange={setOriginLock}
+          >
+            Refuses everyone who reaches the panel at this hostname directly, you included. Turn it
+            on only once the hostname is proxied through Cloudflare.
+          </CheckOption>
+        )}
+        <ProblemBanner error={save.error} />
+      </CardBody>
+      <div className="flex justify-end border-t bg-muted/30 px-4 py-3">
+        <GatedButton
+          gate={gate}
+          type="submit"
+          variant="default"
+          loading={save.isPending}
+          disabled={unchanged}
         >
-          Refuses everyone who reaches the panel at this hostname directly, you included. Turn it on
-          only once the hostname is proxied through Cloudflare.
-        </CheckOption>
-      )}
-      <div className="flex justify-end">
-        <GatedButton gate={gate} type="submit" loading={save.isPending} disabled={unchanged}>
           Save
         </GatedButton>
       </div>
-      <ProblemBanner error={save.error} />
     </form>
   );
 }

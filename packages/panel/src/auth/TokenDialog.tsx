@@ -1,8 +1,9 @@
 import { useState } from "react";
 
 import { useMintToken, useUpdateToken } from "../api/auth.ts";
-import { useCapabilities, useCapability } from "../api/capabilities.ts";
+import { type Capability, useCapabilities, useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
+import { useMe } from "../navigation/me.ts";
 import { matrixRows } from "../org/grid.ts";
 import { PermissionMatrix, useMatrixGates } from "../org/PermissionMatrix.tsx";
 import { Badge } from "../ui/Badge.tsx";
@@ -14,7 +15,7 @@ import { Field, Input, Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { useNow } from "../ui/Time.tsx";
+import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { levelText } from "./GrantChips.tsx";
@@ -24,18 +25,16 @@ import {
   EXPIRIES,
   type Expiry,
   expiresAtOf,
+  filledWith,
   grantedOn,
   grantsOfDrafts,
-  moveScope,
+  holdsExactly,
   NO_LEVELS,
-  PRESETS,
-  type PresetId,
-  presetDrafts,
   type ScopeDraft,
-  tomorrowOf,
+  startDrafts,
   withScopeLevel,
 } from "./tokenDraft.ts";
-import { type GrantDirectory, useGrantDirectory } from "./useGrantDirectory.ts";
+import { type GrantDirectory, type ScopeRole, useGrantDirectory } from "./useGrantDirectory.ts";
 
 type Token = Schemas["AgentToken"];
 
@@ -50,350 +49,50 @@ const checkOf = (token: string | null, grants?: ReadonlyArray<TokenGrant>): Sche
         targets: { resource: token, ...(grants === undefined ? {} : { grants: [...grants] }) },
       };
 
-const ABOVE = "Above your access.";
-
-function ScopeTabs({
-  directory,
-  drafts,
-  active,
-  canAdd,
-  onPick,
-  onAdd,
-}: {
-  readonly directory: GrantDirectory;
-  readonly drafts: ReadonlyArray<ScopeDraft>;
-  readonly active: number;
-  readonly canAdd: boolean;
-  readonly onPick: (index: number) => void;
-  readonly onAdd: () => void;
-}) {
-  return (
-    <div role="group" aria-label="Scopes on this token" className="flex flex-wrap gap-1">
-      {drafts.map((draft, index) => {
-        const label = placeLabel(directory.places, draft.scope);
-        return (
-          <Tooltip key={draft.scope} content={label} className="max-w-full min-w-0">
-            <button
-              type="button"
-              aria-pressed={index === active}
-              className={cn(
-                "inline-flex h-7 max-w-56 min-w-0 items-center gap-1.5 rounded-md border px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                index === active
-                  ? "border-foreground/40 bg-muted text-foreground"
-                  : "border-border text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-              )}
-              onClick={() => onPick(index)}
-            >
-              <span className="truncate">{label}</span>
-              <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                {grantedOn(draft).length}
-              </span>
-            </button>
-          </Tooltip>
-        );
-      })}
-      <button
-        type="button"
-        disabled={!canAdd}
-        className="inline-flex h-7 items-center gap-1 rounded-md border border-dashed border-border px-2 text-xs text-muted-foreground outline-none hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-        onClick={onAdd}
-      >
-        <Icon name="plus" className="size-3" />
-        Add scope
-      </button>
-    </div>
-  );
-}
-
-function Summary({
-  directory,
-  drafts,
-  kept,
-  pending,
-  onRemoveKept,
-}: {
-  readonly directory: GrantDirectory;
-  readonly drafts: ReadonlyArray<ScopeDraft>;
-  readonly kept: ReadonlyArray<TokenGrant>;
-  readonly pending: boolean;
-  readonly onRemoveKept: (index: number) => void;
-}) {
-  return (
-    <dl aria-label="What this token can do" className="flex flex-col gap-1.5 text-xs">
-      {drafts.map((draft) => {
-        const held = grantedOn(draft);
-        return (
-          <div key={draft.scope} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-            <dt className="font-medium break-words">{placeLabel(directory.places, draft.scope)}</dt>
-            <dd className="flex min-w-0 flex-wrap gap-1 text-muted-foreground">
-              {held.length === 0
-                ? "Nothing yet"
-                : held.map((category) => (
-                    <Badge key={category} tone="outline">
-                      {levelText({ category, level: draft.levels[category] })}
-                    </Badge>
-                  ))}
-            </dd>
-          </div>
-        );
-      })}
-      {kept.length === 0 ? null : (
-        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <dt className="font-medium">Roles kept</dt>
-          <dd className="flex min-w-0 flex-wrap items-center gap-1">
-            {kept.map((grant, index) => {
-              const place = placeLabel(directory.places, grant.scope);
-              const what =
-                "roleId" in grant
-                  ? directory.roleName(grant.scope, grant.roleId)
-                  : levelText(grant);
-              return (
-                <Badge
-                  key={
-                    "roleId" in grant
-                      ? `${grant.scope}:${grant.roleId}`
-                      : `${grant.scope}:${grant.category}`
-                  }
-                  tone="outline"
-                  className="max-w-full gap-1.5 pr-1"
-                >
-                  <span className="truncate">{place}</span>
-                  <span className="text-muted-foreground">{what}</span>
-                  <button
-                    type="button"
-                    disabled={pending}
-                    aria-label={`Remove ${what} on ${place}`}
-                    className="inline-flex size-4 items-center justify-center rounded-sm text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-                    onClick={() => onRemoveKept(index)}
-                  >
-                    <Icon name="close" className="size-3" />
-                  </button>
-                </Badge>
-              );
-            })}
-          </dd>
-        </div>
-      )}
-    </dl>
-  );
-}
-
 function ExpiryField({
   expiry,
-  day,
-  now,
   onExpiry,
-  onDay,
 }: {
   readonly expiry: Expiry;
-  readonly day: string;
-  readonly now: number;
   readonly onExpiry: (expiry: Expiry) => void;
-  readonly onDay: (day: string) => void;
 }) {
   return (
     <div className="flex flex-col gap-1.5">
       <span className="text-xs text-muted-foreground">Expires</span>
-      <div className="flex flex-wrap items-center gap-2">
-        <Pills label="Expires" value={expiry} choices={EXPIRIES} onChange={onExpiry} />
-        {expiry === "custom" ? (
-          <Input
-            type="date"
-            aria-label="Expiry date"
-            className="h-7 w-36"
-            min={tomorrowOf(now)}
-            value={day}
-            onChange={(event) => onDay(event.target.value)}
-          />
-        ) : null}
-      </div>
+      <Pills label="Expires" value={expiry} choices={EXPIRIES} onChange={onExpiry} />
     </div>
   );
 }
 
-/** The presets this person can hand out: one beyond their own access, or with no place to act on, is off. */
-function PresetField({
-  preset,
-  org,
-  tokenId,
-  directory,
-  onPreset,
-}: {
-  readonly preset: PresetId;
-  readonly org: string | null;
-  readonly tokenId: string | null;
-  readonly directory: GrantDirectory;
-  readonly onPreset: (preset: PresetId, drafts: ReadonlyArray<ScopeDraft> | undefined) => void;
-}) {
-  const offered = PRESETS.map((each) => ({
-    ...each,
-    drafts: each.id === "custom" ? undefined : presetDrafts(each.id, org),
-  }));
-  const gates = useCapabilities(
-    offered.map((each) => checkOf(tokenId, grantsOfDrafts(each.drafts ?? []))),
-  );
-  const fits = (at: number) => {
-    const scope = offered[at]?.drafts?.[0]?.scope;
-    return (
-      scope !== undefined &&
-      directory.places.some((place) => place.scope === scope) &&
-      gates[at]?.allowed === true
-    );
-  };
+function KnownExpiry({ token }: { readonly token: Token }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="text-xs text-muted-foreground">Preset</span>
-      <Pills
-        label="Preset"
-        value={preset}
-        choices={offered.map((each, at) => ({
-          value: each.id,
-          label: each.label,
-          disabled: each.id !== "custom" && !fits(at),
-        }))}
-        onChange={(next) => onPreset(next, offered.find((each) => each.id === next)?.drafts)}
-      />
+      <span className="text-xs text-muted-foreground">Expires</span>
+      <span className="flex h-8 items-center text-sm">
+        {token.expiresAt === null ? "Never" : <Time at={token.expiresAt} />}
+      </span>
     </div>
   );
 }
-
-function ScopeEditor({
-  directory,
-  drafts,
-  active,
-  tokenId,
-  pending,
-  onDrafts,
-  onPick,
-}: {
-  readonly directory: GrantDirectory;
-  readonly drafts: ReadonlyArray<ScopeDraft>;
-  readonly active: number;
-  readonly tokenId: string | null;
-  readonly pending: boolean;
-  readonly onDrafts: (drafts: ReadonlyArray<ScopeDraft>) => void;
-  readonly onPick: (index: number) => void;
-}) {
-  const current = drafts[active];
-  const rows = matrixRows({
-    atNode: current?.scope === NODE_SCOPE,
-    nodeRow: true,
-    noneAlways: true,
-  });
-  const gateOf = useMatrixGates(rows, (category, level) =>
-    current === undefined || level === "none"
-      ? null
-      : checkOf(tokenId, [{ scope: current.scope, category, level }]),
-  );
-  const taken = new Set(drafts.map((draft) => draft.scope));
-  const free = directory.places.find((place) => !taken.has(place.scope));
-  const change = (next: (draft: ScopeDraft) => ScopeDraft) =>
-    onDrafts(drafts.map((each, at) => (at === active ? next(each) : each)));
-  return (
-    <div className="flex flex-col gap-2">
-      <ScopeTabs
-        directory={directory}
-        drafts={drafts}
-        active={active}
-        canAdd={free !== undefined && !pending}
-        onPick={onPick}
-        onAdd={() => {
-          if (free === undefined) return;
-          onDrafts([...drafts, { scope: free.scope, levels: NO_LEVELS }]);
-          onPick(drafts.length);
-        }}
-      />
-      {current === undefined ? (
-        <p className="text-sm text-muted-foreground">Add a scope to pick permissions.</p>
-      ) : (
-        <>
-          <div className="flex items-center gap-1.5">
-            <Select
-              aria-label="Applies to"
-              className="w-auto min-w-0 flex-1"
-              disabled={pending}
-              value={current.scope}
-              options={scopeOptions(
-                directory.places,
-                new Set(drafts.filter((_, at) => at !== active).map((each) => each.scope)),
-              )}
-              onValueChange={(scope) => change((each) => moveScope(each, scope))}
-            />
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Remove this scope"
-              disabled={pending}
-              onClick={() => {
-                onDrafts(drafts.filter((_, at) => at !== active));
-                onPick(Math.max(0, active - 1));
-              }}
-            >
-              <Icon name="trash" />
-            </Button>
-          </div>
-          <PermissionMatrix
-            label={`Permissions on ${placeLabel(directory.places, current.scope)}`}
-            rows={rows}
-            levels={current.levels}
-            gateOf={gateOf}
-            onChange={(category, level) => change((each) => withScopeLevel(each, category, level))}
-          />
-        </>
-      )}
-    </div>
-  );
-}
-
-interface Start {
-  readonly name: string;
-  readonly preset: PresetId;
-  readonly drafts: ReadonlyArray<ScopeDraft>;
-  readonly kept: ReadonlyArray<TokenGrant>;
-}
-
-const readyOf = ({
-  token,
-  name,
-  grants,
-  regranted,
-  expiresAt,
-}: {
-  readonly token: Token | null;
-  readonly name: string;
-  readonly grants: ReadonlyArray<TokenGrant>;
-  readonly regranted: boolean;
-  readonly expiresAt: string | null;
-}) => {
-  if (name === "") return false;
-  if (token === null) return grants.length > 0 && expiresAt !== null;
-  return name !== token.name || regranted;
-};
 
 function TokenBasics({
-  creating,
+  token,
   name,
   expiry,
-  day,
-  now,
   pending,
   onName,
   onExpiry,
-  onDay,
 }: {
-  readonly creating: boolean;
+  readonly token: Token | null;
   readonly name: string;
   readonly expiry: Expiry;
-  readonly day: string;
-  readonly now: number;
   readonly pending: boolean;
   readonly onName: (name: string) => void;
   readonly onExpiry: (expiry: Expiry) => void;
-  readonly onDay: (day: string) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-start gap-4">
-      <Field label="Name" className="min-w-40 flex-1">
+    <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+      <Field label="Name" className="min-w-0 flex-1">
         {(id) => (
           <Input
             id={id}
@@ -405,38 +104,358 @@ function TokenBasics({
           />
         )}
       </Field>
-      {creating ? (
-        <ExpiryField expiry={expiry} day={day} now={now} onExpiry={onExpiry} onDay={onDay} />
-      ) : null}
+      {token === null ? (
+        <ExpiryField expiry={expiry} onExpiry={onExpiry} />
+      ) : (
+        <KnownExpiry token={token} />
+      )}
     </div>
   );
 }
 
+/** `Config write, Data read`: what a scope holds, or a nudge when it holds nothing yet. */
+const reachText = (draft: ScopeDraft) => {
+  const held = grantedOn(draft);
+  return held.length === 0
+    ? "No permissions yet"
+    : held.map((category) => levelText({ category, level: draft.levels[category] })).join(", ");
+};
+
+function ScopeRow({
+  label,
+  draft,
+  selected,
+  pending,
+  onPick,
+  onRemove,
+}: {
+  readonly label: string;
+  readonly draft: ScopeDraft;
+  readonly selected: boolean;
+  readonly pending: boolean;
+  readonly onPick: () => void;
+  readonly onRemove: () => void;
+}) {
+  const empty = grantedOn(draft).length === 0;
+  return (
+    <div
+      className={cn(
+        "group relative rounded-md border",
+        selected ? "border-foreground/30 bg-muted" : "border-transparent hover:bg-muted/50",
+      )}
+    >
+      <Tooltip content={label} className="flex w-full min-w-0">
+        <button
+          type="button"
+          aria-pressed={selected}
+          className="flex w-full min-w-0 flex-col items-start gap-0.5 rounded-md py-1.5 pr-8 pl-2.5 text-left focus-ring"
+          onClick={onPick}
+        >
+          <span className="w-full truncate text-sm font-medium">{label}</span>
+          <span
+            className={cn(
+              "w-full truncate text-xs",
+              empty ? "text-muted-foreground/70 italic" : "text-muted-foreground",
+            )}
+          >
+            {reachText(draft)}
+          </span>
+        </button>
+      </Tooltip>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        aria-label={`Remove ${label}`}
+        disabled={pending}
+        className="absolute top-1.5 right-1.5 text-muted-foreground"
+        onClick={onRemove}
+      >
+        <Icon name="close" />
+      </Button>
+    </div>
+  );
+}
+
+function KeptRoles({
+  directory,
+  kept,
+  pending,
+  onRemove,
+}: {
+  readonly directory: GrantDirectory;
+  readonly kept: ReadonlyArray<TokenGrant>;
+  readonly pending: boolean;
+  readonly onRemove: (index: number) => void;
+}) {
+  if (kept.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1.5 border-t border-border pt-3">
+      <span className="text-xs text-muted-foreground">Roles kept</span>
+      <div className="flex flex-wrap gap-1">
+        {kept.map((grant, index) => {
+          const place = placeLabel(directory.places, grant.scope);
+          const what =
+            "roleId" in grant ? directory.roleName(grant.scope, grant.roleId) : levelText(grant);
+          return (
+            <Badge
+              key={
+                "roleId" in grant
+                  ? `${grant.scope}:${grant.roleId}`
+                  : `${grant.scope}:${grant.category}`
+              }
+              tone="outline"
+              className="max-w-full gap-1.5 pr-1"
+            >
+              <span className="truncate">{place}</span>
+              <span className="text-muted-foreground">{what}</span>
+              <button
+                type="button"
+                disabled={pending}
+                aria-label={`Remove ${what} on ${place}`}
+                className="inline-flex size-4 items-center justify-center rounded-sm text-muted-foreground focus-ring hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => onRemove(index)}
+              >
+                <Icon name="close" className="size-3" />
+              </button>
+            </Badge>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** Every scope the token acts on, what it holds there, and the one control that adds another. */
+function ScopeList({
+  directory,
+  drafts,
+  current,
+  pending,
+  onPick,
+  onAdd,
+  onRemove,
+}: {
+  readonly directory: GrantDirectory;
+  readonly drafts: ReadonlyArray<ScopeDraft>;
+  readonly current: string | undefined;
+  readonly pending: boolean;
+  readonly onPick: (scope: string) => void;
+  readonly onAdd: (scope: string) => void;
+  readonly onRemove: (scope: string) => void;
+}) {
+  const taken = new Set(drafts.map((draft) => draft.scope));
+  const free = directory.places.some((place) => !taken.has(place.scope));
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <span className="text-xs text-muted-foreground">Scopes</span>
+      {drafts.length === 0 ? null : (
+        <div
+          role="group"
+          aria-label="Scopes on this token"
+          className="flex flex-col gap-1 md:max-h-72 md:overflow-y-auto"
+        >
+          {drafts.map((draft) => (
+            <ScopeRow
+              key={draft.scope}
+              label={placeLabel(directory.places, draft.scope)}
+              draft={draft}
+              selected={draft.scope === current}
+              pending={pending}
+              onPick={() => onPick(draft.scope)}
+              onRemove={() => onRemove(draft.scope)}
+            />
+          ))}
+        </div>
+      )}
+      <Select
+        aria-label="Add scope"
+        className="w-full"
+        placeholder={free ? "Add a scope…" : "Every scope is added"}
+        disabled={pending || !free}
+        value=""
+        options={scopeOptions(directory.places, taken)}
+        onValueChange={onAdd}
+      />
+    </div>
+  );
+}
+
+/** Fills the scope with one of the roles it lives under; one beyond this person's own access is off. */
+function RoleFill({
+  roles,
+  draft,
+  tokenId,
+  onFill,
+}: {
+  readonly roles: ReadonlyArray<ScopeRole>;
+  readonly draft: ScopeDraft;
+  readonly tokenId: string | null;
+  readonly onFill: (draft: ScopeDraft) => void;
+}) {
+  const gates = useCapabilities(
+    roles.map((role) => checkOf(tokenId, grantsOfDrafts([filledWith(draft, role.levels)]))),
+  );
+  if (roles.length === 0) return null;
+  const matched = roles.find((role) => holdsExactly(draft, role.levels))?.id ?? "";
+  const choices = roles.map((role, at) => ({
+    value: role.id,
+    label: role.name,
+    disabled: gates[at]?.allowed !== true,
+  }));
+  const fill = (id: string) => {
+    const role = roles.find((each) => each.id === id);
+    if (role !== undefined) onFill(filledWith(draft, role.levels));
+  };
+  return (
+    <Select
+      aria-label="Fill from role"
+      className="h-7 w-44 shrink-0"
+      placeholder="Fill from role…"
+      value={matched}
+      options={choices}
+      onValueChange={fill}
+    />
+  );
+}
+
+function ScopePane({
+  directory,
+  draft,
+  tokenId,
+  onChange,
+}: {
+  readonly directory: GrantDirectory;
+  readonly draft: ScopeDraft | undefined;
+  readonly tokenId: string | null;
+  readonly onChange: (draft: ScopeDraft) => void;
+}) {
+  const rows = matrixRows({ atNode: draft?.scope === NODE_SCOPE, nodeRow: true, noneAlways: true });
+  const gateOf = useMatrixGates(rows, (category, level) =>
+    draft === undefined || level === "none"
+      ? null
+      : checkOf(tokenId, [{ scope: draft.scope, category, level }]),
+  );
+  if (draft === undefined) {
+    return (
+      <div className="flex min-h-48 flex-1 items-center justify-center rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+        Add a scope to pick its permissions.
+      </div>
+    );
+  }
+  const label = placeLabel(directory.places, draft.scope);
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="min-w-0 truncate text-xs text-muted-foreground">
+          Permissions on <span className="font-medium text-foreground">{label}</span>
+        </span>
+        <RoleFill
+          roles={directory.rolesOn(draft.scope)}
+          draft={draft}
+          tokenId={tokenId}
+          onFill={onChange}
+        />
+      </div>
+      <PermissionMatrix
+        label={`Permissions on ${label}`}
+        rows={rows}
+        levels={draft.levels}
+        gateOf={gateOf}
+        onChange={(category, level) => onChange(withScopeLevel(draft, category, level))}
+      />
+    </div>
+  );
+}
+
+interface Start {
+  readonly name: string;
+  readonly drafts: ReadonlyArray<ScopeDraft>;
+  readonly kept: ReadonlyArray<TokenGrant>;
+}
+
+/** Why the form cannot be sent yet, or what sending it does: the footer always says one. */
+interface Status {
+  readonly ready: boolean;
+  readonly text: string;
+  readonly tone: "hint" | "denied" | "quiet";
+}
+
+const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
+
+const reachOf = (grants: ReadonlyArray<TokenGrant>, renameOnly: boolean): Status => {
+  const scopes = new Set(grants.map((grant) => grant.scope)).size;
+  const text = renameOnly
+    ? "Only the name changes."
+    : grants.length === 0
+      ? "Removes every permission."
+      : `${plural(grants.length, "permission")} on ${plural(scopes, "scope")}.`;
+  return { ready: true, text, tone: "quiet" };
+};
+
+const hint = (text: string): Status => ({ ready: false, text, tone: "hint" });
+
+const statusOf = ({
+  token,
+  name,
+  grants,
+  regranted,
+  whole,
+}: {
+  readonly token: Token | null;
+  readonly name: string;
+  readonly grants: ReadonlyArray<TokenGrant>;
+  readonly regranted: boolean;
+  readonly whole: Capability;
+}): Status => {
+  if (name === "") return hint("Name the token.");
+  if (token === null && grants.length === 0) return hint("Pick at least one permission.");
+  if (token !== null && name === token.name && !regranted) return hint("Nothing changed yet.");
+  if (!whole.allowed) {
+    return {
+      ready: false,
+      text: whole.reason,
+      tone: whole.state === "checking" ? "quiet" : "denied",
+    };
+  }
+  return reachOf(grants, token !== null && !regranted);
+};
+
+const TONES: Readonly<Record<Status["tone"], string>> = {
+  hint: "text-foreground",
+  denied: "text-destructive",
+  quiet: "text-muted-foreground",
+};
+
 function TokenFooter({
   creating,
   pending,
-  ready,
+  status,
   onClose,
   onSave,
 }: {
   readonly creating: boolean;
   readonly pending: boolean;
-  readonly ready: boolean;
+  readonly status: Status;
   readonly onClose: () => void;
   readonly onSave: () => void;
 }) {
   return (
     <>
-      <span className="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Icon name="shield" className="size-3.5 shrink-0" />
-        Bounded by your own access.
-      </span>
+      <div className="mr-auto flex min-w-0 flex-col gap-0.5 text-xs">
+        <span className="flex items-center gap-1.5 text-muted-foreground">
+          <Icon name="shield" className="size-3.5 shrink-0" />
+          Bounded by your own access.
+        </span>
+        <span role="status" className={cn("truncate pl-5", TONES[status.tone])}>
+          {status.text}
+        </span>
+      </div>
       <div className="ml-auto flex items-center gap-2">
         <Button variant="ghost" disabled={pending} onClick={onClose}>
           Cancel
         </Button>
-        <Button variant="default" loading={pending} disabled={!ready} onClick={onSave}>
-          {creating ? "Create token" : "Save"}
+        <Button variant="default" loading={pending} disabled={!status.ready} onClick={onSave}>
+          {creating ? "Create token" : "Save changes"}
         </Button>
       </div>
     </>
@@ -452,7 +471,6 @@ const formCheckOf = (
 
 function TokenForm({
   token,
-  org,
   start,
   directory,
   pending,
@@ -462,7 +480,6 @@ function TokenForm({
 }: {
   /** The token being edited; `null` while minting a new one. */
   readonly token: Token | null;
-  readonly org: string | null;
   readonly start: Start;
   readonly directory: GrantDirectory;
   readonly pending: boolean;
@@ -480,22 +497,20 @@ function TokenForm({
   const [origin] = useState(start);
   const [name, setName] = useState(origin.name);
   const [expiry, setExpiry] = useState<Expiry>("30");
-  const [day, setDay] = useState("");
-  const [preset, setPreset] = useState(origin.preset);
   const [drafts, setDrafts] = useState(origin.drafts);
   const [kept, setKept] = useState(origin.kept);
-  const [picked, setPicked] = useState(0);
+  const [picked, setPicked] = useState(origin.drafts[0]?.scope);
   const tokenId = token?.id ?? null;
   const grants: ReadonlyArray<TokenGrant> = [...grantsOfDrafts(drafts), ...kept];
   const regranted = !sameGrants(grants, [...grantsOfDrafts(origin.drafts), ...origin.kept]);
-  const checkingGrants = token === null || regranted;
   const whole = useCapability(formCheckOf(tokenId, grants, regranted));
-  const expiresAt = token === null ? expiresAtOf(expiry, day, now) : null;
-  const ready =
-    whole.allowed && readyOf({ token, name: name.trim(), grants, regranted, expiresAt });
+  const expiresAt = token === null ? expiresAtOf(expiry, now) : null;
+  const status = statusOf({ token, name: name.trim(), grants, regranted, whole });
+  const current = drafts.find((draft) => draft.scope === picked) ?? drafts[0];
   return (
     <Dialog
       open
+      side="wide"
       onClose={onClose}
       title={token === null ? "New token" : `Edit ${token.name}`}
       dismissible={!pending}
@@ -503,62 +518,51 @@ function TokenForm({
         <TokenFooter
           creating={token === null}
           pending={pending}
-          ready={ready}
+          status={status}
           onClose={onClose}
           onSave={() => onSubmit({ name: name.trim(), grants, expiresAt, regranted })}
         />
       }
     >
-      <div className="grid gap-4 pb-2">
+      <div className="grid grid-cols-1 gap-4 pb-2">
         <TokenBasics
-          creating={token === null}
+          token={token}
           name={name}
           expiry={expiry}
-          day={day}
-          now={now}
           pending={pending}
           onName={setName}
           onExpiry={setExpiry}
-          onDay={setDay}
         />
-        <PresetField
-          preset={preset}
-          org={org}
-          tokenId={tokenId}
-          directory={directory}
-          onPreset={(next, chosen) => {
-            setPreset(next);
-            if (chosen === undefined) return;
-            setDrafts(chosen);
-            setKept([]);
-            setPicked(0);
-          }}
-        />
-        <ScopeEditor
-          directory={directory}
-          drafts={drafts}
-          active={Math.min(picked, drafts.length - 1)}
-          tokenId={tokenId}
-          pending={pending}
-          onDrafts={(next) => {
-            setDrafts(next);
-            setPreset("custom");
-          }}
-          onPick={setPicked}
-        />
-        <Summary
-          directory={directory}
-          drafts={drafts}
-          kept={kept}
-          pending={pending}
-          onRemoveKept={(index) => {
-            setKept((was) => was.filter((_, at) => at !== index));
-            setPreset("custom");
-          }}
-        />
-        {whole.state === "denied" && checkingGrants && grants.length > 0 ? (
-          <p className="text-xs text-destructive">{ABOVE}</p>
-        ) : null}
+        <div className="flex flex-col gap-4 md:flex-row md:items-start">
+          <div className="flex min-w-0 flex-col gap-3 md:w-60 md:shrink-0">
+            <ScopeList
+              directory={directory}
+              drafts={drafts}
+              current={current?.scope}
+              pending={pending}
+              onPick={setPicked}
+              onAdd={(scope) => {
+                setDrafts([...drafts, { scope, levels: NO_LEVELS }]);
+                setPicked(scope);
+              }}
+              onRemove={(scope) => setDrafts(drafts.filter((draft) => draft.scope !== scope))}
+            />
+            <KeptRoles
+              directory={directory}
+              kept={kept}
+              pending={pending}
+              onRemove={(index) => setKept((was) => was.filter((_, at) => at !== index))}
+            />
+          </div>
+          <ScopePane
+            directory={directory}
+            draft={current}
+            tokenId={tokenId}
+            onChange={(next) =>
+              setDrafts(drafts.map((draft) => (draft.scope === next.scope ? next : draft)))
+            }
+          />
+        </div>
         <ProblemBanner error={directory.failure?.error ?? null} />
         <ProblemBanner error={error} />
       </div>
@@ -609,16 +613,13 @@ function MintForm({
 }) {
   const directory = useGrantDirectory();
   const mint = useMintToken();
-  const home = org ?? directory.orgs[0]?.id ?? null;
-  const viewer = presetDrafts("viewer", home);
+  const onNode = useMe().node.node !== "none";
   return (
     <TokenForm
       token={null}
-      org={home}
       start={{
         name: "",
-        preset: viewer === undefined ? "custom" : "viewer",
-        drafts: viewer ?? [],
+        drafts: startDrafts(org ?? directory.orgs[0]?.id ?? null, onNode),
         kept: [],
       }}
       directory={directory}
@@ -670,7 +671,7 @@ export function EditTokenDialog({
   const drafted = draftsOfGrants(token.grants, directory.levelsOfRole);
   if (drafted.kept.length > 0 && directory.rolesLoading) {
     return (
-      <Dialog open onClose={onClose} title={`Edit ${token.name}`}>
+      <Dialog open side="wide" onClose={onClose} title={`Edit ${token.name}`}>
         <p className="text-sm text-muted-foreground">Loading permissions…</p>
       </Dialog>
     );
@@ -678,8 +679,7 @@ export function EditTokenDialog({
   return (
     <TokenForm
       token={token}
-      org={directory.orgs[0]?.id ?? null}
-      start={{ name: token.name, preset: "custom", ...drafted }}
+      start={{ name: token.name, ...drafted }}
       directory={directory}
       pending={update.isPending}
       error={update.error}

@@ -94,7 +94,7 @@ interface Colour {
 
 /** Orange and amber are left out: next to alerts they would read as "needs attention". */
 export const COLOURS: ReadonlyArray<Colour> = [
-  { id: "neutral", label: "Neutral", bg: "bg-muted", fg: null, swatch: "bg-zinc-300" },
+  { id: "neutral", label: "Neutral", bg: "bg-muted", fg: null, swatch: "bg-stone-300" },
   {
     id: "green",
     label: "Green",

@@ -44,6 +44,16 @@ function Mono({ text, shown = text }: { readonly text: string; readonly shown?: 
   );
 }
 
+/** A pinned image digest as its short bare hash, with the full digest on hover and copy. */
+export function PinnedDigest({ digest }: { readonly digest: string }) {
+  return (
+    <Row label="Pinned digest">
+      <Mono text={digest} shown={shortDigest(digest)} />
+      <CopyButton text={digest} what="Image digest" />
+    </Row>
+  );
+}
+
 function RecipeLink({ recipe }: { readonly recipe: string }) {
   const read = useQuery({ ...recipeQuery(recipe), retry: false });
   return (
@@ -179,10 +189,7 @@ function Image({
           ) : (
             <BuildRows build={build} />
           )}
-          <Row label="Pinned digest">
-            <Mono text={process.imageDigest} shown={shortDigest(process.imageDigest)} />
-            <CopyButton text={process.imageDigest} what="Image digest" />
-          </Row>
+          <PinnedDigest digest={process.imageDigest} />
           {unit.recipeId === null ? null : (
             <Row label="Recipe">
               <RecipeLink recipe={unit.recipeId} />

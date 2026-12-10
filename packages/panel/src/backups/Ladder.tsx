@@ -253,7 +253,7 @@ function Track({
         <span
           aria-hidden
           className={cn(
-            "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 bg-background shadow-sm transition-all duration-150 peer-hover:scale-110 peer-focus-visible:ring-3 peer-focus-visible:ring-ring peer-active:scale-125 peer-disabled:opacity-50",
+            "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 bg-background shadow-sm transition-all duration-150 peer-hover:scale-110 peer-focus-visible:ring-3 peer-focus-visible:ring-ring/35 peer-active:scale-125 peer-disabled:opacity-50",
             view.ring,
           )}
           style={{ left: percent(at) }}

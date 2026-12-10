@@ -1,4 +1,8 @@
-# alloco
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/alloco-wordmark-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset=".github/assets/alloco-wordmark-light.svg" />
+  <img alt="Alloco" src=".github/assets/alloco-wordmark-dark.svg" height="44" />
+</picture>
 
 A simple PaaS for your web apps and game servers. Because deploying software should be sweet and tasteful.
 

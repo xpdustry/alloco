@@ -94,17 +94,16 @@ function Tile({
   );
 }
 
-const mount = async (pinned = false) => {
+const mount = async (pinned = false, allowed: ReadonlyArray<string> = []) => {
   vi.stubGlobal("fetch", async (request: Request) => {
-    const body: { readonly checks: ReadonlyArray<unknown> } = await request.json();
+    const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
     return json({
       cursor: "c1",
-      decisions: body.checks.map(() => ({
-        status: "deny",
-        reason: "Not allowed.",
-        missing: [],
-        extendUrl: null,
-      })),
+      decisions: body.checks.map((check) =>
+        allowed.includes(check.action)
+          ? { status: "allow", reason: null, missing: [], extendUrl: null }
+          : { status: "deny", reason: "Not allowed.", missing: [], extendUrl: null },
+      ),
     });
   });
   const toggled = vi.fn();
@@ -150,17 +149,29 @@ describe("ProjectTile", () => {
     await tile.unmount();
   });
 
-  it("puts Pin, Servers and Change icon in its menu, without New server when not allowed", async () => {
+  it("puts Pin and Change icon in its menu, without New server or Rename when not allowed", async () => {
     const tile = await mount();
     await tile.openMenu();
     await vi.waitFor(() => expect(tile.items().length).toBeGreaterThan(0));
     expect(tile.items().map((each) => each.textContent?.trim())).toEqual([
       "Pin to sidebar",
-      "Servers",
       "Change icon…",
     ]);
     await press(tile.item("Pin to sidebar"));
     expect(tile.toggled).toHaveBeenCalledOnce();
+    await tile.unmount();
+  });
+
+  it("offers New server and Rename when allowed, without a redundant Servers entry", async () => {
+    const tile = await mount(false, ["unit.create", "project.update"]);
+    await tile.openMenu();
+    await vi.waitFor(() => expect(tile.items().length).toBe(4));
+    expect(tile.items().map((each) => each.textContent?.trim())).toEqual([
+      "Pin to sidebar",
+      "New server",
+      "Rename",
+      "Change icon…",
+    ]);
     await tile.unmount();
   });
 

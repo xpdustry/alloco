@@ -4,18 +4,14 @@ import {
   Building2,
   Check,
   ChevronsUpDown,
-  Palette,
   Globe,
   History,
   House,
   KeyRound,
   LogOut,
-  MoreHorizontal,
   Pin,
-  PinOff,
   Plus,
   ScrollText,
-  Server,
   Settings,
   Share2,
   ShieldCheck,
@@ -35,12 +31,13 @@ import { answered, type RemoteData, remoteOf } from "../api/remote.ts";
 import { orgSharesQuery } from "../api/shares.ts";
 import { NewOrgDialog } from "../org/NewOrgDialog.tsx";
 import { ORG_TAB_LABELS, useOrgTabGates, visibleTabs } from "../org/tabs.ts";
-import { togglePin, usePins } from "../pins/pins.ts";
-import { IconPicker } from "../projects/IconPicker.tsx";
+import { pinnedFirst, togglePin, usePins } from "../pins/pins.ts";
 import { type Look, lookOf, useLooks } from "../projects/look.ts";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
+import { ProjectMenu } from "../projects/ProjectMenu.tsx";
 import { activeShares } from "../shares/shares.ts";
+import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { cn } from "../ui/cn.ts";
 import { useScrollEdges } from "../ui/scrollEdges.ts";
 import {
@@ -139,6 +136,10 @@ function NavItem({
   );
 }
 
+/** Collapsed to icons, the groups lose their labels; a hairline keeps them apart. */
+const DIVIDED =
+  "group-data-[collapsible=icon]:border-t group-data-[collapsible=icon]:border-sidebar-border/70";
+
 const projectOf = (route: Route) =>
   route.page === "project" || route.page === "new-server" ? route.project : null;
 
@@ -160,12 +161,6 @@ function ProjectItem({
   readonly onTogglePin: () => void;
 }) {
   const close = useClose();
-  const create = useCapability({ action: "unit.create", targets: { project: project.id } });
-  const [picking, setPicking] = useState(false);
-  const go = (to: string) => {
-    close();
-    navigate(to);
-  };
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
@@ -180,56 +175,40 @@ function ProjectItem({
         tooltip={project.name}
       >
         <ProjectGlyph look={look} />
-        <span>{project.name}</span>
-      </SidebarMenuButton>
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <SidebarMenuAction
-              showOnHover
-              className="md:group-focus-within/menu-item:opacity-100! md:group-hover/menu-item:opacity-100! md:aria-expanded:opacity-100!"
-              aria-label={`Actions for ${project.name}`}
+        <span className="flex min-w-0 flex-1 items-center gap-1.5 group-data-[collapsible=icon]:hidden">
+          <span className="truncate">{project.name}</span>
+          {pinned ? (
+            <Pin
+              aria-label="Pinned"
+              role="img"
+              className="size-3! shrink-0 text-sidebar-foreground/50"
             />
-          }
-        >
-          <MoreHorizontal />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="right" align="start" className="w-auto min-w-44">
-          <DropdownMenuItem onClick={onTogglePin}>
-            {pinned ? <PinOff /> : <Pin />}
-            {pinned ? "Unpin from sidebar" : "Pin to sidebar"}
-          </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => go(paths.project(org, project.id))}>
-            <Server />
-            Servers
-          </DropdownMenuItem>
-          {create.allowed ? (
-            <DropdownMenuItem onClick={() => go(paths.newServer(org, project.id))}>
-              <Plus />
-              New server
-            </DropdownMenuItem>
           ) : null}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={() => setPicking(true)}>
-            <Palette />
-            Change icon…
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+        </span>
+      </SidebarMenuButton>
+      <ProjectMenu
+        org={org}
+        project={project}
+        look={look}
+        pinned={pinned}
+        onTogglePin={onTogglePin}
+        side="right"
+        align="start"
+        onNavigate={close}
+        trigger={
+          <SidebarMenuAction
+            showOnHover
+            className="md:group-focus-within/menu-item:opacity-100! md:group-hover/menu-item:opacity-100! md:aria-expanded:opacity-100!"
+            aria-label={`Actions for ${project.name}`}
+          />
+        }
+      />
       {/* ! overrides shadcn's md:opacity-0 regardless of Tailwind output order. */}
       {units === undefined ? null : (
         <SidebarMenuBadge className="max-md:right-8 md:group-focus-within/menu-item:opacity-0! md:group-hover/menu-item:opacity-0! md:group-has-[[aria-expanded=true]]/menu-item:opacity-0!">
           {units}
         </SidebarMenuBadge>
       )}
-      {picking ? (
-        <IconPicker
-          project={project.id}
-          name={project.name}
-          look={look}
-          onClose={() => setPicking(false)}
-        />
-      ) : null}
     </SidebarMenuItem>
   );
 }
@@ -245,15 +224,6 @@ function Unread({ what, retry }: { readonly what: string; readonly retry: () => 
   );
 }
 
-/** Pinned projects first, in the order they were pinned, then the rest as listed. */
-const pinnedFirst = <T extends { readonly id: string }>(
-  projects: ReadonlyArray<T>,
-  pins: ReadonlyArray<string>,
-): ReadonlyArray<T> => [
-  ...pins.flatMap((pin) => projects.filter((project) => project.id === pin)),
-  ...projects.filter((project) => !pins.includes(project.id)),
-];
-
 function ProjectNav({
   org,
   person,
@@ -266,26 +236,17 @@ function ProjectNav({
   const read = remoteOf(useQuery(projectsQuery(org)), (data) => data.projects);
   const pins = usePins(person);
   const looks = useLooks();
-  const projects = pinnedFirst(answered(read) ? read.data : [], pins);
+  const projects = pinnedFirst(answered(read) ? read.data : [], pins, (project) => project.id);
   const counts = useQueries({
     queries: projects.map((project) => unitsQuery(project.id)),
     combine: (results) => results.map((result) => result.data?.units.length),
   });
   const create = useCapability({ action: "project.create", targets: { org } });
   const [adding, setAdding] = useState(false);
-  const close = useClose();
   const current = projectOf(route);
   return (
-    <SidebarGroup>
-      <SidebarGroupLabel
-        render={<Link to={paths.projects(org)} onClick={close} />}
-        className={cn(
-          "transition-colors hover:bg-sidebar-accent/60 hover:text-sidebar-foreground",
-          route.page === "projects" && "bg-sidebar-accent text-sidebar-foreground",
-        )}
-      >
-        Projects
-      </SidebarGroupLabel>
+    <SidebarGroup className={DIVIDED}>
+      <SidebarGroupLabel>Projects</SidebarGroupLabel>
       {create.allowed ? (
         <Tooltip>
           <TooltipTrigger
@@ -350,7 +311,7 @@ function OrgNav({ org, route }: { readonly org: string; readonly route: Route })
   const tabs = visibleTabs(useOrgTabGates(org));
   const current = route.page === "org" ? route.tab : null;
   return (
-    <SidebarGroup>
+    <SidebarGroup className={DIVIDED}>
       <SidebarGroupLabel>Organisation</SidebarGroupLabel>
       <SidebarGroupContent>
         <SidebarMenu>
@@ -494,8 +455,11 @@ function ContextCard({ me, org }: { readonly me: Schemas["Me"]; readonly org: st
               disabled={signOut.isPending}
               onClick={() => signOut.mutate()}
             >
-              {signOut.isPending ? <Spinner /> : <LogOut />}
-              {signOut.isPending ? "Signing out..." : "Sign out"}
+              <span className="relative grid place-items-center">
+                <LogOut className={cn(signOut.isPending && "animate-grace-out")} />
+                {signOut.isPending ? <Spinner className="absolute" /> : null}
+              </span>
+              {signOut.isPending ? "Signing out…" : "Sign out"}
             </DropdownMenuItem>
             <Release />
           </DropdownMenuContent>
@@ -514,20 +478,11 @@ function ContextCard({ me, org }: { readonly me: Schemas["Me"]; readonly org: st
   );
 }
 
-const FADES = {
-  none: "",
-  above: "fade-above",
-  below: "fade-below",
-  both: "fade-both",
-} as const;
-
 /** The scrolling middle of the sidebar; its edges fade where more of the list lies beyond them. */
 function NavScroll({ children }: { readonly children: ReactNode }) {
   const list = useScrollEdges("y");
-  const { start, end } = list.beyond;
-  const fade = start ? (end ? "both" : "above") : end ? "below" : "none";
   return (
-    <SidebarContent ref={list.watch} onScroll={list.onScroll} className={FADES[fade]}>
+    <SidebarContent ref={list.watch} onScroll={list.onScroll} className={list.fade}>
       <div className="flex min-h-full flex-col">{children}</div>
     </SidebarContent>
   );
@@ -542,12 +497,14 @@ export function Sidebar({
   readonly org: string | null;
   readonly route: Route;
 }) {
+  const { isMobile, state } = useSidebar();
   return (
     <Frame variant="inset" collapsible="icon">
-      <SidebarHeader className="group-data-[collapsible=icon]:hidden">
-        <span className="px-2 pt-1 text-base font-semibold tracking-tight text-sidebar-foreground">
-          alloco
-        </span>
+      {/* pl-1 puts the A's centre over the nav icons' (16 px in), open or collapsed. */}
+      <SidebarHeader>
+        <div className="flex h-8 items-center pl-1">
+          <AllocoLogo open={isMobile || state === "expanded"} />
+        </div>
       </SidebarHeader>
       <NavScroll>
         <SidebarGroup>

@@ -27,7 +27,7 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import { Checkbox, Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { Loaded } from "../ui/Loaded.tsx";
+import { Remote } from "../ui/Loaded.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Alert, AlertDescription, AlertTitle } from "../ui/reui/alert.tsx";
@@ -521,6 +521,9 @@ const useInherited = (owner: VariableOwner, project: string | undefined) => {
   // oxlint-disable-next-line alloco/no-empty-query-fallback -- only the label: "Project" names the source until the project's name loads.
   const from = `Project ${named.data?.project.name ?? ""}`.trim();
   return {
+    /** A server's table always has a Source column, so rows never jump from 3 to 4 columns. */
+    inherits: enabled,
+    loading: enabled && read.state === "loading",
     rows: (answered(read) ? read.data : []).map((variable) => ({ variable, from, owner: parent })),
     failure: read.state === "failed" && !hidden(read.error) ? read : null,
   };
@@ -540,6 +543,8 @@ const rowsOf = (
 
 const COLUMNS = ["Name", "Value"] as const;
 
+const LOADING = { state: "loading" } as const;
+
 const VARIABLE_SORTS = {
   Name: (row: Row) => row.variable.key,
   Source: (row: Row) => row.from ?? "",
@@ -557,7 +562,7 @@ export function VariablesPanel({
 }) {
   const variables = useQuery(variablesQuery(owner));
   const definitions = useDefinitions(recipe);
-  const { rows: inherited, failure } = useInherited(owner, project);
+  const { rows: inherited, inherits, loading, failure } = useInherited(owner, project);
   const write = useCapability({
     action: "config.write",
     targets: { scope: `${owner.kind}:${owner.id}` },
@@ -582,10 +587,21 @@ export function VariablesPanel({
           onRetry={failure.retry}
         />
       )}
-      <Loaded query={variables} className="m-4">
+      <Remote
+        data={
+          loading
+            ? LOADING
+            : remoteOf(
+                variables,
+                (data) => data,
+                () => false,
+              )
+        }
+        retrying={variables.isFetching}
+        className="m-4"
+      >
         {() => {
           const rows = rowsOf(owner, own, inherited);
-          const inherits = inherited.length > 0;
           return rows.length === 0 ? (
             <EmptyState icon="key" title="No variables yet" />
           ) : (
@@ -606,7 +622,7 @@ export function VariablesPanel({
             </SortedTable>
           );
         }}
-      </Loaded>
+      </Remote>
       <Dialogs
         owner={owner}
         pending={pending}

@@ -164,9 +164,16 @@ function RoleCard({
   const update = useUpdateRole(home);
   // Follows the live role directly; each step saves one change immediately.
   const shown = useEdit(role, levelsOf);
-  /** Locks all category controls while a level change is in flight because each save advances the role revision. */
-  const [saving, setSaving] = useState<Category | null>(null);
+  /**
+   * The change in flight, shown as already made. Every pick waits for it, as each save advances the
+   * role revision.
+   */
+  const [saving, setSaving] = useState<{
+    readonly category: Category;
+    readonly levels: Schemas["Levels"];
+  } | null>(null);
   const busy = update.isPending;
+  const levels = busy && saving !== null ? saving.levels : shown.value;
   const summary = role.builtIn ? roleSummaryOf(role.id) : null;
   const rows = matrixRows({ atNode: home === NODE_HOME, nodeRow: home === NODE_HOME });
   const gateOf = useMatrixGates(
@@ -196,22 +203,18 @@ function RoleCard({
         <PermissionMatrix
           label={`Permissions for ${role.name}`}
           rows={rows}
-          levels={shown.value}
-          busy={busy ? saving : null}
+          levels={levels}
+          busy={busy ? (saving?.category ?? null) : null}
           {...(role.builtIn
             ? {}
             : {
                 gateOf,
                 onChange: (category: Category, level: Level) => {
-                  if (busy) return;
-                  setSaving(category);
+                  const next = withLevel(shown.value, category, level);
+                  setSaving({ category, levels: next });
                   update.mutate({
                     role: role.id,
-                    update: {
-                      name: shown.base.name,
-                      levels: withLevel(shown.value, category, level),
-                      revision: shown.revision,
-                    },
+                    update: { name: shown.base.name, levels: next, revision: shown.revision },
                   });
                 },
               })}

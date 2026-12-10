@@ -1,35 +1,37 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Folder, MoreHorizontal, Pencil, Plus } from "lucide-react";
+import { Pin, Plus } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import { projectQuery, unitsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
-import { useLatestSamples } from "../api/events.ts";
+import { useSampleHistories } from "../api/events.ts";
 import { operationsQuery } from "../api/operations.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { HistoryList } from "../history/HistoryList.tsx";
+import { useMe } from "../navigation/me.ts";
 import { navigate, paths, type ProjectTab } from "../navigation/router.ts";
 import { OperationList } from "../operations/OperationList.tsx";
 import { AccessTab } from "../org/AccessTab.tsx";
+import { togglePin, usePins } from "../pins/pins.ts";
 import { GatedPane } from "../ui/GatedPane.tsx";
 import { Loaded, Remote } from "../ui/Loaded.tsx";
 import { Page, Section } from "../ui/Page.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "../ui/shadcn/dropdown-menu.tsx";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { Tabs } from "../ui/Tabs.tsx";
-import { ServerCard, Totals } from "../units/ServerCard.tsx";
+import { ServerCard } from "../units/ServerCard.tsx";
+import { pulseOf, sortedBy, type SortKey } from "../units/telemetry.ts";
 import { VariablesPanel } from "../variables/VariablesPanel.tsx";
 import { AddressesGrid } from "./AddressesGrid.tsx";
 import { BuildsTab } from "./BuildsTab.tsx";
-import { RenameProjectDialog } from "./ProjectDialogs.tsx";
+import { IconPicker } from "./IconPicker.tsx";
+import { lookOf, useLooks } from "./look.ts";
+import { ProjectIcon } from "./ProjectIcon.tsx";
+import { ProjectMenu } from "./ProjectMenu.tsx";
+import { PulseStrip } from "./ProjectPulse.tsx";
 import { useProjectTabGates, visibleProjectTabs } from "./tabs.ts";
 import { Volumes } from "./Volumes.tsx";
 
@@ -86,11 +88,20 @@ function Servers({
       </Empty>
     );
   }
+  return <Fleet org={org} units={units} />;
+}
+
+function Fleet({ org, units }: { readonly org: string; readonly units: ReadonlyArray<Unit> }) {
+  const histories = useSampleHistories();
+  const [sort, setSort] = useState<SortKey | null>(null);
   return (
-    <div className="grid grid-cards gap-3">
-      {units.map((unit) => (
-        <ServerCard key={unit.id} org={org} unit={unit} />
-      ))}
+    <div className="flex flex-col gap-4">
+      <PulseStrip pulse={pulseOf(units, histories)} sort={sort} onSort={setSort} />
+      <div className="grid grid-cards gap-3">
+        {sortedBy(units, histories, sort).map((unit) => (
+          <ServerCard key={unit.id} org={org} unit={unit} />
+        ))}
+      </div>
     </div>
   );
 }
@@ -121,32 +132,6 @@ function History({
   );
 }
 
-function ProjectMenu({ project }: { readonly project: Project }) {
-  const rename = useCapability({ action: "project.update", targets: { project: project.id } });
-  const [renaming, setRenaming] = useState(false);
-  if (!rename.allowed) return null;
-  return (
-    <>
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={<Button variant="ghost" size="icon" aria-label={`Actions for ${project.name}`} />}
-        >
-          <MoreHorizontal />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-auto min-w-40">
-          <DropdownMenuItem onClick={() => setRenaming(true)}>
-            <Pencil />
-            Rename
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {renaming ? (
-        <RenameProjectDialog project={project} onClose={() => setRenaming(false)} />
-      ) : null}
-    </>
-  );
-}
-
 const LABELS: Readonly<Record<ProjectTab, string>> = {
   servers: "Servers",
   builds: "Builds",
@@ -170,11 +155,16 @@ function ProjectView({
   readonly project: Project;
   readonly tab: ProjectTab;
 }) {
+  const person = useMe().person.id;
+  const pins = usePins(person);
+  const looks = useLooks();
+  const look = lookOf(looks, project.id);
+  const pinned = pins.includes(project.id);
+  const [picking, setPicking] = useState(false);
   const gates = useProjectTabGates(project.id);
   const units = useQuery(unitsQuery(project.id));
   const volumes = useQuery({ ...volumesQuery(project.id), enabled: gates.volumes.allowed }).data
     ?.volumes.length;
-  const samples = useLatestSamples();
   const read = remoteOf(units, (data) => data.units);
   const list = dataOf(read);
   const running = list?.filter((unit) => unit.observedState === "running").length;
@@ -199,19 +189,53 @@ function ProjectView({
   return (
     <Page
       icon={
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground [&_svg]:size-5">
-          <Folder />
-        </span>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-label={`Change icon for ${project.name}`}
+                onClick={() => setPicking(true)}
+                className="cursor-pointer rounded-lg focus-ring transition hover:ring-1 hover:ring-border"
+              />
+            }
+          >
+            <ProjectIcon look={look} className="size-10 rounded-lg [&_svg]:size-5" />
+          </TooltipTrigger>
+          <TooltipContent>Change icon</TooltipContent>
+        </Tooltip>
       }
       title={project.name}
-      description={list === undefined ? undefined : `${running} of ${list.length} running`}
+      description={
+        list === undefined ? undefined : (
+          <>
+            <span>
+              {running} of {list.length} running
+            </span>
+            {pinned ? (
+              <span className="inline-flex items-center gap-1 text-xs">
+                <Pin aria-hidden className="size-3" />
+                Pinned
+              </span>
+            ) : null}
+          </>
+        )
+      }
       actions={
         <>
-          {tab === "servers" && list !== undefined && list.length > 0 ? (
-            <Totals units={list} samples={samples} className="w-full sm:mr-4 sm:w-80" />
-          ) : null}
           <NewServerButton org={org} project={project} />
-          <ProjectMenu project={project} />
+          <ProjectMenu
+            org={org}
+            project={project}
+            look={look}
+            pinned={pinned}
+            onTogglePin={() => togglePin(person, project.id)}
+            onPickIcon={() => setPicking(true)}
+            includeNewServer={false}
+            trigger={
+              <Button variant="ghost" size="icon" aria-label={`Actions for ${project.name}`} />
+            }
+          />
         </>
       }
     >
@@ -230,6 +254,14 @@ function ProjectView({
         onChange={(next) => navigate(paths.project(org, project.id, next))}
       />
       <GatedPane gate={gates[tab]}>{panes[tab]}</GatedPane>
+      {picking ? (
+        <IconPicker
+          project={project.id}
+          name={project.name}
+          look={look}
+          onClose={() => setPicking(false)}
+        />
+      ) : null}
     </Page>
   );
 }

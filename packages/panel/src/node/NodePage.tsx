@@ -6,7 +6,7 @@ import { systemStatusQuery } from "../api/system.ts";
 import type { UnitNames } from "../history/Feed.tsx";
 import { HistoryList } from "../history/HistoryList.tsx";
 import { useHoldsOnNode } from "../navigation/me.ts";
-import { navigate, NODE_TABS, paths, type NodeTab } from "../navigation/router.ts";
+import { navigate, NODE_TAB_LABELS, NODE_TABS, paths, type NodeTab } from "../navigation/router.ts";
 import { Stream } from "../navigation/Stream.tsx";
 import { RolesTab } from "../org/RolesTab.tsx";
 import { Page } from "../ui/Page.tsx";
@@ -16,15 +16,6 @@ import { HealthTab } from "./HealthTab.tsx";
 import { LogsTab } from "./LogsTab.tsx";
 import { PeopleTab } from "./PeopleTab.tsx";
 import { SystemTab } from "./SystemTab.tsx";
-
-const LABELS: Readonly<Record<NodeTab, string>> = {
-  health: "Health & gateway",
-  people: "People",
-  roles: "Roles",
-  system: "System",
-  logs: "Logs",
-  history: "History",
-};
 
 const NO_UNITS: UnitNames = new Map();
 
@@ -72,7 +63,7 @@ export function NodePage({ me, tab }: { readonly me: string; readonly tab: NodeT
       )}
       <Tabs
         label="Node sections"
-        items={tabs.map((id) => ({ id, label: LABELS[id] }))}
+        items={tabs.map((id) => ({ id, label: NODE_TAB_LABELS[id] }))}
         value={shown}
         onChange={(next) => navigate(paths.node(next))}
       />

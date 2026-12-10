@@ -244,12 +244,15 @@ const claimDescription = (target: Target | undefined, keeper: Keeper, provisionD
 function ClaimFooter({
   manual,
   ready,
+  blocked,
   pending,
   onClaim,
   onClose,
 }: {
   readonly manual: boolean;
   readonly ready: boolean;
+  /** Why a claim that is otherwise ready cannot be sent, shown on the disabled button. */
+  readonly blocked: string | null;
   readonly pending: boolean;
   readonly onClaim: () => void;
   readonly onClose: () => void;
@@ -266,12 +269,24 @@ function ClaimFooter({
       <Button variant="ghost" onClick={onClose}>
         Cancel
       </Button>
-      <Button variant="default" disabled={!ready} loading={pending} onClick={onClaim}>
+      <GatedButton
+        gate={{ allowed: blocked === null, reason: blocked }}
+        variant="default"
+        disabled={!ready}
+        loading={pending}
+        onClick={onClaim}
+      >
         Claim
-      </Button>
+      </GatedButton>
     </>
   );
 }
+
+/** A TCP/UDP port's claim that Cloudflare keeps needs a zone holding the name. */
+const zoneBlocker = (direct: Target | null, zone: string | undefined, hostname: string) =>
+  direct !== null && zone === undefined
+    ? `No Cloudflare zone of this organisation holds ${hostname}. Choose "I add them myself" to keep its records yourself.`
+    : null;
 
 function ClaimDomain({
   unit,
@@ -327,9 +342,8 @@ function ClaimDomain({
       footer={
         <ClaimFooter
           manual={direct !== null && keeper === "manual"}
-          ready={
-            problem === null && target !== undefined && (direct === null || zone !== undefined)
-          }
+          ready={problem === null && target !== undefined}
+          blocked={problem === null ? zoneBlocker(direct, zone, hostname) : null}
           pending={claim.isPending}
           onClaim={send}
           onClose={onClose}
@@ -558,7 +572,7 @@ function DomainActions({
         disabled={busy}
         onClick={() => void release.mutateAsync(domain.id).then(onReleased, () => undefined)}
       >
-        {release.isPending ? null : <Icon name="trash" />}
+        <Icon name="trash" />
       </GatedButton>
     </div>
   );

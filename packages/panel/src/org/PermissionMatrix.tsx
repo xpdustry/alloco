@@ -1,9 +1,9 @@
+import { Loader2 } from "lucide-react";
 import type { KeyboardEvent } from "react";
 
 import { type Capability, useCapabilities } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { cn } from "../ui/cn.ts";
-import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import {
   type Category,
@@ -16,7 +16,7 @@ import {
 
 const rank = (level: Level) => LEVELS.indexOf(level);
 
-const CELLS = "grid w-38 shrink-0 grid-cols-4 gap-0.5 sm:w-44";
+const CELLS = "grid w-38 shrink-0 grid-cols-4 gap-0.5";
 
 const ABOVE = "Above your access.";
 
@@ -179,7 +179,10 @@ export function PermissionMatrix({
   readonly rows: ReadonlyArray<MatrixRow>;
   readonly levels: Schemas["Levels"];
   readonly gateOf?: GateOf;
-  /** The category whose change is being saved: it shows a spinner, and every row waits. */
+  /**
+   * The category whose change is being saved: picks are ignored until it lands, and past a short
+   * grace a spinner shows after its name, so fast saves never blink.
+   */
   readonly busy?: Category | null;
   readonly onChange?: (category: Category, level: Level) => void;
 }) {
@@ -198,7 +201,7 @@ export function PermissionMatrix({
           ))}
         </span>
       </div>
-      <fieldset disabled={busy !== null} className="min-w-0 divide-y divide-border">
+      <div className="min-w-0 divide-y divide-border">
         {rows.map((row) => (
           <div
             key={row.id}
@@ -215,10 +218,16 @@ export function PermissionMatrix({
               )}
             >
               <span className="flex items-center gap-1.5 text-sm font-medium">
-                {busy === row.id ? <Spinner className="size-3 text-muted-foreground" /> : null}
                 {row.label}
+                {busy === row.id ? (
+                  <Loader2
+                    aria-hidden
+                    data-slot="spinner"
+                    className="size-3 animate-grace-spin text-muted-foreground opacity-0 motion-reduce:animate-grace-in"
+                  />
+                ) : null}
               </span>
-              <span className="truncate text-xs text-muted-foreground">
+              <span className="text-xs text-pretty text-muted-foreground">
                 {row.locked ? "Node scope only" : row.subtitle}
               </span>
             </span>
@@ -230,13 +239,13 @@ export function PermissionMatrix({
                 value={levels[row.id]}
                 gateOf={gateOf}
                 onChange={(level) => {
-                  if (level !== levels[row.id]) onChange(row.id, level);
+                  if (busy === null && level !== levels[row.id]) onChange(row.id, level);
                 }}
               />
             )}
           </div>
         ))}
-      </fieldset>
+      </div>
       <p className="flex flex-wrap gap-x-3 gap-y-0.5 border-t border-border px-3 py-2 text-xs text-muted-foreground">
         <span>
           <b className="font-medium text-foreground/80">Read</b> views

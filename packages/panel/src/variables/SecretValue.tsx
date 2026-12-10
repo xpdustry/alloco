@@ -10,7 +10,6 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { copy } from "../ui/CopyButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { SecretReveal } from "./reveal.ts";
@@ -41,11 +40,11 @@ function IconAction({
         className="text-muted-foreground"
         aria-label={label}
         aria-pressed={pressed}
-        aria-busy={busy || undefined}
+        loading={busy}
         disabled={disabled}
         onClick={onClick}
       >
-        {busy ? <Spinner /> : children}
+        {children}
       </Button>
     </Tooltip>
   );

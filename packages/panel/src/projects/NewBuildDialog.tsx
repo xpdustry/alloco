@@ -9,7 +9,14 @@ import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Advanced } from "./Advanced.tsx";
-import { buildCreateOf, buildFormProblem, EMPTY_BUILD, type BuildForm } from "./buildView.ts";
+import {
+  buildCreateOf,
+  buildFormProblems,
+  EMPTY_BUILD,
+  isBuildable,
+  type BuildForm,
+  type BuildProblems,
+} from "./buildView.ts";
 
 const PUBLIC = "";
 
@@ -21,9 +28,11 @@ const useGitIntegrations = (org: string) => {
 
 function Paths({
   form,
+  problems,
   set,
 }: {
   readonly form: BuildForm;
+  readonly problems: BuildProblems;
   readonly set: (key: keyof BuildForm, value: string) => void;
 }) {
   const summary =
@@ -31,10 +40,15 @@ function Paths({
       ? "./Dockerfile"
       : `${form.context.trim() || "."}/${form.dockerfile.trim() || "Dockerfile"}`;
   return (
-    <Advanced summary={summary} className="sm:col-span-2">
+    <Advanced
+      summary={summary}
+      className="sm:col-span-2"
+      invalid={problems.context !== null || problems.dockerfile !== null}
+    >
       <Field
         label="Context"
         className="sm:col-span-3"
+        error={problems.context}
         hint="Directory used as the build context. Only . includes .git, its history and tags."
       >
         {(id, hint) => (
@@ -43,6 +57,7 @@ function Paths({
             className="font-mono"
             placeholder="."
             aria-describedby={hint}
+            aria-invalid={problems.context !== null || undefined}
             value={form.context}
             onChange={(event) => set("context", event.target.value)}
           />
@@ -51,6 +66,7 @@ function Paths({
       <Field
         label="Dockerfile"
         className="sm:col-span-3"
+        error={problems.dockerfile}
         hint="Path relative to the build context."
       >
         {(id, hint) => (
@@ -59,6 +75,7 @@ function Paths({
             className="font-mono"
             placeholder="Dockerfile"
             aria-describedby={hint}
+            aria-invalid={problems.dockerfile !== null || undefined}
             value={form.dockerfile}
             onChange={(event) => set("dockerfile", event.target.value)}
           />
@@ -82,8 +99,10 @@ export function NewBuildDialog({
   const integrations = useGitIntegrations(org);
   const [form, setForm] = useState<BuildForm>(EMPTY_BUILD);
   const set = (key: keyof BuildForm, value: string) => setForm({ ...form, [key]: value });
-  const problem = buildFormProblem(form);
-  const typed = form.repository.trim() !== "";
+  const problems = buildFormProblems(form);
+  const buildable = isBuildable(problems);
+  // An untouched repository is not yet wrong: the disabled Start build already says it is needed.
+  const repositoryError = form.repository.trim() === "" ? null : problems.repository;
   return (
     <Dialog
       open
@@ -101,7 +120,7 @@ export function NewBuildDialog({
             type="submit"
             form={formId}
             loading={create.isPending}
-            disabled={problem !== null}
+            disabled={!buildable}
           >
             Start build
           </Button>
@@ -113,13 +132,13 @@ export function NewBuildDialog({
         className="grid gap-4 sm:grid-cols-2"
         onSubmit={(event) => {
           event.preventDefault();
-          if (problem === null) create.mutate(buildCreateOf(form), { onSuccess: onClose });
+          if (buildable) create.mutate(buildCreateOf(form), { onSuccess: onClose });
         }}
       >
         <Field
           label="Repository"
           className="sm:col-span-2"
-          error={typed ? problem : null}
+          error={repositoryError}
           hint="Must be an https:// clone URL."
         >
           {(id, hint) => (
@@ -130,18 +149,21 @@ export function NewBuildDialog({
               autoComplete="off"
               spellCheck={false}
               aria-describedby={hint}
+              aria-invalid={repositoryError !== null || undefined}
               value={form.repository}
               onChange={(event) => set("repository", event.target.value)}
             />
           )}
         </Field>
-        <Field label="Branch, tag, or commit">
-          {(id) => (
+        <Field label="Branch, tag, or commit" error={problems.ref}>
+          {(id, hint) => (
             <Input
               id={id}
               className="font-mono"
               placeholder="main"
               spellCheck={false}
+              aria-describedby={hint}
+              aria-invalid={problems.ref !== null || undefined}
               value={form.ref}
               onChange={(event) => set("ref", event.target.value)}
             />
@@ -163,7 +185,7 @@ export function NewBuildDialog({
             />
           )}
         </Field>
-        <Paths form={form} set={set} />
+        <Paths form={form} problems={problems} set={set} />
         <ProblemBanner error={create.error} className="sm:col-span-2" />
       </form>
     </Dialog>

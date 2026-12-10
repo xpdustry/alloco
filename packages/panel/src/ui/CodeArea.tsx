@@ -57,7 +57,7 @@ export function CodeArea({
   return (
     <div
       className={cn(
-        "@container relative flex h-128 min-h-24 resize-y flex-col overflow-hidden rounded-lg border border-input font-mono text-xs leading-4 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring dark:bg-input/30",
+        "@container relative flex h-128 min-h-24 flex-col overflow-hidden rounded-lg border border-input font-mono text-xs leading-4 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/35 dark:bg-input/30",
         className,
       )}
     >

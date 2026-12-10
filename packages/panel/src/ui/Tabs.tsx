@@ -14,7 +14,7 @@ const scrollIntoReach = (node: HTMLElement | null) =>
   node?.scrollIntoView({ block: "nearest", inline: "center" });
 
 const CUE =
-  "pointer-events-none absolute inset-y-0 z-10 flex w-12 items-center from-background from-55% to-transparent text-muted-foreground";
+  "pointer-events-none absolute top-0 bottom-px z-10 flex w-10 items-center from-background from-60% to-transparent text-muted-foreground";
 
 export function Tabs<Id extends string>({
   items,
@@ -40,7 +40,7 @@ export function Tabs<Id extends string>({
       <div
         ref={strip.watch}
         onScroll={strip.onScroll}
-        className="-mx-4 no-scrollbar overflow-x-auto overflow-y-hidden px-4 rule-below md:mx-0 md:px-0"
+        className="no-scrollbar overflow-x-auto overflow-y-hidden rule-below"
       >
         <TabsList variant="line" aria-label={label} activateOnFocus>
           {items.map((item) => (
@@ -56,18 +56,12 @@ export function Tabs<Id extends string>({
         </TabsList>
       </div>
       {strip.beyond.start ? (
-        <span
-          aria-hidden
-          className={cn(CUE, "-left-4 justify-start bg-linear-to-r pl-1 md:left-0")}
-        >
+        <span aria-hidden className={cn(CUE, "left-0 justify-start bg-linear-to-r")}>
           <Icon name="chevronLeft" className="size-4" />
         </span>
       ) : null}
       {strip.beyond.end ? (
-        <span
-          aria-hidden
-          className={cn(CUE, "-right-4 justify-end bg-linear-to-l pr-1 md:right-0")}
-        >
+        <span aria-hidden className={cn(CUE, "right-0 justify-end bg-linear-to-l")}>
           <Icon name="chevronRight" className="size-4" />
         </span>
       ) : null}

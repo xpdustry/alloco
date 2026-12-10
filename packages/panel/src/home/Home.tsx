@@ -8,13 +8,13 @@ import { useLatestSamples } from "../api/events.ts";
 import { historyQuery } from "../api/operations.ts";
 import { Feed } from "../history/Feed.tsx";
 import { CardLinkHeader } from "../navigation/CardLinkHeader.tsx";
-import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
 import { navigate, paths } from "../navigation/router.ts";
-import { togglePin, usePins } from "../pins/pins.ts";
+import { pinnedFirst, togglePin, usePins } from "../pins/pins.ts";
 import { lookOf, useLooks } from "../projects/look.ts";
 import { unitNamesOf, useOrgUnits, type ProjectUnits } from "../projects/orgUnits.ts";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
+import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
@@ -94,6 +94,7 @@ function NewServer({
   readonly rows: ReadonlyArray<ProjectUnits>;
   readonly loaded: boolean;
 }) {
+  const looks = useLooks();
   const gates = useCapabilities(
     rows.map((row) => ({ action: "unit.create", targets: { project: row.project.id } })),
   );
@@ -123,7 +124,7 @@ function NewServer({
               key={row.project.id}
               onClick={() => navigate(paths.newServer(org, row.project.id))}
             >
-              <Folder />
+              <ProjectGlyph look={lookOf(looks, row.project.id)} />
               <span className="truncate">{row.project.name}</span>
             </DropdownMenuItem>
           ))}
@@ -144,7 +145,7 @@ function Activity({
   return (
     <Card className="gap-0 py-0">
       <CardLinkHeader to={paths.history(org)}>Activity</CardLinkHeader>
-      <CardContent className="px-4 py-4">
+      <CardContent className="px-3 py-4">
         <Loaded query={history}>
           {(data) => (
             <Feed
@@ -166,6 +167,8 @@ function Tiles({
   total,
   pins,
   person,
+  canCreateProject,
+  onCreateProject,
 }: {
   readonly org: string;
   readonly shown: ReadonlyArray<Shown>;
@@ -174,6 +177,8 @@ function Tiles({
   readonly total: number;
   readonly pins: ReadonlyArray<string>;
   readonly person: string;
+  readonly canCreateProject: boolean;
+  readonly onCreateProject: () => void;
 }) {
   const looks = useLooks();
   if (shown.length > 0) {
@@ -209,9 +214,12 @@ function Tiles({
         </EmptyMedia>
         <EmptyTitle>No projects yet</EmptyTitle>
       </EmptyHeader>
-      <Link to={paths.projects(org)} className="text-sm underline">
-        Create a project
-      </Link>
+      {canCreateProject ? (
+        <Button variant="outline" onClick={onCreateProject}>
+          <Plus />
+          New project
+        </Button>
+      ) : null}
     </Empty>
   );
 }
@@ -221,12 +229,11 @@ export function Home({ org }: { readonly org: string }) {
   const person = useMe().person.id;
   const pins = usePins(person);
   const { projects, rows } = useOrgUnits(org);
+  const createProject = useCapability({ action: "project.create", targets: { org } });
+  const [addingProject, setAddingProject] = useState(false);
   const samples = useLatestSamples();
   const all = rows.map((row) => summarise(row.project, row.read, samples));
-  const summaries = [
-    ...all.filter((each) => pins.includes(each.project.id)),
-    ...all.filter((each) => !pins.includes(each.project.id)),
-  ];
+  const summaries = pinnedFirst(all, pins, (each) => each.project.id);
   const [query, setQuery] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const needle = query.trim().toLowerCase();
@@ -260,7 +267,17 @@ export function Home({ org }: { readonly org: string }) {
       description={subtitleOf(all).map((part) => (
         <span key={part}>{part}</span>
       ))}
-      actions={<NewServer org={org} rows={rows} loaded={projects.data !== undefined} />}
+      actions={
+        <>
+          {createProject.allowed ? (
+            <Button variant="outline" onClick={() => setAddingProject(true)}>
+              <Plus />
+              New project
+            </Button>
+          ) : null}
+          <NewServer org={org} rows={rows} loaded={projects.data !== undefined} />
+        </>
+      }
     >
       <div className="grid items-start gap-6 lg:grid-rail">
         <div className="flex min-w-0 flex-col gap-4">
@@ -294,6 +311,8 @@ export function Home({ org }: { readonly org: string }) {
                 total={summaries.length}
                 pins={pins}
                 person={person}
+                canCreateProject={createProject.allowed}
+                onCreateProject={() => setAddingProject(true)}
               />
             )}
           </Loaded>
@@ -302,6 +321,9 @@ export function Home({ org }: { readonly org: string }) {
           <Activity org={org} rows={rows} />
         </aside>
       </div>
+      {addingProject ? (
+        <NewProjectDialog org={org} onClose={() => setAddingProject(false)} />
+      ) : null}
     </Page>
   );
 }

@@ -610,7 +610,7 @@ export function Overview({ org, unit }: { readonly org: string; readonly unit: U
       <RestartNotes unit={unit} />
       <Stats unit={unit} last={last} />
       <Metrics unit={unit} />
-      <div className="grid items-start gap-6 lg:grid-cols-2">
+      <div className="grid gap-6 lg:grid-cols-2">
         <ImageCard org={org} unit={unit} />
         <AddressesCard org={org} unit={unit} />
       </div>

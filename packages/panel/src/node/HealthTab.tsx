@@ -50,7 +50,7 @@ function Fix({ fix }: { readonly fix: string | null }) {
   if (fix === null) return null;
   return (
     <Collapsible.Root className="mt-1">
-      <Collapsible.Trigger className="group/fix -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground transition-colors outline-none select-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-panel-open:text-foreground">
+      <Collapsible.Trigger className="group/fix -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground focus-ring transition-colors select-none hover:bg-accent hover:text-foreground data-panel-open:text-foreground">
         <Icon
           name="chevronRight"
           className="size-3.5 transition-transform duration-200 group-data-panel-open/fix:rotate-90 motion-reduce:transition-none"
@@ -109,7 +109,7 @@ function Passed({
   return (
     <li>
       <Collapsible.Root>
-        <Collapsible.Trigger className="group/ok flex w-full items-center gap-3 px-4 py-3 text-left text-sm transition-colors outline-none hover:bg-accent/40 focus-visible:bg-accent/40">
+        <Collapsible.Trigger className="group/ok flex w-full items-center gap-3 px-4 py-3 text-left text-sm focus-ring-inset transition-colors hover:bg-accent/40 focus-visible:bg-accent/40">
           <Icon name="check" className="text-success-foreground" />
           <span className="mr-auto tabular-nums">{passedWords(passed.length, problems)}</span>
           <Icon
@@ -283,6 +283,7 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
       <CardHeader
         title="Gateway"
         description="Caddy continues serving its last valid configuration while an update is pending or fails."
+        stack
         actions={
           <GatedButton
             gate={gate}
@@ -298,11 +299,11 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
       <CardBody className="flex flex-col gap-5">
         <Facts gateway={gateway} detached={detached} />
         {detached ? <Detached /> : <LastError error={gateway.lastError} />}
-        <PanelHostname
-          key={`${gateway.panelHostname ?? ""} ${gateway.panelDnsIntegrationId ?? ""} ${gateway.panelOriginLock}`}
-          gateway={gateway}
-        />
       </CardBody>
+      <PanelHostname
+        key={`${gateway.panelHostname ?? ""} ${gateway.panelDnsIntegrationId ?? ""} ${gateway.panelOriginLock}`}
+        gateway={gateway}
+      />
     </Card>
   );
 }

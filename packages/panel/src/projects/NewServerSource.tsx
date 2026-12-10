@@ -58,8 +58,8 @@ function Choice({
       disabled={disabled}
       onClick={onPick}
       className={cn(
-        "flex min-w-0 items-center gap-3 rounded-lg border p-3 text-left transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring",
-        picked ? "border-primary bg-muted/50 ring-2 ring-primary/30" : "hover:bg-muted/50",
+        "flex min-w-0 items-center gap-3 rounded-lg border p-3 text-left focus-ring transition-colors focus-visible:border-ring",
+        picked ? "border-foreground/40 bg-accent/60" : "hover:bg-muted/50",
         disabled && "cursor-not-allowed opacity-60 hover:bg-transparent",
       )}
     >
@@ -100,7 +100,7 @@ function Group({
       <div
         role="radiogroup"
         aria-label={title}
-        className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3"
+        className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-3"
       >
         {children}
       </div>
@@ -167,7 +167,7 @@ function Builds({
           type="button"
           disabled={!create.allowed}
           onClick={() => setCreating(true)}
-          className="flex min-w-0 items-center gap-3 rounded-lg border border-dashed p-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/50 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+          className="flex min-w-0 items-center gap-3 rounded-lg border border-dashed p-3 text-left text-sm text-muted-foreground focus-ring transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-60"
         >
           <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted [&_svg]:size-4">
             <Plus />

@@ -237,7 +237,7 @@ interface RowProps {
   readonly here: string | undefined;
 }
 
-const BOX = "relative rounded-lg px-2 py-2";
+const BOX = "relative rounded-lg px-3 py-2";
 
 function OperationRow({ operation, ...props }: RowProps & { readonly operation: string }) {
   const [open, setOpen] = useState(false);
@@ -246,9 +246,10 @@ function OperationRow({ operation, ...props }: RowProps & { readonly operation: 
       open={open}
       onOpenChange={setOpen}
       className={cn(
-        "group/row relative rounded-lg ring-1 transition-colors has-[[data-row]:focus-visible]:ring-3 has-[[data-row]:focus-visible]:ring-ring",
+        "group/row relative rounded-lg ring-1 transition-colors has-[[data-row]:focus-visible]:ring-3 has-[[data-row]:focus-visible]:ring-ring/35",
+        // Opaque, so the timeline running under it stops at its edges.
         open
-          ? "my-1 bg-muted/40 ring-border"
+          ? "bg-popover ring-border"
           : "ring-transparent hover:bg-muted/50 has-[[data-row]:focus-visible]:bg-muted/50",
       )}
     >
@@ -261,7 +262,7 @@ function OperationRow({ operation, ...props }: RowProps & { readonly operation: 
         />
       </div>
       <Collapsible.Panel className="collapsible-panel">
-        <div className="border-t border-border/70 py-3 pr-3 pl-12">
+        <div className="border-t border-border/70 py-3 pr-3 pl-13">
           <OperationDetail operation={operation} />
         </div>
       </Collapsible.Panel>
@@ -274,7 +275,7 @@ function LinkRow({ to, ...props }: RowProps & { readonly to: string }) {
     <div
       className={cn(
         BOX,
-        "group/row transition-colors hover:bg-muted/50 has-focus-visible:ring-3 has-focus-visible:ring-ring",
+        "group/row transition-colors hover:bg-muted/50 has-focus-visible:ring-3 has-focus-visible:ring-ring/35",
       )}
     >
       <Line {...props} here={props.entry.unitId ?? props.here} cue="go" />
@@ -346,16 +347,16 @@ export function Feed({
             key={day.key}
             className="grid gap-y-2 border-b border-border/60 py-4 first:pt-0 last:border-b-0 last:pb-0"
           >
-            <h3 className="flex items-baseline gap-1.5 text-xs">
+            <h3 className="flex items-baseline gap-1.5 pl-1 text-xs">
               <span className="font-medium text-foreground">{label}</span>
               <span className="text-muted-foreground">{date}</span>
             </h3>
-            <ol className="-mx-2 flex min-w-0 flex-col gap-y-1">
+            <ol className="-mx-2 flex min-w-0 flex-col gap-y-2">
               {day.entries.map((entry) => (
                 <li key={entry.id} className="group/entry relative">
                   <span
                     aria-hidden
-                    className="absolute top-9 -bottom-3 left-5.5 w-px bg-border group-last/entry:hidden"
+                    className="absolute top-9 -bottom-4 left-6.5 w-px bg-border group-last/entry:hidden"
                   />
                   <Row entry={entry} units={units} here={here} expand={expand} />
                 </li>

@@ -12,6 +12,7 @@ import { Icon } from "../ui/Icons.tsx";
 import { Time } from "../ui/Time.tsx";
 import { cores } from "../ui/Usage.tsx";
 import { LimitsDialog, ProcessDialog } from "./ChangeDialogs.tsx";
+import { PinnedDigest } from "./ImageCard.tsx";
 import { Maintenance } from "./Maintenance.tsx";
 import { RestartAlert, RestartNotes } from "./RestartNeeded.tsx";
 import { StartOrderCard } from "./StartOrderCard.tsx";
@@ -118,9 +119,7 @@ function Process({
           <Detail label="Image" mono>
             {process.image}
           </Detail>
-          <Detail label="Pinned digest" mono>
-            {process.imageDigest}
-          </Detail>
+          <PinnedDigest digest={process.imageDigest} />
           <Detail label="Command" mono>
             {listed(process.cmd)}
           </Detail>
