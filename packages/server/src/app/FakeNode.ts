@@ -14,7 +14,9 @@ import * as FileSystem from "effect/FileSystem";
 import { HttpRouter } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Random from "effect/Random";
 import * as Redacted from "effect/Redacted";
+import * as Schedule from "effect/Schedule";
 
 import { Authenticator } from "#access/Authenticator.ts";
 import { Organisations } from "#access/Organisations.ts";
@@ -29,8 +31,11 @@ import * as GatewayLayer from "#catalog/GatewayLayer.ts";
 import * as NodeIdentity from "#catalog/NodeIdentity.ts";
 import { Projects } from "#catalog/Projects.ts";
 import { Recipes } from "#catalog/Recipes.ts";
+import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import type { CreateBody } from "#engine/Hardening.ts";
+import { Label } from "#engine/Labels.ts";
+import type { ContainerStats } from "#engine/Objects.ts";
 import { archive, entry } from "#engine/TestTar.ts";
 import * as EventBus from "#events/EventBus.ts";
 import * as FakeCaddy from "#gateway/FakeCaddy.ts";
@@ -358,6 +363,50 @@ const seed = Effect.fn("FakeNode.seed")(function* () {
   return { org, project: project.id };
 });
 
+interface Load {
+  cpu: number;
+  stats: ContainerStats;
+}
+
+const wander = (value: number, step: number, low: number, high: number, roll: number) =>
+  Math.min(high, Math.max(low, value + (roll - 0.5) * step));
+
+/** Running servers on the fake node do a little work, so their usage charts have something to draw. */
+const busywork = Effect.gen(function* () {
+  const engine = yield* Engine;
+  const control = yield* FakeEngineControl;
+  const loads = new Map<string, Load>();
+  const tick = Effect.gen(function* () {
+    for (const container of yield* engine.listContainers()) {
+      if (container.state !== "running" || container.labels[Label.unit] === undefined) continue;
+      const load = loads.get(container.id) ?? {
+        cpu: 0.2,
+        stats: { networks: { rxBytes: 0, txBytes: 0 }, cpuUsageNanos: 0, memoryBytes: 0, pids: 4 },
+      };
+      const [cpu, ram, rx, tx, spike] = yield* Effect.all(
+        Array.from({ length: 5 }, () => Random.next),
+        { concurrency: 1 },
+      );
+      load.cpu = wander(load.cpu, 0.2, 0.02, 0.9, cpu ?? 0.5);
+      const burst = (spike ?? 1) < 0.15 ? 40_000 : 0;
+      load.stats = {
+        networks: {
+          rxBytes: load.stats.networks.rxBytes + Math.round((rx ?? 0) * 3_000 + burst / 4),
+          txBytes: load.stats.networks.txBytes + Math.round((tx ?? 0) * 6_000 + burst),
+        },
+        cpuUsageNanos: load.stats.cpuUsageNanos + Math.round(load.cpu * 1e9),
+        memoryBytes: Math.round(
+          wander(load.stats.memoryBytes || 300 * MiB, 24 * MiB, 120 * MiB, 700 * MiB, ram ?? 0.5),
+        ),
+        pids: load.stats.pids,
+      };
+      loads.set(container.id, load);
+      yield* control.setStats(container.id, load.stats);
+    }
+  });
+  yield* tick.pipe(Effect.ignore, Effect.repeat(Schedule.spaced("1 second")), Effect.forkScoped);
+});
+
 const announce = (options: Options, seeded: { readonly org: Ids.OrgId }) =>
   Effect.logInfo(
     [
@@ -381,7 +430,7 @@ export const layer = (options: Options) => {
     websocket: WebSocketTransport.serverOptions,
   });
   const store = storeOf(options.dataDir);
-  return Layer.mergeAll(routes, seeded).pipe(
+  return Layer.mergeAll(routes, seeded, Layer.effectDiscard(busywork)).pipe(
     Layer.provide(Assembly.background),
     Layer.provideMerge(server),
     Layer.provideMerge(domainOf(options)),
