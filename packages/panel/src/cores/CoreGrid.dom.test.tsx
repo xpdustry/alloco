@@ -126,6 +126,13 @@ describe("PinGrid", () => {
     expect(document.body.textContent).toContain("Core 70");
   });
 
+  it("names shared cores as a cpulist", async () => {
+    const host = await mount(
+      <Pins map={node({ 0: [MAP], 1: [MAP], 3: [MAP] })} seed={[0, 1, 3]} />,
+    );
+    expect(host.textContent).toContain("Shares cores with hub/map (0-1,3).");
+  });
+
   it("clears every pin with Pin none", async () => {
     const host = await mount(<Pins map={node({})} seed={[0, 1, 3]} />);
     const none = [...host.querySelectorAll("button")].find((b) => b.textContent === "Pin none");

@@ -138,7 +138,7 @@ const sharing = (
       by.set(name, [...(by.get(name) ?? []), core]);
     }
   }
-  return [...by].map(([name, cores]) => `${name} (${cores.join(", ")})`);
+  return [...by].map(([name, cores]) => `${name} (${CpuSet.format(cores)})`);
 };
 
 export function PinGrid({
