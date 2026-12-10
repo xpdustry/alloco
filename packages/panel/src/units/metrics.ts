@@ -171,9 +171,6 @@ export const windowOf = (
   };
 };
 
-export const hasData = (window: MetricWindow) =>
-  FIELDS.some((field) => window[field].some((value) => value !== null));
-
 export interface Stat {
   readonly label: string;
   readonly value: string;
@@ -220,4 +217,142 @@ export const statsOf = (
           },
         ]),
   ];
+};
+
+export interface TimePoint {
+  readonly at: number;
+  readonly value: number | null;
+}
+
+export type MetricPoints = { readonly [F in Field]: ReadonlyArray<TimePoint> };
+
+/** A sample further than this past the one before leaves a gap rather than a bridging line. */
+const SAME_STRETCH_MS = 1_000;
+
+const raw = (readings: ReadonlyArray<Reading>, from: number): MetricPoints => {
+  const kept: Array<Reading | { readonly gap: number }> = [];
+  let previous: Reading | undefined;
+  for (const reading of readings) {
+    if (reading.end < from) continue;
+    if (previous !== undefined && reading.start - previous.end > SAME_STRETCH_MS)
+      kept.push({ gap: previous.end + 1 }, { gap: reading.start });
+    kept.push(reading);
+    previous = reading;
+  }
+  const column = (field: Field) =>
+    kept.map((reading) =>
+      "gap" in reading
+        ? { at: reading.gap, value: null }
+        : { at: reading.end, value: reading.values[field] },
+    );
+  return {
+    cpuCores: column("cpuCores"),
+    memoryBytes: column("memoryBytes"),
+    rx: column("rx"),
+    tx: column("tx"),
+    read: column("read"),
+    write: column("write"),
+  };
+};
+
+/** Bucket ends land on whole steps, so a new sample only ever changes the newest bucket. */
+export const alignedEnd = (range: Range, end: number) => {
+  const { seconds, points } = RANGES[range];
+  const step = (seconds * 1000) / points;
+  return Math.ceil(end / step) * step;
+};
+
+/**
+ * What a range draws: the minute every sample as measured, on its own time, and longer ranges
+ * their buckets at each bucket's middle.
+ */
+export const pointsOf = (
+  readings: ReadonlyArray<Reading>,
+  range: Range,
+  end: number,
+  /** How much older than the window the minute keeps, so its line enters from the left edge. */
+  marginMs = 0,
+): MetricPoints => {
+  const { seconds, points } = RANGES[range];
+  if (range === "1m") return raw(readings, end - seconds * 1000 - marginMs);
+  const aligned = alignedEnd(range, end);
+  const step = (seconds * 1000) / points;
+  const from = aligned - seconds * 1000;
+  const window = windowOf(readings, range, aligned);
+  const column = (field: Field) =>
+    window[field].map((value, index) => ({ at: from + (index + 0.5) * step, value }));
+  return {
+    cpuCores: column("cpuCores"),
+    memoryBytes: column("memoryBytes"),
+    rx: column("rx"),
+    tx: column("tx"),
+    read: column("read"),
+    write: column("write"),
+  };
+};
+
+export const hasPoints = (points: ReadonlyArray<TimePoint>) =>
+  points.some((point) => point.value !== null);
+
+/** The largest value measured at or after `from`, or 0. */
+export const peakOf = (from: number, ...columns: ReadonlyArray<ReadonlyArray<TimePoint>>) => {
+  let peak = 0;
+  for (const column of columns)
+    for (const point of column)
+      if (point.at >= from && point.value !== null) peak = Math.max(peak, point.value);
+  return peak;
+};
+
+const LADDER = [Bytes.KiB, Bytes.MiB, Bytes.GiB, Bytes.TiB].flatMap((unit) =>
+  [1, 2, 5, 10, 20, 50, 100, 200, 500].map((step) => step * unit),
+);
+
+const stepAbove = (value: number) => LADDER.find((step) => step >= value) ?? value;
+
+/** Room left above the peak, so the line never runs along the top edge. */
+const HEADROOM = 1.2;
+
+/** A rate chart's ceiling: the first 1-2-5 step (1 KiB/s at least) with room above the peak. */
+export const ceilingOf = (peak: number) => stepAbove(peak * HEADROOM);
+
+/** Dropping takes more room than rising, so a value near a step does not flap the scale. */
+const DROP_HEADROOM = 1 / 0.6;
+
+/**
+ * Rises at once to fit `peak`; drops only to a step `recent` (the peak over the last few seconds
+ * too) stays under 60 % of.
+ */
+export const nextCeiling = (held: number | null, peak: number, recent: number) => {
+  const fit = ceilingOf(peak);
+  if (held === null || fit >= held) return fit;
+  return Math.min(held, stepAbove(recent * DROP_HEADROOM));
+};
+
+type Current = { readonly [F in Field]: number | null };
+
+/**
+ * What the server is using right now: its run's newest sample, rates against the one before.
+ * `undefined` when it is not running or has no sample in that run.
+ */
+export const currentOf = (
+  samples: ReadonlyArray<Sample>,
+  runId: string | null,
+): { readonly sample: Sample; readonly values: Current } | undefined => {
+  const index = samples.findLastIndex((sample) => sample.runId === runId);
+  const sample = samples[index];
+  if (runId === null || sample === undefined) return undefined;
+  const previous = samples[index - 1];
+  const rate = (pick: (each: Sample) => number) =>
+    previous === undefined ? null : (rates([previous, sample], pick)[1] ?? null);
+  return {
+    sample,
+    values: {
+      cpuCores: sample.cpuCores,
+      memoryBytes: sample.memoryBytes,
+      rx: rate((each) => each.rxBytesTotal),
+      tx: rate((each) => each.txBytesTotal),
+      read: rate((each) => each.readBytesTotal),
+      write: rate((each) => each.writtenBytesTotal),
+    },
+  };
 };
