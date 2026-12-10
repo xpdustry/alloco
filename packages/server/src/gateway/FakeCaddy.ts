@@ -81,10 +81,13 @@ const FAKE_ISSUER = "CN=Fake Caddy CA";
 
 export interface FakeCaddyOptions {
   readonly offline?: boolean;
+  /** The config Caddy already runs when alloco starts, as a Caddy that outlived alloco's last run. */
+  readonly running?: string;
+  readonly rejectWhen?: Rejection;
 }
 
 const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
-  const running = yield* Ref.make<string | undefined>(undefined);
+  const running = yield* Ref.make<string | undefined>(options.running);
   const pool = yield* Ref.make<
     ReadonlyMap<string, { readonly policy: string; readonly refs: number }>
   >(new Map());
@@ -96,7 +99,7 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
   const offline = yield* Ref.make(options.offline === true);
   const unresponsive = yield* Ref.make(false);
   const deafToLoads = yield* Ref.make(false);
-  const rejection = yield* Ref.make<Rejection | undefined>(undefined);
+  const rejection = yield* Ref.make<Rejection | undefined>(options.rejectWhen);
   const failure = yield* Ref.make<Rejection | undefined>(undefined);
   const losing = yield* Ref.make<Rejection | undefined>(undefined);
   const issued = yield* Ref.make<ReadonlyMap<string, CertificateSeen>>(new Map());
@@ -143,6 +146,8 @@ const make = Effect.fn("FakeCaddy.make")(function* (options: FakeCaddyOptions) {
         ),
       ),
     );
+
+  yield* startLogs(options.running);
 
   const decide = Effect.fn("FakeCaddy.decide")(function* (config: string) {
     if (yield* Ref.get(offline)) {

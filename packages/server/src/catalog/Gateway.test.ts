@@ -13,6 +13,7 @@ import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import { SqlClient, type SqlError } from "effect/sql";
 import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -26,6 +27,7 @@ import { GatewayCertificates } from "#gateway/Certificates.ts";
 import * as GatewayConfig from "#gateway/Config.ts";
 import * as FakeCaddy from "#gateway/FakeCaddy.ts";
 import * as TestCloudflare from "#gateway/TestCloudflare.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
 import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -60,6 +62,21 @@ const routesOf = (config: unknown): ReadonlyArray<unknown> => {
 };
 
 const hostsOf = (route: unknown) => at(route, "match", 0, "host");
+
+/** The token a config's panel route proves its requests with. */
+const proxyTokenOf = (config: unknown) =>
+  at(
+    routesOf(config).find(
+      (route) => at(route, "handle", 0, "upstreams", 0, "dial") === `127.0.0.1:${PANEL_PORT}`,
+    ),
+    "handle",
+    0,
+    "headers",
+    "request",
+    "set",
+    GatewayConfig.PROXY_TOKEN_HEADER,
+    0,
+  );
 
 const listOf = (value: unknown): ReadonlyArray<unknown> => (Arr.isArray(value) ? value : []);
 
@@ -211,6 +228,13 @@ const attemptUntil = (
 const gatewayRevision = Effect.map(select`SELECT gateway_revision FROM installation`, (rows) =>
   Number(rows[0]?.[0]),
 );
+
+const writeRows = Effect.fn("GatewayTest.writeRows")(function* (
+  statement: Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>,
+) {
+  const commits = yield* CommitCoordinator;
+  yield* commits.commit(Effect.as(statement, { result: undefined }));
+});
 
 const lastApplied = Effect.flatMap(FakeCaddy.FakeCaddyControl, (control) =>
   Effect.map(control.applied, (all) => all.at(-1)),
@@ -1860,19 +1884,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           yield* (yield* Domains).setPanelHostname(scene.admin, { hostname: "panel.example.org" });
           yield* caddySync.reconcileNow;
           const pushed = yield* lastApplied;
-          const panelRoute = routesOf(pushed).find(
-            (route) => at(route, "handle", 0, "upstreams", 0, "dial") === `127.0.0.1:${PANEL_PORT}`,
-          );
-          const proxyToken = at(
-            panelRoute,
-            "handle",
-            0,
-            "headers",
-            "request",
-            "set",
-            GatewayConfig.PROXY_TOKEN_HEADER,
-            0,
-          );
+          const proxyToken = proxyTokenOf(pushed);
           assert.isString(proxyToken);
           yield* control.failWhen((config) => `internal error: ${GatewayConfig.canonical(config)}`);
           // Someone emptied Caddy's config by hand: the next pass sends it all again.
@@ -2259,6 +2271,154 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
             yield* logsOpen(policies(current));
           }),
         ),
+    );
+
+    it.effect("puts the logs back for an alloco restarted while Caddy ran without them", () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const dns = emptyDns();
+        const { stale, opened, step } = yield* Effect.gen(function* () {
+          const { admin } = yield* TestAccess.bootstrapped;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          yield* control.nextAttempt;
+          // A panel route, so the config to put back carries this run's proxy token.
+          yield* (yield* Domains).setPanelHostname(admin, { hostname: "panel.example.com" });
+          yield* (yield* CaddySync).reconcileNow;
+          const current = yield* wanted;
+          assert.isString(proxyTokenOf(current));
+          const stale = unrolled(current);
+          yield* control.tamper(stale);
+          const opened = yield* openNow;
+          yield* control.failWhen((config) =>
+            GatewayConfig.canonical(config) === GatewayConfig.canonical(current)
+              ? "boom"
+              : undefined,
+          );
+          yield* (yield* CaddySync).reconcileNow;
+          yield* logsOpen({}, "alloco stops between the two loads");
+          const step = yield* wanted;
+          return { stale, opened, step: GatewayConfig.canonical(step) };
+        }).pipe(TestStore.boot(stack(directory, dns)));
+
+        // Caddy kept running the config without logs, and refuses what the new alloco renders.
+        yield* Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          yield* becomes(caddySync.reconcileNow, "rejected");
+          yield* logsOpen(opened, "the files keep the rotation they had, not none");
+          // Put back as it was, but proving its requests with this run's token, not the last one's.
+          const running = yield* wanted;
+          const token = proxyTokenOf(running);
+          assert.isString(token);
+          const before = yield* decodeConfig(stale);
+          assert.notStrictEqual(token, proxyTokenOf(before));
+          assert.isTrue(caddySync.verifyProxy(String(token)));
+          assert.strictEqual(
+            GatewayConfig.canonical(running),
+            GatewayConfig.withProxyToken(stale, Redacted.make(String(token))),
+          );
+
+          // Refused with its logs intact: nothing more is loaded, whoever asks.
+          const attempts = yield* control.attempts;
+          yield* caddySync.reconcileNow;
+          const after = yield* control.attempts;
+          assert.strictEqual(after, attempts);
+        }).pipe(
+          TestStore.boot(
+            stack(directory, dns, {
+              running: step,
+              rejectWhen: (config) =>
+                GatewayConfig.logFilesOf(GatewayConfig.canonical(config)).length > 0 &&
+                GatewayConfig.canonical(policies(config)) !==
+                  GatewayConfig.canonical(Object.fromEntries(GatewayConfig.logFilesOf(stale)))
+                  ? "cannot open the access log"
+                  : undefined,
+            }),
+          ),
+        );
+      }),
+    );
+
+    it.effect("boots past a saved log release it cannot read, and forgets it", () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const dns = emptyDns();
+        yield* TestAccess.bootstrapped.pipe(TestStore.boot(stack(directory, dns)));
+        // Not a release, not even an object, and a release whose seal does not open.
+        const unreadable = [
+          '{"hash":1}',
+          '"not a release"',
+          '{"hash":"h","step":"s","sealed":"bm90IHNlYWxlZA=="}',
+        ];
+        for (const release of unreadable) {
+          yield* writeRows(
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+                UPDATE installation
+                SET settings_json = json_set(settings_json, '$.gatewayRelease', json(${release}))
+                WHERE singleton = 1
+              `,
+            ),
+          ).pipe(TestStore.boot(stack(directory, dns)));
+          yield* Effect.gen(function* () {
+            yield* becomes((yield* CaddySync).reconcileNow, "synced");
+            const rows = yield* select`
+              SELECT json_type(settings_json, '$.gatewayRelease') FROM installation
+            `;
+            assert.isNull(rows[0]?.[0] ?? null, release);
+          }).pipe(TestStore.boot(stack(directory, dns)));
+        }
+      }),
+    );
+
+    it.effect("retries forgetting a saved release while Caddy keeps the overlay running", () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const dns = emptyDns();
+        const releaseOf = Effect.map(
+          select`SELECT json_type(settings_json, '$.gatewayRelease') FROM installation`,
+          (rows) => rows[0]?.[0] ?? null,
+        );
+        // A release this run cannot use, and a disk that refuses to forget it at first.
+        yield* Effect.gen(function* () {
+          yield* TestAccess.bootstrapped;
+          yield* writeRows(
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+                UPDATE installation
+                SET settings_json = json_set(settings_json, '$.gatewayRelease', json('"stale"'))
+                WHERE singleton = 1
+              `,
+            ),
+          );
+          yield* writeRows(
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+                CREATE TRIGGER keep_release BEFORE UPDATE ON installation
+                WHEN json_type(OLD.settings_json, '$.gatewayRelease') IS NOT NULL
+                  AND json_type(NEW.settings_json, '$.gatewayRelease') IS NULL
+                BEGIN SELECT RAISE(ABORT, 'disk full'); END
+              `,
+            ),
+          );
+        }).pipe(TestStore.boot(stack(directory, dns)));
+
+        dns.overlay.current = Option.some('{"handlers":[{"handler":"appsec"}]}');
+        yield* Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const applied = yield* caddySync.reconcileNow;
+          assert.strictEqual(applied.overlay.state, "applied");
+          const kept = yield* releaseOf;
+          assert.isNotNull(kept);
+
+          yield* writeRows(SqlClient.SqlClient.use((sql) => sql`DROP TRIGGER keep_release`));
+          // Caddy already runs the overlaid config: the pass still forgets the release.
+          const again = yield* caddySync.reconcileNow;
+          assert.strictEqual(again.overlay.state, "applied");
+          const forgotten = yield* releaseOf;
+          assert.isNull(forgotten);
+        }).pipe(TestStore.boot(stack(directory, dns)));
+      }),
     );
 
     it.effect("leaves the last good config for a Caddy restarted between the two loads", () =>

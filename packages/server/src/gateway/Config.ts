@@ -492,3 +492,58 @@ export const withoutLogFiles = (config: string, files: ReadonlyArray<string>): s
       });
     },
   });
+
+/**
+ * `config` with the proxy token the panel route sets replaced by `token`, so a config rendered by
+ * an earlier boot proves its requests to this one. Only that header is touched: an overlay's own
+ * handlers and response headers may share its name.
+ */
+export const withProxyToken = (config: string, token: Redacted.Redacted<string>): string => {
+  const swapPanel = (route: unknown): unknown => {
+    // The panel route is the only one whose sole handler is alloco's reverse proxy setting the token.
+    if (!isObject(route) || !Arr.isArray(route["handle"]) || route["handle"].length !== 1) {
+      return route;
+    }
+    const [proxy] = route["handle"];
+    if (!isObject(proxy) || proxy["handler"] !== "reverse_proxy") return route;
+    const headers = isObject(proxy["headers"]) ? proxy["headers"] : {};
+    const request = isObject(headers["request"]) ? headers["request"] : {};
+    const set = isObject(request["set"]) ? request["set"] : {};
+    if (!Arr.isArray(set[PROXY_TOKEN_HEADER])) return route;
+    return {
+      ...route,
+      handle: [
+        {
+          ...proxy,
+          headers: {
+            ...headers,
+            request: { ...request, set: { ...set, [PROXY_TOKEN_HEADER]: [Redacted.value(token)] } },
+          },
+        },
+      ],
+    };
+  };
+  return Option.match(decodeJson(config), {
+    onNone: () => config,
+    onSome: (parsed) => {
+      if (!isObject(parsed) || !isObject(parsed["apps"])) return config;
+      const http = parsed["apps"]["http"];
+      if (!isObject(http) || !isObject(http["servers"])) return config;
+      const server = http["servers"][SERVER];
+      if (!isObject(server) || !Arr.isArray(server["routes"])) return config;
+      return canonical({
+        ...parsed,
+        apps: {
+          ...parsed["apps"],
+          http: {
+            ...http,
+            servers: {
+              ...http["servers"],
+              [SERVER]: { ...server, routes: Arr.map(server["routes"], swapPanel) },
+            },
+          },
+        },
+      });
+    },
+  });
+};
