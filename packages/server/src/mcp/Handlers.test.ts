@@ -1393,19 +1393,17 @@ describe("mcp/Handlers", () => {
       }),
     );
 
-    it.effect("reads and changes an organisation's verification, and the node's policy", () =>
+    it.effect("reads and changes an organisation's verification, and the node's resolvers", () =>
       Effect.gen(function* () {
         const verification = {
           organisationId: ORG,
-          exempt: "listed",
-          exemptHostnames: ["example.com"],
+          approvedDomains: ["*.example.com", "example.com"],
           zoneRecordValue: "zone-1",
           zones: [{ zone: "example.com", verifiedAt: AT }],
           revision: 2,
           updatedAt: AT,
         };
         const settings = {
-          domainVerification: "first_claim_wins",
           dnsResolvers: ["1.1.1.1"],
           revision: 3,
         };
@@ -1420,7 +1418,7 @@ describe("mcp/Handlers", () => {
         assert.deepStrictEqual(got, [verification]);
         const set = yield* node.handle("alloco_domain_verification_edit", {
           orgId: ORG,
-          edit: { op: "set", revision: 2, exempt: "listed", exemptHostnames: ["example.com"] },
+          edit: { op: "set", revision: 2, approvedDomains: ["example.com", "*.example.com"] },
         });
         assert.deepStrictEqual(set, [{ result: verification }]);
         const revoked = yield* node.handle("alloco_domain_verification_edit", {
@@ -1432,7 +1430,7 @@ describe("mcp/Handlers", () => {
         assert.deepStrictEqual(policy, [settings]);
         const changed = yield* node.handle("alloco_system_domains_set", {
           revision: 3,
-          domainVerification: "first_claim_wins",
+          dnsResolvers: ["9.9.9.9"],
         });
         assert.deepStrictEqual(changed, [{ result: settings }]);
         assert.deepStrictEqual(
@@ -1440,11 +1438,11 @@ describe("mcp/Handlers", () => {
           [
             {
               route: `PUT /v1/orgs/${ORG}/domain-verification`,
-              body: { revision: 2, exempt: "listed", exemptHostnames: ["example.com"] },
+              body: { revision: 2, approvedDomains: ["example.com", "*.example.com"] },
             },
             {
               route: "PUT /v1/node/gateway/domains",
-              body: { revision: 3, domainVerification: "first_claim_wins" },
+              body: { revision: 3, dnsResolvers: ["9.9.9.9"] },
             },
           ],
         );

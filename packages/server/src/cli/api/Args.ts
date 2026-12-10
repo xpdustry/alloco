@@ -180,13 +180,6 @@ export const revision = Flag.Int("revision").pipe(
   Flag.optional,
 );
 
-/** `--revision` of something whose revision starts at 0, as an organisation's domain verification. */
-export const revisionFromZero = Flag.Int("revision").pipe(
-  Flag.withDescription("The revision you read; omit to fetch the current revision"),
-  Flag.mapEffect(parse(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)))),
-  Flag.optional,
-);
-
 export const count = (name: string, description: string) =>
   Flag.Int(name).pipe(Flag.withDescription(description), Flag.mapEffect(parse(Positive)));
 

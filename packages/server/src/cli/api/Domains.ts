@@ -1,6 +1,7 @@
 import { Gateway, Ids } from "@alloco/contract";
+import { ApprovedDomains } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
-import { CliError, Command, Flag } from "effect/cli";
+import { Argument, CliError, Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -30,8 +31,8 @@ const METHODS: Readonly<Record<Gateway.VerificationMethod, string>> = {
   txt: "its TXT record",
   cloudflare: "the organisation's Cloudflare zone",
   zone: "a zone the organisation proved",
-  org_override: "the node's exemption of the organisation",
-  first_claim: "the node's first_claim_wins policy",
+  org_override: "a domain the node approved for the organisation",
+  first_claim: "the former first_claim_wins policy",
   manual: "hand, on the node",
 };
 
@@ -531,7 +532,7 @@ const domainRelease = Command.make("release", { domain: domainId }, ({ domain })
 
 export const domain = Command.make("domain").pipe(
   Command.withDescription(
-    "Manage unit hostnames: HTTPS for HTTP ports, DNS records for the rest. A claim is served once its ownership is verified: by its TXT record, the organisation's Cloudflare zone, a zone the organisation proved, an exemption, the node's policy, or by hand on the node",
+    "Manage unit hostnames: HTTPS for HTTP ports, DNS records for the rest. A claim is served once its ownership is verified: by its TXT record, the organisation's Cloudflare zone, a zone the organisation proved, a domain approved for the organisation, or by hand on the node",
   ),
   Command.withSubcommands([
     domainList,
@@ -544,17 +545,10 @@ export const domain = Command.make("domain").pipe(
   ]),
 );
 
-const exemptionText = (verification: Gateway.OrgDomainVerification) => {
-  if (verification.exempt === "listed") {
-    return `listed: ${Arr.join(verification.exemptHostnames, ", ")}`;
-  }
-  return verification.exempt;
-};
-
 const showOrgVerification = Render.answer(Gateway.OrgDomainVerification, (verification) => [
   ...Render.fields([
     ["organisation", verification.organisationId],
-    ["exempt", exemptionText(verification)],
+    ["approved domains", Arr.join(verification.approvedDomains, ", ") || "(none)"],
     ["zone record value", verification.zoneRecordValue],
     ["revision", String(verification.revision)],
     ["updated at", Render.when(verification.updatedAt)],
@@ -574,69 +568,7 @@ const orgVerificationShow = Command.make("show", { org: Args.org }, ({ org }) =>
   ),
 ).pipe(
   Command.withDescription(
-    "Show how an organisation's domain claims are verified: its exemption, the zones it proved, and its zone TXT record value",
-  ),
-);
-
-const hostnames = Flag.String("hostname").pipe(
-  Flag.withMetavar("HOSTNAME"),
-  Flag.withDescription(
-    "Exempt this name and every name beneath it (repeatable; implies --exempt listed)",
-  ),
-  Flag.atLeast(0),
-);
-
-const exemptions = Flag.Literals("exempt", Gateway.DomainExemption.literals).pipe(
-  Flag.withDescription(
-    "none: claims are verified like anyone's; all: every claim counts as verified; listed: claims of the --hostname names and beneath them do",
-  ),
-  Flag.optional,
-);
-
-const exemptionOf = (
-  given: Option.Option<Gateway.DomainExemption>,
-  names: ReadonlyArray<string>,
-) => {
-  const exempt = Option.getOrElse(given, () => (names.length > 0 ? "listed" : undefined));
-  if (exempt === undefined) return usage("pass --exempt none|all, or --hostname NAME (repeatable)");
-  if (exempt === "listed" && names.length === 0) return usage("--exempt listed needs --hostname");
-  if (exempt !== "listed" && names.length > 0) {
-    return usage(`--hostname lists names, so it goes with --exempt listed, not ${exempt}`);
-  }
-  return Effect.succeed(exempt);
-};
-
-const orgVerificationSet = Command.make(
-  "set",
-  {
-    org: Args.org,
-    exempt: exemptions,
-    hostnames,
-    revision: Args.revisionFromZero,
-  },
-  ({ org, exempt, hostnames: names, revision }) =>
-    Effect.flatMap(exemptionOf(exempt, names), (chosen) =>
-      Calls.revise(
-        revision,
-        (api) =>
-          Effect.map(
-            api.gateway.getOrgDomainVerification({ params: { orgId: org } }),
-            (read) => read.revision,
-          ),
-        (api, based) =>
-          api.gateway.setOrgDomainVerification({
-            params: { orgId: org },
-            payload: {
-              revision: based,
-              exempt: chosen,
-              ...(chosen === "listed" ? { exemptHostnames: names } : {}),
-            },
-          }),
-      ).pipe(Effect.flatMap(showOrgVerification)),
-    ),
-).pipe(
-  Command.withDescription(
-    "Exempt an organisation's claims from domain verification: all of them, or the --hostname names and beneath them, or none (Node full). Without --revision the current one is read first",
+    "Show how an organisation's domain claims are verified: the domains approved for it, the zones it proved, and its zone TXT record value",
   ),
 );
 
@@ -658,14 +590,118 @@ const orgVerificationRevoke = Command.make(
 
 export const orgDomainVerification = Command.make("domain-verification").pipe(
   Command.withDescription(
-    "Show or change how an organisation's domain claims are verified: its exemption and the zones it proved",
+    "Show how an organisation's domain claims are verified, or revoke a zone it proved",
   ),
-  Command.withSubcommands([orgVerificationShow, orgVerificationSet, orgVerificationRevoke]),
+  Command.withSubcommands([orgVerificationShow, orgVerificationRevoke]),
+);
+
+const showApproved = Render.answer(Gateway.OrgDomainVerification, (verification) =>
+  Render.table(
+    ["APPROVED DOMAIN"],
+    Arr.map(verification.approvedDomains, (hostname) => [hostname]),
+    "(no approved domains)",
+  ),
+);
+
+const approvedList = Command.make("list", { org: Args.org }, ({ org }) =>
+  Calls.read(
+    (api) => api.gateway.getOrgDomainVerification({ params: { orgId: org } }),
+    showApproved,
+  ),
+).pipe(Command.withDescription("List the domains approved for an organisation"));
+
+const approvedNames = (verb: string) =>
+  Argument.String("hostname").pipe(
+    Argument.withDescription(
+      `Domain to ${verb}: example.org for that name alone, *.example.org for every name beneath it`,
+    ),
+    Argument.atLeast(1),
+  );
+
+/**
+ * Reads the organisation's approved domains, and saves `change` of them against the revision read;
+ * a change to none is sent nowhere, and says `unchanged`.
+ */
+const reviseApproved = (
+  org: Ids.OrgId,
+  unchanged: string,
+  change: (
+    approved: ReadonlyArray<string>,
+  ) => Effect.Effect<Option.Option<ReadonlyArray<string>>, CliExit>,
+) =>
+  Calls.send((api) =>
+    Effect.flatMap(api.gateway.getOrgDomainVerification({ params: { orgId: org } }), (read) =>
+      Effect.flatMap(
+        change(read.approvedDomains),
+        Option.match({
+          onNone: () => Effect.succeedNone,
+          onSome: (approvedDomains) =>
+            Effect.asSome(
+              api.gateway.setOrgDomainVerification({
+                params: { orgId: org },
+                payload: { revision: read.revision, approvedDomains },
+              }),
+            ),
+        }),
+      ),
+    ),
+  ).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Render.done(unchanged, { orgId: org, changed: false }),
+        onSome: showApproved,
+      }),
+    ),
+  );
+
+const approvedAdd = Command.make(
+  "add",
+  { hostnames: approvedNames("approve"), org: Args.orgFlag },
+  ({ hostnames: names, org }) => {
+    const added = Arr.dedupe(Arr.map(names, ApprovedDomains.normalize));
+    return reviseApproved(
+      org,
+      `already approved for ${org}: ${Arr.join(added, ", ")}`,
+      (approved) => {
+        const fresh = Arr.filter(added, (name) => !approved.includes(name));
+        return Effect.succeed(
+          fresh.length === 0 ? Option.none() : Option.some([...approved, ...fresh]),
+        );
+      },
+    );
+  },
+).pipe(
+  Command.withDescription(
+    "Approve domains for an organisation: its claims of them are verified at once, without a TXT record (Node full)",
+  ),
+);
+
+const approvedRemove = Command.make(
+  "remove",
+  { hostnames: approvedNames("stop approving"), org: Args.orgFlag },
+  ({ hostnames: names, org }) =>
+    reviseApproved(org, "", (approved) => {
+      const gone = Arr.map(names, ApprovedDomains.normalize);
+      const missing = Arr.filter(gone, (name) => !approved.includes(name));
+      return missing.length > 0
+        ? usage(`not approved for ${org}: ${Arr.join(missing, ", ")}`)
+        : Effect.succeedSome(Arr.filter(approved, (name) => !gone.includes(name)));
+    }),
+).pipe(
+  Command.withDescription(
+    "Stop approving domains for an organisation; claims already verified through them stay verified (Node full)",
+  ),
+);
+
+export const orgApprovedDomains = Command.make("approved-domains").pipe(
+  Command.withDescription(
+    "List or change the domains approved for an organisation, whose claims skip ownership verification",
+  ),
+  Command.withSubcommands([approvedList, approvedAdd, approvedRemove]),
 );
 
 const showDomainSettings = Render.answer(Gateway.DomainSettings, (settings) =>
   Render.fields([
-    ["verification", settings.domainVerification],
     ["dns resolvers", Arr.join(settings.dnsResolvers, ", ")],
     ["revision", String(settings.revision)],
   ]),
@@ -673,52 +709,36 @@ const showDomainSettings = Render.answer(Gateway.DomainSettings, (settings) =>
 
 const domainSettingsGet = Command.make("get", {}, () =>
   Calls.read((api) => api.gateway.getDomainSettings(), showDomainSettings),
-).pipe(
-  Command.withDescription(
-    "Show the node's domain verification policy and the resolvers domain checks fall back to",
-  ),
-);
+).pipe(Command.withDescription("Show the resolvers domain checks fall back to"));
 
 const domainSettingsSet = Command.make(
   "set",
   {
-    verification: Flag.Literals("verification", Gateway.DomainVerificationPolicy.literals).pipe(
-      Flag.withDescription(
-        "required: a claim is served once its ownership is established; first_claim_wins: the first claim of a name is served without proof, for a node whose organisations trust one another",
-      ),
-      Flag.optional,
-    ),
     resolvers: Flag.String("resolver").pipe(
       Flag.withMetavar("IP"),
       Flag.withDescription(
         "Recursive resolver a check falls back to when a zone's nameservers cannot be asked (repeatable, 1-4, in order, replaces the list)",
       ),
-      Flag.atLeast(0),
+      Flag.atLeast(1),
     ),
     revision: Args.revision,
   },
-  ({ verification, resolvers, revision }) =>
-    Option.isNone(verification) && resolvers.length === 0
-      ? usage("pass --verification required|first_claim_wins, or --resolver IP (repeatable)")
-      : Calls.revise(
-          revision,
-          (api) => Effect.map(api.gateway.getDomainSettings(), (read) => read.revision),
-          (api, based) =>
-            api.gateway.updateDomainSettings({
-              payload: {
-                revision: based,
-                ...Args.some("domainVerification", verification),
-                ...(resolvers.length === 0 ? {} : { dnsResolvers: resolvers }),
-              },
-            }),
-        ).pipe(Effect.flatMap(showDomainSettings)),
+  ({ resolvers, revision }) =>
+    Calls.revise(
+      revision,
+      (api) => Effect.map(api.gateway.getDomainSettings(), (read) => read.revision),
+      (api, based) =>
+        api.gateway.updateDomainSettings({
+          payload: { revision: based, dnsResolvers: resolvers },
+        }),
+    ).pipe(Effect.flatMap(showDomainSettings)),
 ).pipe(
   Command.withDescription(
-    "Change how the node verifies domain claims and looks up their DNS; what is left out stays (Node full). Without --revision the current one is read first",
+    "Change the resolvers domain checks fall back to (Node full). Without --revision the current one is read first",
   ),
 );
 
 export const domainSettings = Command.make("domain-settings").pipe(
-  Command.withDescription("Show or change how the node verifies domain claims"),
+  Command.withDescription("Show or change how the node looks up the DNS of domain claims"),
   Command.withSubcommands([domainSettingsGet, domainSettingsSet]),
 );

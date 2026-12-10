@@ -101,7 +101,7 @@ export const VerificationMethod = Schema.Literals([
 ]).annotate({
   identifier: "VerificationMethod",
   description:
-    "Why a claim counts as its owner's. `txt`: its own TXT record was published. `cloudflare`: a Cloudflare integration of the claim's organisation holds the hostname in an active zone. `zone`: the organisation proved the hostname's zone at its apex. `org_override`: a node admin lifted verification for the organisation, or for a name covering this one. `first_claim`: the node runs `first_claim_wins` and this was the first claim of the name. `manual`: a node admin verified this one claim without proof, which only a name another project holds or a zone another organisation proved refuses.",
+    "Why a claim counts as its owner's. `txt`: its own TXT record was published. `cloudflare`: a Cloudflare integration of the claim's organisation holds the hostname in an active zone. `zone`: the organisation proved the hostname's zone at its apex. `org_override`: a node admin approved the hostname for the organisation (see `OrgDomainVerification.approvedDomains`). `first_claim`: verified under the former `first_claim_wins` node policy, which no longer exists; no claim is verified this way any more. `manual`: a node admin verified this one claim without proof, which only a name another project holds or a zone another organisation proved refuses.",
 });
 export type VerificationMethod = typeof VerificationMethod.Type;
 
@@ -118,7 +118,7 @@ export const DomainVerification = Schema.Struct({
   method: Schema.NullOr(VerificationMethod),
   zone: Schema.NullOr(Schema.String).annotate({
     description:
-      "What the method rested on: the proven zone (`zone`), the Cloudflare zone (`cloudflare`), or the exempt name covering the hostname (`org_override`); `null` otherwise.",
+      "What the method rested on: the proven zone (`zone`), the Cloudflare zone (`cloudflare`), or the approved domain matching the hostname (`org_override`); `null` otherwise.",
   }),
   by: Schema.NullOr(Actor).annotate({
     description: "The node admin who verified the claim without proof; `null` unless `manual`.",
@@ -458,20 +458,12 @@ export const PanelHostname = Schema.Struct({
 });
 export type PanelHostname = typeof PanelHostname.Type;
 
-export const DomainVerificationPolicy = Schema.Literals(["required", "first_claim_wins"]).annotate({
-  identifier: "DomainVerificationPolicy",
-  description:
-    "`required`: a claim is served once its ownership is established. `first_claim_wins`: the first claim of a hostname is served without proof, unless another organisation holds the name, has proven its zone, or holds that zone active at Cloudflare through an integration; a later claim of the same name still needs proof. Meant for a node whose organisations trust one another: whoever claims a name first is served as soon as its DNS points here.",
-});
-export type DomainVerificationPolicy = typeof DomainVerificationPolicy.Type;
-
 const DnsResolvers = Schema.Array(Schema.String.check(Schema.isMaxLength(45))).check(
   Schema.isMinLength(1),
   Schema.isMaxLength(4),
 );
 
 export const DomainSettings = Schema.Struct({
-  domainVerification: DomainVerificationPolicy,
   dnsResolvers: DnsResolvers.annotate({
     description:
       "IP addresses of the recursive resolvers a domain check falls back to, in order, when a zone's own nameservers cannot be asked. Never the host's own resolver. Any address a resolver can listen on is taken, a private one included; the unspecified address, a multicast address and the IPv4 broadcast address are refused.",
@@ -479,26 +471,15 @@ export const DomainSettings = Schema.Struct({
   revision: Revision,
 }).annotate({
   identifier: "DomainSettings",
-  description: "How this node verifies domain claims and looks up their DNS.",
+  description: "How this node looks up the DNS of domain claims.",
 });
 export type DomainSettings = typeof DomainSettings.Type;
 
 export const DomainSettingsUpdate = Schema.Struct({
   revision: Revision,
-  domainVerification: Schema.optionalKey(DomainVerificationPolicy),
-  dnsResolvers: Schema.optionalKey(DnsResolvers),
-}).annotate({
-  identifier: "DomainSettingsUpdate",
-  description: "Fields left out keep their value.",
-});
+  dnsResolvers: DnsResolvers,
+}).annotate({ identifier: "DomainSettingsUpdate" });
 export type DomainSettingsUpdate = typeof DomainSettingsUpdate.Type;
-
-export const DomainExemption = Schema.Literals(["none", "all", "listed"]).annotate({
-  identifier: "DomainExemption",
-  description:
-    "`none`: the organisation's claims are verified like anyone's. `all`: every claim of the organisation counts as verified. `listed`: claims of the listed names, and of names beneath them, do.",
-});
-export type DomainExemption = typeof DomainExemption.Type;
 
 export const ProvenZone = Schema.Struct({
   zone: Schema.String,
@@ -506,10 +487,19 @@ export const ProvenZone = Schema.Struct({
 }).annotate({ identifier: "ProvenZone" });
 export type ProvenZone = typeof ProvenZone.Type;
 
+const ApprovedDomain = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253)).annotate(
+  {
+    description:
+      "An exact hostname (`example.org`, approving that name alone) or a wildcard suffix (`*.example.org`, approving every name beneath `example.org` at any depth, but not `example.org` itself: list both to approve both). Written in punycode (`xn--`) form; case and a trailing dot are ignored. A public suffix, or a wildcard over one, is refused.",
+  },
+);
+
 export const OrgDomainVerification = Schema.Struct({
   organisationId: Ids.OrgId,
-  exempt: DomainExemption,
-  exemptHostnames: Schema.Array(Schema.String),
+  approvedDomains: Schema.Array(Schema.String).annotate({
+    description:
+      "Domains a node admin approved for the organisation, sorted: a claim of a name one of them approves is verified as soon as it is made, without a TXT record (method `org_override`). The claim's DNS is still checked and shown.",
+  }),
   zoneRecordValue: Schema.String.annotate({
     description:
       "The value of the organisation's own TXT record. Published at `_alloco-verify.` in front of a zone's apex, it proves that zone for every claim of the organisation.",
@@ -520,17 +510,16 @@ export const OrgDomainVerification = Schema.Struct({
 }).annotate({
   identifier: "OrgDomainVerification",
   description:
-    "How an organisation's domain claims are verified: the exemption a node admin granted it, and the `zones` it has proven, whose names need no further proof. No exemption lets it take a name another organisation holds, or a name in a zone another organisation has proven or holds active at Cloudflare through an integration. A zone merely added to a Cloudflare account, which Cloudflare does not call `active`, stops nothing, but it may become active at any moment: alloco keeps the status Cloudflare last gave each integration's zone, asks again when a claim depends on an `active` older than five minutes or on any other answer older than a minute, and lets the claim go without proof only once Cloudflare has answered for every such zone. `revision` is `0` until an exemption was first set.",
+    "How an organisation's domain claims are verified: the domains a node admin approved for it, and the `zones` it has proven, whose names need no further proof. No approval lets it take a name another organisation holds, or a name in a zone another organisation has proven or holds active at Cloudflare through an integration. A zone merely added to a Cloudflare account, which Cloudflare does not call `active`, stops nothing, but it may become active at any moment: alloco keeps the status Cloudflare last gave each integration's zone, asks again when a claim depends on an `active` older than five minutes or on any other answer older than a minute, and lets the claim go without proof only once Cloudflare has answered for every such zone. `revision` is `0` until the approved domains were first set.",
 });
 export type OrgDomainVerification = typeof OrgDomainVerification.Type;
 
 export const OrgDomainVerificationUpdate = Schema.Struct({
   revision: Count,
-  exempt: DomainExemption,
-  exemptHostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMaxLength(64))),
+  approvedDomains: Schema.Array(ApprovedDomain).check(Schema.isMaxLength(64)),
 }).annotate({
   identifier: "OrgDomainVerificationUpdate",
   description:
-    "Takes Node full on the node. `exemptHostnames` is required, and only taken, with `listed`: exact hostnames, each standing for itself and every name beneath it; a public suffix is refused.",
+    "Takes Node full on the node. Replaces the organisation's approved domains with `approvedDomains` (at most 64, duplicates merged). Removing a domain unverifies no claim already verified through it.",
 });
 export type OrgDomainVerificationUpdate = typeof OrgDomainVerificationUpdate.Type;

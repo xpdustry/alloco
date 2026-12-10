@@ -10,7 +10,7 @@ import * as SchemaGetter from "effect/SchemaGetter";
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
-import { orgDomainVerification } from "./Domains.ts";
+import { orgApprovedDomains, orgDomainVerification } from "./Domains.ts";
 import { usage } from "./Exit.ts";
 import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
@@ -363,6 +363,7 @@ export const org = Command.make("org").pipe(
     orgRecipePolicy,
     portRanges,
     orgDomainVerification,
+    orgApprovedDomains,
     orgDelete,
   ]),
 );

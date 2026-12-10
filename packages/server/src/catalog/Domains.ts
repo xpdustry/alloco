@@ -1,4 +1,5 @@
 import { Access, type Catalog, type Events, Gateway, Ids } from "@alloco/contract";
+import { DnsWarnings } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -134,7 +135,9 @@ interface Shape {
   ) => Effect.Effect<Seen<ReadonlyArray<Domain>>, ReadFailure<Forbidden | NotFound>>;
   /**
    * Claims a hostname on an HTTP port in `waiting_for_dns` state and queues an immediate DNS
-   * verification check; on any other port, claims a `direct` domain, asks Cloudflare at once
+   * verification check; a hostname the organisation's approved domains cover is verified and
+   * served at once, unless another organisation's proof or another project's claim stands in its
+   * way, or Cloudflare has yet to say whether it does. On any other port, claims a `direct` domain, asks Cloudflare at once
    * whether its integration's zone is active, and returns the domain as that left it: holding its
    * hostname with a DNS record pass queued, or waiting, its `dns` saying what for.
    */
@@ -207,7 +210,10 @@ interface Shape {
     principal: Principal,
     org: Ids.OrgId,
   ) => Effect.Effect<Seen<Gateway.OrgDomainVerification>, ReadFailure<Forbidden | NotFound>>;
-  /** Needs `node: full`. Sets the organisation's exemption from verification, recording who did. */
+  /**
+   * Needs `node: full`. Replaces the organisation's approved domains, recording who did. Claims
+   * already verified stay so whatever was removed.
+   */
   readonly setOrgVerification: (
     principal: Principal,
     org: Ids.OrgId,
@@ -237,7 +243,6 @@ export class Domains extends Context.Service<Domains, Shape>()("alloco/catalog/D
 /** Stand-in subdomain used to probe A/AAAA records for wildcard claims. */
 const WILDCARD_PROBE = "alloco-dns-check";
 const SERVED_CHECK_EVERY = Duration.minutes(15);
-const DNS_MOVED = "DNS no longer points at this node.";
 /** Bounds one domain check, so `retry` answers in time whatever DNS and Cloudflare do. */
 const CHECK_TIMEOUT = Duration.seconds(20);
 /** Bounds one lookup of a check: a slow one fails alone, and what the others found stands. */
@@ -792,23 +797,6 @@ const refuseTaken = Effect.fn("Domains.refuseTaken")(function* (
 });
 
 /**
- * Whether no other project claimed an overlapping name for an HTTP port before `row` did. A
- * `direct` claim that waits is in nobody's way: no policy serves it without its zone.
- */
-const firstInLine = (row: HttpRow) =>
-  Effect.map(
-    overlapping(row.hostname, row.project_id, false),
-    (rivals) =>
-      !Arr.some(
-        rivals,
-        (rival) =>
-          rival.kind === "http" &&
-          (rival.created_at < row.created_at ||
-            (rival.created_at === row.created_at && rival.id < row.id)),
-      ),
-  );
-
-/**
  * Why `org` holds no TCP or UDP port's domain at `hostname`: another organisation proved its zone.
  * Such a domain rests on what Cloudflare says through the claimant's own token alone, so a proof on
  * record stands against it until a node admin revokes the zone.
@@ -882,12 +870,7 @@ const standingOf = Effect.fn("Domains.standingOf")(function* (row: HttpRow, now:
     row.dns_integration_id,
     now,
   );
-  const first = yield* firstInLine(row);
-  return {
-    settings,
-    facts,
-    proof: DomainProof.standing(facts, settings.domainVerification, first),
-  };
+  return { settings, facts, proof: DomainProof.standing(facts) };
 });
 
 /** Everything a check reads of the node at `now`, before it asks DNS. */
@@ -946,8 +929,10 @@ const movedSince = Effect.fn("Domains.movedSince")(function* (checked: Checked, 
   );
   if (!sameClaim(row, current)) return true;
   if (checked.proof !== null) {
-    const stands = (yield* standingOf(current, checked.at)).proof;
-    if (stands?.method !== checked.proof.method || stands.zone !== checked.proof.zone) return true;
+    const stands = yield* standingOf(current, checked.at);
+    const proof = stands.proof;
+    if (proof?.method !== checked.proof.method || proof.zone !== checked.proof.zone) return true;
+    if (DomainProof.approved(stands.facts) !== DomainProof.approved(checked.facts)) return true;
   }
   return seen.through === null
     ? false
@@ -992,20 +977,68 @@ const activateRow = Effect.fn("Domains.activateRow")(function* (
   proof: DomainProof.Proof,
   by: Access.Actor | null,
   lastCheck: string | null,
+  pointing: boolean,
   now: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
+  // Served before its DNS points here, its warning says so until a check first sees it here.
   const moved = yield* sql`
     UPDATE domain_claim
     SET acme_state = 'active', verified_at = ${now}, verification_method = ${proof.method},
       verification_zone = ${proof.zone}, verification_by = ${by},
       last_check_json = ${lastCheck === null ? sql`last_check_json` : lastCheck},
+      dns_lost_at = ${pointing ? null : now},
+      dns_lost_detail = ${pointing ? null : DnsWarnings.NOT_POINTING},
       route_revision = route_revision + 1, updated_at = ${now}
     WHERE id = ${row.id} AND hostname = ${row.hostname} AND acme_state = 'waiting_for_dns'
     RETURNING id
   `.pipe(Rows.ids);
   if (moved.length === 0) return null;
   return yield* supersede(row.hostname, row.project_id, now);
+});
+
+/** Files that `proof` verified `row` because a node admin approved its hostname, if it did. */
+const approvedHistory = (
+  row: HttpRow,
+  proof: DomainProof.Proof,
+  actor: Access.Actor,
+  now: number,
+) =>
+  proof.method === "org_override"
+    ? Effect.map(
+        DomainProof.appendHistory({
+          actor,
+          verb: "domain.verified.approved",
+          detail: { domainId: row.id, hostname: row.hostname, approvedDomain: proof.zone },
+          at: now,
+          place: { kind: "unit", unit: row.unit_id },
+        }),
+        Arr.of,
+      )
+    : Effect.succeed([]);
+
+/** Whether the claim's last check found its DNS pointing here. */
+const pointedLast = (row: HttpRow) =>
+  row.last_check?.checks.some((check) => check.check === "address" && check.status === "ok") ===
+  true;
+
+/**
+ * Verifies and serves a claim just made, whatever its DNS says, when its organisation's approved
+ * domains cover it and nothing else stands in its way; returns the events of what it did.
+ */
+const approveAtClaim = Effect.fn("Domains.approveAtClaim")(function* (
+  id: Ids.DomainClaimId,
+  actor: Access.Actor,
+  now: number,
+) {
+  const [row] = yield* selectHttpRows({ id });
+  if (row === undefined) return [];
+  const { proof, facts } = yield* standingOf(row, now);
+  if (proof === null || !DomainProof.approved(facts) || (yield* blockerOf(row)) !== null) {
+    return [];
+  }
+  const dropped = (yield* activateRow(row, proof, null, null, false, now)) ?? [];
+  return [...dropped, ...(yield* approvedHistory(row, proof, actor, now))];
 });
 
 const WAITING = Schema.Struct({ id: Ids.DomainClaimId });
@@ -1199,6 +1232,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         const id = yield* Ids.make("dom");
         const now = yield* Clock.currentTimeMillis;
         let routing = DomainRoutes.PROXIED;
+        let approved: ReadonlyArray<Events.EventDraft> = [];
         if (port.http) {
           if (port.protocol !== "tcp") {
             return yield* invalid(input.hostname, "Domains route to a TCP port marked as HTTP.");
@@ -1221,6 +1255,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
               ${provision ? "pending" : null}, ${now}, ${now})
           `;
           yield* DomainRoutes.write(id, DomainRoutes.PROXIED, routing);
+          approved = yield* approveAtClaim(id, actorKey(proof.actor), now);
         } else {
           const { hostname, integration } = yield* checkDirectClaim(place, port, input);
           yield* sql`
@@ -1240,7 +1275,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
             : [];
         return {
           result: { domain, primary },
-          events: [domainChanged(domain, now), ...audited],
+          events: [domainChanged(domain, now), ...audited, ...approved],
           // A `direct` claim's zone is asked about before `claim` answers.
           hotUpdates: [
             routeSignal.wake,
@@ -1531,7 +1566,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         address: seen.address,
         proofs: seen.checks,
         proof: seen.proof?.method ?? row.verification_method,
-        foreign: DomainProof.hindrance(checked.facts, checked.settings.domainVerification),
+        foreign: DomainProof.hindrance(checked.facts),
       }),
       checks: [seen.address, ...seen.checks],
       warnings: Diagnostics.originLockWarnings(
@@ -1568,7 +1603,9 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
       !warned
         ? "domain DNS checked"
         : warning === null
-          ? "domain DNS points at the node again"
+          ? row.dns_lost_detail === DnsWarnings.NOT_POINTING
+            ? "domain DNS points at the node"
+            : "domain DNS points at the node again"
           : "domain DNS moved away",
       "network.write",
       { scope: Access.unitScope(row.unit_id) },
@@ -1611,7 +1648,10 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     ];
   });
 
-  /** Serves a waiting claim whose DNS points here and whose ownership `proof` established. */
+  /**
+   * Serves a waiting claim whose ownership `proof` established, once its DNS points here unless
+   * its hostname is approved.
+   */
   const activate = (checked: Checked, seen: Findings, proof: DomainProof.Proof) => {
     const { row } = checked;
     return authorizer.runSystem(
@@ -1631,14 +1671,22 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           `;
           return { result: row.acme_state };
         }
-        const dropped = yield* activateRow(row, proof, null, json, now);
+        const dropped = yield* activateRow(
+          row,
+          proof,
+          null,
+          json,
+          seen.address.status === "ok",
+          now,
+        );
         const active = yield* fetchHttp({ unit: row.unit_id, id: row.id });
         // Another check of the same claim got there first: say what it left.
         if (dropped === null) return { result: active.acmeState };
         const proven = yield* proveZone(row, seen.witnessed, now);
+        const approved = yield* approvedHistory(row, proof, "system", now);
         return {
           result: active.acmeState,
-          events: [domainChanged(active, now), ...dropped, ...proven],
+          events: [domainChanged(active, now), ...dropped, ...proven, ...approved],
           hotUpdates: [routeSignal.wake],
         };
       }),
@@ -1691,12 +1739,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     const now = yield* Clock.currentTimeMillis;
     const read = yield* readDb.read(contextOf(id, now));
     if (read.row.acme_state === "active") return read;
-    const rivals = DomainProof.unsettled(
-      read.facts,
-      read.settings.domainVerification,
-      now,
-      rivalAskedAt,
-    );
+    const rivals = DomainProof.unsettled(read.facts, now, rivalAskedAt);
     if (rivals.length === 0) return read;
     for (const rival of rivals) rivalAskedAt.set(rival.id, now);
     yield* askRivals(rivals, within);
@@ -1711,20 +1754,23 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     const seen = yield* inspect(checked, within);
     const now = yield* Clock.currentTimeMillis;
     const pointing = seen.address.status === "ok";
+    const ready =
+      row.acme_state === "waiting_for_dns" &&
+      seen.proof !== null &&
+      (pointing || DomainProof.approved(checked.facts));
     const state =
-      row.acme_state === "waiting_for_dns" && pointing && seen.proof !== null
-        ? yield* activate(checked, seen, seen.proof)
-        : row.acme_state;
+      ready && seen.proof !== null ? yield* activate(checked, seen, seen.proof) : row.acme_state;
     if (state === row.acme_state) {
       const active = row.acme_state === "active";
       // A resolver that could not be asked says nothing of where the name points: the warning stays as it was.
       const warning =
         !active || pointing
           ? null
-          : seen.address.status === "lookup_failed"
+          : seen.address.status === "lookup_failed" ||
+              row.dns_lost_detail === DnsWarnings.NOT_POINTING
             ? row.dns_lost_detail
-            : DNS_MOVED;
-      if (!(pointing && seen.proof !== null && !active)) {
+            : DnsWarnings.MOVED;
+      if (!ready) {
         yield* record(row, lastCheckOf(checked, seen, now, { active, held: null }), warning, asked);
       }
     }
@@ -1885,7 +1931,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           });
         }
         const by = actorKey(proof.actor);
-        const dropped = (yield* activateRow(row, MANUAL, by, null, now)) ?? [];
+        const dropped = (yield* activateRow(row, MANUAL, by, null, pointedLast(row), now)) ?? [];
         const audited = yield* DomainProof.appendHistory({
           actor: by,
           verb: "domain.verified.manually",
@@ -1908,16 +1954,15 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
   });
 
   const orgVerificationOf = Effect.fn("Domains.orgVerificationOf")(function* (org: Ids.OrgId) {
-    const override = yield* DomainProof.overrideOf(org);
+    const approval = yield* DomainProof.approvalOf(org);
     const zoneToken = yield* zoneTokenOf(org);
     const verification: Gateway.OrgDomainVerification = {
       organisationId: org,
-      exempt: override.exempt,
-      exemptHostnames: override.hostnames,
+      approvedDomains: approval.hostnames,
       zoneRecordValue: verificationOf("", zoneToken).value,
       zones: yield* DomainProof.zonesOf(org),
-      revision: override.revision,
-      updatedAt: override.updatedAt === null ? null : DateTime.makeUnsafe(override.updatedAt),
+      revision: approval.revision,
+      updatedAt: approval.updatedAt === null ? null : DateTime.makeUnsafe(approval.updatedAt),
     };
     return verification;
   });
@@ -1938,15 +1983,13 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
       Effect.fn("Domains.setOrgVerification")(function* (proof) {
         const target = proof.targets.org;
         const now = yield* Clock.currentTimeMillis;
-        const { before, after } = yield* DomainProof.writeOverride(target, input, now);
+        const { before, after } = yield* DomainProof.writeApproval(target, input, now);
         const audited = yield* DomainProof.appendHistory({
           actor: actorKey(proof.actor),
-          verb: "domain.exemption.changed",
+          verb: "domain.approved.changed",
           detail: {
-            exempt: after.exempt,
-            hostnames: Arr.join(after.hostnames, ", "),
-            previousExempt: before.exempt,
-            previousHostnames: Arr.join(before.hostnames, ", "),
+            approvedDomains: Arr.join(after.hostnames, ", "),
+            previousApprovedDomains: Arr.join(before.hostnames, ", "),
           },
           at: now,
           place: { kind: "org", org: target },
@@ -1999,9 +2042,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           actor: actorKey(proof.actor),
           verb: "domain.settings.changed",
           detail: {
-            domainVerification: after.domainVerification,
             dnsResolvers: Arr.join(after.dnsResolvers, ", "),
-            previousDomainVerification: before.domainVerification,
             previousDnsResolvers: Arr.join(before.dnsResolvers, ", "),
           },
           at: now,
