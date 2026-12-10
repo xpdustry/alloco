@@ -13391,6 +13391,141 @@
         }
       }
     },
+    "/v1/units/{unitId}/exec": {
+      "post": {
+        "tags": [
+          "console"
+        ],
+        "operationId": "console.execInUnit",
+        "parameters": [
+          {
+            "name": "unitId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/UnitId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "`exitCode` is `null` when the command timed out. Output is decoded as UTF-8; `*Truncated`: bytes past `maxOutputBytes` were dropped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Docker is unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EngineOfflineEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/v1/orgs/{orgId}/integrations": {
       "get": {
         "tags": [
@@ -22675,6 +22810,7 @@
         "enum": [
           "dependency_cycle",
           "files_command_failed",
+          "invalid_exec",
           "invalid_backup_policy",
           "invalid_build_source",
           "invalid_dependency",
@@ -22861,6 +22997,7 @@
           "console_not_attached",
           "console_write_failed",
           "disk_limit_exceeded",
+          "exec_limit",
           "hostname_taken",
           "image_unresolved",
           "integration_in_use",
@@ -22885,6 +23022,7 @@
           "stale_revision",
           "start_safety_failed",
           "subnet_exhausted",
+          "unit_not_running",
           "unit_not_startable",
           "unit_not_waiting",
           "update_in_progress",
@@ -26134,6 +26272,122 @@
         ],
         "additionalProperties": false
       },
+      "ExecResult": {
+        "type": "object",
+        "properties": {
+          "exitCode": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timedOut": {
+            "type": "boolean"
+          },
+          "stdout": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "stdoutTruncated": {
+            "type": "boolean"
+          },
+          "stderrTruncated": {
+            "type": "boolean"
+          },
+          "killed": {
+            "type": "boolean",
+            "description": "Whether alloco confirmed a timed-out command ended. Killing is best effort: it finds the command's processes by `ALLOCO_EXEC_ID` in their environment, using the image's `/bin/sh`, `tr` and `grep`, so one that clears its environment escapes it. `false` with `timedOut` means it may still be running."
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "exitCode",
+          "timedOut",
+          "stdout",
+          "stderr",
+          "stdoutTruncated",
+          "stderrTruncated",
+          "killed",
+          "durationMs"
+        ],
+        "additionalProperties": false,
+        "description": "`exitCode` is `null` when the command timed out. Output is decoded as UTF-8; `*Truncated`: bytes past `maxOutputBytes` were dropped."
+      },
+      "ExecRequest": {
+        "type": "object",
+        "properties": {
+          "cmd": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 32768
+            },
+            "minItems": 1,
+            "maxItems": 256
+          },
+          "workdir": {
+            "type": "string",
+            "pattern": "^\\/[^\\0]*$",
+            "maxLength": 4096,
+            "description": "Absolute directory to run in; the container's own by default."
+          },
+          "env": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "$ref": "#/components/schemas/VariableKey"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "additionalProperties": false
+            },
+            "maxItems": 64,
+            "description": "Variables added to the unit's own environment for this command. `ALLOCO_EXEC_ID` is reserved."
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 600000,
+            "description": "How long the command may run (default 60000). Past it, alloco stops reading and kills it, see `killed`."
+          },
+          "maxOutputBytes": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 1048576,
+            "description": "Most bytes kept of stdout, and of stderr (default and at most 1048576). The rest is read and dropped."
+          }
+        },
+        "required": [
+          "cmd"
+        ],
+        "additionalProperties": false,
+        "description": "One command run inside the unit's running container as the unit's user, without a terminal or stdin. At most 2 run at once per unit and 8 per node; more are refused `exec_limit`."
+      },
+      "VariableKey": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+        "description": "An environment variable name."
+      },
       "ConsoleOutput": {
         "type": "object",
         "properties": {
@@ -28552,11 +28806,6 @@
         "additionalProperties": false,
         "description": "A secret's plaintext, shown to a person at their request and recorded in History."
       },
-      "VariableKey": {
-        "type": "string",
-        "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
-        "description": "An environment variable name."
-      },
       "Variable": {
         "type": "object",
         "properties": {
@@ -30600,6 +30849,7 @@
           "build.cancel",
           "console.read",
           "console.write",
+          "console.exec",
           "power.read",
           "power.start",
           "power.stop",

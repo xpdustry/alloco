@@ -182,6 +182,7 @@ export const Action = Schema.Literals([
   "build.cancel",
   "console.read",
   "console.write",
+  "console.exec",
   "power.read",
   "power.start",
   "power.stop",

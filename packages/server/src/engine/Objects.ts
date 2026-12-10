@@ -160,6 +160,29 @@ export interface AttachSession {
   readonly write: (bytes: Uint8Array) => Effect.Effect<void, EngineOffline>;
 }
 
+export interface ExecSpec {
+  readonly cmd: ReadonlyArray<string>;
+  readonly workingDir?: string;
+  /** `KEY=value` entries added to the container's environment. */
+  readonly env?: ReadonlyArray<string>;
+}
+
+export interface ExecState {
+  /** Set from the moment Docker starts the command; moby marks an exec running before that. */
+  readonly running: boolean;
+  /** `null` until the command's process exists, and for a command that never started. */
+  readonly pid: number | null;
+  /** `null` while the command runs, and before Docker has started it (`running` is then `false`). */
+  readonly exitCode: number | null;
+}
+
+/** A command run in a container as its configured user, without a terminal or stdin. */
+export interface ExecSession {
+  /** Ends when the command and every process holding its output exit. */
+  readonly output: Stream.Stream<OutputChunk, EngineOffline | EngineError>;
+  readonly inspect: Effect.Effect<ExecState, EngineFailure>;
+}
+
 export interface LogOptions {
   readonly tail?: number;
   readonly follow?: boolean;
@@ -348,6 +371,15 @@ export interface EngineShape {
     options?: LogOptions,
   ) => Stream.Stream<OutputChunk, EngineFailure>;
   readonly attach: (id: ContainerId) => Effect.Effect<AttachSession, EngineFailure, Scope.Scope>;
+  /**
+   * Fails `EngineConflict` unless the container runs, and `EngineOffline` when Docker has not
+   * answered the start within the control-call budget; closing the scope stops reading, not the
+   * command.
+   */
+  readonly exec: (
+    id: ContainerId,
+    spec: ExecSpec,
+  ) => Effect.Effect<ExecSession, EngineFailure, Scope.Scope>;
   readonly readArchive: (
     id: ContainerId,
     path: string,

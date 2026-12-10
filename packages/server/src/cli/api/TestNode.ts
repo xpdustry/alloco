@@ -174,21 +174,23 @@ const encoder = new TextEncoder();
 export const alloco = (argv: ReadonlyArray<string>, fake: Node, options: Options = {}) => {
   const printed = options.printed ?? capturing();
   const stdout: Array<Uint8Array> = [];
+  const stderr: Array<Uint8Array> = [];
+  const into = (bytes: Array<Uint8Array>) => () =>
+    Sink.forEach((chunk: string | Uint8Array) =>
+      Effect.sync(() => {
+        bytes.push(typeof chunk === "string" ? encoder.encode(chunk) : chunk);
+      }),
+    );
   return run(Commands.root([]), argv).pipe(
     Effect.provideService(Console.Console, printed.console),
     Effect.provideService(
       Stdio.Stdio,
       Stdio.make({
         args: Effect.succeed([]),
-        stderr: () => Sink.drain,
+        stderr: into(stderr),
         stdin:
           options.stdin === undefined ? Stream.empty : Stream.make(encoder.encode(options.stdin)),
-        stdout: () =>
-          Sink.forEach((chunk: string | Uint8Array) =>
-            Effect.sync(() => {
-              stdout.push(typeof chunk === "string" ? encoder.encode(chunk) : chunk);
-            }),
-          ),
+        stdout: into(stdout),
       }),
     ),
     Effect.provide([
@@ -210,6 +212,7 @@ export const alloco = (argv: ReadonlyArray<string>, fake: Node, options: Options
       out: printed.out,
       err: printed.err,
       stdout,
+      stderr,
     })),
   );
 };

@@ -745,7 +745,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             "alloco_capabilities_check",
             "alloco_token_extend_url",
           ]);
-          assert.strictEqual(names.length, 58);
+          assert.strictEqual(names.length, 59);
           const changing = Arr.filter(listed.tools, (tool) => !tool.annotations.readOnlyHint);
           assert.isFalse(Arr.some(listed.tools, (tool) => /approv/iu.test(tool.description)));
           assert.includeMembers(

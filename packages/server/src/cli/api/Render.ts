@@ -20,6 +20,11 @@ export const Interactive = Context.Reference<boolean>("alloco/cli/api/Render/Int
   defaultValue: () => NodeTty.isatty(1),
 });
 
+/** Whether stderr is a terminal, which stdout being one says nothing about. */
+export const InteractiveErr = Context.Reference<boolean>("alloco/cli/api/Render/InteractiveErr", {
+  defaultValue: () => NodeTty.isatty(2),
+});
+
 /**
  * A program's own output (a console, a log, a file's text), shown with its colours, tabs and line
  * breaks: everything else that steers a terminal is dropped, as the node and the panel drop it.

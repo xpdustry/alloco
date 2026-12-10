@@ -3,6 +3,7 @@ import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
 import * as Layer from "effect/Layer";
 
 import * as RunHistory from "#lifecycle/RunHistory.ts";
+import * as UnitExec from "#lifecycle/UnitExec.ts";
 import * as AlertQueries from "#ops/AlertQueries.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
 import * as HistoryQueries from "#ops/HistoryQueries.ts";
@@ -62,6 +63,7 @@ export const layer = (options: Security.Options, panel?: PanelAssets.Options) =>
       HistoryQueries.layer,
       AlertQueries.layer,
       RunHistory.layer,
+      UnitExec.layer,
       BudgetUsage.layer,
     ]),
     Layer.provide([Authentication.layer, Undeclared.layer]),

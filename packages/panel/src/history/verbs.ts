@@ -33,6 +33,14 @@ const minutes = (ms: unknown) =>
 
 const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : null);
 
+/** History keeps a command's program and how many arguments it took, never the arguments. */
+const commandNote = (detail: Detail) => {
+  const program = text(detail["program"]);
+  const args = typeof detail["args"] === "number" ? detail["args"] : 0;
+  if (program === null) return null;
+  return args === 0 ? program : `${program} (${args} argument${args === 1 ? "" : "s"})`;
+};
+
 const ending = (detail: Detail) => {
   const cause = text(detail["cause"]);
   const code = typeof detail["exitCode"] === "number" ? `exit code ${detail["exitCode"]}` : null;
@@ -163,6 +171,13 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     glyph: "disk",
     tone: "self",
     note: text(detail["volumes"]),
+  }),
+  "unit.exec": (detail) => ({
+    before: "Ran a command in",
+    after: "",
+    glyph: "other",
+    tone: "plain",
+    note: commandNote(detail),
   }),
   "project.created": (detail) => ({
     before: `Created project ${text(detail["name"]) ?? ""}`.trim(),

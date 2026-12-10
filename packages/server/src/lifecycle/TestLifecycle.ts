@@ -23,10 +23,10 @@ import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import * as ConsoleBrokerLayer from "#console/ConsoleBroker.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
-import { FakeEngineControl } from "#engine/FakeEngine.ts";
+import { type FakeExec, FakeEngineControl } from "#engine/FakeEngine.ts";
 import type { CreateBody } from "#engine/Hardening.ts";
 import { Label, objectName } from "#engine/Labels.ts";
-import { ContainerId } from "#engine/Objects.ts";
+import { ContainerId, type ExecSpec } from "#engine/Objects.ts";
 import type * as EventBus from "#events/EventBus.ts";
 import type * as CaddySync from "#gateway/CaddySync.ts";
 import * as FakeHost from "#host/FakeHost.ts";
@@ -483,6 +483,13 @@ export const recorded = Effect.gen(function* () {
 });
 
 export const straysNow = Effect.flatMap(UnitReconciler, (reconciler) => reconciler.strays);
+
+/** Decides what each later command run in a container prints and how it ends. */
+export const scriptExec = (script: (spec: ExecSpec) => FakeExec) =>
+  Effect.flatMap(FakeEngineControl, (control) => control.scriptExec(script));
+
+/** Every command run in a container so far, oldest first. */
+export const execs = Effect.flatMap(FakeEngineControl, (control) => control.execs);
 
 export const stdinOf = (container: ContainerId) =>
   Effect.flatMap(FakeEngineControl, (control) =>

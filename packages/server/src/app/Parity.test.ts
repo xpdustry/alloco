@@ -173,6 +173,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
 
   "console.sendConsoleCommand": { cli: "unit console send", mcp: "alloco_console_send" },
   "console.readConsoleOutput": { cli: "unit console output", mcp: "alloco_console_output" },
+  "console.execInUnit": { cli: "unit exec", mcp: "alloco_unit_exec" },
 
   "gateway.listIntegrations": { cli: "integration list", mcp: "alloco_integrations_list" },
   "gateway.createIntegration": { cli: "integration create", mcp: "alloco_integrations_edit" },

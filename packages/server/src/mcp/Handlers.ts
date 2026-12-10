@@ -28,6 +28,7 @@ import {
   ALERT_PAGE,
   BUILD_PAGE,
   CHECK_BOUNDS,
+  EXEC_MS,
   MAX_LOG_LINES,
   MAX_TEXT_CHARS,
   METRIC_POINTS,
@@ -830,6 +831,17 @@ export const layer = (api: V1, origin: string) =>
     alloco_console_send: ({ unitId, command }) =>
       change(api.console.sendConsoleCommand({ params: { unitId }, payload: { command } })),
     alloco_console_output: (params) => call(consoleOf(api, params)),
+    alloco_unit_exec: ({ unitId, timeoutMs, maxOutputBytes, ...payload }) =>
+      change(
+        api.console.execInUnit({
+          params: { unitId },
+          payload: {
+            ...payload,
+            timeoutMs: timeoutMs ?? EXEC_MS.default,
+            maxOutputBytes: maxOutputBytes ?? MAX_TEXT_CHARS / 2,
+          },
+        }),
+      ),
     alloco_unit_runs: ({ unitId, ...query }) =>
       call(api.runtime.listUnitRuns({ params: { unitId }, query })),
     alloco_run_logs: (params) => call(runLogsOf(api, params)),

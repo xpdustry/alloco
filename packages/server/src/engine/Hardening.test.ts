@@ -76,6 +76,7 @@ describe("engine/Hardening", () => {
     assert.strictEqual(host.ShmSize, 768 * MiB);
     assert.deepStrictEqual(host.Sysctls, { "net.ipv4.ip_unprivileged_port_start": "0" });
     assert.deepStrictEqual(host.RestartPolicy, { Name: "no" });
+    assert.strictEqual(host.Init, true);
     assert.deepStrictEqual(host.LogConfig, {
       Type: "json-file",
       Config: { "max-size": "10m", "max-file": "3" },
@@ -359,6 +360,33 @@ describe("engine/Hardening", () => {
       },
     };
     assert.strictEqual(Hardening.specHash(renamedDisplay), Hardening.specHash(server));
+  });
+
+  it("recreates servers once for their init, and no other kind", () => {
+    // Hashes from before `Init` joined the hash.
+    const before: ReadonlyArray<readonly [ContainerCreateSpec, string]> = [
+      [server, "2e8cf09559519a299cc0c4b1470b2ad9519d396db26284365e8253320b1ae43b"],
+      [
+        { ...server, kind: "helper" },
+        "a667e7ffc2708469fa108286239f50b0f0d66aa1887d99701d792b64c008e7ce",
+      ],
+      [
+        { ...server, kind: "gateway" },
+        "d8b0d95897d4af778025faabfa7303bac87f8012192c7db38ed75db4b578e228",
+      ],
+      [
+        { ...server, kind: "installer" },
+        "cb0f3ccf336f43fd60384d2ad0c492cb21fdf1c8fddda525bc204fb25a0215dd",
+      ],
+      [
+        { ...server, kind: "builder" },
+        "179ed6178c1cb1da89291352b25d7d9968e9c615b7571836ff5c27dc16305024",
+      ],
+    ];
+    for (const [spec, hash] of before) {
+      const init = Hardening.createBody(spec, node).HostConfig.Init;
+      assert.strictEqual(Hardening.specHash(spec) === hash, init !== true, spec.kind);
+    }
   });
 
   it("refuses host networking for every container kind except gateway", () => {

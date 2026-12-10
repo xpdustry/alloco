@@ -127,6 +127,7 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "alerts.acknowledgeAlert": ACTS,
   "alerts.resolveAlert": ACTS,
   "console.sendConsoleCommand": ACTS,
+  "console.execInUnit": ACTS,
   "gateway.createIntegration": CREATES,
   "gateway.updateIntegration": { base: ["body.revision"] },
   "gateway.deleteIntegration": REMOVES,

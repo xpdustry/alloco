@@ -7,8 +7,10 @@ import { HttpApiBuilder } from "effect/http-api";
 import { Authorizer } from "#access/Authorizer.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import type * as Ring from "#console/Ring.ts";
+import { UnitExec } from "#lifecycle/UnitExec.ts";
 
 import { asCaller } from "./Callers.ts";
+import * as EngineGate from "./EngineGate.ts";
 import { concealed, problems } from "./ProblemMap.ts";
 
 const DEFAULT_LIMIT = 200;
@@ -38,6 +40,8 @@ export const layer = HttpApiBuilder.group(
   Effect.fn("Console.handlers")(function* (handlers) {
     const authorizer = yield* Authorizer;
     const broker = yield* ConsoleBroker;
+    const gate = yield* EngineGate.make;
+    const exec = yield* UnitExec;
 
     // Write to stdin only after authorization commits because stdin cannot be rolled back.
     const sendAfter = (unitId: string, command: string) => () =>
@@ -74,6 +78,17 @@ export const layer = HttpApiBuilder.group(
             })),
             concealed(params.unitId),
           ),
+        ),
+      )
+      .handle("execInUnit", ({ params, payload }) =>
+        asCaller((principal) =>
+          gate
+            .gated(
+              principal,
+              [{ action: "console.exec", targets: { unit: params.unitId } }],
+              exec.run(principal, params.unitId, payload),
+            )
+            .pipe(concealed(params.unitId)),
         ),
       );
   }),

@@ -80,6 +80,7 @@ export type ActionTargets = {
   readonly "build.cancel": Project & Row<Ids.BuildId>;
   readonly "console.read": Unit;
   readonly "console.write": Unit;
+  readonly "console.exec": Unit;
   readonly "power.read": Unit;
   readonly "power.start": Unit;
   readonly "power.stop": Unit;
