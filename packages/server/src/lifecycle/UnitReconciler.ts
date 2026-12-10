@@ -714,6 +714,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
           unitId,
           state: halts ? "halted" : "stopped",
           cause: reason,
+          halt: "pins_unavailable",
           at: clock.wall,
         });
         const history = yield* ReconcileRows.appendHistory({

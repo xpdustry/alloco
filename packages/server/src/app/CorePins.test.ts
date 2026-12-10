@@ -4,7 +4,6 @@
  * member of the node without naming another organisation's servers.
  */
 import { Access, Catalog, History, type Ids } from "@alloco/contract";
-import { CpuSet } from "@alloco/contract/pure";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -296,7 +295,7 @@ layer(TestStore.platform, { buildPerTest: true })("core pinning", (it) => {
             }).pipe(Effect.flatMap((sent) => as(Refused)(sent.json)));
             assert.strictEqual(
               refused.detail,
-              `${CpuSet.UNAVAILABLE_LEAD}. The node offers cores 0-1,3, not 2.`,
+              "Pinned cores are no longer available, edit the pins. The node offers cores 0-1,3, not 2.",
             );
             const control = yield* FakeEngineControl;
             const created = yield* control.created;
@@ -327,9 +326,10 @@ layer(TestStore.platform, { buildPerTest: true })("core pinning", (it) => {
               Effect.flatMap((sent) => decodeSnapshot(sent.json)),
             );
             assert.strictEqual(unit.observedState, "halted");
+            assert.strictEqual(unit.runtime.haltedReason, "pins_unavailable");
             assert.strictEqual(
               unit.runtime.cause,
-              `${CpuSet.UNAVAILABLE_LEAD}. The node offers cores 0-1, not 2.`,
+              "Pinned cores are no longer available, edit the pins. The node offers cores 0-1, not 2.",
             );
             const failures = yield* startsFailed(send, admin, first.id);
             assert.strictEqual(failures, 1);

@@ -29,6 +29,7 @@ const server = (id: string, over: Partial<Unit> = {}): Unit => ({
   observedState: "running",
   runtime: {
     cause: null,
+    haltedReason: null,
     runId: "run_a",
     observedAt: null,
     startedAt: new Date(NOW - UP_MS).toISOString(),

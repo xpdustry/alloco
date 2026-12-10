@@ -1259,6 +1259,7 @@ describe("mcp/Handlers", () => {
       observedState: null,
       runtime: {
         cause: null,
+        haltedReason: null,
         runId: null,
         startedAt: null,
         observedAt: null,

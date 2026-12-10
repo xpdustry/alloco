@@ -301,6 +301,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           });
           assert.deepStrictEqual(bare.unit.runtime, {
             cause: null,
+            haltedReason: null,
             runId: null,
             startedAt: null,
             observedAt: null,

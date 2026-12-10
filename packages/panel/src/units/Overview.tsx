@@ -6,6 +6,7 @@ import { lazy, Suspense, useState, type ReactNode } from "react";
 import { useCapability } from "../api/capabilities.ts";
 import { metricsQuery, unitRunsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
+import { nodeCoresQuery } from "../api/node.ts";
 import { historyQuery } from "../api/operations.ts";
 import { volumeUsageQuery } from "../api/storage.ts";
 import { Feed } from "../history/Feed.tsx";
@@ -199,14 +200,25 @@ function MemoryAlert({ org, unit }: { readonly org: string; readonly unit: Unit 
   );
 }
 
+/** The pins the node no longer offers; `null` until its cores are read. */
+const gonePins = (unit: Unit, map: Schemas["NodeCores"] | undefined) => {
+  if (map === undefined) return null;
+  const offered = new Set(map.cores.map((use) => use.core));
+  return (unit.cpuPins ?? []).filter((core) => !offered.has(core));
+};
+
 function PinsGoneAlert({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   const edit = useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } });
+  const gone = gonePins(unit, useQuery(nodeCoresQuery).data);
   return (
     <Alert variant="destructive">
       <CircleX />
       <AlertTitle>Pinned cores are no longer available</AlertTitle>
       <AlertDescription>
-        {unit.runtime.cause?.slice(CpuSet.UNAVAILABLE_LEAD.length + 2)} alloco stopped starting it.{" "}
+        {gone === null || gone.length === 0
+          ? ""
+          : `${gone.length === 1 ? "Core" : "Cores"} ${CpuSet.format(gone)} ${gone.length === 1 ? "is" : "are"} gone from this node. `}
+        alloco stopped starting it.{" "}
         {edit.allowed
           ? "Edit its pins in Settings, then start it."
           : "Ask someone who manages this server to edit its pins."}
@@ -225,7 +237,7 @@ function PinsGoneAlert({ org, unit }: { readonly org: string; readonly unit: Uni
 
 function HaltedAlert({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   if (unit.observedState !== "halted") return null;
-  if (unit.runtime.cause?.startsWith(CpuSet.UNAVAILABLE_LEAD) === true) {
+  if (unit.runtime.haltedReason === "pins_unavailable") {
     return <PinsGoneAlert org={org} unit={unit} />;
   }
   return (

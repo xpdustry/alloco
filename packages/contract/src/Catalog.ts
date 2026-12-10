@@ -275,8 +275,16 @@ export const UnitReadinessProbe = Schema.Struct({
 });
 export type UnitReadinessProbe = typeof UnitReadinessProbe.Type;
 
+export const HaltedReason = Schema.Literals(["crash_loop", "pins_unavailable"]).annotate({
+  identifier: "HaltedReason",
+  description:
+    "Why alloco halted a unit: `crash_loop` after repeated crashes, `pins_unavailable` when it is pinned to cores the node no longer offers.",
+});
+export type HaltedReason = typeof HaltedReason.Type;
+
 export const UnitRuntime = Schema.Struct({
   cause: Schema.NullOr(Schema.String),
+  haltedReason: Schema.NullOr(HaltedReason),
   runId: Schema.NullOr(Ids.RunId),
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   observedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -286,7 +294,7 @@ export const UnitRuntime = Schema.Struct({
 }).annotate({
   identifier: "UnitRuntime",
   description:
-    "Beside `observedState`, what the supervisor last saw: `cause` explains a halt, a stop or a wait, `runId` names the run it belongs to and `startedAt` when that run started, so a running unit has been up since then. `observedAt` is when it entered `observedState`. `ready` says the current run passed its `config.process.readiness` check, once, at `readyAt`: it stays `true` until that run ends, whatever the check would answer later, and a new run starts unready. `readinessProbe` is the last answer the check gave, up to the one that made the run ready: nothing is checked after `readyAt`, so neither says the server is healthy now. It is `null` when the run needs no check or has had none.",
+    "Beside `observedState`, what the supervisor last saw: `cause` explains a halt, a stop or a wait, `haltedReason` names a halt's kind while `observedState` is `halted`, `runId` names the run it belongs to and `startedAt` when that run started, so a running unit has been up since then. `observedAt` is when it entered `observedState`. `ready` says the current run passed its `config.process.readiness` check, once, at `readyAt`: it stays `true` until that run ends, whatever the check would answer later, and a new run starts unready. `readinessProbe` is the last answer the check gave, up to the one that made the run ready: nothing is checked after `readyAt`, so neither says the server is healthy now. It is `null` when the run needs no check or has had none.",
 });
 export type UnitRuntime = typeof UnitRuntime.Type;
 

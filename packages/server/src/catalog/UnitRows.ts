@@ -49,6 +49,7 @@ const UnitRow = Schema.Struct({
   wanted_state: Catalog.WantedState,
   observed_state: Schema.NullOr(Events.UnitState),
   observed_cause: Schema.NullOr(Schema.String),
+  observed_halt: Schema.NullOr(Catalog.HaltedReason),
   observed_run_id: Schema.NullOr(Ids.RunId),
   run_started_at: Schema.NullOr(Schema.Int),
   run_ready_at: Schema.NullOr(Schema.Int),
@@ -284,7 +285,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
   const rows = yield* sql`
     SELECT u.id, u.project_id, p.organisation_id, u.name, u.kind, u.recipe_id, u.bridge_ip,
       u.limits_json, u.cpu_pins_json, u.wanted_state, u.observed_state, u.observed_cause,
-      u.observed_run_id,
+      u.observed_halt, u.observed_run_id,
       r.started_at AS run_started_at, r.ready_at AS run_ready_at,
       r.ready_probe_json AS run_ready_probe, u.observed_at, u.observed_unconfirmed, s.spec_json, s.image_digest, s.recipe_revision_id,
       u.applied_config, c.id AS setup_id, c.state AS setup_state, c.error AS setup_error,
@@ -322,6 +323,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
       setup: setupOf(row),
       runtime: {
         cause: row.observed_unconfirmed === 1 ? UNCONFIRMED_CAUSE : row.observed_cause,
+        haltedReason: observedOf(row) === "halted" ? row.observed_halt : null,
         runId: row.observed_run_id,
         startedAt: row.run_started_at === null ? null : DateTime.makeUnsafe(row.run_started_at),
         observedAt: row.observed_at === null ? null : DateTime.makeUnsafe(row.observed_at),

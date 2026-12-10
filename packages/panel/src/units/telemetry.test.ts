@@ -40,6 +40,7 @@ const unit = (
   limits: { cpuMillis: 2000, memoryMiB: 2048, pidsLimit: 512 },
   runtime: {
     cause: null,
+    haltedReason: null,
     runId,
     observedAt: null,
     startedAt: null,

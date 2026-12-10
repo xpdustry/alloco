@@ -559,6 +559,8 @@ export interface ObservedState {
   readonly cause: string | null;
   readonly at: number;
   readonly runId?: Ids.RunId | null | undefined;
+  /** Why a `halted` state halted; a crash loop unless already halted otherwise. Ignored for any other state. */
+  readonly halt?: Catalog.HaltedReason | undefined;
 }
 
 export const writeState = Effect.fn("ReconcileRows.writeState")(function* (
@@ -567,6 +569,11 @@ export const writeState = Effect.fn("ReconcileRows.writeState")(function* (
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
     UPDATE unit SET observed_state = ${observed.state}, observed_cause = ${observed.cause},
+      observed_halt = ${
+        observed.state !== "halted"
+          ? null
+          : (observed.halt ?? sql`coalesce(observed_halt, 'crash_loop')`)
+      },
       observed_at = ${observed.at}, observed_unconfirmed = 0,
       observed_run_id = ${observed.runId === undefined ? sql`observed_run_id` : observed.runId}
     WHERE id = ${observed.unitId}

@@ -37,6 +37,7 @@ const server = (
   observedState,
   runtime: {
     cause: null,
+    haltedReason: null,
     runId: null,
     observedAt: null,
     startedAt: null,

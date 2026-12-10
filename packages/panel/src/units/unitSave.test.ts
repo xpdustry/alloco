@@ -113,6 +113,7 @@ describe("rebase", () => {
     observedState: "running",
     runtime: {
       cause: null,
+      haltedReason: null,
       runId: null,
       observedAt: null,
       startedAt: null,

@@ -1788,6 +1788,13 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
 
           const halted = yield* runtimeOf(paper.id);
           assert.deepInclude(halted, { state: "halted", cause: HALTED_CAUSE });
+          const reason = yield* (yield* ReadDb).read(
+            SqlClient.SqlClient.use(
+              (sql) => sql<{ readonly observed_halt: string }>`
+                SELECT observed_halt FROM unit WHERE id = ${paper.id}`,
+            ),
+          );
+          assert.deepStrictEqual(reason, [{ observed_halt: "crash_loop" }]);
           yield* check(startsOf, (actual) => assert.strictEqual(actual, 3));
           yield* check(budgetOf(paper.id), (actual) => assert.deepStrictEqual(actual, []));
         }),

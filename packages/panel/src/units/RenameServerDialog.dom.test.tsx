@@ -20,6 +20,7 @@ const unit = (name: string, revision: number): Schemas["Unit"] => ({
   observedState: "running",
   runtime: {
     cause: null,
+    haltedReason: null,
     runId: null,
     observedAt: null,
     startedAt: null,
