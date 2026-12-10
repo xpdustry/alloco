@@ -304,6 +304,17 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "build.cancel": on("config", "full", "project"),
   "console.read": onUnit("console", "read"),
   "console.write": onUnit("console", "write"),
+  // A command in the container reads its environment's secrets and writes its volumes, and runs
+  // what no recipe vetted.
+  "console.exec": {
+    unitOnly: true,
+    custom: true,
+    needs: [
+      ["console", "write", "target"],
+      ["data", "write", "target"],
+      ["config", "write", "target"],
+    ],
+  },
   "power.read": onUnit("power", "read"),
   "power.start": onUnit("power", "write"),
   "power.stop": onUnit("power", "write"),

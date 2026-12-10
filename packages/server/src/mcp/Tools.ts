@@ -6,6 +6,7 @@ import {
   Catalog,
   Console,
   Events,
+  Exec,
   Files,
   Gateway,
   History,
@@ -36,6 +37,8 @@ export const CHECK_BOUNDS = { records: 16, chars: 300 } as const;
  * give up on a call after a minute.
  */
 export const WAIT_MS = { default: 10_000, max: 55_000 } as const;
+/** How long a command may run, by default and at most, within the minute MCP clients wait. */
+export const EXEC_MS = { default: 30_000, max: WAIT_MS.max } as const;
 
 const changed = <S extends Schema.Top>(result: S) =>
   Schema.Struct({ result, next: Schema.optionalKey(Schema.String) });
@@ -256,6 +259,35 @@ const consoleSend = Tool.make("alloco_console_send", {
     }),
   }),
   success: changed(Console.ConsoleCommandSent),
+  failure: Refused,
+}).annotateMerge(CHANGES);
+
+const unitExec = Tool.make("alloco_unit_exec", {
+  description: `Run one command inside a running unit's container as the unit's user, e.g. to inspect files, processes or a database: \`cmd\` is the program and its arguments, run without a shell (wrap in \`["sh", "-c", "..."]\` for pipes), without a terminal and with no stdin. Returns \`exitCode\`, \`stdout\` and \`stderr\`, each cut to \`maxOutputBytes\` (\`*Truncated\` says so). Past \`timeoutMs\` alloco kills it, best effort, and \`timedOut\` is true; \`killed: false\` then means it may still be running. Refused \`unit_not_running\` unless the unit runs, \`exec_limit\` past 2 at once per unit or 8 per node, and in organisations that only run recipes; recorded in the unit's history without its arguments. Needs console write, data write and config write on the unit: the command can read its secrets and change its files.`,
+  parameters: Schema.Struct({
+    ...UnitParams,
+    cmd: Exec.ExecRequest.fields.cmd,
+    workdir: Exec.ExecRequest.fields.workdir,
+    env: Exec.ExecRequest.fields.env,
+    timeoutMs: Schema.optionalKey(
+      Schema.Int.check(
+        Schema.isBetween({ minimum: Exec.EXEC_BOUNDS.timeoutMs.min, maximum: EXEC_MS.max }),
+      ).annotate({
+        description: `Milliseconds the command may run (default ${EXEC_MS.default}, at most ${EXEC_MS.max}).`,
+      }),
+    ),
+    maxOutputBytes: Schema.optionalKey(
+      Schema.Int.check(
+        Schema.isBetween({
+          minimum: Exec.EXEC_BOUNDS.outputBytes.min,
+          maximum: MAX_TEXT_CHARS / 2,
+        }),
+      ).annotate({
+        description: `Most bytes kept of stdout, and of stderr (default and at most ${MAX_TEXT_CHARS / 2}).`,
+      }),
+    ),
+  }),
+  success: changed(Exec.ExecResult),
   failure: Refused,
 }).annotateMerge(CHANGES);
 
@@ -844,6 +876,7 @@ export const tools = Toolkit.make(
   unitPower,
   consoleSend,
   consoleOutput,
+  unitExec,
   unitRuns,
   runLogs,
   unitMetrics,

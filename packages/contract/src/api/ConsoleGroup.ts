@@ -3,8 +3,9 @@ import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
 import * as Console from "../Console.ts";
+import * as Exec from "../Exec.ts";
 import { Authentication } from "./Authentication.ts";
-import { Query, Refusals, UnitParams } from "./Endpoints.ts";
+import { EngineRefusals, Query, Refusals, UnitParams } from "./Endpoints.ts";
 
 export class ConsoleGroup extends HttpApiGroup.make("console")
   .add(
@@ -19,6 +20,12 @@ export class ConsoleGroup extends HttpApiGroup.make("console")
       query: { after: Schema.optional(Query.seq), limit: Schema.optional(Query.outputLimit) },
       success: Console.ConsoleOutput,
       error: Refusals,
+    }),
+    HttpApiEndpoint.post("execInUnit", "/units/:unitId/exec", {
+      params: UnitParams,
+      payload: Exec.ExecRequest,
+      success: Exec.ExecResult,
+      error: EngineRefusals,
     }),
   )
   .middleware(Authentication) {}

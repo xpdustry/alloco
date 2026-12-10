@@ -631,15 +631,14 @@ export const appendHistory = Effect.fn("ReconcileRows.appendHistory")(function* 
       ${entry.verb}, ${detail}, ${entry.operationId ?? null}
     FROM unit u JOIN project p ON p.id = u.project_id WHERE u.id = ${entry.unitId}
   `;
-  const appended: Events.EventDraft = {
+  return {
     type: "history.appended",
     at: DateTime.makeUnsafe(entry.at),
     scope: Access.unitScope(entry.unitId),
     resourceId: id,
     revision: null,
     data: { entryId: id },
-  };
-  return appended;
+  } satisfies Events.EventDraft;
 });
 
 export const lockedByOther = (unitId: Ids.UnitId, operationId: Ids.OperationId | null) =>

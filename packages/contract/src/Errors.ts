@@ -49,6 +49,7 @@ export const ConflictCode = Schema.Literals([
   "console_not_attached",
   "console_write_failed",
   "disk_limit_exceeded",
+  "exec_limit",
   "hostname_taken",
   "image_unresolved",
   "integration_in_use",
@@ -73,6 +74,7 @@ export const ConflictCode = Schema.Literals([
   "stale_revision",
   "start_safety_failed",
   "subnet_exhausted",
+  "unit_not_running",
   "unit_not_startable",
   "unit_not_waiting",
   "update_in_progress",
@@ -92,6 +94,7 @@ export type ConflictCode = typeof ConflictCode.Type;
 export const ValidationCode = Schema.Literals([
   "dependency_cycle",
   "files_command_failed",
+  "invalid_exec",
   "invalid_backup_policy",
   "invalid_build_source",
   "invalid_dependency",

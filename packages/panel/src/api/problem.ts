@@ -151,6 +151,7 @@ const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   bootstrap_completed: "This node is already set up.",
   budget_exceeded: "Exceeds the organisation's available resource budget.",
   build_busy: "Another build is running on this node. Try again once it finishes.",
+  exec_limit: "Too many commands are running already. Try again once one finishes.",
   builds_disabled: "Builds are disabled on this node.",
   built_in_role: "Built-in roles cannot be edited. Duplicate the role to customise it.",
   cap_below_usage: "The new disk limit is smaller than the volume's current usage.",
@@ -183,6 +184,7 @@ const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   stale_revision: "This resource changed since you loaded it. Reload and try again.",
   start_safety_failed: "This server failed the pre-start safety check.",
   subnet_exhausted: "No available project subnets remain on this node.",
+  unit_not_running: "This server is not running. Start it and try again.",
   unit_not_startable: "This server cannot start in its current state.",
   image_unresolved: "The image could not be read from its registry. Nothing was changed.",
   unit_not_waiting: "The server is not waiting on its dependencies.",
@@ -211,6 +213,7 @@ const UNAVAILABLE: Readonly<Record<Unavailable["service"], string>> = {
 const VALIDATION: Readonly<Record<Schemas["ValidationCode"], string>> = {
   dependency_cycle: "This start order would create a circular dependency.",
   files_command_failed: "The file operation failed.",
+  invalid_exec: "Invalid command.",
   invalid_backup_policy: "Invalid backup policy.",
   invalid_build_source: "Invalid build repository, ref, or path.",
   invalid_dependency: "One or more start-order dependencies are not valid.",

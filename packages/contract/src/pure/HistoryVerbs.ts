@@ -17,6 +17,7 @@ export type Verb =
   | "unit.halted"
   | "unit.exited.unknown"
   | "unit.stopped.diskLimit"
+  | "unit.exec"
   | "project.created"
   | "project.renamed"
   | "project.deleted"

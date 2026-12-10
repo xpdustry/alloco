@@ -763,6 +763,24 @@ describe("access/PermissionMatrix", () => {
     );
   });
 
+  it("runs a command in a server for whoever may write its console, data and secrets", () => {
+    const runs = (levels: Access.Levels) =>
+      decide(person(holding([inGames, levels])), "console.exec", { place: onPaper });
+    assert.strictEqual(runs(HOST).status, "allow");
+    assert.strictEqual(runs(OWNER).status, "allow");
+    assert.deepStrictEqual(runs(OPERATOR).missing, [level("config", "write", onPaper)]);
+    assert.deepStrictEqual(runs({ ...HOST, data: "read" }).missing, [
+      level("data", "write", onPaper),
+    ]);
+    assert.deepStrictEqual(runs({ ...HOST, console: "read" }).missing, [
+      level("console", "write", onPaper),
+    ]);
+    assert.deepStrictEqual(
+      decide(person(holding([inGames, OWNER])), "console.exec", { place: inGames }),
+      PermissionMatrix.NO_TARGET,
+    );
+  });
+
   it("reveals a secret to whoever may write it, a token included", () => {
     const reveals = (subject: PermissionMatrix.Subject) =>
       decide(subject, "secret.reveal", { place: onPaper });
@@ -1040,6 +1058,10 @@ describe("access/PermissionMatrix", () => {
     for (const subject of [person(holding([inA, OWNER])), person(ADMIN)]) {
       assert.deepStrictEqual(decide(subject, "unit.custom", recipesOnly), refused);
       assert.deepStrictEqual(decide(subject, "build.create", recipesOnly), refused);
+      assert.deepStrictEqual(
+        decide(subject, "console.exec", { place: onPaper, recipesOnly: true }),
+        refused,
+      );
       assert.strictEqual(statusOf(subject, "unit.create", recipesOnly), "allow");
       assert.strictEqual(
         statusOf(subject, "unit.delete", { place: onPaper, recipesOnly: true, customUnit: true }),

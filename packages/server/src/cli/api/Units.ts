@@ -1,23 +1,27 @@
-import { Catalog, Console, type Ids } from "@alloco/contract";
+import { Catalog, Console, Exec, type Ids } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
-import { Argument, Command, Flag } from "effect/cli";
+import { Argument, CliError, Command, Flag } from "effect/cli";
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
-import { usage } from "./Exit.ts";
+import { CliExit, usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
 import { showAccepted } from "./Operations.ts";
 import * as Power from "./Power.ts";
 import * as Readiness from "./Readiness.ts";
 import * as Render from "./Render.ts";
 import { logsCommand, metricsCommand, runCommand } from "./Runs.ts";
+import * as Seconds from "./Seconds.ts";
+import * as Settings from "./Settings.ts";
 
 const stateOf = (unit: Catalog.Unit) =>
   `${Render.orDash(unit.observedState)} (wants ${unit.wantedState})`;
@@ -381,6 +385,101 @@ const consoleOutput = Command.make(
     ),
 ).pipe(Command.withDescription("Read console output lines from a unit"));
 
+/** What `timeout(1)` exits with when its command ran out of time. */
+const TIMED_OUT = 124;
+
+const ENV_ENTRY = /^([A-Za-z_][A-Za-z0-9_]{0,127})=(.*)$/su;
+
+const envEntry = (given: string) => {
+  const match = ENV_ENTRY.exec(given);
+  return match?.[1] === undefined
+    ? Effect.fail(
+        CliError.ValidationError.make({
+          message: `invalid --env "${given}": expected KEY=value`,
+        }),
+      )
+    : Effect.succeed({ key: match[1], value: match[2] ?? "" });
+};
+
+/** A program's output, byte for byte unless a terminal would be the one to read it. */
+const passOn = Effect.fn("Units.passOn")(function* (text: string, to: "stdout" | "stderr") {
+  if (text === "") return;
+  if (yield* to === "stdout" ? Render.Interactive : Render.InteractiveErr) {
+    const shown = text.endsWith("\n") ? text.slice(0, -1) : text;
+    return yield* (to === "stdout" ? Render.out : Render.err)(Render.program(shown));
+  }
+  const stdio = yield* Stdio.Stdio;
+  const sink =
+    to === "stdout" ? stdio.stdout({ endOnDone: false }) : stdio.stderr({ endOnDone: false });
+  return yield* Stream.run(Stream.make(text), sink);
+});
+
+const showExec = Effect.fn("Units.showExec")(function* (result: Exec.ExecResult) {
+  if (yield* Settings.Json) {
+    yield* Render.json(result);
+  } else {
+    yield* passOn(result.stdout, "stdout");
+    yield* passOn(result.stderr, "stderr");
+    if (result.stdoutTruncated || result.stderrTruncated) {
+      yield* Render.err("(output past the size limit was dropped)");
+    }
+    if (result.timedOut) {
+      yield* Render.err(
+        result.killed
+          ? "error: the command ran out of time and was killed"
+          : "error: the command ran out of time; killing it was not confirmed, so it may still be running",
+      );
+    }
+  }
+  const code = result.timedOut ? TIMED_OUT : (result.exitCode ?? TIMED_OUT);
+  if (code !== 0) return yield* CliExit.make({ code });
+});
+
+const unitExec = Command.make(
+  "exec",
+  {
+    unit: Args.unit,
+    command: Argument.String("command").pipe(
+      Argument.withDescription("Program and arguments, after --; no shell, wrap in sh -c for one"),
+      Argument.atLeast(1),
+    ),
+    workdir: Flag.String("workdir").pipe(
+      Flag.withMetavar("DIR"),
+      Flag.withDescription("Absolute directory to run in; the container's own by default"),
+      Flag.optional,
+    ),
+    env: Flag.String("env").pipe(
+      Flag.withMetavar("KEY=VALUE"),
+      Flag.withDescription("Variable to add for this command (repeatable)"),
+      Flag.atLeast(0),
+      Flag.mapEffect((given) => Effect.forEach(given, envEntry, { concurrency: 1 })),
+    ),
+    limit: Seconds.flag("time-limit", "Kill the command after this long (default 1m)", {
+      min: Exec.EXEC_BOUNDS.timeoutMs.min / 1000,
+      max: Exec.EXEC_BOUNDS.timeoutMs.max / 1000,
+    }).pipe(Flag.optional),
+  },
+  ({ unit, command, workdir, env, limit }) =>
+    Calls.send((api) =>
+      api.console.execInUnit({
+        params: { unitId: unit },
+        payload: {
+          cmd: command,
+          ...Args.some("workdir", workdir),
+          ...(env.length === 0 ? {} : { env }),
+          ...Args.some(
+            "timeoutMs",
+            Option.map(limit, (seconds) => seconds * 1000),
+          ),
+        },
+      }),
+    ).pipe(Effect.flatMap(showExec)),
+).pipe(
+  Command.withDescription(
+    "Run a command in a running unit's container as its user, print its output, and exit with its exit code (124 if it ran out of time)",
+  ),
+);
+
 const consoleCommand = Command.make("console").pipe(
   Command.withDescription("Interact with a unit's console"),
   Command.withSubcommands([consoleSend, consoleOutput]),
@@ -411,6 +510,7 @@ export const unit = Command.make("unit").pipe(
     ),
     Power.command("cancel-wait", "Cancel a unit's wait on startup dependencies", "cancel_wait"),
     consoleCommand,
+    unitExec,
     logsCommand,
     runCommand,
     metricsCommand,

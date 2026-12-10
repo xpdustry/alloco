@@ -35,6 +35,7 @@ export * as Catalog from "./Catalog.ts";
 export * as Console from "./Console.ts";
 export * as Errors from "./Errors.ts";
 export * as Events from "./Events.ts";
+export * as Exec from "./Exec.ts";
 export * as FileMode from "./pure/FileMode.ts";
 export * as Files from "./Files.ts";
 export * as Gateway from "./Gateway.ts";
