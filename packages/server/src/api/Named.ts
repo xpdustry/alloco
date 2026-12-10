@@ -82,7 +82,10 @@ export const NAMED = {
   "backups.deleteBackupPolicy": { "query.replacement": POLICY },
   // The destination volume is authorized as a primary target alongside the route's backup ID.
   "backups.restoreBackup": { "body.volumeId": "target" },
-  "builds.createBuild": { "body.integrationId": { seen: "invalid_build_source" } },
+  "builds.createBuild": {
+    "body.integrationId": { seen: "invalid_build_source" },
+    "body.argsFrom": { seen: "invalid_build_args" },
+  },
 } as const satisfies Readonly<Record<string, Readonly<Record<Field, Admission>>>>;
 
 export type Operation = keyof typeof NAMED;

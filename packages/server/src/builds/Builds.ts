@@ -22,7 +22,9 @@ import { NOTHING_RECORDED, type RecordedOperation, OperationRunner } from "#ops/
 import { type StoreFailure, NotFound, Conflict, Invalid } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
+import { Secrets } from "#store/Secrets.ts";
 
+import * as BuildArgs from "./BuildArgs.ts";
 import { BuildKit } from "./BuildKit.ts";
 import { BuildLogs, JOURNAL_EPOCH, type Page, pageOf } from "./BuildLogs.ts";
 import * as BuildObjects from "./BuildObjects.ts";
@@ -107,8 +109,29 @@ const checkSource = Effect.fn("Builds.checkSource")(function* (
   return repository.url;
 });
 
+/** The arguments `source` builds with: `argsFrom`'s, if named, with `args` applied over them. */
+const argsOf = Effect.fn("Builds.argsOf")(function* (
+  project: Ids.ProjectId,
+  source: Wire.BuildCreate,
+) {
+  if (source.argsFrom === undefined)
+    return yield* BuildArgs.checked(BuildArgs.merge([], source.args));
+  const from = yield* BuildRows.rowOf(source.argsFrom).pipe(
+    Effect.catchTags({ NotFound: () => Effect.undefined }),
+  );
+  if (from?.project_id !== project) {
+    return yield* Invalid.make({
+      code: "invalid_build_args",
+      detail: `${source.argsFrom} is not a build of this project.`,
+    });
+  }
+  const inherited = yield* BuildRows.argRows(from.id);
+  return yield* BuildArgs.checked(BuildArgs.merge(inherited, source.args));
+});
+
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
+  const secrets = yield* Secrets;
   const readDb = yield* ReadDb;
   const operationRunner = yield* OperationRunner;
   const engine = yield* Engine;
@@ -148,6 +171,7 @@ const make = Effect.gen(function* () {
             }),
           });
         }
+        const args = yield* argsOf(project, source);
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
           INSERT INTO build
@@ -157,6 +181,10 @@ const make = Effect.gen(function* () {
             ${source.dockerfile ?? "Dockerfile"}, ${source.integrationId ?? null}, ${operation},
             ${PrincipalLoader.actorKey(actor)}, ${now})
         `;
+        const owner = yield* sql`SELECT organisation_id FROM project WHERE id = ${project}`.pipe(
+          Rows.one(OrgRow),
+        );
+        yield* BuildArgs.insert(secrets, owner.organisation_id, build, args);
       });
 
   const create: Shape["create"] = Effect.fn("Builds.create")(

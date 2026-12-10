@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
@@ -404,6 +405,28 @@ describe("worker/WorkerRunner", () => {
         assert.isFalse(Str.includes("\uFFFD")(utf8.logs));
         assert.isAtMost(Buffer.byteLength(utf8.logs, "utf8"), 64 * 1024);
         assert.isAbove(utf8.logs.length, 21_000);
+      }),
+    ),
+  );
+
+  it.effect("masks secrets before it cuts the tail, so the cut leaves no piece of one", () =>
+    onEngine(
+      Effect.gen(function* () {
+        const control = yield* FakeEngine.FakeEngineControl;
+        const runner = yield* WorkerRunner.WorkerRunner;
+        const containerId = yield* runner.create(request());
+        const secret = "TOPSECRETVALUE";
+        // The 64 KiB cut falls 4 characters into the secret, and a chunk boundary 7 into it.
+        const after = "y".repeat(64 * 1024 - secret.length + 4);
+        yield* control.appendLogs(containerId, [
+          log(`start ${secret.slice(0, 7)}`),
+          log(`${secret.slice(7)}${after}`),
+        ]);
+        const harvested = yield* runner.harvest(containerId, undefined, [Redacted.make(secret)]);
+        for (const piece of ["TOP", "SECRET", "VALUE", "LUE"]) {
+          assert.notInclude(harvested.logs, piece);
+        }
+        assert.isTrue(harvested.logs.endsWith(after));
       }),
     ),
   );

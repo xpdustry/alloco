@@ -2,6 +2,7 @@ import { Access, type Builds as Wire, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
@@ -19,6 +20,8 @@ const Row = Schema.Struct({
   context: Schema.String,
   dockerfile: Schema.String,
   integration_id: Schema.NullOr(Ids.IntegrationId),
+  /** Each argument's plain value by name, `null` for a sealed one. */
+  args: Schema.fromJsonString(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
   operation_id: Ids.OperationId,
   actor: Access.Actor,
   commit_sha: Schema.NullOr(Schema.String),
@@ -50,6 +53,7 @@ export const buildOf = (row: Row): Wire.Build => ({
   context: row.context,
   dockerfile: row.dockerfile,
   integrationId: row.integration_id,
+  args: Record.map(row.args, (value): Wire.BuildArg => ({ value, secret: value === null })),
   commit: row.commit_sha,
   imageId: row.image_id,
   imageBytes: row.image_bytes,
@@ -81,6 +85,8 @@ export const selectRows = (of: Of) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
       SELECT b.id, b.project_id, b.repository, b.ref, b.context, b.dockerfile, b.integration_id,
+        (SELECT json_group_object(a.name, CASE WHEN a.secret_version_id IS NULL THEN a.value END)
+          FROM build_arg a WHERE a.build_id = b.id) AS args,
         b.operation_id, b.actor, b.commit_sha, b.image_id, b.image_bytes, b.outcome, b.error,
         b.cancel_requested_at, b.image_removed_at, b.created_at, b.finished_at,
         o.state AS operation_state
@@ -94,6 +100,21 @@ export const rowOf = (build: Ids.BuildId) =>
   Effect.flatMap(
     selectRows({ build }),
     Rows.firstOr(() => NotFound.make({ resource: build })),
+  );
+
+const ArgRow = Schema.Struct({
+  name: Schema.String,
+  value: Schema.NullOr(Schema.String),
+  secret_version_id: Schema.NullOr(Ids.SecretVersionId),
+});
+export type ArgRow = typeof ArgRow.Type;
+
+/** `build`'s arguments as stored: a plain value, or the sealed version of a secret one. */
+export const argRows = (build: Ids.BuildId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT name, value, secret_version_id FROM build_arg WHERE build_id = ${build} ORDER BY name
+    `.pipe(Rows.all(ArgRow)),
   );
 
 export const changed = (row: Pick<Row, "id" | "project_id">, now: number) =>

@@ -686,7 +686,7 @@ const backupDelete = Tool.make("alloco_backup_delete", {
 }).annotateMerge(REMOVES);
 
 const buildCreate = Tool.make("alloco_build_create", {
-  description: `Build an image from a Git repository Dockerfile using rootless BuildKit. Returns \`operationId\` and \`buildId\`; stream output with alloco_build_log, then deploy with alloco_unit_create or alloco_unit_edit (\`process.buildId\`). ${WAITS}`,
+  description: `Build an image from a Git repository Dockerfile using rootless BuildKit. Returns \`operationId\` and \`buildId\`; stream output with alloco_build_log, then deploy with alloco_unit_create or alloco_unit_edit (\`process.buildId\`). \`args\` are Dockerfile \`ARG\`s, or with \`secret\` BuildKit secrets (\`RUN --mount=type=secret,id=NAME\`) never shown again; to rebuild, name the earlier build in \`argsFrom\` to keep its arguments, secret ones included. ${WAITS}`,
   parameters: awaitable({ projectId: ProjectId, ...Builds.BuildCreate.fields }),
   success: started(Builds.BuildAccepted),
   failure: Refused,

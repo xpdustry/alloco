@@ -82,6 +82,22 @@ const organisationAccount = (project: Ids.ProjectId, registry: string) =>
     `.pipe(Rows.oneOption(AccountRow), Effect.map(accountOf)),
   );
 
+const RegistryAccountRow = Schema.Struct({
+  registry: Schema.String,
+  username: Schema.NullOr(Schema.String),
+  secret: Schema.NullOr(Ids.SecretVersionId),
+});
+
+const organisationAccounts = (project: Ids.ProjectId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT i.address AS registry, i.username AS username,
+        i.credential_secret_version_id AS secret
+      FROM integration i JOIN project p ON p.organisation_id = i.organisation_id
+      WHERE p.id = ${project} AND i.kind = 'registry'
+    `.pipe(Rows.all(RegistryAccountRow)),
+  );
+
 const DockerHubRow = Schema.Struct({
   username: Schema.NullOr(Schema.String),
   secret: Schema.NullOr(Ids.SecretVersionId),
@@ -109,6 +125,14 @@ interface Shape {
     project: Ids.ProjectId,
     ref: string,
   ) => Effect.Effect<RegistryAuth | undefined, StoreFailure>;
+  /**
+   * Every account a pull for `project`'s organisation may sign in with, by registry: its own,
+   * plus the node's Docker Hub account where it has none for Docker Hub. A build hands BuildKit
+   * them all, as it cannot know which registries a Dockerfile calls.
+   */
+  readonly authsFor: (
+    project: Ids.ProjectId,
+  ) => Effect.Effect<Readonly<Record<string, RegistryAuth>>, StoreFailure>;
   /** Saves the node's Docker Hub account a caller read at `revision`, inside its commit. */
   readonly writeDockerHub: (
     edit: System.DockerHubCredentialUpdate,
@@ -150,6 +174,40 @@ const make = Effect.gen(function* () {
       serveraddress: registry,
     };
     return auth;
+  });
+
+  const authsFor: Shape["authsFor"] = Effect.fn("Registries.authsFor")(function* (project) {
+    const { organisation, dockerHub } = yield* readDb.read(
+      Effect.all(
+        {
+          organisation: organisationAccounts(project),
+          dockerHub: Effect.map(readDockerHubRow, (row) => accountOf(Option.some(row))),
+        },
+        { concurrency: 1 },
+      ),
+    );
+    const accounts = new Map<string, Account>();
+    for (const row of organisation) {
+      const account = accountOf(Option.some(row));
+      if (Option.isSome(account)) accounts.set(row.registry, account.value);
+    }
+    const hub = select(DOCKER_HUB, Option.fromNullishOr(accounts.get(DOCKER_HUB)), dockerHub);
+    if (Option.isSome(hub)) accounts.set(DOCKER_HUB, hub.value);
+    const auths = yield* Effect.forEach(
+      accounts,
+      ([registry, account]) =>
+        // A secret that no longer opens is a broken node, not a registry refusal.
+        Effect.map(Effect.orDie(secrets.decryptVersion(account.secret)), (password) => {
+          const auth: RegistryAuth = {
+            username: account.username,
+            password,
+            serveraddress: registry,
+          };
+          return [registry, auth] as const;
+        }),
+      { concurrency: 1 },
+    );
+    return Object.fromEntries(auths);
   });
 
   const writeDockerHub: Shape["writeDockerHub"] = Effect.fn("Registries.writeDockerHub")(
@@ -202,7 +260,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return Registries.of({ authFor, writeDockerHub });
+  return Registries.of({ authFor, authsFor, writeDockerHub });
 });
 
 export const layer = Layer.effect(Registries, make);

@@ -27,6 +27,7 @@ const TABLES = [
   "backup_policy",
   "bootstrap_token",
   "build",
+  "build_arg",
   "build_quota",
   "dns_record",
   "domain_claim",
@@ -74,6 +75,7 @@ const TABLES = [
 
 /** Every column that can name a secret version, by `table.column`: what keeps one alive. */
 const SECRET_REF_SCANNED = [
+  "build_arg.secret_version_id",
   "effective_spec.spec_json",
   "installation.docker_hub_secret_version_id",
   "integration.credential_secret_version_id",

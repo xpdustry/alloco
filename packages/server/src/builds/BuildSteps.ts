@@ -31,12 +31,14 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 
+import type * as BuildArgs from "./BuildArgs.ts";
 import { BuildDisks, type DiskFailure, type Limit } from "./BuildDisks.ts";
 import { BuildKit, type BuildJob, type BuildOutcome, imageTag } from "./BuildKit.ts";
 import { BuildLogs } from "./BuildLogs.ts";
 import * as BuildObjects from "./BuildObjects.ts";
 import * as BuildRows from "./BuildRows.ts";
 import * as FetchScript from "./FetchScript.ts";
+import { RegistryAuths } from "./RegistryAuths.ts";
 
 const BUILD_STEPS = OperationSteps.BUILD;
 
@@ -185,6 +187,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   const host = yield* Host;
   const commits = yield* CommitCoordinator;
   const disks = yield* BuildDisks;
+  const registries = yield* RegistryAuths;
   const cancelPoll = options.cancelPoll ?? "250 millis";
 
   const whileCancellable = <A, E, R>(
@@ -475,14 +478,41 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       : ({ status: "disk_full", limit, logs: outcome.logs } satisfies BuildEnd);
   });
 
-  const jobOf = (row: BuildRows.Row, limits: System.BuildSettings): BuildJob => ({
-    buildId: row.id,
-    scratch: disks.scratchOf(row.id),
-    cache: disks.cacheOf(row.project_id),
-    network: BuildObjects.networkName(engine.installation),
-    context: row.context,
-    dockerfile: row.dockerfile,
-    limits,
+  const openedArgs = Effect.fn("BuildSteps.openedArgs")(function* (row: BuildRows.Row) {
+    const rows = yield* readDb.read(BuildRows.argRows(row.id));
+    return yield* Effect.forEach(
+      rows,
+      (arg) => {
+        const version = arg.secret_version_id;
+        return version === null
+          ? Effect.succeed<BuildArgs.Opened>({ name: arg.name, plain: arg.value ?? "" })
+          : Effect.map(secrets.decryptVersion(version), (secret): BuildArgs.Opened => ({
+              name: arg.name,
+              secret,
+              version,
+            }));
+      },
+      { concurrency: 1 },
+    );
+  });
+
+  const jobOf = Effect.fn("BuildSteps.jobOf")(function* (
+    row: BuildRows.Row,
+    limits: System.BuildSettings,
+  ) {
+    const args = yield* openedArgs(row);
+    const job: BuildJob = {
+      buildId: row.id,
+      scratch: disks.scratchOf(row.id),
+      cache: disks.cacheOf(row.project_id),
+      network: BuildObjects.networkName(engine.installation),
+      context: row.context,
+      dockerfile: row.dockerfile,
+      limits,
+      args,
+      registries: yield* registries.authsFor(row.project_id),
+    };
+    return job;
   });
 
   const build = Steps.define(Limited, {
@@ -491,7 +521,7 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
       const found = yield* live(context, input.buildId);
       if (Option.isNone(found)) return;
       const row = found.value;
-      const job = jobOf(row, input.limits);
+      const job = yield* jobOf(row, input.limits);
       const prepared = yield* checkpoint.read;
       if (!Option.exists(prepared, (state) => state.attempt === context.attempt)) {
         yield* disks.prepareCache(row.project_id, input.limits.diskBytes);

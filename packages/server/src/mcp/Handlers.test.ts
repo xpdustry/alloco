@@ -32,6 +32,7 @@ const BUILT = {
   context: ".",
   dockerfile: "Dockerfile",
   integrationId: null,
+  args: {},
   commit: "a".repeat(40),
   imageId: `sha256:${"b".repeat(64)}`,
   imageBytes: 2048,

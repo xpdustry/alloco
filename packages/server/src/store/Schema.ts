@@ -14,6 +14,7 @@ import * as Migration0003 from "./migrations/0003_domain_verification.ts";
 import * as Migration0004 from "./migrations/0004_readiness_alerts.ts";
 import * as Migration0005 from "./migrations/0005_integration_zone_status.ts";
 import * as Migration0006 from "./migrations/0006_registry_credentials.ts";
+import * as Migration0007 from "./migrations/0007_build_args.ts";
 
 /** Target WAL size cap after checkpoints (`PRAGMA journal_size_limit`). */
 export const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
@@ -33,6 +34,7 @@ const MIGRATIONS = {
   "0004_readiness_alerts": Migration0004.migration,
   "0005_integration_zone_status": Migration0005.migration,
   "0006_registry_credentials": Migration0006.migration,
+  "0007_build_args": Migration0007.migration,
 };
 
 export const migrations = SqliteMigrator.fromRecord(MIGRATIONS);

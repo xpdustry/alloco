@@ -3,15 +3,20 @@ import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
+import * as Str from "effect/String";
 
+import * as Lines from "#console/Lines.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import * as Hardening from "#engine/Hardening.ts";
 import { ContainerId } from "#engine/Objects.ts";
 import type * as Steps from "#ops/Steps.ts";
 import { WorkerFailed } from "#worker/Errors.ts";
+import * as Masker from "#worker/Masker.ts";
 import { buildWorkerCreateSpec } from "#worker/Specs.ts";
 
 import * as BuildKit from "./BuildKit.ts";
@@ -26,6 +31,8 @@ const jobOf = Effect.map(Ids.make("bld"), (buildId): BuildKit.BuildJob => ({
   context: ".",
   dockerfile: "Dockerfile",
   limits: System.DEFAULT_BUILD_SETTINGS,
+  args: [],
+  registries: {},
 }));
 
 /**
@@ -33,11 +40,20 @@ const jobOf = Effect.map(Ids.make("bld"), (buildId): BuildKit.BuildJob => ({
  * delivered `live`'s last line, exits `exitCode` with `harvested` as the tail of its log: every
  * line the step hands on, in order, and what it made of the build.
  */
-const delivered = Effect.fn("delivered")(function* (live: string, harvested: string, exitCode = 0) {
+const delivered = Effect.fn("delivered")(function* (
+  live: string | ReadonlyArray<string>,
+  harvested: string,
+  exitCode = 0,
+  with_: Partial<BuildKit.BuildJob> = {},
+  result: Option.Option<string> = Option.none(),
+) {
   const engine = yield* Engine;
   const caughtUp = yield* Deferred.make<void>();
   const container = ContainerId.make("fixture");
-  const lastLive = live.trimEnd().split("\n").at(-1) ?? "";
+  const job = { ...(yield* jobOf), ...with_ };
+  const redact = BuildKit.buildRequest(job, "builder").redact ?? [];
+  const chunks = typeof live === "string" ? [live] : live;
+  const lastLive = Masker.masked(redact, Arr.join(chunks, "")).trimEnd().split("\n").at(-1) ?? "";
   const following = {
     ...engine,
     listContainers: () =>
@@ -46,7 +62,9 @@ const delivered = Effect.fn("delivered")(function* (live: string, harvested: str
       ]),
     logs: () =>
       Stream.concat(
-        Stream.make({ stream: "stdout" as const, chunk: encoder.encode(live) }),
+        Stream.fromIterable(
+          Arr.map(chunks, (chunk) => ({ stream: "stdout" as const, chunk: encoder.encode(chunk) })),
+        ),
         Stream.never,
       ),
   };
@@ -59,17 +77,20 @@ const delivered = Effect.fn("delivered")(function* (live: string, harvested: str
     input: null,
     recordWriterStates: () => unused,
     commitStepData: () => unused,
-    runWorker: () =>
-      Effect.andThen(
+    // Like the runner, masks the harvested log with the request's `redact`.
+    runWorker: (request) => {
+      const logs = Masker.masked(request.redact ?? [], harvested);
+      return Effect.andThen(
         Deferred.await(caughtUp),
         exitCode === 0
-          ? Effect.succeed({ containerId: container, exitCode, logs: harvested })
-          : WorkerFailed.make({ exitCode, logs: harvested }),
-      ),
+          ? Effect.succeed({ containerId: container, exitCode, logs })
+          : WorkerFailed.make({ exitCode, logs }),
+      );
+    },
   };
-  const job = yield* jobOf;
   const lines: Array<string> = [];
-  const outcome = yield* BuildKit.runOn(following, "builder")(context, job, (batch) =>
+  const read = () => Effect.succeed(result);
+  const outcome = yield* BuildKit.runOn(following, "builder", read)(context, job, (batch) =>
     Effect.andThen(
       Effect.sync(() => lines.push(...batch)),
       batch.includes(lastLive) ? Deferred.succeed(caughtUp, undefined) : Effect.void,
@@ -118,6 +139,109 @@ layer(FakeEngine.layer(), { buildPerTest: true })("builds/BuildKit", (it) => {
       // A quarter of the default 20 GiB build disk, in BuildKit's MB.
       assert.include(body.Env, "ALLOCO_KEEP_MB=5368");
       assert.strictEqual(body.HostConfig.PidsLimit, 4096);
+    }),
+  );
+
+  it.effect("passes plain arguments as build args, secret ones and registry logins as env", () =>
+    Effect.gen(function* () {
+      const version = yield* Ids.make("scv");
+      const job: BuildKit.BuildJob = {
+        ...(yield* jobOf),
+        args: [
+          { name: "VERSION", plain: "1.2 with spaces,commas=and equals" },
+          { name: "NPM_TOKEN", secret: Redacted.make("npm-secret-value"), version },
+        ],
+        registries: {
+          "docker.io": { username: "ada", password: Redacted.make("hub-pass") },
+          "ghcr.io": { username: "bot", password: Redacted.make("ghcr-pass") },
+        },
+      };
+      const request = BuildKit.buildRequest(job, "moby/buildkit:rootless");
+      assert.deepStrictEqual(request.command.slice(2), [
+        "--opt",
+        "build-arg:VERSION=1.2 with spaces,commas=and equals",
+        "--secret",
+        "id=NPM_TOKEN,env=ALLOCO_SECRET_NPM_TOKEN",
+      ]);
+      const spec = buildWorkerCreateSpec(
+        { ...request, operationId: yield* Ids.make("op"), stepIdx: 2 },
+        "ins1",
+      );
+      if (Result.isFailure(spec)) return assert.fail(spec.failure.message);
+      const body = Hardening.createBody(spec.success, { installation: "ins1", lsm: "apparmor" });
+      assert.include(body.Env, "ALLOCO_SECRET_NPM_TOKEN=npm-secret-value");
+      const hub = btoa("ada:hub-pass");
+      const ghcr = btoa("bot:ghcr-pass");
+      assert.include(
+        body.Env,
+        `ALLOCO_DOCKER_AUTH={"auths":{"ghcr.io":{"auth":"${ghcr}"},"https://index.docker.io/v1/":{"auth":"${hub}"}}}`,
+      );
+      // The container's labels hash secrets by version, never by value.
+      assert.isFalse(Arr.some(Object.values(body.Labels), Str.includes("npm-secret-value")));
+      const redacted = Arr.map(request.redact ?? [], Redacted.value);
+      for (const value of ["npm-secret-value", "hub-pass", btoa("ada:hub-pass"), "ghcr-pass"]) {
+        assert.include(redacted, value);
+      }
+      assert.notInclude(redacted, "1.2 with spaces,commas=and equals");
+    }),
+  );
+
+  it.effect("masks secret values in the lines it follows and the tail it harvests", () =>
+    Effect.gen(function* () {
+      const version = yield* Ids.make("scv");
+      const pem = "-----BEGIN KEY-----\nAAAAsecretline1\nBBBBsecretline2\n-----END KEY-----";
+      const live = "#5 echo s3cr3t-value\n#5 AAAAsecretline1 seen\n#5 done\n";
+      const { lines } = yield* delivered(live, `${live}#6 BBBBsecretline2 again\n`, 0, {
+        args: [
+          { name: "TOKEN", secret: Redacted.make("s3cr3t-value"), version },
+          { name: "KEY", secret: Redacted.make(pem), version },
+          { name: "PLAIN", plain: "visible" },
+        ],
+      });
+      assert.deepStrictEqual(lines, [
+        "#5 echo [REDACTED]",
+        "#5 [REDACTED] seen",
+        "#5 done",
+        "#6 [REDACTED] again",
+      ]);
+    }),
+  );
+
+  it.effect("masks a secret a line cut or a chunk boundary splits, live and harvested", () =>
+    Effect.gen(function* () {
+      const version = yield* Ids.make("scv");
+      const secret = "S3CR3T-VALUE";
+      const args = [{ name: "TOKEN", secret: Redacted.make(secret), version }];
+      // The 8,192-character line cut falls inside the secret, and so does a chunk boundary.
+      const long = `${"x".repeat(Lines.MAX_LINE_CHARS - 4)}${secret}y\n`;
+      const live = [
+        long.slice(0, Lines.MAX_LINE_CHARS - 1),
+        long.slice(Lines.MAX_LINE_CHARS - 1),
+        "#9 done\n",
+      ];
+      const { lines } = yield* delivered(live, `${long}#9 done\n#10 ${secret}\n`, 0, { args });
+      const all = Arr.join(lines, "\n");
+      for (const fragment of ["S3C", "CR3", "VALUE", "LUE"]) assert.notInclude(all, fragment);
+      assert.include(all, "[REDACTED]");
+      assert.strictEqual(lines.at(-1), "#10 [REDACTED]");
+    }),
+  );
+
+  it.effect("reads the result apart from the log, whatever a secret masks in it", () =>
+    Effect.gen(function* () {
+      const version = yield* Ids.make("scv");
+      const digest = `sha256:${"1".repeat(64)}`;
+      const { lines, outcome } = yield* delivered(
+        "#1 11.1 [1/1] RUN 1\n",
+        "#1 11.1 [1/1] RUN 1\n#2 exporting 1 layer\n",
+        0,
+        { args: [{ name: "ONE", secret: Redacted.make("1"), version }] },
+        Option.some(`{"imageBytes":1111,"metadata":{"containerimage.digest":"${digest}"}}`),
+      );
+      assert.deepStrictEqual(outcome, { status: "ok", imageBytes: 1111, digest });
+      assert.notInclude(Arr.join(lines, "\n"), "1");
+      const missing = yield* delivered("#1 done\n", "#1 done\n");
+      assert.deepInclude(missing.outcome, { status: "failed" });
     }),
   );
 

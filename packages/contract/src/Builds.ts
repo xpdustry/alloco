@@ -52,6 +52,62 @@ export const BuildRef = Schema.String.check(
     "One branch or tag as Git names it (`main`, `v1.2.0+build.1`, `refs/tags/v1.2.0`), or a full commit id (40 or 64 lowercase hex digits). A name must match exactly one branch or tag. Refspecs, patterns and abbreviated ids are refused.",
 });
 
+/** At most this many build arguments per build, secret ones included. */
+export const MAX_BUILD_ARGS = 32;
+/** A build argument's value, in UTF-8 bytes. */
+export const MAX_BUILD_ARG_BYTES = 4096;
+
+const utf8 = new TextEncoder();
+
+export const BuildArgName = Schema.String.check(
+  Schema.isMaxLength(128),
+  Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/u),
+).annotate({
+  identifier: "BuildArgName",
+  description: "A Dockerfile `ARG` name, or a secret's `id` for `RUN --mount=type=secret`.",
+});
+
+/** Env-carried, so no NUL; bounded in bytes, as the builder receives it. */
+export const BuildArgValue = Schema.String.check(
+  Schema.isPattern(/^[^\0]*$/u),
+  Schema.makeFilter((value: string) =>
+    utf8.encode(value).length <= MAX_BUILD_ARG_BYTES
+      ? undefined
+      : `at most ${MAX_BUILD_ARG_BYTES} bytes`,
+  ),
+).annotate({
+  identifier: "BuildArgValue",
+  description: `At most ${MAX_BUILD_ARG_BYTES} UTF-8 bytes, without NUL.`,
+});
+
+export const BuildArgInput = Schema.Struct({
+  value: BuildArgValue,
+  secret: Schema.optionalKey(Schema.Boolean),
+}).annotate({
+  identifier: "BuildArgInput",
+  description:
+    "A plain one is a `--build-arg`, kept in the image's history like any `ARG` and shown on the build. A `secret` one is a BuildKit secret, mounted (at `/run/secrets/NAME`) only for the `RUN --mount=type=secret,id=NAME` steps that request it; what such a step copies out of it into the image is the Dockerfile's responsibility. Its value is never shown again, and the build's log has it masked, each line of a multi-line one too, however short.",
+});
+export type BuildArgInput = typeof BuildArgInput.Type;
+
+const isArgName = Schema.is(BuildArgName);
+
+/** A record drops the keys its key schema refuses instead of failing, so names are checked here. */
+const argsIssue = (args: object) => {
+  const names = Object.keys(args);
+  if (!names.every(isArgName))
+    return "argument names are letters, digits and _, not led by a digit";
+  return names.length <= MAX_BUILD_ARGS ? undefined : `at most ${MAX_BUILD_ARGS} arguments`;
+};
+
+export const BuildArgInputs = Schema.Record(Schema.String, Schema.NullOr(BuildArgInput))
+  .check(Schema.makeFilter(argsIssue))
+  .annotate({
+    identifier: "BuildArgInputs",
+    description: `At most ${MAX_BUILD_ARGS}, by \`BuildArgName\` (\`^[A-Za-z_][A-Za-z0-9_]*$\`). \`null\` drops one \`argsFrom\` would carry.`,
+  });
+export type BuildArgInputs = typeof BuildArgInputs.Type;
+
 export const BuildCreate = Schema.Struct({
   repository: Repository,
   ref: BuildRef,
@@ -65,10 +121,17 @@ export const BuildCreate = Schema.Struct({
     RepoPath(1).annotate({ description: "Relative to `context`; `Dockerfile` when left out." }),
   ),
   integrationId: Schema.optionalKey(Ids.IntegrationId),
+  args: Schema.optionalKey(BuildArgInputs),
+  argsFrom: Schema.optionalKey(
+    Ids.BuildId.annotate({
+      description:
+        "An earlier build of this project whose arguments, secret values included, this one starts from; `args` replaces or drops them by name. A rebuild names the build it repeats.",
+    }),
+  ),
 }).annotate({
   identifier: "BuildCreate",
   description:
-    "One build, one at a time per node. Build arguments, targets, secrets and private base images are not taken.",
+    "One build, one at a time per node. Base images on a registry the organisation holds credentials for are pulled with them. Targets and platforms are not taken.",
 });
 export type BuildCreate = typeof BuildCreate.Type;
 
@@ -85,6 +148,12 @@ export const BuildState = Schema.Literals([
 });
 export type BuildState = typeof BuildState.Type;
 
+export const BuildArg = Schema.Struct({
+  value: Schema.NullOr(Schema.String).annotate({ description: "`null` for a secret one." }),
+  secret: Schema.Boolean,
+}).annotate({ identifier: "BuildArg" });
+export type BuildArg = typeof BuildArg.Type;
+
 export const Build = Schema.Struct({
   id: Ids.BuildId,
   projectId: Ids.ProjectId,
@@ -93,6 +162,9 @@ export const Build = Schema.Struct({
   context: Schema.String,
   dockerfile: Schema.String,
   integrationId: Schema.NullOr(Ids.IntegrationId),
+  args: Schema.Record(BuildArgName, BuildArg).annotate({
+    description: "What it was built with, by name; secret values are never shown.",
+  }),
   commit: Schema.NullOr(Schema.String).annotate({
     description: "The commit `ref` resolved to, once fetched.",
   }),
