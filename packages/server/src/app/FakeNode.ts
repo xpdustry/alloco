@@ -40,6 +40,7 @@ import * as FakeHost from "#host/FakeHost.ts";
 import * as LogFile from "#host/LogFile.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
 import { BackupPolicies } from "#lifecycle/BackupPolicies.ts";
+import { Backups } from "#lifecycle/Backups.ts";
 import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
 import * as FakeHelpers from "#lifecycle/FakeHelpers.ts";
 import { UnitChanges } from "#lifecycle/UnitChanges.ts";
@@ -307,6 +308,9 @@ const seed = Effect.fn("FakeNode.seed")(function* () {
     backupPolicyId: policy.id,
     revision: seeded.revision,
   });
+  // The policy's first backup, taken now: its next one is a day away, so none starts mid-session.
+  const firstBackup = yield* (yield* Backups).scheduled(world.id);
+  yield* operationRunner.awaitOperation(firstBackup);
 
   const recipe = yield* (yield* Recipes).create(admin, {
     slug: "paper",

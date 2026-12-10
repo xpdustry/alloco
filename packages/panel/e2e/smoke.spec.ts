@@ -213,8 +213,7 @@ test(
     await setting();
     await confirm.getByRole("button", { name: "Include managed files", exact: true }).click();
     await expect(badge).toBeVisible();
-    // Count manual backups so a scheduled backup ticking while the toggle is on does not race the count.
-    const marked = page.getByRole("cell", { name: /Manual.*Managed files/u });
+    const marked = page.getByRole("cell", { name: /Managed files/u });
     const listed = page
       .getByText("No backups yet")
       .or(page.getByRole("button", { name: "Backup actions", exact: true }).first());
