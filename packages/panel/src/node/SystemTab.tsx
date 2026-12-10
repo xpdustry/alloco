@@ -10,6 +10,7 @@ import {
   useCreateSystemBackup,
   useDeleteSystemBackup,
 } from "../api/system.ts";
+import { CoresCard } from "../cores/CoresCard.tsx";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
@@ -240,6 +241,7 @@ export function SystemTab() {
   return (
     <>
       <Loaded query={status}>{(loaded) => <Status status={loaded} />}</Loaded>
+      <CoresCard />
       <UpdatesCard />
       <RunSettings />
       <Backups />

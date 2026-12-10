@@ -15,6 +15,13 @@ export const nodeHealthQuery = queryOptions({
   queryFn: ({ signal }) => read(api.GET("/v1/node/health", { signal })),
 });
 
+/** Every core and what is pinned to it; servers start and stop, so it is read again each minute. */
+export const nodeCoresQuery = queryOptions({
+  queryKey: keys.nodeCores,
+  queryFn: ({ signal }) => read(api.GET("/v1/node/cores", { signal })),
+  refetchInterval: 60_000,
+});
+
 export const observedAt = (check: Schemas["NodeHealthCheck"]) => check.ranAt;
 
 export const useRecheckHealth = () => {

@@ -150,6 +150,7 @@ export const useUpdateUnit = (unit: Pick<Schemas["Unit"], "id" | "projectId">) =
         keys.volumes(unit.projectId),
         roots.orgUsage,
         roots.operations,
+        keys.nodeCores,
       ],
     },
   );

@@ -1,0 +1,132 @@
+import { act, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
+import { PinGrid } from "../units/ChangeDialogs.tsx";
+import type { NodeCores, Pinner } from "./coreMap.ts";
+import { CoreMap } from "./CoresCard.tsx";
+
+const SELF = "unt_01m83gn9e8ef7bz15dxksj99sv";
+
+const unit = (unitId: string, name: string, running = true): Pinner => ({
+  kind: "unit",
+  unitId,
+  name,
+  projectId: "prj_01m83gn9e8ef7bz15dxksj99sv",
+  projectName: "hub",
+  running,
+  cpuMillis: 1000,
+});
+
+const PAPER = unit(SELF, "paper");
+const MAP = unit("unt_02m83gn9e8ef7bz15dxksj99sv", "map");
+
+const node = (pinned: Record<number, Array<Pinner>>): NodeCores => ({
+  count: 4,
+  siblings: [
+    [0, 2],
+    [1, 3],
+  ],
+  cores: [0, 1, 2, 3].map((core) => {
+    const on = pinned[core] ?? [];
+    return {
+      core,
+      pinned: on,
+      oversubscribed: on.filter((pinner) => pinner.running).length > 1,
+    };
+  }),
+});
+
+const press = (target: Element | null | undefined) =>
+  act(async () => {
+    target?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+  });
+
+const mount = async (children: React.ReactNode) => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => root.render(<TooltipProvider>{children}</TooltipProvider>));
+  return host;
+};
+
+const cell = (host: Element, core: number) =>
+  [...host.querySelectorAll("button")].find((button) =>
+    button.getAttribute("aria-label")?.startsWith(`Core ${core}`),
+  );
+
+function Pins({ map, seed }: { readonly map: NodeCores; readonly seed: ReadonlyArray<number> }) {
+  const [pins, setPins] = useState(seed);
+  return <PinGrid map={map} self={SELF} pins={pins} onChange={setPins} />;
+}
+
+describe("PinGrid", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("toggles cores and counts them", async () => {
+    const host = await mount(<Pins map={node({})} seed={[]} />);
+    expect(host.textContent).toContain("Any core");
+    await press(cell(host, 2));
+    await press(cell(host, 0));
+    expect(host.textContent).toContain("2 of 4 cores");
+    expect(cell(host, 0)?.getAttribute("aria-pressed")).toBe("true");
+    expect(cell(host, 1)?.getAttribute("aria-pressed")).toBe("false");
+    await press(cell(host, 2));
+    expect(host.textContent).toContain("1 of 4 cores");
+  });
+
+  it("groups SMT siblings side by side", async () => {
+    const host = await mount(<Pins map={node({})} seed={[]} />);
+    const groups = [...host.querySelectorAll('[role="group"] > div')].map((group) =>
+      [...group.querySelectorAll("button")].map((button) => button.textContent),
+    );
+    expect(groups).toEqual([
+      ["0", "2"],
+      ["1", "3"],
+    ]);
+  });
+
+  it("marks cores other servers hold and names them", async () => {
+    const map = node({ 1: [PAPER, MAP], 3: [{ kind: "hidden", running: true }] });
+    const host = await mount(<Pins map={map} seed={[1]} />);
+    expect(cell(host, 1)?.getAttribute("aria-label")).toBe("Core 1, also pinned: map");
+    expect(cell(host, 3)?.getAttribute("aria-label")).toBe(
+      "Core 3, also pinned: another organisation",
+    );
+    expect(cell(host, 0)?.getAttribute("aria-label")).toBe("Core 0");
+    expect(host.textContent).toContain("Shares cores with hub/map (1).");
+  });
+
+  it("clears every pin with Pin none", async () => {
+    const host = await mount(<Pins map={node({})} seed={[0, 1, 3]} />);
+    const none = [...host.querySelectorAll("button")].find((b) => b.textContent === "Pin none");
+    await press(none);
+    expect(host.textContent).toContain("Any core");
+    expect(none?.hasAttribute("disabled")).toBe(true);
+  });
+});
+
+describe("CoreMap", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("counts, keys and warns about oversubscribed cores", async () => {
+    const map = node({ 0: [PAPER], 1: [PAPER, MAP], 3: [{ kind: "hidden", running: false }] });
+    const host = await mount(<CoreMap map={map} />);
+    const counts = [...host.querySelectorAll("dd")].map((dd) => dd.textContent);
+    expect(counts).toEqual(["3", "1", "1"]);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Core 1");
+    expect(host.textContent).toContain("paper");
+    expect(host.textContent).toContain("Another organisation");
+  });
+
+  it("stays quiet without oversubscription", async () => {
+    const host = await mount(<CoreMap map={node({ 0: [PAPER], 2: [MAP] })} />);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    await press(cell(host, 2));
+    expect(host.querySelector('[aria-live="polite"]')?.textContent).toContain("map");
+  });
+});

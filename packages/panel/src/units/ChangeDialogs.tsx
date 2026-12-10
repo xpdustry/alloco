@@ -1,12 +1,18 @@
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
 import { useOrgUsageIfReadable } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
+import { nodeCoresQuery } from "../api/node.ts";
+import { CoreGrid, ToggleCell } from "../cores/CoreGrid.tsx";
+import { othersOn, pinnerName, pinsProblem, togglePin } from "../cores/coreMap.ts";
 import { limitsDraftOf, limitsOf } from "../org/budget.ts";
 import { LimitSliders } from "../org/LimitSliders.tsx";
 import { processesProblem } from "../projects/limits.ts";
+import { Button } from "../ui/Button.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Field, Input } from "../ui/Field.tsx";
+import { Loaded } from "../ui/Loaded.tsx";
 import { customized, ProcessAdvanced, TextArgs } from "./ProcessFields.tsx";
 import { processDraftOf, processEditProblem, processInput, shmProblem } from "./processText.ts";
 import { choicesFor, outsideLabel, sameOrder, toggled, type OrderedServer } from "./startOrder.ts";
@@ -107,6 +113,102 @@ export function LimitsDialog({
         memoryError={shm}
         onChange={setDraft}
       />
+    </EditDialog>
+  );
+}
+
+/** The other servers on the cores `pins` names, each with the cores it shares. */
+const sharing = (
+  map: Schemas["NodeCores"],
+  pins: ReadonlyArray<number>,
+  self: string,
+): ReadonlyArray<string> => {
+  const by = new Map<string, Array<number>>();
+  for (const core of pins) {
+    for (const pinner of othersOn(map, core, self)) {
+      const name = pinnerName(pinner);
+      by.set(name, [...(by.get(name) ?? []), core]);
+    }
+  }
+  return [...by].map(([name, cores]) => `${name} (${cores.join(", ")})`);
+};
+
+export function PinGrid({
+  map,
+  self,
+  pins,
+  onChange,
+}: {
+  readonly map: Schemas["NodeCores"];
+  readonly self: string;
+  readonly pins: ReadonlyArray<number>;
+  readonly onChange: (pins: ReadonlyArray<number>) => void;
+}) {
+  const shared = sharing(map, pins, self);
+  return (
+    <div className="flex flex-col gap-3 sm:col-span-3">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm tabular-nums" aria-live="polite">
+          {pins.length === 0 ? "Any core" : `${pins.length} of ${map.count} cores`}
+        </p>
+        <Button variant="ghost" size="sm" disabled={pins.length === 0} onClick={() => onChange([])}>
+          Pin none
+        </Button>
+      </div>
+      <CoreGrid
+        count={map.count}
+        siblings={map.siblings}
+        label="Pinned cores"
+        cell={(core, size) => (
+          <ToggleCell
+            key={core}
+            core={core}
+            count={map.count}
+            size={size}
+            on={pins.includes(core)}
+            others={othersOn(map, core, self)}
+            onToggle={() => onChange(togglePin(pins, core))}
+          />
+        )}
+      />
+      <p className="text-xs text-muted-foreground">
+        {shared.length === 0
+          ? "A dot marks a core other servers are pinned to."
+          : `Shares cores with ${shared.join(", ")}.`}
+      </p>
+    </div>
+  );
+}
+
+/** Pins a server to cores, or lets it run on any; applies on its next start. */
+export function PinCoresDialog({
+  unit,
+  onClose,
+}: {
+  readonly unit: Unit;
+  readonly onClose: () => void;
+}) {
+  const cores = useQuery(nodeCoresQuery);
+  const save = useUnitSave(unit, { restarts: true, onDone: onClose });
+  const [pins, setPins] = useSeeded(save, (basis): ReadonlyArray<number> => basis.cpuPins ?? []);
+  const problem = pinsProblem(pins, save.basis.limits.cpuMillis);
+  return (
+    <EditDialog
+      save={save}
+      title="Pin cores"
+      description={`Only the cores you pick run ${unit.name}, within its CPU limit. Applies when it next starts or restarts.`}
+      valid={problem === null && cores.data !== undefined}
+      edit={() => ({ cpuPins: pins.length === 0 ? null : [...pins] })}
+      onClose={onClose}
+    >
+      <Loaded query={cores} className="sm:col-span-3">
+        {(map) => <PinGrid map={map} self={unit.id} pins={pins} onChange={setPins} />}
+      </Loaded>
+      {problem === null ? null : (
+        <p role="alert" className="text-xs text-destructive sm:col-span-3">
+          {problem}
+        </p>
+      )}
     </EditDialog>
   );
 }

@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
+import { pinsText } from "../cores/coreMap.ts";
 import { allOf } from "../org/gates.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
@@ -11,7 +12,7 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Time } from "../ui/Time.tsx";
 import { cores } from "../ui/Usage.tsx";
-import { LimitsDialog, ProcessDialog } from "./ChangeDialogs.tsx";
+import { LimitsDialog, PinCoresDialog, ProcessDialog } from "./ChangeDialogs.tsx";
 import { PinnedDigest } from "./ImageCard.tsx";
 import { Maintenance } from "./Maintenance.tsx";
 import { RestartAlert, RestartNotes } from "./RestartNeeded.tsx";
@@ -58,7 +59,15 @@ function Runtime({ unit }: { readonly unit: Unit }) {
   );
 }
 
-function Resources({ unit, onEdit }: { readonly unit: Unit; readonly onEdit: () => void }) {
+function Resources({
+  unit,
+  onEdit,
+  onPin,
+}: {
+  readonly unit: Unit;
+  readonly onEdit: () => void;
+  readonly onPin: () => void;
+}) {
   const write = useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } });
   return (
     <Card>
@@ -77,6 +86,17 @@ function Resources({ unit, onEdit }: { readonly unit: Unit; readonly onEdit: () 
           <Detail label="Memory">{Bytes.format(unit.limits.memoryMiB * Bytes.MiB)}</Detail>
           <Detail label="Processes">{unit.limits.pidsLimit}</Detail>
         </dl>
+        <div className="mt-4 flex items-end justify-between gap-3 border-t pt-4">
+          <dl>
+            <Detail label="Pinned cores" mono>
+              {pinsText(unit.cpuPins)}
+            </Detail>
+          </dl>
+          <GatedButton gate={write} size="sm" variant="outline" onClick={onPin}>
+            <Icon name="cpu" />
+            Pin cores
+          </GatedButton>
+        </div>
       </CardBody>
     </Card>
   );
@@ -179,7 +199,7 @@ function Mounts({ config }: { readonly config: Schemas["UnitConfig"] }) {
   );
 }
 
-type Editing = "limits" | "process";
+type Editing = "limits" | "process" | "pins";
 
 function Configuration({ unit, onEdit }: { readonly unit: Unit; readonly onEdit: () => void }) {
   if (unit.config === null) {
@@ -208,6 +228,7 @@ interface EditProps {
 
 const EDITORS: Readonly<Record<Editing, (props: EditProps) => ReactNode>> = {
   limits: (props) => <LimitsDialog {...props} />,
+  pins: ({ unit, onClose }) => <PinCoresDialog unit={unit} onClose={onClose} />,
   process: ({ unit, onClose }) => {
     const process = unit.config?.process;
     return process === undefined || process === null ? null : (
@@ -224,7 +245,11 @@ export function SettingsTab({ org, unit }: { readonly org: string; readonly unit
       <RestartNotes unit={unit} />
       <div className="grid gap-4 lg:grid-cols-2">
         <Runtime unit={unit} />
-        <Resources unit={unit} onEdit={() => setEditing("limits")} />
+        <Resources
+          unit={unit}
+          onEdit={() => setEditing("limits")}
+          onPin={() => setEditing("pins")}
+        />
       </div>
       <Configuration unit={unit} onEdit={() => setEditing("process")} />
       <StartOrderCard org={org} unit={unit} />
