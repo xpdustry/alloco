@@ -254,7 +254,7 @@ function VariableDialog({
           {(id, note) => (
             <Input
               id={id}
-              autoFocus={editing === null && initialKey === ""}
+              data-autofocus={(editing === null && initialKey === "") || undefined}
               disabled={base !== null}
               spellCheck={false}
               className="font-mono"
@@ -295,7 +295,7 @@ function VariableDialog({
             }
             const props = {
               id,
-              autoFocus,
+              "data-autofocus": autoFocus || undefined,
               spellCheck: false,
               className: "font-mono",
               value: draft.value,

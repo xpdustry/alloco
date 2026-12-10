@@ -104,7 +104,7 @@ function EntryNameDialog({
           {(id, note) => (
             <Input
               id={id}
-              autoFocus
+              data-autofocus
               className="font-mono"
               placeholder={placeholder}
               aria-describedby={note}
@@ -387,7 +387,7 @@ function CompressDialog({
             <div className="flex gap-1.5">
               <Input
                 id={id}
-                autoFocus
+                data-autofocus
                 className="font-mono text-xs"
                 value={name}
                 aria-describedby={note}

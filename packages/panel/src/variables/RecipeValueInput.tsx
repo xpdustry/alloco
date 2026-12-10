@@ -27,11 +27,12 @@ export function RecipeValueInput({
   readonly label?: ReactNode;
   readonly secret?: boolean;
   readonly invalid?: boolean;
+  /** Focused when its dialog opens (see `Dialog`'s `data-autofocus`). */
   readonly autoFocus?: boolean | undefined;
   readonly "aria-describedby"?: string | undefined;
 }) {
   const described = { id, "aria-describedby": describedBy, "aria-invalid": invalid || undefined };
-  const shared = { ...described, autoFocus };
+  const shared = { ...described, "data-autofocus": autoFocus === true || undefined };
   const text = {
     ...shared,
     value,

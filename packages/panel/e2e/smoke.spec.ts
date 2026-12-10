@@ -1600,6 +1600,37 @@ test("shows the records to add by hand for a game port's domain without an integ
   }
 });
 
+test("focuses a form dialog's first field and returns focus to its opener on close", async ({
+  page,
+  request,
+}) => {
+  const node = await other(request);
+  await openHome(page);
+  await page.goto(`/o/${node.org}/integrations`);
+  const add = page.getByRole("button", { name: "Add integration", exact: true });
+  await add.click();
+  const dialog = page.getByRole("dialog", { name: "Add integration" });
+  await expect(dialog.getByLabel("Name", { exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(add).toBeFocused();
+
+  await page.goto("/node/system");
+  const card = page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.getByRole("heading", { name: "Docker Hub", exact: true }) });
+  const edit = card.getByRole("button", { name: /^(Add account|Edit)$/u });
+  await edit.click();
+  const account = page.getByRole("dialog", { name: /Docker Hub account$/u });
+  await expect(account.getByLabel("Username", { exact: true })).toBeFocused();
+  // A spaced token is refused inline, not only on the disabled button's tooltip touch never shows.
+  await account.getByLabel(/^(New )?access token$/iu).fill("dckr pat");
+  await expect(account.getByRole("alert")).toHaveText("The access token cannot contain spaces.");
+  await account.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(account).toBeHidden();
+  await expect(edit).toBeFocused();
+});
+
 test("adds a Git integration that builds fetch private repositories with", async ({
   page,
   request,
