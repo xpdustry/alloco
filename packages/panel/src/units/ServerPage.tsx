@@ -56,7 +56,7 @@ const LABELS: Readonly<Record<ServerTab, string>> = {
   settings: "Settings",
   network: "Network",
   access: "Access",
-  history: "History",
+  history: "Activity",
 };
 
 const shown = (gate: Capability) => gate.state !== "denied";
@@ -147,7 +147,14 @@ function MoreMenu({ unit }: { readonly unit: Unit }) {
     <>
       <DropdownMenu>
         <DropdownMenuTrigger
-          render={<Button variant="outline" size="icon" aria-label="More actions" />}
+          render={
+            <Button
+              variant="outline"
+              size="icon-sm"
+              className="pointer-coarse:size-11"
+              aria-label="More actions"
+            />
+          }
         >
           <MoreHorizontal />
         </DropdownMenuTrigger>
