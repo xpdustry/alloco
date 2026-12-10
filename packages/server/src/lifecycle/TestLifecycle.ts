@@ -148,7 +148,7 @@ const zone = (directory: string, options: Options) => {
     Layer.provideMerge(ConsoleBrokerLayer.layer({ consoleDir: `${directory}/console` })),
     Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES, managedDir: MANAGED })),
     Layer.provideMerge(QuotaGuard.layer),
-    Layer.provideMerge(BackupStore.layer.pipe(Layer.provide(NodeHttpClient.layerUndici))),
+    Layer.provideMerge(BackupStore.layer.pipe(Layer.provide(NodeHttpClient.layerNodeHttp))),
     Layer.provideMerge(
       TestCatalog.gateway({
         adminSocket: ADMIN_SOCKET,

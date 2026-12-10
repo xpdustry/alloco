@@ -15,14 +15,12 @@ export interface EngineOptions extends Live.Options {
   readonly socketPath?: string;
 }
 
-/** Wraps `layerUndiciOptions` in `Layer.fresh` because Effect memoizes its shared dispatcher otherwise, leaking the Docker socket to other HTTP clients. */
+/** Built fresh so the Docker socket's agent is never shared with other HTTP clients. */
 export const layer = (options: EngineOptions) =>
   Layer.effect(Engine, Live.make({ installation: options.installation })).pipe(
     Layer.provide(
       Layer.fresh(
-        NodeHttpClient.layerUndiciOptions({
-          connect: { socketPath: options.socketPath ?? DEFAULT_SOCKET },
-        }),
+        NodeHttpClient.layerNodeHttpOptions({ socketPath: options.socketPath ?? DEFAULT_SOCKET }),
       ),
     ),
   );

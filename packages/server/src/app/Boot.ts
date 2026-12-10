@@ -161,8 +161,8 @@ const GatewayConfig = Config.all({
   ),
 });
 
-/** Built fresh so internet-facing HTTP requests never share a memoized Docker or Caddy socket dispatcher. */
-const PublicHttp = Layer.fresh(NodeHttpClient.layerUndici);
+/** Built fresh so internet-facing HTTP requests never share a Docker or Caddy socket agent. */
+const PublicHttp = Layer.fresh(NodeHttpClient.layerNodeHttp);
 
 const HostLive = HostLayer.layer();
 

@@ -161,7 +161,7 @@ const decodeChecks = Schema.decodeUnknownEffect(
   Schema.Struct({ checks: Schema.Array(ReadinessCheck) }),
 );
 
-const platform = Layer.mergeAll(NodeServices.layer, NodeHttpClient.layerUndici);
+const platform = Layer.mergeAll(NodeServices.layer, NodeHttpClient.layerNodeHttp);
 
 describe.concurrent("Boot.ts, run as the image runs it", () => {
   it.live(

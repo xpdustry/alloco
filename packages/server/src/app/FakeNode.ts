@@ -199,7 +199,7 @@ const domainOf = (options: Options) =>
         Layer.provideMerge(FakeCaddy.layer()),
         Layer.provideMerge(TestCloudflare.layer()),
       ),
-      httpClient: NodeHttpClient.layerUndici,
+      httpClient: NodeHttpClient.layerNodeHttp,
       cloudflareDns: FakeCloudflareDns.layer(),
       buildKit: FakeBuildKit.layer,
       selfContainers: FakeUpdates.selfContainers(options.dataDir, slowOf(options)),

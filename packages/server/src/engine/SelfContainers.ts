@@ -420,12 +420,10 @@ const make = Effect.gen(function* () {
   });
 });
 
-/** Uses `Layer.fresh` so the Docker socket dispatcher is not shared with other Undici clients. */
+/** Built fresh so the Docker socket's agent is never shared with other HTTP clients. */
 export const layer = (options: { readonly socketPath: string }) =>
   Layer.effect(SelfContainers, make).pipe(
     Layer.provide(
-      Layer.fresh(
-        NodeHttpClient.layerUndiciOptions({ connect: { socketPath: options.socketPath } }),
-      ),
+      Layer.fresh(NodeHttpClient.layerNodeHttpOptions({ socketPath: options.socketPath })),
     ),
   );

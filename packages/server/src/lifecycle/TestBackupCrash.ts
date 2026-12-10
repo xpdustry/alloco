@@ -199,7 +199,7 @@ const toRing = Layer.effect(
   Effect.map(EventBus.EventBus, (bus) => CommitHooks.CommitHooks.of({ onEvents: bus.publish })),
 );
 
-// Local-only sweeps never touch S3, so stub HTTP to avoid spinning up an Undici pool per boot.
+// Local-only sweeps never touch S3, so stub HTTP to avoid an agent per boot.
 const noHttp = Layer.succeed(
   HttpClient.HttpClient,
   HttpClient.make(() => Effect.die("unexpected HTTP call in local backup crash sweep")),

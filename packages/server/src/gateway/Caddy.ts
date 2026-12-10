@@ -263,12 +263,10 @@ const verdictOf = (
   return failure === undefined ? { state: "pending" } : { state: "failed", reason: failure };
 };
 
-/** Uses `Layer.fresh` so this Undici unix-socket client is isolated from other HTTP clients. */
+/** Built fresh so the admin socket's agent is never shared with other HTTP clients. */
 export const layer = (options: CaddyOptions) =>
   Layer.effect(Caddy, make(options)).pipe(
     Layer.provide(
-      Layer.fresh(
-        NodeHttpClient.layerUndiciOptions({ connect: { socketPath: options.socketPath } }),
-      ),
+      Layer.fresh(NodeHttpClient.layerNodeHttpOptions({ socketPath: options.socketPath })),
     ),
   );
