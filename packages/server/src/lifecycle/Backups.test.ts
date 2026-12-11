@@ -9,6 +9,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import { SqlClient } from "effect/sql";
@@ -846,6 +847,64 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         });
       }),
     ),
+  );
+
+  it.effect(
+    "snapshots a volume only where it spares writers a wait and scratch fits it until packed",
+    () =>
+      onNode((scene) =>
+        Effect.gen(function* () {
+          const host = yield* FakeHostControl;
+          const backups = yield* Backups;
+          const directory = scene.volume.allocation?.directory ?? "";
+          const total = 200 * 1024 * MiB;
+          yield* host.addFile(`${directory}/world.dat`, new Uint8Array(6 * MiB));
+          const free = (bytes: number) =>
+            host.setStorage(
+              scene.volumesDir,
+              Option.some({
+                availableBytes: bytes + reserveOf(total),
+                totalBytes: total,
+                blockBytes: 4096,
+                availableFiles: 10_000,
+                totalFiles: 13_000_000,
+              }),
+            );
+          const snapshots = yield* Ref.make<ReadonlyArray<unknown>>([]);
+          yield* Ref.set(scene.script.duringCopy, (job) =>
+            Ref.update(snapshots, (seen) => [
+              ...seen,
+              Predicate.hasProperty(job, "snapshot") ? job.snapshot : undefined,
+            ]),
+          );
+          // The archive fits, but not the snapshot beside it as well: the copy writes the archive.
+          yield* free(10 * MiB);
+          const archived = yield* ran(backups.backup(scene.admin, scene.volume.id));
+          assert.strictEqual(archived.state, "done", archived.error ?? "");
+          yield* free(20 * MiB);
+          const snapshotted = yield* ran(backups.backup(scene.admin, scene.volume.id));
+          assert.strictEqual(snapshotted.state, "done", snapshotted.error ?? "");
+          // A restore's safety copy keeps its mounters stopped anyway, so it never snapshots.
+          const record = yield* firstRecord(scene.admin, scene.project.id);
+          const restored = yield* ran(
+            backups.restore(scene.admin, record.id, { keepStopped: true }),
+          );
+          assert.strictEqual(restored.state, "done", restored.error ?? "");
+          // Small files fill whole blocks: a snapshot can come to hold more than the tar's size.
+          yield* Effect.forEach(
+            Arr.range(1, 2000),
+            (index) => host.addFile(`${directory}/small/${index}`, new Uint8Array(1)),
+            { concurrency: 1 },
+          );
+          // The volume's quota counts a 4 KiB block for each.
+          yield* host.setUsage(directory, { bytesUsed: 6 * MiB + 2000 * 4096, inodesUsed: 2003 });
+          yield* free(19 * MiB);
+          const small = yield* ran(backups.backup(scene.admin, scene.volume.id));
+          assert.strictEqual(small.state, "done", small.error ?? "");
+          const asked = yield* Ref.get(snapshots);
+          assert.deepStrictEqual(asked, [null, "/out/snapshot", null, null]);
+        }),
+      ),
   );
 
   it.effect(

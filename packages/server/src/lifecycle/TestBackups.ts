@@ -66,13 +66,26 @@ export const VOLUME_ARCHIVE = archive(
   entry({ name: "./level.dat", content: "the world as it was" }),
 );
 
+interface Pack {
+  readonly job: unknown;
+  readonly mounts: ReadonlyArray<string>;
+  readonly seen: ReadonlyArray<string>;
+}
+
 /** What the scripted workers see and do. */
 interface Script {
   /** What the copy writes into its scratch directory: nothing, if unset. */
   readonly archive: Ref.Ref<Uint8Array | undefined>;
   readonly copyExit: Ref.Ref<number>;
-  /** The result line the copy ends with, when it fails. */
+  /**
+   * The result line the copy ends with, when it fails or `snapshotted`: then it leaves a
+   * snapshot for `pack` instead of the archive.
+   */
   readonly copyResult: Ref.Ref<AllocoWorker.Result | undefined>;
+  readonly packExit: Ref.Ref<number>;
+  readonly packResult: Ref.Ref<AllocoWorker.Result | undefined>;
+  /** Each pack worker's job and mounts, and each writer's container state while it ran. */
+  readonly packs: Ref.Ref<ReadonlyArray<Pack>>;
   /** Each writer's container state while the copy ran. */
   readonly seen: Ref.Ref<ReadonlyArray<string>>;
   /** Runs while the copy runs, with its job as its command carried it. */
@@ -150,27 +163,55 @@ export const statesOf = Effect.fn("statesOf")(function* (units: ReadonlyArray<Id
 const resultLine = (result: AllocoWorker.Result | undefined, exitCode: number) =>
   TestWorker.resultLine(result ?? { status: exitCode === 0 ? "ok" : "failed" });
 
+/** Where a backup worker writes: its `/out` mount's source. */
+const outOf = (body: CreateBody) =>
+  Effect.succeed(
+    Option.match(
+      Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === "/out"),
+      { onNone: () => "", onSome: (mount) => mount.Source },
+    ),
+  );
+
+/** Leaves the scripted archive in `source`, unless the script has none. */
+const archiveIn = Effect.fn("archiveIn")(function* (script: Script, source: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const bytes = yield* Ref.get(script.archive);
+  yield* Effect.orDie(fs.makeDirectory(source, { recursive: true }));
+  if (bytes === undefined) return;
+  // On disk for the store to read, and on the host as the real worker leaves it there.
+  yield* Effect.orDie(fs.writeFile(`${source}/archive.tar.zst`, bytes));
+  const host = yield* FakeHostControl;
+  yield* host.addFile(`${source}/archive.tar.zst`, bytes);
+});
+
 const helperOf = (script: Script) => (body: CreateBody) =>
   Effect.gen(function* () {
     const { job, input } = yield* TestWorker.jobOf(body);
     if (job === "backup") {
-      const fs = yield* FileSystem.FileSystem;
-      const out = Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === "/out");
-      const source = Option.match(out, { onNone: () => "", onSome: (mount) => mount.Source });
-      const bytes = yield* Ref.get(script.archive);
-      yield* Effect.orDie(fs.makeDirectory(source, { recursive: true }));
-      if (bytes !== undefined) {
-        // On disk for the store to read, and on the host as the real worker leaves it there.
-        yield* Effect.orDie(fs.writeFile(`${source}/archive.tar.zst`, bytes));
+      const result = yield* Ref.get(script.copyResult);
+      const source = yield* outOf(body);
+      if (result?.snapshotted === true) {
         const host = yield* FakeHostControl;
-        yield* host.addFile(`${source}/archive.tar.zst`, bytes);
+        yield* host.addFile(`${source}/snapshot/entries.jsonl`, new Uint8Array());
+      } else {
+        yield* archiveIn(script, source);
       }
       const watched = yield* Ref.get(script.watched);
       const states = yield* statesOf(watched);
       yield* Ref.set(script.seen, states);
       yield* Effect.flatMap(Ref.get(script.duringCopy), (during) => during(input));
       const exitCode = yield* Ref.get(script.copyExit);
-      const result = yield* Ref.get(script.copyResult);
+      return { exitCode, logs: yield* resultLine(result, exitCode) };
+    }
+    if (job === "pack") {
+      const source = yield* outOf(body);
+      yield* archiveIn(script, source);
+      const watched = yield* Ref.get(script.watched);
+      const seen = yield* statesOf(watched);
+      const mounts = Arr.map(body.HostConfig.Mounts, (mount) => mount.Target);
+      yield* Ref.update(script.packs, (packs) => [...packs, { job: input, mounts, seen }]);
+      const exitCode = yield* Ref.get(script.packExit);
+      const result = yield* Ref.get(script.packResult);
       return { exitCode, logs: yield* resultLine(result, exitCode) };
     }
     if (job === "check") {
@@ -299,6 +340,9 @@ export const onNode = Effect.fn("onNode")(function* <A, E, R>(
     archive: yield* Ref.make<Uint8Array | undefined>(VOLUME_ARCHIVE),
     copyExit: yield* Ref.make(0),
     copyResult: yield* Ref.make<AllocoWorker.Result | undefined>(undefined),
+    packExit: yield* Ref.make(0),
+    packResult: yield* Ref.make<AllocoWorker.Result | undefined>(undefined),
+    packs: yield* Ref.make<ReadonlyArray<Pack>>([]),
     seen: yield* Ref.make<ReadonlyArray<string>>([]),
     duringCopy: yield* Ref.make<(job: unknown) => Effect.Effect<void>>(() => Effect.void),
     checkJobs: yield* Ref.make<ReadonlyArray<unknown>>([]),

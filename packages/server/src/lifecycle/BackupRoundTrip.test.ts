@@ -196,7 +196,7 @@ const roundTrip = Effect.fn("roundTrip")(function* (
   const before = snapshot(source);
   const archive = at(scratch(), "archive.tar.zst");
   yield* Effect.promise(() =>
-    backup({ volume: source, archive, exclude: [], leaveOut: [], maxBytes: null }),
+    backup({ volume: source, archive, exclude: [], leaveOut: [], maxBytes: null, snapshot: null }),
   );
   if (legacy) {
     NodeFS.writeFileSync(archive, NodeZlib.zstdDecompressSync(NodeFS.readFileSync(archive)));

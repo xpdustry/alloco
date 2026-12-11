@@ -18,6 +18,7 @@ import { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
@@ -100,6 +101,12 @@ interface Seen {
   readonly unsafe: Array<string>;
   /** Whether every restore worker refuses its archive, having changed nothing. */
   readonly refuse: boolean;
+  /** Whether every copy snapshots the volume, for a pack to archive after servers resume. */
+  readonly snapshot: boolean;
+  /** The bound the last snapshot's copy was measured to, which its pack must keep. */
+  bound: number | undefined;
+  /** Whether servers grew the volume after the last snapshot, so a measurement would change. */
+  grown: boolean;
 }
 
 const serversOutside = Effect.fn("serversOutside")(function* (
@@ -125,17 +132,74 @@ const serversOutside = Effect.fn("serversOutside")(function* (
   return Arr.filter(states, (state) => !Arr.some(allowed, (ok) => state.includes(` ${ok} `)));
 });
 
+interface Outcome {
+  readonly exitCode: number;
+  readonly logs: string;
+}
+
+/** A snapshot's copy: its servers change the volume once they resume, never the snapshot. */
+const snapshotCopy = Effect.fn("snapshotCopy")(function* (
+  seen: Seen,
+  entries: string,
+  volume: string,
+  bound: unknown,
+) {
+  const host = yield* FakeHost.FakeHostControl;
+  yield* host.addFile(entries, new Uint8Array());
+  seen.bound = typeof bound === "number" ? bound : undefined;
+  const engine = yield* Engine;
+  const inspected = yield* Effect.orDie(engine.inspectVolume(volume));
+  seen.grown = !seen.grown;
+  yield* host.addFile(`${inspected.mountpoint}/grown.dat`, new Uint8Array(seen.grown ? MiB : 0));
+  const logs = yield* TestWorker.resultLine({ status: "ok", snapshotted: true });
+  const outcome: Outcome = { exitCode: 0, logs };
+  return outcome;
+});
+
+/** A copy reads the volume with its servers quiet; a pack reads the snapshot alone. */
+const archiveOut = Effect.fn("archiveOut")(function* (
+  seen: Seen,
+  body: CreateBody,
+  out: string,
+  volume: Option.Option<string>,
+) {
+  const copying = Option.isSome(volume);
+  const outside = copying
+    ? yield* serversOutside(["exited", "paused"], "copy")
+    : yield* serversOutside(["running"], "pack");
+  seen.unsafe.push(...outside);
+  const fs = yield* FileSystem.FileSystem;
+  yield* Effect.orDie(fs.makeDirectory(out, { recursive: true }));
+  const host = yield* FakeHost.FakeHostControl;
+  const entries = `${out}/snapshot/entries.jsonl`;
+  const { input } = yield* TestWorker.jobOf(body);
+  const bound = Predicate.hasProperty(input, "maxBytes") ? input.maxBytes : undefined;
+  if (Option.isSome(volume) && seen.snapshot) {
+    return yield* snapshotCopy(seen, entries, volume.value, bound);
+  }
+  if (!copying) {
+    // A pack reads the snapshot its copy left, or fails, and keeps the bound its copy measured.
+    if ((yield* host.entry(entries)) === undefined) {
+      const missing: Outcome = { exitCode: 1, logs: "/out/snapshot/entries.jsonl: ENOENT" };
+      return missing;
+    }
+    if (bound !== seen.bound) {
+      seen.unsafe.push(`a pack bound to ${String(bound)}, its copy measured ${seen.bound}`);
+    }
+  }
+  yield* Effect.orDie(fs.writeFile(`${out}/archive.tar.zst`, VOLUME_ARCHIVE));
+  return undefined;
+});
+
 const helperOf = (seen: Seen) =>
   Effect.fn("helper")(function* (body: CreateBody) {
     const mounted = (target: string) =>
       Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === target);
     const out = mounted("/out");
     if (Option.isSome(out)) {
-      const outside = yield* serversOutside(["exited", "paused"], "copy");
-      seen.unsafe.push(...outside);
-      const fs = yield* FileSystem.FileSystem;
-      yield* Effect.orDie(fs.makeDirectory(out.value.Source, { recursive: true }));
-      yield* Effect.orDie(fs.writeFile(`${out.value.Source}/archive.tar.zst`, VOLUME_ARCHIVE));
+      const volume = Option.map(mounted("/v"), (mount) => mount.Source);
+      const archived = yield* archiveOut(seen, body, out.value.Source, volume);
+      if (archived !== undefined) return archived;
     }
     const into = mounted("/in");
     if (Option.isSome(into)) {
@@ -184,13 +248,13 @@ const tempDir = Effect.flatMap(FileSystem.FileSystem, (fs) =>
 
 const messageOf = (message: unknown) => Arr.join(Arr.map(Arr.ensure(message), String), " ");
 
-const machineFor = Effect.fn("machineFor")(function* (refuse: boolean) {
+const machineFor = Effect.fn("machineFor")(function* (refuse: boolean, snapshot: boolean) {
   const directory = yield* TestStore.dataDir;
   const volumesDir = yield* tempDir;
   const backupsDir = yield* tempDir;
   const outside = yield* Layer.build(Layer.merge(FakeHost.layer, FakeEngine.layer()));
   const starts = yield* Queue.unbounded<ContainerId>();
-  const seen: Seen = { restores: 0, unsafe: [], refuse };
+  const seen: Seen = { restores: 0, unsafe: [], refuse, snapshot, bound: undefined, grown: false };
   yield* Queue.take(starts).pipe(
     Effect.flatMap(runHelper(helperOf(seen))),
     Effect.forever,
@@ -416,6 +480,13 @@ const calls = {
         Effect.map(backups.backup(scene.admin, scene.volume), (taken) => taken.operationId),
       ),
   },
+  snapshot: {
+    kind: "volume.backup",
+    call: (scene: Scene) =>
+      Effect.flatMap(Backups, (backups) =>
+        Effect.map(backups.backup(scene.admin, scene.volume), (taken) => taken.operationId),
+      ),
+  },
   export: {
     kind: "volume.backup",
     call: (scene: Scene) =>
@@ -452,6 +523,7 @@ const importing = (scene: Scene) =>
 /** How each scenario's operation ends, crash or not. */
 const ENDS = {
   backup: "done",
+  snapshot: "done",
   export: "done",
   restore: "done",
   import: "done",
@@ -529,6 +601,7 @@ const helpersLeft = Effect.gen(function* () {
 
 const KEPT = {
   backup: "manual",
+  snapshot: "manual",
   export: "export",
   restore: "safety",
   import: "safety",
@@ -603,7 +676,10 @@ interface Shard {
 }
 
 const sweep = Effect.fn("TestBackupCrash.sweep")(function* (scenario: Scenario, shard: Shard) {
-  const { machine: node, loggers } = yield* machineFor(scenario === "importRefused");
+  const { machine: node, loggers } = yield* machineFor(
+    scenario === "importRefused",
+    scenario === "snapshot",
+  );
   return yield* Effect.gen(function* () {
     const scene = yield* run(node, TestCrash.make(), arrange);
     const counted = Effect.fn("counted")(function* () {

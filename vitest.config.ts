@@ -38,6 +38,7 @@ const ROOT_ROWS: Readonly<Record<string, number>> = {
   "packages/server/src/system/StoreRules.test.ts": 1,
   "packages/server/src/worker/contained/Privileged.test.ts": 3,
   "packages/server/src/worker/contained/SharedRestore.test.ts": 2,
+  "packages/server/src/worker/contained/Snapshot.test.ts": 1,
   "packages/server/src/worker/contained/TreeRules.test.ts": 1,
 };
 

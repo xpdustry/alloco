@@ -25,7 +25,7 @@ import {
 } from "./Refusals.ts";
 import { seed } from "./Seed.ts";
 import { resolveUser } from "./Users.ts";
-import { backup, check, restore } from "./Volume.ts";
+import { backup, check, pack, restore } from "./Volume.ts";
 
 // Bound detail length so the final result line always fits inside the host's 64 KiB stderr tail.
 export const MAX_DETAIL = 2048;
@@ -85,6 +85,7 @@ export const verdictOf = (error: unknown): readonly [Fields, number] => {
 const strict = { onExcessProperty: "error" } as const;
 const decoders = {
   backup: Schema.decodeUnknownResult(Schema.fromJsonString(JOBS.backup), strict),
+  pack: Schema.decodeUnknownResult(Schema.fromJsonString(JOBS.pack), strict),
   check: Schema.decodeUnknownResult(Schema.fromJsonString(JOBS.check), strict),
   restore: Schema.decodeUnknownResult(Schema.fromJsonString(JOBS.restore), strict),
   seed: Schema.decodeUnknownResult(Schema.fromJsonString(JOBS.seed), strict),
@@ -113,6 +114,8 @@ const runJob = (job: JobName, json: string, env: Env): Promise<Fields> => {
   switch (job) {
     case "backup":
       return decoders.backup(json).pipe(unreadable, backup);
+    case "pack":
+      return decoders.pack(json).pipe(unreadable, pack);
     case "check":
       return decoders.check(json).pipe(unreadable, check);
     case "restore":
@@ -141,7 +144,7 @@ const runJob = (job: JobName, json: string, env: Env): Promise<Fields> => {
 const isJob = (name: string): name is JobName => Object.hasOwn(JOBS, name);
 
 const USAGE =
-  "usage: alloco-worker <backup|check|restore|seed|extract|compress|rename|remove|resolve-user|probe> …";
+  "usage: alloco-worker <backup|pack|check|restore|seed|extract|compress|rename|remove|resolve-user|probe> …";
 
 export const run = async (
   args: ReadonlyArray<string>,
