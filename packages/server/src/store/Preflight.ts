@@ -220,6 +220,23 @@ const keyProblemOf = (error: KeyRingCorrupt, inspection: Inspection): Problem =>
 
 const ownUid = () => process.getuid?.();
 
+/**
+ * False on Windows, where only the fake node runs (`pnpm dev`): `stat` reports synthetic 0666/0777
+ * modes, ACLs guard the user's temp directory, and Node cannot open a directory to fsync it.
+ */
+// oxlint-disable-next-line alloco/no-global-process-runtime -- store/ cannot reach host/, and the platform never changes within a process.
+const POSIX = process.platform !== "win32";
+
+/** Fsyncs `dir` so renames, links and unlinks inside it survive a crash. */
+export const syncDirectory = (dir: string) =>
+  POSIX
+    ? Effect.scoped(
+        Effect.flatMap(FileSystem.FileSystem, (fs) =>
+          Effect.flatMap(fs.open(dir, { flag: "r" }), (handle) => handle.sync),
+        ),
+      )
+    : Effect.void;
+
 const privacy = Effect.fn("Preflight.privacy")(function* (
   target: string,
   label: string,
@@ -231,7 +248,7 @@ const privacy = Effect.fn("Preflight.privacy")(function* (
   const problems: Array<Problem> = [];
   // Require exact mode: wider leaks hashes/ciphertext, narrower blocks non-root writes.
   const mode = FileMode.fromStat(info.mode);
-  if (mode !== expected) {
+  if (POSIX && mode !== expected) {
     const octal = FileMode.toOctal(expected);
     problems.push({
       code: codes.mode,
@@ -279,7 +296,7 @@ export const settleSwap = Effect.fn("Preflight.settleSwap")(function* (dataDir: 
   for (const suffix of ["", ...SIDECARS]) {
     yield* fs.remove(path.join(dataDir, `${STAGED}${suffix}`), { force: true });
   }
-  yield* Effect.scoped(Effect.flatMap(fs.open(dataDir, { flag: "r" }), (handle) => handle.sync));
+  yield* syncDirectory(dataDir);
   return left;
 });
 

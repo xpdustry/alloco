@@ -91,6 +91,7 @@ const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const TITLE_LABEL = "org.opencontainers.image.title";
 const VERSION_LABEL = "org.opencontainers.image.version";
 const MAX_LAUNCH_BYTES = 1024 * 1024;
+const MAX_BOOTSTRAP_BYTES = 1024;
 const DEFAULT_HEALTH_DEADLINE = Duration.seconds(90);
 const DEFAULT_POLL = Duration.seconds(2);
 
@@ -615,6 +616,17 @@ const checkPlaced = Effect.fn("Installer.checkPlaced")(function* (run: Run, plac
   if (!found.value.running) return yield* refuse(`container ${run.name} exited: ${logs}`);
 });
 
+const bootstrapCodeOf = Effect.fn("Installer.bootstrapCodeOf")(function* (run: Run) {
+  const host = yield* Host;
+  const found = yield* host
+    .readFile(run.at(run.layout.dataDir), "bootstrap.code", { maxBytes: MAX_BOOTSTRAP_BYTES })
+    .pipe(Effect.orElseSucceed(() => Option.none()));
+  return Option.filter(
+    Option.map(found, ({ content }) => new TextDecoder().decode(content).trim()),
+    (code) => code !== "",
+  );
+});
+
 const awaitReady = Effect.fn("Installer.awaitReady")(function* (run: Run, placed: Placed) {
   const within = run.healthDeadline ?? DEFAULT_HEALTH_DEADLINE;
   const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(within);
@@ -677,6 +689,14 @@ export const install = Effect.fn("Installer.install")(function* (options: Instal
     onNone: () => pinned,
     onSome: (found) => found.env["ALLOCO_IMAGE"] ?? found.image,
   });
-  for (const line of InstallSettings.closingWords(run, run.dockerSocket, image)) yield* say(line);
+  const bootstrapCode = yield* bootstrapCodeOf(run);
+  for (const line of InstallSettings.closingWords(
+    run,
+    run.dockerSocket,
+    image,
+    Option.getOrUndefined(bootstrapCode),
+  )) {
+    yield* say(line);
+  }
   return text;
 }, Effect.scoped);

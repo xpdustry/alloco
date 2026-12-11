@@ -1,9 +1,11 @@
 {
   "$schema": "./node_modules/fallow/schema.json",
-  // Run by node: `pnpm --filter @alloco/server serve`, `cli`, `pnpm serve:fake` and the contained worker.
+  // Run by node: `pnpm --filter @alloco/server serve`, `cli`, `pnpm serve:fake`, `pnpm dev`,
+  // `pnpm build:image` and the contained worker.
   "entry": [
     "packages/server/src/app/Boot.ts",
     "packages/server/src/app/Cli.ts",
+    "packages/server/src/app/Launch.ts",
     "packages/server/src/app/PrintVersion.ts",
     "packages/server/src/app/ServeFake.ts",
     "packages/server/src/cli/*/main.ts",

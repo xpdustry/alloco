@@ -80,6 +80,24 @@ describe("cli/api/Credentials", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("stores the login under APPDATA when HOME is unset, as on Windows", () =>
+    Effect.gen(function* () {
+      const { fs, home } = yield* withStore();
+      const env = { APPDATA: `${home}/AppData/Roaming` };
+      const at = yield* Credentials.write({
+        server: STORED,
+        credential: { kind: "token", secret: "s3cret" },
+      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))));
+      assert.strictEqual(at, `${home}/AppData/Roaming/alloco/config.json`);
+      const kept = yield* fs.exists(at);
+      assert.isTrue(kept);
+      const seen = yield* resolved(env);
+      assert.deepStrictEqual(shown(seen), { server: STORED, credential: "token:s3cret" });
+      const beside = yield* resolved({ ...env, HOME: `${home}/elsewhere` });
+      assert.deepStrictEqual(shown(beside), { server: STORED, credential: "none" });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("takes flags over the environment over the stored login", () =>
     Effect.gen(function* () {
       const { env } = yield* withStore();

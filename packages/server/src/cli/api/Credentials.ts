@@ -54,8 +54,14 @@ const directory = Effect.gen(function* () {
   if (Option.isSome(explicit)) return explicit.value;
   const xdg = yield* Config.option(Config.NonEmptyString("XDG_CONFIG_HOME"));
   if (Option.isSome(xdg)) return path.join(xdg.value, "alloco");
-  const home = yield* Config.NonEmptyString("HOME");
-  return path.join(home, ".config", "alloco");
+  // Windows sets no `HOME` outside POSIX shells such as Git Bash; it keeps per-user settings in `APPDATA`.
+  const home = yield* Config.NonEmptyString("HOME").pipe(
+    Config.map((dir) => path.join(dir, ".config", "alloco")),
+    Config.orElse(() =>
+      Config.NonEmptyString("APPDATA").pipe(Config.map((dir) => path.join(dir, "alloco"))),
+    ),
+  );
+  return home;
 });
 
 const file = Effect.map(Effect.zip(directory, Path.Path), ([dir, path]) =>
@@ -71,7 +77,12 @@ export const read = Effect.gen(function* () {
   return Option.some(stored);
 });
 
-const { O_CREAT, O_EXCL, O_NOFOLLOW, O_WRONLY } = NodeFS.constants;
+const { O_CREAT, O_EXCL, O_WRONLY } = NodeFS.constants;
+// Windows has no `O_NOFOLLOW`; `O_EXCL` still refuses an existing path, links included.
+const O_NOFOLLOW = NodeFS.constants.O_NOFOLLOW ?? 0;
+/** Windows `lstat` reports synthetic 0666/0777 modes and ACLs guard the profile, so mode bits say nothing there. */
+// oxlint-disable-next-line alloco/no-global-process-runtime -- cli/api cannot reach host/, and the platform never changes within a process.
+const POSIX_MODES = process.platform !== "win32";
 
 const describe = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 
@@ -102,6 +113,7 @@ const ensurePrivateDirectory = Effect.fn("Credentials.ensurePrivateDirectory")(f
   if (uid !== undefined && stats.uid !== uid) {
     return yield* Exit.stop(Exit.EXIT.failed, `error: ${dir} is not owned by the current user`);
   }
+  if (!POSIX_MODES) return;
   const mode = FileMode.fromStat(stats.mode);
   if ((mode & GROUP_OR_OTHER_WRITE) !== 0) {
     return yield* Exit.stop(

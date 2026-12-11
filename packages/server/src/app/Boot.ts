@@ -1,6 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- NodeHttpServer.layer takes Node's own createServer.
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
+import * as NodeURL from "node:url";
 
 import { VERSION } from "@alloco/contract";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -76,7 +77,7 @@ const Origins = listed("ALLOCO_ORIGINS").pipe(
 );
 
 const PanelDir = Config.String("ALLOCO_PANEL_DIR").pipe(
-  Config.withDefault(new URL("../../../panel/dist", import.meta.url).pathname),
+  Config.withDefault(NodeURL.fileURLToPath(new URL("../../../panel/dist", import.meta.url))),
 );
 
 const RecipesDir = Config.String("ALLOCO_RECIPES_DIR").pipe(
@@ -373,7 +374,8 @@ const Exporter = Layer.unwrap(
   }),
 );
 
-const Main = Layer.mergeAll(Routes, Announce, Setup, Builtins).pipe(
+// Mount HTTP routes only after Setup finishes writing (or clearing) bootstrap.code so readiness implies the setup link is available.
+const Main = Layer.mergeAll(Routes.pipe(Layer.provide(Setup)), Announce, Builtins).pipe(
   Layer.provide(Assembly.background),
   Layer.provide(Server),
   Layer.provide(Domain),

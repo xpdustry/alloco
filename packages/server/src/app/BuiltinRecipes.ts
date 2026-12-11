@@ -1,4 +1,6 @@
 /** Seeds shipped `recipes/*.yaml` files on boot, logging and skipping invalid files so bad recipes never block startup. */
+import * as NodeURL from "node:url";
+
 import type { Catalog } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -11,7 +13,7 @@ import { Recipes } from "#catalog/Recipes.ts";
 import { Logger } from "#observability/Logger.ts";
 import * as Parser from "#recipe-format/Parser.ts";
 
-export const DEFAULT_DIR = new URL("../../../../recipes", import.meta.url).pathname;
+export const DEFAULT_DIR = NodeURL.fileURLToPath(new URL("../../../../recipes", import.meta.url));
 
 const isYaml = (file: string) => file.endsWith(".yaml") || file.endsWith(".yml");
 

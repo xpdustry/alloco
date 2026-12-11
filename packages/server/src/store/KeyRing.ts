@@ -26,6 +26,7 @@ import {
   temporariesOf,
   verify,
 } from "./KeyFile.ts";
+import * as Preflight from "./Preflight.ts";
 import { ReadDb } from "./ReadDb.ts";
 import * as Rows from "./Rows.ts";
 import { WriteDb } from "./WriteDb.ts";
@@ -88,9 +89,7 @@ const make = Effect.fn("KeyRing.make")(function* (options: KeyRingOptions) {
   }
   const unusable = (operation: string) => (cause: unknown) => StoreError.make({ operation, cause });
 
-  const syncDirectory = Effect.scoped(
-    fs.open(directory, { flag: "r" }).pipe(Effect.flatMap((handle) => handle.sync)),
-  );
+  const syncDirectory = Preflight.syncDirectory(directory);
 
   // Write temp -> fsync -> fsync dir so the staged key survives a crash before SQLite records its fingerprint.
   const stage = Effect.fn("KeyRing.stage")(function* () {

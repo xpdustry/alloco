@@ -314,6 +314,7 @@ export const closingWords = (
   node: { readonly layout: Layout; readonly name: string; readonly port: number },
   dockerSocket: string,
   image: string,
+  bootstrapCode?: string,
 ) => {
   const { layout, name, port } = node;
   const q = shellQuote;
@@ -324,13 +325,23 @@ export const closingWords = (
     `                 -v ${q(`${socketDir}:${DOCKER_SOCKET_MOUNT}:ro`)} \\`,
     `                 -e ${q(`ALLOCO_DOCKER_SOCKET=${socket}`)} \\`,
   ];
+  const firstAdmin =
+    bootstrapCode !== undefined && bootstrapCode !== ""
+      ? [
+          `  First admin: ssh -L ${port}:127.0.0.1:${port} root@<this host>, then open`,
+          `               http://127.0.0.1:${port}/bootstrap#code=${encodeURIComponent(bootstrapCode)}`,
+          `               (single-use, also in ${q(`${layout.dataDir}/bootstrap.code`)}; rotates every 12 hours until used)`,
+        ]
+      : [
+          `  First admin: ssh -L ${port}:127.0.0.1:${port} root@<this host>, then open`,
+          `               http://127.0.0.1:${port}/bootstrap with the code in ${q(`${layout.dataDir}/bootstrap.code`)}`,
+          "               (the node writes a fresh one every 12 hours until it is used)",
+        ];
   return [
     "",
     `alloco runs as container ${name} on 127.0.0.1:${port}.`,
     "",
-    `  First admin: ssh -L ${port}:127.0.0.1:${port} root@<this host>, then open`,
-    `               http://127.0.0.1:${port}/bootstrap with the code in ${q(`${layout.dataDir}/bootstrap.code`)}`,
-    "               (the node writes a fresh one every 12 hours until it is used)",
+    ...firstAdmin,
     `  Stopped:     a crash or a reboot restarts it; after \`docker stop\` or \`kill\`: docker start ${q(name)}`,
     `  Logs:        docker logs ${q(name)}; if entries are missing, read the node's own log:`,
     `               ${logsCommand(layout, image)}`,

@@ -1,11 +1,12 @@
 import * as NodeFS from "node:fs";
+import * as NodeURL from "node:url";
 
 import { BUILDER_IMAGE, VERSION } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-const REPO = new URL("../../../../", import.meta.url).pathname;
+const REPO = NodeURL.fileURLToPath(new URL("../../../../", import.meta.url));
 const read = (path: string) => NodeFS.readFileSync(`${REPO}${path}`, "utf8");
 const PackageJson = Schema.fromJsonString(
   Schema.Struct({
