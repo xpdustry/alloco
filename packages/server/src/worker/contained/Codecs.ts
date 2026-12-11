@@ -1,6 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import type * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodeStream from "node:stream";
 import * as NodeZlib from "node:zlib";
 
@@ -158,6 +159,9 @@ export const zstdBound = (bytes: number) =>
   Math.floor(bytes / 256) +
   (bytes < 128 * 1024 ? Math.floor((128 * 1024 - bytes) / 2048) : 0);
 
+/** zstd's compression threads: the CPUs a worker may use, at most 4 to stay far below its pids limit. */
+const ZSTD_THREADS = Math.min(4, NodeOS.availableParallelism());
+
 export const compressed = (
   tar: AsyncIterable<Uint8Array>,
   compression: "none" | "gzip" | "xz" | "zstd",
@@ -168,7 +172,8 @@ export const compressed = (
     case "gzip":
       return through(tar, NodeZlib.createGzip());
     case "zstd":
-      return through(tar, NodeZlib.createZstdCompress());
+      // The `zstd` CLI: several times faster than `node:zlib` at the same level and ratio.
+      return viaProcess("zstd", ["-3", `-T${ZSTD_THREADS}`, "-q", "-c"], tar);
     case "xz":
       return viaProcess("xz", ["-z", "-c", "-T1"], tar);
   }
