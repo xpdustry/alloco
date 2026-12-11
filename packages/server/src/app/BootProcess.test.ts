@@ -6,6 +6,7 @@
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeNet from "node:net";
+import * as NodeURL from "node:url";
 
 import { ReadinessCheck, VERSION } from "@alloco/contract";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
@@ -26,7 +27,7 @@ import * as UpdateRecord from "#system/UpdateRecord.ts";
 
 import * as Bundle from "./Bundle.ts";
 
-const SERVER = new URL("../../", import.meta.url).pathname;
+const SERVER = NodeURL.fileURLToPath(new URL("../../", import.meta.url));
 /** `dist`, where the image keeps it: `import.meta.url`-relative defaults resolve as they do there. */
 const DIST = "dist";
 const bundled = Bundle.bundle(DIST);

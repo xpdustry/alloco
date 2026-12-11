@@ -3,7 +3,8 @@ import * as NodeOS from "node:os";
 import { configDefaults, defineConfig } from "vitest/config";
 import type { Reporter } from "vitest/reporters";
 
-const asRoot = process.getuid?.() === 0;
+const isLinux = process.platform === "linux";
+const asRoot = isLinux && process.getuid?.() === 0;
 
 /** `pnpm fuzz:archives`' full run of `Fuzz.test.ts`; `pnpm test:deep` runs a few hundred cases. */
 const FUZZ_ENV = {
@@ -46,6 +47,10 @@ const ROOT_ROWS: Readonly<Record<string, number>> = {
  */
 const privilegedRows = (rootRun: boolean): Reporter => ({
   onTestRunEnd(modules) {
+    if (!isLinux) {
+      process.stdout.write(`\n Server tests skipped on ${process.platform} (Linux only)\n`);
+      return;
+    }
     const rows = modules.flatMap((module) => [...module.children.allTests()]);
     const tally = (tag: string) => {
       const tagged = rows.filter((row) => row.tags.includes(tag));
@@ -123,7 +128,8 @@ export default defineConfig(({ mode }) => {
               "oxlint/**/*.test.ts",
               "packages/contract/src/**/*.test.ts",
               "packages/panel/src/**/*.test.ts",
-              "packages/server/src/**/*.test.ts",
+              // Server tests exercise Linux host, container, and filesystem primitives.
+              ...(isLinux ? ["packages/server/src/**/*.test.ts"] : []),
             ],
             // Docker and recipe rows need a real engine and root, under `pnpm test:docker` and
             // `pnpm test:recipes`; dom and deep rows have projects of their own.
@@ -151,7 +157,7 @@ export default defineConfig(({ mode }) => {
           extends: true,
           test: {
             name: "deep",
-            include: DEEP_INCLUDE,
+            include: isLinux ? DEEP_INCLUDE : [],
             exclude: [...configDefaults.exclude, "**/*.docker.test.ts"],
           },
         },

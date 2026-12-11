@@ -1137,6 +1137,24 @@ describe("alloco install", () => {
     ),
   );
 
+  it.effect(
+    "prints the bootstrap link with the one-time code embedded when bootstrap.code exists",
+    () =>
+      run(
+        Effect.fn(function* (w) {
+          const fs = yield* FileSystem.FileSystem;
+          w.control.onStart(() =>
+            fs
+              .writeFileString(w.at(`${ROOT}/data/bootstrap.code`), "boot.fresh-code-123\n")
+              .pipe(Effect.orDie),
+          );
+          const done = yield* w.alloco(["--image", IMAGE]);
+          expect(done, 0);
+          assert.include(done.err, `http://127.0.0.1:${w.port}/bootstrap#code=boot.fresh-code-123`);
+        }),
+      ),
+  );
+
   it.effect("runs from the standalone offline runner too", () =>
     Effect.gen(function* () {
       const missing = yield* ran(

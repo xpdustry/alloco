@@ -1,22 +1,24 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- NodeHttpServer.layer takes Node's own createServer.
 import * as NodeHttp from "node:http";
 
-import { type Catalog, type Ids, Ownership } from "@alloco/contract";
+import { type Catalog, type Ids, Ownership, SESSION_COOKIE } from "@alloco/contract";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { HttpRouter } from "effect/http";
+import { Headers, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
+import type * as Types from "effect/Types";
 
 import { Authenticator } from "#access/Authenticator.ts";
 import { Organisations } from "#access/Organisations.ts";
@@ -105,6 +107,8 @@ export interface Options {
   readonly origins?: ReadonlyArray<URL> | undefined;
   /** How long a `*.slow.*` archive job and a release update take; 4 seconds unless given. */
   readonly slow?: Duration.Duration | undefined;
+  /** When true (`pnpm dev`), mints a fake-admin session on unauthenticated `GET /v1/me` requests. */
+  readonly autoLogin?: boolean | undefined;
 }
 
 const PASSWD = `root:x:0:0:root:/root:/bin/bash
@@ -416,9 +420,107 @@ const announce = (options: Options, seeded: { readonly org: Ids.OrgId }) =>
     ].join("\n  "),
   );
 
+const DEV_SIGNED_OUT_COOKIE = "alloco_dev_signed_out";
+const DEV_COOKIE_OPTIONS = { path: "/", httpOnly: true, sameSite: "lax" } as const;
+
+const isDoorwayReferer = (referer: string | undefined) => {
+  if (referer === undefined) return false;
+  try {
+    const pathname = new URL(referer).pathname.replace(/\/+$/u, "");
+    return pathname === "/bootstrap" || pathname === "/invite";
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Fake-node-only middleware for `pnpm dev`: signs the browser in as the fake admin on the first
+ * unauthenticated `GET /v1/me`, preserves any valid session (including non-admin/invited users),
+ * and tracks explicit sign-out per browser via a cookie.
+ */
+const devAutoLoginLayer = HttpRouter.middleware(
+  Effect.gen(function* () {
+    const authenticator = yield* Authenticator;
+    return (httpEffect: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>) =>
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const path = request.url.split("?", 1)[0] ?? "";
+        if (request.method === "POST" && path === "/v1/auth/logout") {
+          const response = yield* httpEffect;
+          return response.status >= 200 && response.status < 300
+            ? yield* Effect.orDie(
+                HttpServerResponse.setCookie(
+                  response,
+                  DEV_SIGNED_OUT_COOKIE,
+                  "1",
+                  DEV_COOKIE_OPTIONS,
+                ),
+              )
+            : response;
+        }
+        if (request.method === "POST" && path === "/v1/auth/login") {
+          const response = yield* httpEffect;
+          return response.status >= 200 && response.status < 300
+            ? yield* Effect.orDie(
+                HttpServerResponse.expireCookie(
+                  response,
+                  DEV_SIGNED_OUT_COOKIE,
+                  DEV_COOKIE_OPTIONS,
+                ),
+              )
+            : response;
+        }
+        if (
+          request.method !== "GET" ||
+          path !== "/v1/me" ||
+          request.headers["authorization"] !== undefined ||
+          request.cookies[DEV_SIGNED_OUT_COOKIE] === "1" ||
+          isDoorwayReferer(request.headers["referer"])
+        ) {
+          return yield* httpEffect;
+        }
+        const existing = request.cookies[SESSION_COOKIE];
+        if (existing !== undefined) {
+          const valid = yield* authenticator.authenticateCookie(Redacted.make(existing)).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          );
+          if (valid) return yield* httpEffect;
+        }
+        const session = yield* authenticator
+          .login(FAKE_ADMIN.username, Redacted.make(FAKE_ADMIN.password))
+          .pipe(Effect.option);
+        if (Option.isNone(session)) return yield* httpEffect;
+        const secret = Redacted.value(session.value.secret);
+        const response = yield* Effect.updateService(
+          httpEffect,
+          HttpServerRequest.HttpServerRequest,
+          (current) =>
+            current.modify({
+              headers: Headers.set(current.headers, "cookie", `${SESSION_COOKIE}=${secret}`),
+            }),
+        );
+        return response.status >= 200 && response.status < 300
+          ? yield* Effect.orDie(
+              HttpServerResponse.setCookie(response, SESSION_COOKIE, secret, {
+                ...DEV_COOKIE_OPTIONS,
+                expires: DateTime.toDateUtc(session.value.expiresAt),
+              }),
+            )
+          : response;
+      });
+  }),
+  { global: true },
+);
+
 export const layer = (options: Options) => {
+  const router = Router.layer(
+    { port: options.port, origins: options.origins ?? [] },
+    { dir: options.panelDir },
+  );
+  // Register devAutoLoginLayer after Router.layer so Security.layer stays outermost (Host/Origin checks run first).
   const routes = HttpRouter.serve(
-    Router.layer({ port: options.port, origins: options.origins ?? [] }, { dir: options.panelDir }),
+    options.autoLogin === true ? devAutoLoginLayer.pipe(Layer.provide(router)) : router,
     { disableLogger: true },
   );
   const seeded = Layer.effectDiscard(

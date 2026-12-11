@@ -209,6 +209,7 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
           (file) => fs.readFileString(`${logDir}/${file}`).pipe(Effect.orElseSucceed(() => "")),
           { concurrency: 1 },
         );
+        assert.include(node.words, `http://127.0.0.1:${PORT}/bootstrap#code=${node.bootstrapCode}`);
         const sources: ReadonlyArray<readonly [string, string]> = [
           ["install.sh", node.words],
           [`docker logs ${NAME}`, nodeLogs.output],
@@ -224,9 +225,14 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
           ["the session cookie", node.cookie],
         ];
         // Named, never shown: a failure must not print the secret it found.
+        // install.sh prints the one-time setup link with the bootstrap code; logs never contain it.
         const leaks = Arr.flatMap(secrets, ([secret, value]) =>
           Arr.flatMap(sources, ([source, text]) =>
-            Str.includes(value)(text) ? [`${secret} in ${source}`] : [],
+            secret === "the bootstrap code" && source === "install.sh"
+              ? []
+              : Str.includes(value)(text)
+                ? [`${secret} in ${source}`]
+                : [],
           ),
         );
         assert.deepStrictEqual(leaks, []);

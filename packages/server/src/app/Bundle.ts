@@ -6,10 +6,11 @@
  * Usage: node packages/server/src/app/Bundle.ts [outdir, relative to packages/server; dist]
  */
 import * as NodeProcess from "node:process";
+import * as NodeURL from "node:url";
 
 import * as Esbuild from "esbuild";
 
-const SERVER = new URL("../..", import.meta.url).pathname;
+const SERVER = NodeURL.fileURLToPath(new URL("../..", import.meta.url));
 
 /** Where each entrypoint lands under the output directory. */
 export const ENTRYPOINTS = {

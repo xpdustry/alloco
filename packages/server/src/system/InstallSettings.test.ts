@@ -368,4 +368,27 @@ describe("the install's closing words", () => {
       "200",
     ]);
   });
+
+  it("embeds the bootstrap code in the setup URL when present and falls back to the file path when absent", () => {
+    const layout = InstallSettings.layoutOf("/srv/alloco");
+    const withCode = InstallSettings.closingWords(
+      { layout, name: "alloco", port: 4180 },
+      "/run/docker.sock",
+      "registry.example/alloco:1",
+      "boot.abc_123-XYZ",
+    ).join("\n");
+    assert.include(withCode, "http://127.0.0.1:4180/bootstrap#code=boot.abc_123-XYZ");
+    assert.include(withCode, "/srv/alloco/data/bootstrap.code");
+
+    const withoutCode = InstallSettings.closingWords(
+      { layout, name: "alloco", port: 4180 },
+      "/run/docker.sock",
+      "registry.example/alloco:1",
+    ).join("\n");
+    assert.include(
+      withoutCode,
+      "http://127.0.0.1:4180/bootstrap with the code in /srv/alloco/data/bootstrap.code",
+    );
+    assert.notInclude(withoutCode, "#code=");
+  });
 });

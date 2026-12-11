@@ -1,11 +1,12 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
+import * as NodeURL from "node:url";
 
 import { afterAll, assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-const REPO = new URL("../../../../", import.meta.url).pathname;
+const REPO = NodeURL.fileURLToPath(new URL("../../../../", import.meta.url));
 const INSTALLER = `${REPO}install/install.sh`;
 const STAMP = `${REPO}install/stamp.sh`;
 const MANIFEST_URL = "https://example.com/release/manifest.json";
@@ -479,6 +480,8 @@ describe("install.sh", () => {
       [...real.run],
       [
         "--rm",
+        "--log-driver",
+        "none",
         "--network",
         "host",
         "--userns",

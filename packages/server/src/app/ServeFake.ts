@@ -1,3 +1,5 @@
+import * as NodeURL from "node:url";
+
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as Arr from "effect/Array";
@@ -12,7 +14,7 @@ import * as Logger from "#observability/Logger.ts";
 
 import * as FakeNode from "./FakeNode.ts";
 
-const PANEL_DIR = new URL("../../../panel/dist", import.meta.url).pathname;
+const PANEL_DIR = NodeURL.fileURLToPath(new URL("../../../panel/dist", import.meta.url));
 
 const Origins = Config.String("ALLOCO_ORIGINS").pipe(
   Config.withDefault(""),
@@ -31,6 +33,9 @@ const Main = Layer.unwrap(
     const origins = yield* Origins;
     // The smoke suite shortens the waits a person watching the fake node should see.
     const slow = yield* Config.Duration("ALLOCO_FAKE_SLOW").pipe(Config.option);
+    const autoLogin = yield* Config.Boolean("ALLOCO_DEV_AUTO_LOGIN").pipe(
+      Config.withDefault(false),
+    );
     const dataDir = yield* FakeNode.tempDataDir;
     const minimumLevel = yield* Logger.minimumLevelConfig("ALLOCO_LOG_LEVEL");
     return FakeNode.layer({
@@ -39,6 +44,7 @@ const Main = Layer.unwrap(
       panelDir,
       origins,
       slow: Option.getOrUndefined(slow),
+      autoLogin,
     }).pipe(Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, minimumLevel)));
   }),
 ).pipe(Layer.provide(NodeFileSystem.layer));
