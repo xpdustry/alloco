@@ -31,7 +31,14 @@ describe("Run", () => {
   it("reads one job it knows whole, whitespace after it aside", async () => {
     const volume = scratch();
     const archive = NodePath.join(scratch(), "archive.tar");
-    const good = JSON.stringify({ volume, archive, exclude: [], leaveOut: [], maxBytes: null });
+    const good = JSON.stringify({
+      volume,
+      archive,
+      exclude: [],
+      leaveOut: [],
+      maxBytes: null,
+      snapshot: null,
+    });
     expectRan(await runWorker("backup", `${good}\n `), 0, "ok");
   });
 
@@ -48,6 +55,7 @@ describe("Run", () => {
       exclude: [],
       leaveOut: [],
       maxBytes: null,
+      snapshot: null,
     });
     expectRan(
       await runWorker("backup", make(good)),
@@ -115,6 +123,7 @@ describe("Run", () => {
       exclude: [],
       leaveOut: [],
       maxBytes: null,
+      snapshot: null,
     });
     expectRan(backup, 0, "ok");
     assert.deepStrictEqual(backup.result["skipped"], { sockets: 0, devices: 0 });

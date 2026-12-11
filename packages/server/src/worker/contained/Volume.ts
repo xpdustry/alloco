@@ -17,7 +17,7 @@ import * as TarStream from "tar-stream";
 import { Checker, type Entry, type Policy } from "./Check.ts";
 import { bytesOf, compressed, decompressed, readDigesting, sniff } from "./Codecs.ts";
 import { MAX_TRAILING_BYTES, readZip } from "./Extract.ts";
-import type { BackupJob, CheckJob, RestoreJob } from "./Jobs.ts";
+import type { BackupJob, CheckJob, PackJob, RestoreJob } from "./Jobs.ts";
 import { libc } from "./Libc.ts";
 import { EXECUTE_ANY, O_PATH, OWNER_ALL, STAGED_FILE, STICKY } from "./Modes.ts";
 import {
@@ -30,12 +30,14 @@ import {
   Refused,
   Stopped,
 } from "./Refusals.ts";
+import { replay, snapshot } from "./Snapshot.ts";
 import { headerOf, readTar, unreadable, writeEntry } from "./Tar.ts";
 import {
   at,
   type Contents,
   errnoError,
   fdPath,
+  type Item,
   join,
   type Owner,
   Root,
@@ -70,16 +72,24 @@ const writeAll = async (
   NodeFS.fsyncSync(fd);
 };
 
-export const backup = async (job: BackupJob) => {
-  const root = Root.open(job.volume);
+type Visit = (item: Item) => Promise<void>;
+
+/**
+ * Writes every item `produce` visits to a zstd-compressed tar at `path`, never more than
+ * `maxBytes`. Leaves nothing at `path` if it fails.
+ */
+const archived = async <A>(
+  path: string,
+  maxBytes: number | null,
+  produce: (visit: Visit) => Promise<A>,
+): Promise<A> => {
   let out: number | undefined;
   try {
-    out = NodeFS.openSync(job.archive, "w", STAGED_FILE);
+    out = NodeFS.openSync(path, "w", STAGED_FILE);
     const outFd = out;
     const pack = TarStream.pack();
     // `pack` may be destroyed by a sink read failure before `writing` starts pulling `bytesOf(pack)`.
     pack.on("error", () => undefined);
-    const checker = new Checker(landingPolicy(job.volume));
     let firstError: unknown;
     const fail = (error: unknown) => {
       if (firstError === undefined) firstError = error;
@@ -87,28 +97,61 @@ export const backup = async (job: BackupJob) => {
       throw error;
     };
     const walking = (async () => {
-      const exclude = new Set(job.exclude);
-      const options = { dir: "", exclude, leaveOut: new Set(job.leaveOut) };
-      const skipped = await walk(root, options, async ({ entry, contents }) => {
-        checker.add(entry);
-        await writeEntry(pack, headerOf(entry, `./${entry.name}`, `./${entry.link}`), contents?.());
-      });
+      const produced = await produce(({ entry, contents }) =>
+        writeEntry(pack, headerOf(entry, `./${entry.name}`, `./${entry.link}`), contents?.()),
+      );
       pack.finalize();
-      return skipped;
+      return produced;
     })().catch(fail);
-    const writing = writeAll(outFd, compressed(bytesOf(pack), "zstd"), job.maxBytes).catch(fail);
+    const writing = writeAll(outFd, compressed(bytesOf(pack), "zstd"), maxBytes).catch(fail);
     const [written, walked] = await Promise.allSettled([writing, walking]);
     if (firstError !== undefined) throw firstError;
     if (written.status === "rejected") throw written.reason;
     if (walked.status === "rejected") throw walked.reason;
-    return { footprint: checker.finish(), skipped: walked.value };
+    return walked.value;
   } catch (error) {
-    if (out !== undefined) NodeFS.rmSync(job.archive, { force: true });
-    throw diskFullOf(job.archive, error);
+    if (out !== undefined) NodeFS.rmSync(path, { force: true });
+    throw diskFullOf(path, error);
   } finally {
     if (out !== undefined) NodeFS.closeSync(out);
+  }
+};
+
+/**
+ * Backs the volume up: into a snapshot for `pack` if the job asks for one and the filesystem can
+ * clone (`snapshotted`), otherwise straight into the archive.
+ */
+export const backup = async (job: BackupJob) => {
+  const root = Root.open(job.volume);
+  try {
+    const options = { dir: "", exclude: new Set(job.exclude), leaveOut: new Set(job.leaveOut) };
+    const checked = (checker: Checker) => (visit: Visit) =>
+      walk(root, options, async (item) => {
+        checker.add(item.entry);
+        await visit(item);
+      });
+    const directory = job.snapshot;
+    if (directory !== null) {
+      const checker = new Checker(landingPolicy(job.volume));
+      const skipped = await snapshot(directory, checked(checker)).catch((error: unknown) => {
+        throw diskFullOf(directory, error);
+      });
+      if (skipped !== undefined) {
+        return { footprint: checker.finish(), skipped, snapshotted: true };
+      }
+    }
+    const checker = new Checker(landingPolicy(job.volume));
+    const skipped = await archived(job.archive, job.maxBytes, checked(checker));
+    return { footprint: checker.finish(), skipped, snapshotted: false };
+  } finally {
     root.close();
   }
+};
+
+/** Archives a snapshot `backup` took; reads nothing else. */
+export const pack = async (job: PackJob) => {
+  await archived(job.archive, job.maxBytes, replay(job.snapshot));
+  return {};
 };
 
 type Land = (entry: Entry, contents: Contents) => Promise<void>;

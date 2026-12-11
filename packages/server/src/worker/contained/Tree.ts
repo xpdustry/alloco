@@ -329,6 +329,8 @@ export interface Skipped {
 export interface Item {
   readonly entry: Entry;
   readonly contents?: () => Iterable<Buffer>;
+  /** A regular file's descriptor, opened read-only only if it is still the inode walked. */
+  readonly open?: () => number;
 }
 
 interface Seen {
@@ -388,11 +390,16 @@ const openOwnUnreadable = (dir: number, base: string, seen: Seen): number | unde
   }
 };
 
-const readExactly = function* (dir: number, base: string, seen: NodeFS.BigIntStats, name: string) {
+const openWalked = (dir: number, base: string, seen: NodeFS.BigIntStats, name: string) => {
   const fd = onEntry(name, () => openSeen(dir, base, seen));
   if (fd === undefined) throw new Error(`${name} changed while it was read`);
+  return fd;
+};
+
+/** Reads `size` bytes from `fd`, then closes it; fails if the file ends sooner. */
+export const readExactly = function* (fd: number, size: number, name: string) {
   try {
-    let left = Number(seen.size);
+    let left = size;
     while (left > 0) {
       const buffer = Buffer.allocUnsafe(Math.min(IO_BUFFER, left));
       const read = NodeFS.readSync(fd, buffer, 0, buffer.length, null);
@@ -456,7 +463,10 @@ export const walk = async (
         if (stat.nlink > 1n) firstNames.set(key, name);
         return {
           entry: { ...common, kind: "regular file", size: Number(stat.size) },
-          contents: () => readExactly(dir, base, stat, name),
+          contents: function* () {
+            yield* readExactly(openWalked(dir, base, stat, name), Number(stat.size), name);
+          },
+          open: () => openWalked(dir, base, stat, name),
         } satisfies Item;
       }
       case S_IFLNK: {

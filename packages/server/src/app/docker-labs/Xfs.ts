@@ -1,6 +1,7 @@
 /**
  * An XFS filesystem with project quotas for labs that need the kernel to enforce a cap, on a loop
  * device over a sparse file, since the host's own disks may have none; skipped without `xfsprogs`.
+ * Also ext4, for labs that need a filesystem that cannot clone files.
  */
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -30,6 +31,27 @@ export const xfsWithProjectQuotas = Effect.fn("xfsWithProjectQuotas")(function* 
   yield* Lab.host("truncate", ["--size", size, image]);
   yield* Lab.host("mkfs.xfs", ["-q", image]);
   yield* Effect.acquireRelease(Lab.host("mount", ["-o", "loop,prjquota", image, mountPoint]), () =>
+    Effect.ignore(Lab.host("umount", ["--detach-loop", mountPoint])),
+  );
+  return mountPoint;
+});
+
+/** An ext4 filesystem of `size` (`truncate` units) mounted for the scope; skipped without `mkfs.ext4`. */
+export const ext4 = Effect.fn("ext4")(function* (ctx: TestContext, size = "1G") {
+  const found = yield* Lab.hostRun("sh", ["-c", "command -v mkfs.ext4"]);
+  if (found.code !== 0) {
+    return yield* Effect.sync(() =>
+      ctx.skip("needs mkfs.ext4 (e2fsprogs) for a loop-mounted ext4"),
+    );
+  }
+  const base = yield* Lab.scratch("ext4-");
+  const image = `${base}/volumes.img`;
+  const mountPoint = `${base}/node`;
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(mountPoint);
+  yield* Lab.host("truncate", ["--size", size, image]);
+  yield* Lab.host("mkfs.ext4", ["-q", "-F", image]);
+  yield* Effect.acquireRelease(Lab.host("mount", ["-o", "loop", image, mountPoint]), () =>
     Effect.ignore(Lab.host("umount", ["--detach-loop", mountPoint])),
   );
   return mountPoint;

@@ -7,6 +7,7 @@ import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
@@ -115,6 +116,83 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
           NodeFSP.readFile(`${scene.backupsDir}/${scene.volume.id}/${record.id}.tar.zst`),
         );
         assert.strictEqual(sha256Hex(stored), sha256Hex(VOLUME_ARCHIVE));
+      }),
+    ),
+  );
+
+  it.effect("freezes writers only for a snapshot, and archives it while they run", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const game = yield* server(scene, "paper", "game");
+        const app = yield* server(scene, "web", "app");
+        yield* Ref.set(scene.script.watched, [game, app]);
+        const copies = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        yield* Ref.set(scene.script.duringCopy, (job) =>
+          Ref.update(copies, (jobs) => [...jobs, job]),
+        );
+        yield* Ref.set(scene.script.copyResult, { status: "ok", snapshotted: true });
+        const backups = yield* Backups;
+        const operation = yield* ran(backups.backup(scene.admin, scene.volume.id));
+        assert.strictEqual(operation.state, "done", operation.error ?? "");
+        const [copy] = yield* Ref.get(copies);
+        assert.include(copy, { snapshot: "/out/snapshot", archive: "/out/archive.tar.zst" });
+        const during = yield* Ref.get(scene.script.seen);
+        assert.deepStrictEqual(during, ["exited", "paused"]);
+        // The pack reads the snapshot alone, its writers back as they were.
+        const packs = yield* Ref.get(scene.script.packs);
+        assert.lengthOf(packs, 1);
+        assert.deepInclude(packs[0], { mounts: ["/out"], seen: ["running", "running"] });
+        // Held to what the copy measured, as an archive the copy wrote would be.
+        const maxBytes = Predicate.hasProperty(copy, "maxBytes") ? copy.maxBytes : undefined;
+        assert.isAbove(Number(maxBytes), 0);
+        assert.include(packs[0]?.job, {
+          snapshot: "/out/snapshot",
+          archive: "/out/archive.tar.zst",
+          maxBytes,
+        });
+        const record = yield* firstRecord(scene.admin, scene.project.id);
+        assert.deepInclude(record, { state: "done", sizeBytes: VOLUME_ARCHIVE.length });
+        assert.strictEqual(record.sha256, sha256Hex(VOLUME_ARCHIVE));
+        const host = yield* FakeHostControl;
+        const scratch = BackupSteps.scratchRootOf(scene.volumesDir);
+        const snapshot = yield* host.entry(`${scratch}/${record.id}/snapshot/entries.jsonl`);
+        const left = yield* host.entry(`${scratch}/${record.id}`);
+        assert.isUndefined(snapshot);
+        assert.isUndefined(left);
+      }),
+    ),
+  );
+
+  it.effect("fails a backup whose snapshot cannot be archived, its writers left running", () =>
+    onNode((scene) =>
+      Effect.gen(function* () {
+        const app = yield* server(scene, "web", "app");
+        yield* Ref.set(scene.script.watched, [app]);
+        yield* Ref.set(scene.script.copyResult, { status: "ok", snapshotted: true });
+        yield* Ref.set(scene.script.packExit, AllocoWorker.EXIT_DISK_FULL);
+        yield* Ref.set(scene.script.packResult, {
+          status: "disk_full",
+          detail: "/out/archive.tar.zst: write /out/archive.tar.zst: no space left on device",
+        });
+        const backups = yield* Backups;
+        const failed = yield* ran(backups.backup(scene.admin, scene.volume.id));
+        assert.strictEqual(failed.state, "failed");
+        assert.deepStrictEqual(
+          Arr.map(failed.steps, (step) => step.state),
+          ["done", "failed"],
+        );
+        assert.include(failed.error ?? "", "the volume's backup ran out of scratch space");
+        const states = yield* statesOf([app]);
+        assert.deepStrictEqual(states, ["running"]);
+        const rows = yield* backupRows;
+        assert.deepStrictEqual(rows, [["manual", "failed", 0]]);
+        const host = yield* Host;
+        const left = yield* host.listDir(BackupSteps.scratchRootOf(scene.volumesDir), "", {
+          limit: 100,
+        });
+        assert.deepStrictEqual(left._tag === "listed" ? left.entries : undefined, []);
+        const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
+        assert.deepStrictEqual(locks, []);
       }),
     ),
   );

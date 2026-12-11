@@ -126,12 +126,14 @@ describe("worker/Specs", () => {
       "permissions",
       "install-step",
       "file-helper",
+      "backup-pack",
       "restore-check",
       "restore",
       "resolve-user",
       "git-fetch",
     ]);
     assert.isTrue(Specs.KIND_DEFAULTS["resolve-user"].root);
+    assert.isTrue(Specs.KIND_DEFAULTS["backup-pack"].root);
     assert.deepStrictEqual(Specs.KIND_DEFAULTS.buildkit.capabilities, ["SETUID", "SETGID"]);
     const online = Arr.filter(
       Specs.WORKER_KINDS,
@@ -140,7 +142,7 @@ describe("worker/Specs", () => {
     assert.deepStrictEqual(online, ["install-step", "git-fetch", "buildkit"]);
     assert.deepStrictEqual(
       Arr.map(Specs.WORKER_KINDS, (kind) => Specs.KIND_DEFAULTS[kind].deadlineMs / 60_000),
-      [10, 30, 30, 30, 10, 360, 360, 360, 1, 360, 10, 30],
+      [10, 30, 30, 30, 10, 360, 360, 360, 360, 1, 360, 10, 30],
     );
     assert.deepStrictEqual(Specs.SMALL_LIMITS, {
       cpuMillis: 500,

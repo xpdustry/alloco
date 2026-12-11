@@ -53,7 +53,14 @@ const backupOf = async (
   leaveOut: ReadonlyArray<string> = [],
 ) => {
   const archive = NodePath.join(scratch(), "archive.tar");
-  const fields = await backup({ volume, archive, exclude, leaveOut, maxBytes: null });
+  const fields = await backup({
+    volume,
+    archive,
+    exclude,
+    leaveOut,
+    maxBytes: null,
+    snapshot: null,
+  });
   return { archive, fields };
 };
 
@@ -690,6 +697,7 @@ describe("Volume", () => {
       exclude: [],
       leaveOut: [],
       maxBytes: 1024 * 1024,
+      snapshot: null,
     }).then(
       () => undefined,
       (error: unknown) => error,
@@ -716,6 +724,7 @@ describe("Volume", () => {
       exclude: [],
       leaveOut: [],
       maxBytes: null,
+      snapshot: null,
     }).then(
       () => undefined,
       (error: unknown) => error,

@@ -6,8 +6,11 @@
  *   read-only copy into a scratch directory outside every quota, then restores each writer to its
  *   recorded state, even if the copy fails. The recorded states survive restarts, and the
  *   runner's cleanup restores writers from them. A standalone backup then releases its locks.
- * - `store` uploads the archive and verifies what the destination keeps, records the backup, and
- *   prunes the policy's scheduled backups.
+ *   Where the filesystem can clone files (XFS or btrfs reflinks), the copy is a snapshot: every
+ *   file cloned into scratch, which takes about as long as listing the volume, so writers stay
+ *   quiet for that only. Elsewhere it is the archive itself, written while they stay quiet.
+ * - `store` archives the snapshot if `copy` took one, uploads the archive and verifies what the
+ *   destination keeps, records the backup, and prunes the policy's scheduled backups.
  * Neither step changes data in place, so a failure in either ends the operation `failed` on its
  * own. A failed prune is retried on the next pass.
  *
@@ -17,9 +20,13 @@
  *
  * Every write outside a quota reserves disk room first (`storage/DiskRoom.ts`) and holds the
  * reservation while it runs: `copy` reserves zstd's bound of its tar's maximum size
- * (`Volumes.measureArchive`) in scratch, `store` reserves the archive size in the node's backup directory, and a restore's
- * fetch reserves the archive size in scratch. A write that does not fit is refused before any
- * byte is written, and no write exceeds its reservation.
+ * (`Volumes.measureArchive`) in scratch, `store` reserves as much again plus the most the snapshot
+ * can hold while it archives it (a clone costs nothing until the volume's writers change what it
+ * shares, at most every block the volume took, or its tar's size if larger), then the archive
+ * size in the node's backup directory, and a
+ * restore's fetch reserves the archive size in scratch. A write that does not fit is refused
+ * before any byte is written, and no write exceeds its reservation. A copy takes a snapshot only
+ * if `store` will fit it, so a disk that fits the archive alone still gets a backup.
  *
  * Restore:
  * - `check` fetches and verifies the archive into scratch, and checks all of it against the volume
@@ -133,6 +140,9 @@ export const scratchRootOf = (volumesDir: string | undefined) =>
 /** A backup archive: the volume's tar, compressed with zstd. Older backups are plain `.tar`. */
 const ARCHIVE = "archive.tar.zst";
 
+/** Where a copy's snapshot waits in its scratch directory for `store` to archive it. */
+const SNAPSHOT = "snapshot";
+
 const EXPORT_KEPT_MS = Retention.EXPORT_KEPT_HOURS * 60 * 60 * 1000;
 
 /** Where a restore keeps the archive it fetched: either kind, the restore worker tells them apart. */
@@ -205,9 +215,28 @@ const CopySource = Schema.Struct({
   /** The backup's place among copies, and when its copy was taken: the record keeps both. */
   seq: Schema.Int,
   capturedAt: Schema.Int,
+  /**
+   * A snapshot `store` archives first: the tar size `copy` measured, the most disk the snapshot
+   * can hold, and its worker.
+   */
+  snapshot: Schema.optionalKey(
+    Schema.Struct({ tarBytes: Schema.Int, heldBytes: Schema.Int, workerImage: Schema.String }),
+  ),
 });
 type CopySource = typeof CopySource.Type;
-const CopyState = Schema.Struct({ phase: Schema.Literal("copied"), source: CopySource });
+/** The tar size `copy` measured and whether it snapshots: a resumed copy keeps both. */
+const Measured = Schema.Struct({
+  tarBytes: Schema.Int,
+  /** The most disk a snapshot can hold, `null` when the copy archives directly. */
+  heldBytes: Schema.NullOr(Schema.Int),
+});
+type Measured = typeof Measured.Type;
+const CopyState = Schema.Union([
+  Schema.Struct({ phase: Schema.Literal("measured"), measured: Measured }),
+  Schema.Struct({ phase: Schema.Literal("copied"), source: CopySource }),
+]);
+/** A packed snapshot is gone from scratch: a resumed or retried `store` only uploads. */
+const StoreState = Schema.Struct({ phase: Schema.Literal("packed") });
 /** Each mounter a restore stopped and its prior state, to restore afterwards. */
 const StopState = Schema.Struct({
   mounters: Schema.Array(
@@ -271,14 +300,23 @@ const decodeStoreInput = Schema.decodeUnknownEffect(StoreInput);
  * safety backup before a restore therefore never depends on what the volume's servers or a
  * half-done restore did to file modes.
  */
-const copyJob = (exclude: ReadonlyArray<string>, scratch: boolean, maxBytes: number) =>
+const copyJob = (
+  exclude: ReadonlyArray<string>,
+  scratch: boolean,
+  maxBytes: number,
+  snapshot: boolean,
+) =>
   AllocoWorker.commandOf("backup", {
     volume: "/v",
     archive: `/out/${ARCHIVE}`,
     exclude,
     leaveOut: scratch ? [SCRATCH] : [],
     maxBytes,
+    snapshot: snapshot ? `/out/${SNAPSHOT}` : null,
   });
+
+/** The disk a snapshot needs while `store` archives it: see the header. */
+const packedBytes = (tarBytes: number, heldBytes: number) => zstdBound(tarBytes) + heldBytes;
 
 /**
  * Maps a stopped archive job's worker result to a step error. A refused backup changed nothing
@@ -488,11 +526,64 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
   const unitsOf = (rows: ReadonlyArray<{ readonly unitId: Ids.UnitId }>) =>
     Arr.dedupe(Arr.map(rows, (row) => row.unitId));
 
+  /**
+   * The most disk a snapshot of the volume can hold, or `null` where scratch cannot also fit its
+   * archive beside it. Writers that rewrite the volume while `store` packs leave the snapshot every
+   * block it shared, which can exceed the tar's size where small files fill whole blocks.
+   */
+  const snapshotHeld = Effect.fn("BackupSteps.snapshotHeld")(function* (
+    volumeId: Ids.VolumeId,
+    tarBytes: number,
+    what: string,
+  ) {
+    const usage = yield* volumes
+      .measureUsage(volumeId)
+      .pipe(
+        Effect.mapError((error) =>
+          StepFailed.make({ reason: `Could not measure the volume's usage: ${error.message}` }),
+        ),
+      );
+    const heldBytes = Math.max(tarBytes, usage.bytesUsed);
+    return yield* room
+      .check(what, [{ path: scratchRoot, bytes: packedBytes(tarBytes, heldBytes) }])
+      .pipe(Effect.as(heldBytes), Effect.catchTags({ NoDiskRoom: () => Effect.succeed(null) }));
+  });
+
+  /**
+   * Measures the copy and decides on a snapshot once, before its worker runs: a resumed copy may
+   * find a worker that already exited, and a volume its writers changed since.
+   */
+  const measure = Effect.fn("BackupSteps.measure")(function* (
+    copy: CopyJob,
+    volume: VolumeRecord,
+    checkpoint: Steps.Checkpoint<typeof CopyState.Type>,
+  ) {
+    // Reserve the most the copy can write; it never exceeds its reservation, so other
+    // reservations can rely on the rest.
+    const tarBytes = yield* volumes.measureArchive(volume.id).pipe(
+      Effect.catchTags({
+        VolumeUnmeasurable: (refusal) => Effect.fail(StepRefused.make({ reason: refusal.message })),
+      }),
+      Effect.mapError((error) =>
+        error._tag === "StepRefused"
+          ? error
+          : StepFailed.make({ reason: `Could not measure the volume's size: ${error.message}` }),
+      ),
+    );
+    // A snapshot only where it spares writers a wait (a restore's mounters stay stopped anyway) and
+    // `store` can archive it: what it needs then is more than this copy's.
+    const heldBytes = copy.safety ? null : yield* snapshotHeld(volume.id, tarBytes, copy.what);
+    const measured: Measured = { tarBytes, heldBytes };
+    yield* checkpoint.write({ phase: "measured", measured });
+    return measured;
+  });
+
   const runCopy = Effect.fn("BackupSteps.runCopy")(function* (
     context: Steps.StepContext,
     copy: CopyJob,
     volume: VolumeRecord,
     engineVolume: string,
+    checkpoint: Steps.Checkpoint<typeof CopyState.Type>,
   ) {
     const directory = `${scratchRoot}/${copy.directory}`;
     yield* host.ensureVolumeDir(scratchRoot, {
@@ -510,35 +601,28 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
         concurrency: 1,
       }),
     );
-    // Reserve the most the copy can write; it never exceeds its reservation, so other
-    // reservations can rely on the rest.
-    const tarBytes = yield* volumes.measureArchive(volume.id).pipe(
-      Effect.catchTags({
-        VolumeUnmeasurable: (refusal) => Effect.fail(StepRefused.make({ reason: refusal.message })),
-      }),
-      Effect.mapError((error) =>
-        error._tag === "StepRefused"
-          ? error
-          : StepFailed.make({ reason: `Could not measure the volume's size: ${error.message}` }),
-      ),
-    );
+    const saved = yield* checkpoint.read;
+    const { tarBytes, heldBytes } =
+      Option.isSome(saved) && saved.value.phase === "measured"
+        ? saved.value.measured
+        : yield* measure(copy, volume, checkpoint);
     const claim = zstdBound(tarBytes);
     yield* room
       .admit(copy.what, [{ path: scratchRoot, bytes: claim }])
       .pipe(Effect.catchTags({ NoDiskRoom: noRoom }));
-    yield* writes.exclusive(
+    const ran = yield* writes.exclusive(
       volume.id,
       context
         .runWorker({
           kind: "backup-copy",
           image: copy.workerImage,
           entrypoint: AllocoWorker.WORKER_ENTRYPOINT,
-          command: copyJob(exclude, scratch, claim),
+          command: copyJob(exclude, scratch, claim, heldBytes !== null),
           mounts: [
             { type: "volume", name: engineVolume, target: "/v", readOnly: true },
             { type: "folder", source: directory, target: "/out" },
           ],
-          limits: AllocoWorker.ARCHIVE_LIMITS,
+          limits: AllocoWorker.COPY_LIMITS,
           volume: volume.id,
         })
         .pipe(
@@ -550,7 +634,13 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
           }),
         ),
     );
-    return { managedFiles };
+    const snapshotted = Option.exists(
+      AllocoWorker.resultOf(ran.logs),
+      (result) => result.snapshotted === true,
+    );
+    const snapshot =
+      snapshotted && heldBytes !== null ? Option.some({ tarBytes, heldBytes }) : Option.none();
+    return { managedFiles, snapshot };
   }, Effect.scoped);
 
   /**
@@ -563,6 +653,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     volumeId: Ids.VolumeId,
     reason: string,
     copy: CopyJob,
+    checkpoint: Steps.Checkpoint<typeof CopyState.Type>,
   ) {
     const { volume, engineVolume, target } = yield* prepared(volumeId);
     const mounters = yield* readDb.read(
@@ -579,15 +670,15 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
             reason,
             record: !copy.safety,
           },
-          runCopy(context, copy, volume, engineVolume),
+          runCopy(context, copy, volume, engineVolume, checkpoint),
         )
         .pipe(Effect.catchTags({ VolumeLost: refuseLost })),
     );
     const recorded = yield* VolumeMounters.recordedOn(readDb, context);
     yield* resumeAll(context.operationId, recorded);
     if (recorded.length > 0) yield* context.recordWriterStates([]);
-    const { managedFiles } = yield* copied;
-    return { volume, managedFiles };
+    const { managedFiles, snapshot } = yield* copied;
+    return { volume, managedFiles, snapshot };
   });
 
   /**
@@ -601,10 +692,10 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     checkpoint: Steps.Checkpoint<typeof CopyState.Type>,
   ) {
     const saved = yield* checkpoint.read;
-    if (Option.isSome(saved)) return;
+    if (Option.isSome(saved) && saved.value.phase === "copied") return;
     const safety = input.kind === "safety";
     const exported = input.kind === "export";
-    const { volume, managedFiles } = yield* quietCopy(
+    const { volume, managedFiles, snapshot } = yield* quietCopy(
       context,
       input.volumeId,
       safety
@@ -624,6 +715,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
         use: exported ? "restore" : "backup",
         safety,
       },
+      checkpoint,
     );
     const release =
       input.kind === "safety" ? Effect.void : Locks.releaseForOperation(context.operationId);
@@ -642,6 +734,10 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
           managedFiles,
           seq,
           capturedAt,
+          ...Option.match(snapshot, {
+            onNone: () => ({}),
+            onSome: (taken) => ({ snapshot: { ...taken, workerImage: input.workerImage } }),
+          }),
         };
         return { result: undefined, checkpoint: { phase: "copied" as const, source } };
       }),
@@ -783,6 +879,50 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     }
   });
 
+  /**
+   * Archives the snapshot `copy` took, next to it in scratch, then removes it. Nothing mounts the
+   * volume: the worker reads the snapshot alone, so the volume may be gone by now.
+   */
+  const pack = Effect.fn("BackupSteps.pack")(function* (
+    context: Steps.StepContext,
+    input: typeof StoreInput.Type,
+    snapshot: NonNullable<CopySource["snapshot"]>,
+    checkpoint: Steps.Checkpoint<typeof StoreState.Type>,
+  ) {
+    const packed = yield* checkpoint.read;
+    if (Option.isSome(packed)) return;
+    const what =
+      input.kind === "safety"
+        ? "the safety backup before this restore"
+        : input.kind === "export"
+          ? "this export"
+          : "this backup";
+    const directory = `${scratchRoot}/${input.backupId}`;
+    yield* room
+      .admit(what, [
+        { path: scratchRoot, bytes: packedBytes(snapshot.tarBytes, snapshot.heldBytes) },
+      ])
+      .pipe(Effect.catchTags({ NoDiskRoom: noRoom }));
+    const failed = (failure: WorkerOutcome) =>
+      Effect.fail(archiveFailure(failure, "the volume's backup", "backup"));
+    yield* context
+      .runWorker({
+        kind: "backup-pack",
+        image: snapshot.workerImage,
+        entrypoint: AllocoWorker.WORKER_ENTRYPOINT,
+        command: AllocoWorker.commandOf("pack", {
+          snapshot: `/out/${SNAPSHOT}`,
+          archive: `/out/${ARCHIVE}`,
+          maxBytes: zstdBound(snapshot.tarBytes),
+        }),
+        mounts: [{ type: "folder", source: directory, target: "/out" }],
+        limits: AllocoWorker.ARCHIVE_LIMITS,
+      })
+      .pipe(Effect.catchTags({ WorkerFailed: failed, WorkerDiskCapReached: failed }));
+    yield* checkpoint.write({ phase: "packed" });
+    yield* host.removeTree(`${directory}/${SNAPSHOT}`);
+  }, Effect.scoped);
+
   const upload = Effect.fn("BackupSteps.upload")(function* (
     input: typeof StoreInput.Type,
     volume: CopySource,
@@ -829,12 +969,16 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
   const runStore = Effect.fn("BackupSteps.store")(function* (
     context: Steps.StepContext,
     input: typeof StoreInput.Type,
+    checkpoint: Steps.Checkpoint<typeof StoreState.Type>,
   ) {
     const existing = yield* readDb.read(readBackup(input.backupId));
     const volume = yield* copiedSource(context, input);
     if (Option.isNone(existing) || existing.value.state !== "done") {
       yield* insertRunning(context, input, volume);
-      const written = yield* upload(input, volume).pipe(
+      const { snapshot } = volume;
+      const packed =
+        snapshot === undefined ? Effect.void : pack(context, input, snapshot, checkpoint);
+      const written = yield* Effect.andThen(packed, upload(input, volume)).pipe(
         Effect.tapError(() => finish(context, volume, input, null)),
       );
       yield* finish(context, volume, input, written);
@@ -854,7 +998,8 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
   });
 
   const storeStep = Steps.define(StoreInput, {
-    run: runStore,
+    state: StoreState,
+    run: (context, input, checkpoint) => runStore(context, input, checkpoint),
     cleanup: (context) =>
       discardAbandonedScratch(context).pipe(Effect.andThen(putBackUnreplaced(context))),
   });

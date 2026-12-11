@@ -23,6 +23,7 @@ export const WORKER_KINDS = [
   "install-step",
   "file-helper",
   "backup-copy",
+  "backup-pack",
   "restore-check",
   "restore",
   "resolve-user",
@@ -96,6 +97,7 @@ export const KIND_DEFAULTS: { readonly [K in WorkerKind]: KindDefaults } = {
   },
   "file-helper": helper(FILE_HELPER_MS),
   "backup-copy": { ...helper(360 * MINUTE_MS, ["DAC_READ_SEARCH"]), root: true },
+  "backup-pack": { ...helper(360 * MINUTE_MS), root: true },
   "restore-check": helper(360 * MINUTE_MS),
   restore: helper(360 * MINUTE_MS),
   "resolve-user": { ...helper(MINUTE_MS), root: true },
@@ -177,6 +179,7 @@ const CONTAINER_ROOT = { uid: Ownership.containerUid(0), gid: Ownership.containe
 const ROOT_REASONS: Partial<Record<WorkerKind, string>> = {
   "hand-over": "runs as root to hand the volume over",
   "backup-copy": "runs as root to read the whole volume",
+  "backup-pack": "runs as root to read the snapshot its backup-copy took",
   seed: "runs as root to copy an image's files",
   "resolve-user": "runs as root to read an image's user database",
   "restore-shared": "runs as root to restore a shared volume",

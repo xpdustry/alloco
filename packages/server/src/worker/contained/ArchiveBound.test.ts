@@ -99,7 +99,7 @@ const measured = Effect.fn("measured")(function* (root: string) {
   const archive = NodePath.join(NodePath.dirname(root), "archive.tar.zst");
   const maxBytes = zstdBound(tally.bytes());
   yield* Effect.promise(() =>
-    backup({ volume: root, archive, exclude: [], leaveOut: [], maxBytes }),
+    backup({ volume: root, archive, exclude: [], leaveOut: [], maxBytes, snapshot: null }),
   );
   assert.isAtMost(NodeFS.statSync(archive).size, maxBytes);
   const written = NodeZlib.zstdDecompressSync(NodeFS.readFileSync(archive)).byteLength;
@@ -171,7 +171,14 @@ describe("archiveTally", () => {
       yield* Walks.measure(root, undefined, tally.visit);
       const archive = NodePath.join(NodePath.dirname(root), "archive.tar");
       const failed = yield* Effect.promise(() =>
-        backup({ volume: root, archive, exclude: [], leaveOut: [], maxBytes: tally.bytes() })
+        backup({
+          volume: root,
+          archive,
+          exclude: [],
+          leaveOut: [],
+          maxBytes: tally.bytes(),
+          snapshot: null,
+        })
           .then(() => "")
           .catch((error: unknown) => (error instanceof Error ? error.message : String(error))),
       );

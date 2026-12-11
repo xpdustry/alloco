@@ -34,6 +34,12 @@ const GiB = 1024 * 1024 * 1024;
 /** Resource limits for archive workers (~250 bytes/path tracked in memory). */
 export const ARCHIVE_LIMITS = { cpuMillis: 1000, memoryBytes: GiB, pidsLimit: 64 };
 
+/**
+ * A backup's copy: two CPUs, for the tar and zstd's threads, as its writers wait on it frozen and
+ * use none of theirs meanwhile.
+ */
+export const COPY_LIMITS = { ...ARCHIVE_LIMITS, cpuMillis: 2000 };
+
 export const commandOf = <J extends JobName>(
   job: J,
   input: (typeof JOBS)[J]["Encoded"],
@@ -55,6 +61,8 @@ export const Result = Schema.Struct({
   skipped: Schema.optional(Skipped),
   /** For failed restores: whether the volume was changed. Absent means it may have been. */
   mutated: Schema.optional(Schema.Boolean),
+  /** For backups: whether the copy is a snapshot for `pack` to archive. */
+  snapshotted: Schema.optional(Schema.Boolean),
   /** For seeds: false when an optional seed path was absent from the image. */
   seeded: Schema.optional(Schema.Boolean),
   bytes: Schema.optional(Schema.Int),

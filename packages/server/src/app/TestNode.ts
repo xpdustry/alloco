@@ -222,13 +222,13 @@ export const volumeIn = Effect.fn("volumeIn")(function* (
   project: Ids.ProjectId,
   name: string,
   workerImage = WORKER,
-  sharing: { readonly shareGroupGid?: number } = {},
+  options: { readonly shareGroupGid?: number; readonly capBytes?: number } = {},
 ) {
   const volume = yield* node
     .send(`/v1/projects/${project}/volumes`, {
       method: "POST",
       cookie: node.cookie,
-      json: { name, capBytes: 64 * MiB, ownerUid: 1000, ownerGid: 1000, ...sharing },
+      json: { name, capBytes: 64 * MiB, ownerUid: 1000, ownerGid: 1000, ...options },
     })
     .pipe(Effect.flatMap((sent) => as(Runtime.Volume)(sent.json)));
   const readDb = yield* ReadDb;

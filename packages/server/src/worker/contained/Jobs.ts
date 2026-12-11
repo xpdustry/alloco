@@ -19,8 +19,21 @@ const BackupJob = Schema.Struct({
   leaveOut: Schema.Array(Schema.String),
   /** The most the compressed archive may take: what the host reserved for it. */
   maxBytes: Schema.NullOr(Schema.Int),
+  /**
+   * Where to clone the volume for a later `pack` instead of archiving it, if the filesystem can
+   * clone; `null` always archives.
+   */
+  snapshot: Schema.NullOr(Schema.String),
 });
 export type BackupJob = typeof BackupJob.Type;
+
+/** Archives the snapshot a `backup` took, as that backup would have. */
+const PackJob = Schema.Struct({
+  snapshot: Schema.String,
+  archive: Schema.String,
+  maxBytes: Schema.NullOr(Schema.Int),
+});
+export type PackJob = typeof PackJob.Type;
 
 /** What a restore checks before it changes anything. */
 const ArchiveCheck = {
@@ -106,6 +119,7 @@ export type ResolveUserJob = typeof ResolveUserJob.Type;
 
 export const JOBS = {
   backup: BackupJob,
+  pack: PackJob,
   check: CheckJob,
   restore: RestoreJob,
   seed: SeedJob,
