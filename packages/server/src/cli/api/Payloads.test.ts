@@ -568,6 +568,10 @@ describe("cli/api payloads", () => {
       for (const [argv, query] of [
         [["history", "list", "--project", PROJECT], `scope=project%3A${PROJECT}`],
         [["history", "list", "--node"], "scope=node"],
+        [
+          ["history", "list", "--project", PROJECT, "--category", "domains", "--search", "demo"],
+          "category=domains&search=demo",
+        ],
       ] as const) {
         const fake = answering({});
         yield* alloco(argv, fake);

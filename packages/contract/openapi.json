@@ -12786,6 +12786,22 @@
             "required": true
           },
           {
+            "name": "category",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/HistoryCategory"
+            },
+            "required": false
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/HistorySearch"
+            },
+            "required": false
+          },
+          {
             "name": "before",
             "in": "query",
             "schema": {
@@ -27702,6 +27718,26 @@
         ],
         "additionalProperties": false,
         "description": "Who `actor` names, as people read it: a person's username, or a token's name with its owner's username in `ownerName`."
+      },
+      "HistorySearch": {
+        "type": "string",
+        "pattern": "\\S",
+        "maxLength": 128,
+        "description": "Match an actor, project, server, event or recorded detail before pagination."
+      },
+      "HistoryCategory": {
+        "type": "string",
+        "enum": [
+          "servers",
+          "failures",
+          "projects",
+          "domains",
+          "access",
+          "commands",
+          "storage",
+          "system"
+        ],
+        "description": "Filter events by type. Server events include failures and warnings."
       },
       "Operation": {
         "type": "object",

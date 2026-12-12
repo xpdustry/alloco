@@ -13,6 +13,8 @@ export class HistoryGroup extends HttpApiGroup.make("history")
     HttpApiEndpoint.get("listHistory", "/history", {
       query: {
         scope: Place,
+        category: Schema.optional(History.HistoryCategory),
+        search: Schema.optional(History.HistorySearch),
         before: Schema.optional(Ids.HistoryEntryId),
         limit: Schema.optional(Query.pageLimit),
       },

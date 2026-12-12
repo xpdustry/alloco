@@ -4,6 +4,21 @@ import * as Schema from "effect/Schema";
 import { Actor } from "./Access.ts";
 import { Cursor } from "./Events.ts";
 import * as Ids from "./Ids.ts";
+import * as HistoryVerbs from "./pure/HistoryVerbs.ts";
+
+export const HistoryCategory = Schema.Literals(HistoryVerbs.categories).annotate({
+  identifier: "HistoryCategory",
+  description: "Filter events by type. Server events include failures and warnings.",
+});
+export type HistoryCategory = typeof HistoryCategory.Type;
+
+export const HistorySearch = Schema.String.check(
+  Schema.isPattern(/\S/u),
+  Schema.isMaxLength(HistoryVerbs.SEARCH_LIMIT),
+).annotate({
+  identifier: "HistorySearch",
+  description: "Match an actor, project, server, event or recorded detail before pagination.",
+});
 
 const Detail = Schema.Record(
   Schema.String,

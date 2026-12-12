@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import { SqlClient } from "effect/sql";
 
 import { ADMIN } from "#access/TestAccess.ts";
+import { appendHistory } from "#lifecycle/reconciler/ReconcileRows.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -218,6 +219,100 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
   });
 
   describe("GET /v1/history", () => {
+    it.effect("finds restart pairs, event wording and non-ASCII details", () =>
+      withOperations(({ send, cookie, first }) =>
+        Effect.gen(function* () {
+          const commits = yield* CommitCoordinator;
+          const entry = { unitId: first.id, actor: "system" };
+          yield* commits.commit(
+            Effect.gen(function* () {
+              const stop = yield* appendHistory({
+                ...entry,
+                at: 1,
+                verb: "unit.stop",
+                detail: { reason: "Restarting." },
+              });
+              const start = yield* appendHistory({
+                ...entry,
+                at: 2,
+                verb: "unit.start",
+                detail: {},
+              });
+              const failure = yield* appendHistory({
+                ...entry,
+                at: 3,
+                verb: "unit.start.failed",
+                detail: { reason: "Équipe unavailable" },
+              });
+              const command = yield* appendHistory({
+                ...entry,
+                at: 4,
+                verb: "unit.exec",
+                detail: { program: "java" },
+              });
+              const unrelated = yield* appendHistory({
+                ...entry,
+                at: 5,
+                verb: "unit.start",
+                detail: {},
+              });
+              return { result: undefined, events: [stop, start, failure, command, unrelated] };
+            }),
+          );
+          const path = `/v1/history?scope=${Access.unitScope(first.id)}&search=`;
+          const verbs = (words: string) =>
+            send(path + encodeURIComponent(words), { cookie }).pipe(
+              Effect.flatMap((sent) => decodeHistory(sent.json)),
+              Effect.map((page) => page.entries.map((row) => row.verb)),
+            );
+          const restart = yield* verbs("restarted");
+          assert.deepStrictEqual(restart, ["unit.start", "unit.stop"]);
+          const failed = yield* verbs("alloco failed to start Équipe unavailable");
+          assert.deepStrictEqual(failed, ["unit.start.failed"]);
+          const ran = yield* verbs("ran a command");
+          assert.deepStrictEqual(ran, ["unit.exec"]);
+          yield* answersProblem(send(path + "%20", { cookie }), 400);
+        }),
+      ),
+    );
+
+    it.effect("filters visible entries before taking each page", () =>
+      withOperations(({ send, cookie, org, project, first, second }) =>
+        Effect.gen(function* () {
+          const path = `/v1/history?scope=${Access.orgScope(org)}`;
+          const page = (query: string, who = cookie) =>
+            send(path + query, { cookie: who }).pipe(
+              Effect.flatMap((sent) => decodeHistory(sent.json)),
+            );
+          const events = yield* page("&category=servers&search=CREATED&limit=1");
+          assert.lengthOf(events.entries, 1);
+          assert.isNotNull(events.nextBefore);
+          const older = yield* page(
+            `&category=servers&search=CREATED&limit=1&before=${events.nextBefore}`,
+          );
+          assert.isNull(older.nextBefore);
+          assert.sameMembers(
+            [...events.entries, ...older.entries].map((entry) => entry.unitId),
+            [first.id, second.id],
+          );
+          const matching = yield* page(`&search=${ADMIN.username}+second&category=servers`);
+          assert.deepStrictEqual(
+            matching.entries.map((entry) => entry.unitId),
+            [second.id],
+          );
+          const creation = yield* page(`&search=${project.name}&category=projects&limit=1`);
+          assert.strictEqual(creation.entries[0]?.verb, "project.created");
+          assert.isEmpty((yield* page("&search=%25")).entries);
+          yield* answersProblem(send(path + "&category=missing", { cookie }), 400);
+          yield* answersProblem(send(path + "&search=" + "a".repeat(129), { cookie }), 400);
+          yield* inviteBob(send, cookie, Access.unitScope(second.id));
+          const bob = yield* signIn(send, "bob");
+          assert.isEmpty((yield* page("&search=first", bob)).entries);
+          assert.isEmpty((yield* page("&category=projects", bob)).entries);
+        }),
+      ),
+    );
+
     it.effect("pages the entries filed where the caller reads, newest first", () =>
       withOperations(({ send, cookie, org, first, second, stuck }) =>
         Effect.gen(function* () {
@@ -390,6 +485,19 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
             ),
           );
           const present = yield* names;
+          const matches = (search: string) =>
+            send(`/v1/history?scope=${Access.projectScope(project.id)}&search=${search}`, {
+              cookie,
+            }).pipe(
+              Effect.flatMap((sent) => decodeHistory(sent.json)),
+              Effect.map((page) => page.entries.length),
+            );
+          const byOwner = yield* matches("bob");
+          assert.strictEqual(byOwner, 2);
+          const byToken = yield* matches("bob-bot");
+          assert.strictEqual(byToken, 1);
+          const byDecision = yield* matches("abandon");
+          assert.strictEqual(byDecision, 2);
           assert.sameDeepMembers(present, [
             [first.id, { name: "bob", ownerName: null }],
             [second.id, { name: "bob-bot", ownerName: "bob" }],
@@ -404,6 +512,8 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
             ),
           );
           const gone = yield* names;
+          const byRemovedName = yield* matches("bob");
+          assert.strictEqual(byRemovedName, 0);
           assert.sameDeepMembers(gone, [
             [first.id, null],
             [second.id, null],

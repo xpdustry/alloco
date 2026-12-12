@@ -746,6 +746,8 @@ const historyList = Tool.make("alloco_history_list", {
     scope: Runtime.Place.annotate({
       description: "Scope: org:<id>, project:<id>, unit:<id>, or node.",
     }),
+    category: Schema.optionalKey(History.HistoryCategory),
+    search: Schema.optionalKey(History.HistorySearch),
     before: Schema.optionalKey(
       Ids.HistoryEntryId.annotate({ description: "Pagination cursor from nextBefore (his_...)." }),
     ),
