@@ -143,13 +143,26 @@ const SETUP: Readonly<
   done: { label: "Set up", tone: "ok", icon: Play },
 };
 
-export const unitView = (unit: Pick<Unit, "observedState" | "setup">) =>
-  unit.setup === null
-    ? {
-        ...stateView(unit.observedState),
-        icon: unit.observedState === null ? CircleDashed : STATE_ICON[unit.observedState],
-      }
-    : SETUP[unit.setup.state];
+export const isRunning = (unit: Unit) => unit.setup === null && unit.observedState === "running";
+
+export const unexpectedStop = (unit: Unit) =>
+  unit.observedState === "stopped" && unit.wantedState === "running" ? unit.runtime.cause : null;
+
+export const unitView = (unit: Unit) => {
+  if (unit.setup !== null) return SETUP[unit.setup.state];
+  if (unexpectedStop(unit) !== null) {
+    return { label: "Unexpected stop", tone: "warn", icon: TriangleAlert } as const;
+  }
+  return {
+    ...stateView(unit.observedState),
+    icon: unit.observedState === null ? CircleDashed : STATE_ICON[unit.observedState],
+  };
+};
+
+export const needsAttention = (unit: Unit) => {
+  const { tone } = unitView(unit);
+  return tone === "warn" || tone === "danger";
+};
 
 export function StateBadge({
   unit,

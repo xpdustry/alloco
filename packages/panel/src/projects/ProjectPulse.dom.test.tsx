@@ -7,6 +7,9 @@ import type { ProjectPulse, SortKey } from "../units/telemetry.ts";
 import { PulseStrip } from "./ProjectPulse.tsx";
 
 const PULSE: ProjectPulse = {
+  active: 2,
+  reporting: 2,
+  reportingRate: 2,
   cpu: { used: 4.2, held: 14 },
   memory: { used: 7.9 * Bytes.GiB, held: 13.5 * Bytes.GiB },
   rate: { rxBytesPerSec: 1.8 * Bytes.MiB, txBytesPerSec: 1.4 * Bytes.MiB },
@@ -49,9 +52,9 @@ describe("PulseStrip", () => {
     const [cpu, memory] = host.querySelectorAll("button");
     await act(async () => cpu?.click());
     expect(pressed(host)).toHaveLength(1);
-    expect(pressed(host)[0]).toContain("Project CPU");
+    expect(pressed(host)[0]).toContain("CPU");
     await act(async () => memory?.click());
-    expect(pressed(host)[0]).toContain("Project memory");
+    expect(pressed(host)[0]).toContain("Memory");
     await act(async () => memory?.click());
     expect(pressed(host)).toEqual([]);
   });

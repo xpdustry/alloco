@@ -1,24 +1,22 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Folder, Plus, Search } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Folder, FolderPlus, Plus } from "lucide-react";
+import { useState } from "react";
 
 import { useCapabilities, useCapability } from "../api/capabilities.ts";
 import { orgQuery } from "../api/catalog.ts";
-import { useLatestSamples } from "../api/events.ts";
-import { historyQuery } from "../api/operations.ts";
-import { Feed } from "../history/Feed.tsx";
-import { CardLinkHeader } from "../navigation/CardLinkHeader.tsx";
+import { useSampleHistories } from "../api/events.ts";
+import { answered } from "../api/remote.ts";
 import { useMe } from "../navigation/me.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { pinnedFirst, togglePin, usePins } from "../pins/pins.ts";
 import { lookOf, useLooks } from "../projects/look.ts";
-import { unitNamesOf, useOrgUnits, type ProjectUnits } from "../projects/orgUnits.ts";
+import { useOrgUnits, type ProjectUnits } from "../projects/orgUnits.ts";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
+import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
-import { Card, CardContent } from "../ui/shadcn/card.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,28 +26,36 @@ import {
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
-import { Kbd } from "../ui/shadcn/kbd.tsx";
+import { StatusDot } from "../ui/StatusDot.tsx";
+import { unitView } from "../units/UnitState.tsx";
 import { ProjectTile, summarise, type Summary } from "./ProjectTile.tsx";
 
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
-
-const subtitleOf = (summaries: ReadonlyArray<Summary>) => {
-  const units = summaries.reduce((total, each) => total + each.units.length, 0);
-  const running = summaries.reduce((total, each) => total + each.running, 0);
-  const unread = summaries.filter((each) => each.read === "failed").length;
-  if (unread === 0) {
-    return [
-      `${running} of ${plural(units, "server")} running`,
-      plural(summaries.length, "project"),
-    ];
-  }
-  return [
-    `${plural(unread, "project")} failed to load`,
-    ...(units === 0 ? [] : [`${running} of ${plural(units, "server")} running`]),
-    plural(summaries.length, "project"),
-  ];
-};
+function ServerCounts({ summaries }: { readonly summaries: ReadonlyArray<Summary> }) {
+  if (summaries.some((summary) => summary.read === "loading")) return "Loading servers…";
+  const failed = summaries.filter((summary) => summary.read === "failed").length;
+  const counts = Map.groupBy(summaries.flatMap((summary) => summary.units).map(unitView), (view) =>
+    view.label.toLowerCase(),
+  );
+  if (counts.size === 0 && failed === 0) return "No servers yet";
+  return (
+    <>
+      {failed > 0 ? (
+        <span className="text-warning-foreground">
+          {failed} {failed === 1 ? "project" : "projects"} failed to load
+        </span>
+      ) : null}
+      {[...counts]
+        .toSorted(([a], [b]) => Number(b === "running") - Number(a === "running"))
+        .map(([state, units]) => (
+          <span key={state} className="inline-flex items-center gap-1.5">
+            <StatusDot tone={units[0]?.tone ?? "idle"} className="size-1.5" />
+            {units.length}{" "}
+            {state === "unexpected stop" && units.length > 1 ? "unexpected stops" : state}
+          </span>
+        ))}
+    </>
+  );
+}
 
 interface Shown {
   readonly summary: Summary;
@@ -65,10 +71,6 @@ const filter = (summaries: ReadonlyArray<Summary>, needle: string): ReadonlyArra
   });
 };
 
-const isTyping = (target: EventTarget | null) =>
-  target instanceof HTMLElement &&
-  (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
-
 /** With no project yet, New server starts by naming one, so a first server is one click away. */
 function FirstServer({ org }: { readonly org: string }) {
   const gate = useCapability({ action: "project.create", targets: { org } });
@@ -76,7 +78,7 @@ function FirstServer({ org }: { readonly org: string }) {
   if (!gate.allowed) return null;
   return (
     <>
-      <Button onClick={() => setNaming(true)}>
+      <Button variant="brand" onClick={() => setNaming(true)}>
         <Plus />
         New server
       </Button>
@@ -104,7 +106,7 @@ function NewServer({
   if (only === undefined) return null;
   if (allowed.length === 1) {
     return (
-      <Button onClick={() => navigate(paths.newServer(org, only.project.id))}>
+      <Button variant="brand" onClick={() => navigate(paths.newServer(org, only.project.id))}>
         <Plus />
         New server
       </Button>
@@ -112,7 +114,7 @@ function NewServer({
   }
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button />}>
+      <DropdownMenuTrigger render={<Button variant="brand" />}>
         <Plus />
         New server
       </DropdownMenuTrigger>
@@ -131,31 +133,6 @@ function NewServer({
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
-  );
-}
-
-function Activity({
-  org,
-  rows,
-}: {
-  readonly org: string;
-  readonly rows: ReadonlyArray<ProjectUnits>;
-}) {
-  const history = useInfiniteQuery(historyQuery(`org:${org}`));
-  return (
-    <Card className="gap-0 py-0">
-      <CardLinkHeader to={paths.history(org)}>Activity</CardLinkHeader>
-      <CardContent className="px-3 py-4">
-        <Loaded query={history}>
-          {(data) => (
-            <Feed
-              entries={data.pages.flatMap((page) => page.entries).slice(0, 4)}
-              units={unitNamesOf(org, rows)}
-            />
-          )}
-        </Loaded>
-      </CardContent>
-    </Card>
   );
 }
 
@@ -183,7 +160,7 @@ function Tiles({
   const looks = useLooks();
   if (shown.length > 0) {
     return (
-      <div className="grid grid-tiles gap-3">
+      <div className="grid gap-3 @xl:grid-cols-2 @min-[58rem]:grid-cols-3 @min-[82rem]:grid-cols-4">
         {shown.map(({ summary, only }) => (
           <ProjectTile
             key={summary.project.id}
@@ -201,7 +178,7 @@ function Tiles({
   }
   if (total > 0) {
     return (
-      <p className="py-6 text-center text-sm text-muted-foreground">
+      <p className="py-6 text-center text-sm wrap-anywhere text-muted-foreground">
         No projects or servers match “{query.trim()}”.
       </p>
     );
@@ -228,31 +205,19 @@ export function Home({ org }: { readonly org: string }) {
   const organisation = useQuery(orgQuery(org));
   const person = useMe().person.id;
   const pins = usePins(person);
-  const { projects, rows } = useOrgUnits(org);
+  const { projects, projectsRead, rows } = useOrgUnits(org);
   const createProject = useCapability({ action: "project.create", targets: { org } });
   const [addingProject, setAddingProject] = useState(false);
-  const samples = useLatestSamples();
+  const samples = useSampleHistories();
   const all = rows.map((row) => summarise(row.project, row.read, samples));
   const summaries = pinnedFirst(all, pins, (each) => each.project.id);
   const [query, setQuery] = useState("");
-  const input = useRef<HTMLInputElement>(null);
   const needle = query.trim().toLowerCase();
   const shown = filter(summaries, needle);
 
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- `/` focuses the filter from anywhere on the page, a window-level key binding.
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "/" || isTyping(event.target)) return;
-      event.preventDefault();
-      input.current?.focus();
-    };
-    globalThis.addEventListener("keydown", onKey);
-    return () => globalThis.removeEventListener("keydown", onKey);
-  }, []);
-
   const openFirst = () => {
     const [first] = shown;
-    if (first === undefined) return;
+    if (needle === "" || first === undefined) return;
     const unit = first.summary.units.find((each) => first.only?.has(each.id) === true);
     navigate(
       unit === undefined
@@ -263,64 +228,65 @@ export function Home({ org }: { readonly org: string }) {
 
   return (
     <Page
-      title={organisation.data?.organisation.name ?? "Home"}
-      description={subtitleOf(all).map((part) => (
-        <span key={part}>{part}</span>
-      ))}
-      actions={
-        <>
-          {createProject.allowed ? (
-            <Button variant="outline" onClick={() => setAddingProject(true)}>
-              <Plus />
-              New project
+      headerClassName="lake-header min-h-18 justify-center sm:min-h-22 rounded-xl px-4 py-2 ring-1 ring-foreground/10 sm:justify-start sm:px-5"
+      title={
+        <span className="text-2xl font-bold tracking-tight sm:text-3xl">
+          {organisation.data?.organisation.name ?? "Home"}
+        </span>
+      }
+      description={
+        answered(projectsRead) ? (
+          <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-medium text-foreground text-shadow-background text-shadow-sm sm:text-sm">
+            <ServerCounts summaries={all} />
+          </span>
+        ) : undefined
+      }
+    >
+      <section className="@container flex min-w-0 flex-col gap-3" aria-label="Projects">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="mr-auto flex items-center gap-2 text-lg font-heading tracking-heading">
+            Projects
+            {summaries.length > 0 ? (
+              <span className="text-sm font-normal text-muted-foreground tabular-nums">
+                {shown.length}
+              </span>
+            ) : null}
+          </h2>
+          <QuickFilter
+            label="Filter projects and servers"
+            className="order-last @2xl:order-none @2xl:w-64"
+            value={query}
+            onChange={setQuery}
+            onOpenFirst={openFirst}
+          />
+          {createProject.allowed && projectsRead.state !== "empty" ? (
+            <Button
+              variant="outline"
+              aria-label="New project"
+              onClick={() => setAddingProject(true)}
+            >
+              <FolderPlus />
+              <span className="hidden @min-[22rem]:inline">New project</span>
             </Button>
           ) : null}
           <NewServer org={org} rows={rows} loaded={projects.data !== undefined} />
-        </>
-      }
-    >
-      <div className="grid items-start gap-6 lg:grid-rail">
-        <div className="flex min-w-0 flex-col gap-4">
-          <InputGroup className="h-10">
-            <InputGroupAddon>
-              <Search />
-            </InputGroupAddon>
-            <InputGroupInput
-              ref={input}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") openFirst();
-                if (event.key === "Escape") setQuery("");
-              }}
-              placeholder="Filter projects and servers"
-              aria-label="Filter projects and servers"
-              enterKeyHint="go"
-            />
-            <InputGroupAddon align="inline-end" className="hidden md:flex">
-              <Kbd>/</Kbd>
-            </InputGroupAddon>
-          </InputGroup>
-          <Loaded query={projects}>
-            {() => (
-              <Tiles
-                org={org}
-                shown={shown}
-                needle={needle}
-                query={query}
-                total={summaries.length}
-                pins={pins}
-                person={person}
-                canCreateProject={createProject.allowed}
-                onCreateProject={() => setAddingProject(true)}
-              />
-            )}
-          </Loaded>
         </div>
-        <aside className="flex min-w-0 flex-col gap-6" aria-label="Activity">
-          <Activity org={org} rows={rows} />
-        </aside>
-      </div>
+        <Loaded query={projects}>
+          {() => (
+            <Tiles
+              org={org}
+              shown={shown}
+              needle={needle}
+              query={query}
+              total={summaries.length}
+              pins={pins}
+              person={person}
+              canCreateProject={createProject.allowed}
+              onCreateProject={() => setAddingProject(true)}
+            />
+          )}
+        </Loaded>
+      </section>
       {addingProject ? (
         <NewProjectDialog org={org} onClose={() => setAddingProject(false)} />
       ) : null}

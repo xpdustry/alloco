@@ -315,20 +315,63 @@
   gap: inherit;
 }
 
-/* Home: project tiles of at least 15 rem, and the content beside a 20 rem rail. */
-@utility grid-tiles {
-  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+/* Lac aux Caïmans, Yamoussoukro. Keep the reflection in view as the header narrows. */
+@utility lake-header {
+  background-color: var(--sidebar);
+  background-image:
+    linear-gradient(
+      to right,
+      var(--sidebar) 12%,
+      color-mix(in srgb, var(--sidebar) 82%, transparent) max(10.75rem, 26%),
+      transparent max(14.5rem, 68%)
+    ),
+    url("./home/lac-aux-caimans.png");
+  background-size: cover;
+  background-position: 73% center;
+  @media (width < 40rem) {
+    background-position: 74.5% center;
+  }
 }
-@utility grid-rail {
-  grid-template-columns: minmax(0, 1fr) 20rem;
+@utility grid-cols-label-value {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
-/* Server cards of at least 18 rem. */
-@utility grid-cards {
-  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+/* Between phone and desktop, the address spans Server and Status on a second line. */
+@utility grid-servers {
+  display: grid;
+  grid-template-columns: minmax(10.5rem, 1fr) 8rem minmax(3rem, 0.4fr) minmax(4rem, 0.5fr) 5.5rem;
+  column-gap: 0.75rem;
+  padding-inline: 0.75rem;
+}
+/* Keep each server reachable, even when a project needs several rows. */
+@utility grid-health {
+  grid-template-columns: repeat(auto-fit, minmax(1rem, 1fr));
 }
 /* Files: the tree, then the pane. */
 @utility grid-cols-files {
-  grid-template-columns: 18rem minmax(0, 1fr);
+  grid-template-columns: clamp(14rem, 26%, 17rem) minmax(0, 1fr);
+}
+/* In narrow tables the column headers double as a compact sort bar. */
+@utility compact-sort {
+  &,
+  & > tbody {
+    display: block;
+  }
+  & > thead {
+    @apply sticky top-0 z-10 block;
+  }
+  & > thead > tr {
+    @apply flex items-center border-b bg-card;
+  }
+  & > thead > tr::before {
+    @apply pl-3 text-xs text-muted-foreground;
+    content: "Sort by";
+  }
+  & th {
+    @apply flex w-auto items-center px-2 after:hidden;
+  }
+  & th button {
+    flex-direction: row;
+  }
 }
 /* The Files card from md up: the screen less the shell's frame and a server page's header, tabs and padding. */
 @utility h-files {
@@ -361,9 +404,11 @@
     transparent
   );
 }
-/* A volume row: identity, usage, backup policy, menu; on a phone identity and menu, the rest under. */
+/* Shared tracks for volume names, mounts, disk usage, backup policies and actions. */
 @utility grid-cols-volume {
-  grid-template-columns: minmax(0, 1fr) 10rem 14rem 2rem;
+  grid-template-columns:
+    minmax(0, 1fr) minmax(0, 1.15fr) minmax(10rem, 1.1fr)
+    minmax(9rem, 0.9fr) 1.75rem;
 }
 /* What stopped servers keep, as Strawhat draws what is set aside. */
 @utility bg-hatch {
@@ -400,7 +445,6 @@
 @utility grid-cols-member {
   grid-template-columns: minmax(0, 1fr) 11rem 15rem 7rem 2rem;
 }
-/* A scoped Access tab row: person, role badge, place held on. */
 @utility grid-cols-activity {
   grid-template-columns: 1.75rem minmax(0, 1fr) 1rem;
 }
@@ -421,8 +465,12 @@
   }
 }
 
+/* Each grant pairs a role with its scope. Keep its date on the same row. */
+@utility grid-cols-access-compact {
+  grid-template-columns: minmax(0, 2fr) minmax(11.25rem, 3fr);
+}
 @utility grid-cols-access {
-  grid-template-columns: minmax(0, 1fr) 10rem 15rem;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 6rem;
 }
 @utility grid-cols-volume-phone {
   grid-template-columns: minmax(0, 1fr) 2rem;

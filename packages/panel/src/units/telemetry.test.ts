@@ -91,14 +91,18 @@ describe("formatting", () => {
     expect(formatPair("0 B", "1 GiB")).toBe("0 / 1 GiB");
   });
 
-  it("formats uptime compactly", () => {
+  it("shows one completed unit of uptime, keeping hours through the second day", () => {
     const now = T0 + 1000;
     const since = (ms: number) => new Date(now - ms).toISOString();
-    expect(formatUptime(since(30_000), now)).toBe("up <1m");
-    expect(formatUptime(since(4 * 60_000), now)).toBe("up 4m");
-    expect(formatUptime(since((3 * 60 + 12) * 60_000), now)).toBe("up 3h 12m");
-    expect(formatUptime(since((4 * 24 + 18) * 3_600_000 + 59 * 60_000), now)).toBe("up 4d 18h");
-    expect(formatUptime(since(-5000), now)).toBe("up <1m");
+    const hour = 3_600_000;
+    expect(formatUptime(since(-5000), now)).toBe("<1m");
+    expect(formatUptime(since(30_000), now)).toBe("<1m");
+    expect(formatUptime(since(4 * 60_000), now)).toBe("4m");
+    expect(formatUptime(since(hour), now)).toBe("1h");
+    expect(formatUptime(since(48 * hour - 1), now)).toBe("47h");
+    expect(formatUptime(since(48 * hour), now)).toBe("2d");
+    expect(formatUptime(since((4 * 24 + 18) * hour), now)).toBe("4d");
+    expect(formatUptime("invalid", now)).toBe("–");
   });
 });
 
@@ -128,6 +132,26 @@ describe("pulseOf", () => {
     expect(pulse.memory.used).toBe(1.5 * Bytes.GiB);
     expect(pulse.memory.held).toBe(4 * Bytes.GiB);
     expect(pulse.rate).toEqual({ rxBytesPerSec: 2000, txBytesPerSec: 1000 });
+  });
+
+  it("distinguishes missing readings from measured zero", () => {
+    const waiting = pulseOf([unit("a")], new Map());
+    expect(waiting.reporting).toBe(0);
+    expect(waiting.rate).toBeNull();
+    const first = pulseOf([unit("a")], new Map([["a", [sample(0)]]]));
+    expect(first.reporting).toBe(1);
+    expect(first.rate).toBeNull();
+    const idle = pulseOf([unit("a")], new Map([["a", [sample(0), sample(2)]]]));
+    expect(idle.rate).toEqual({ rxBytesPerSec: 0, txBytesPerSec: 0 });
+  });
+
+  it("only counts limits from servers reporting usage", () => {
+    const pulse = pulseOf([unit("a"), unit("b")], new Map([["a", [sample(0), sample(2)]]]));
+    expect(pulse.active).toBe(2);
+    expect(pulse.reporting).toBe(1);
+    expect(pulse.reportingRate).toBe(1);
+    expect(pulse.cpu).toEqual({ used: 0.5, held: 2 });
+    expect(pulse.memory).toEqual({ used: Bytes.GiB, held: 2 * Bytes.GiB });
   });
 
   it("reads zero with nothing running", () => {

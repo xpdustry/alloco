@@ -28,6 +28,8 @@ export const liveRate = (history: ReadonlyArray<Sample>): Rate | null => {
   return seconds > 0 ? { rxBytesPerSec: rx / seconds, txBytesPerSec: tx / seconds } : null;
 };
 
+export const totalRate = (rate: Rate) => rate.rxBytesPerSec + rate.txBytesPerSec;
+
 export const formatRate = (bytesPerSec: number) => `${Bytes.format(bytesPerSec)}/s`;
 
 /** `1.2 / 2 GiB` when both sides share a unit, `983 MiB / 2 GiB` otherwise. */
@@ -43,10 +45,11 @@ const DAY = 24 * HOUR;
 
 export const formatUptime = (startedAt: string, now: number) => {
   const up = Math.max(0, now - Date.parse(startedAt));
-  if (up < MINUTE) return "up <1m";
-  if (up < HOUR) return `up ${Math.floor(up / MINUTE)}m`;
-  if (up < DAY) return `up ${Math.floor(up / HOUR)}h ${Math.floor((up % HOUR) / MINUTE)}m`;
-  return `up ${Math.floor(up / DAY)}d ${Math.floor((up % DAY) / HOUR)}h`;
+  if (!Number.isFinite(up)) return "–";
+  if (up < MINUTE) return "<1m";
+  if (up < HOUR) return `${Math.floor(up / MINUTE)}m`;
+  if (up < 2 * DAY) return `${Math.floor(up / HOUR)}h`;
+  return `${Math.floor(up / DAY)}d`;
 };
 
 export const cpuCap = (unit: Unit) => unit.limits.cpuMillis / 1000;
@@ -84,7 +87,10 @@ interface Share {
 export interface ProjectPulse {
   readonly cpu: Share;
   readonly memory: Share;
-  readonly rate: Rate;
+  readonly rate: Rate | null;
+  readonly active: number;
+  readonly reporting: number;
+  readonly reportingRate: number;
 }
 
 export const shareOf = (part: Share) => (part.held > 0 ? part.used / part.held : 0);
@@ -94,26 +100,31 @@ export const pulseOf = (
   histories: ReadonlyMap<string, ReadonlyArray<Sample>>,
 ): ProjectPulse => {
   const on = units.filter((unit) => isActive(unit.observedState));
-  const runs = on.map((unit) => currentRun(unit, histories.get(unit.id)));
-  const total = (pick: (sample: Sample) => number) =>
-    runs.reduce((sum, run) => {
-      const last = run.at(-1);
-      return sum + (last === undefined ? 0 : pick(last));
-    }, 0);
-  const live = runs.map(liveRate);
+  const readings = on.flatMap((unit) => {
+    const run = currentRun(unit, histories.get(unit.id));
+    const sample = run.at(-1);
+    return sample === undefined ? [] : [{ unit, sample, rate: liveRate(run) }];
+  });
+  const rates = readings.flatMap(({ rate }) => (rate === null ? [] : [rate]));
   return {
+    active: on.length,
+    reporting: readings.length,
+    reportingRate: rates.length,
     cpu: {
-      used: total((sample) => sample.cpuCores),
-      held: on.reduce((sum, unit) => sum + cpuCap(unit), 0),
+      used: readings.reduce((sum, { sample }) => sum + sample.cpuCores, 0),
+      held: readings.reduce((sum, { unit }) => sum + cpuCap(unit), 0),
     },
     memory: {
-      used: total((sample) => sample.memoryBytes),
-      held: on.reduce((sum, unit) => sum + memoryCap(unit), 0),
+      used: readings.reduce((sum, { sample }) => sum + sample.memoryBytes, 0),
+      held: readings.reduce((sum, { unit }) => sum + memoryCap(unit), 0),
     },
-    rate: {
-      rxBytesPerSec: live.reduce((sum, rate) => sum + (rate?.rxBytesPerSec ?? 0), 0),
-      txBytesPerSec: live.reduce((sum, rate) => sum + (rate?.txBytesPerSec ?? 0), 0),
-    },
+    rate:
+      on.length > 0 && rates.length === 0
+        ? null
+        : {
+            rxBytesPerSec: rates.reduce((sum, rate) => sum + rate.rxBytesPerSec, 0),
+            txBytesPerSec: rates.reduce((sum, rate) => sum + rate.txBytesPerSec, 0),
+          },
   };
 };
 
@@ -122,7 +133,7 @@ export type SortKey = "cpu" | "memory" | "network";
 const metricOf = (key: SortKey, live: Live): number | null => {
   if (key === "cpu") return live.cpu ?? null;
   if (key === "memory") return live.memory ?? null;
-  return live.rate === null ? null : live.rate.rxBytesPerSec + live.rate.txBytesPerSec;
+  return live.rate === null ? null : totalRate(live.rate);
 };
 
 /** Active servers first, then the busiest by `key`; servers without a reading keep their order last. */

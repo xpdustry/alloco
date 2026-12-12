@@ -146,6 +146,8 @@ describe("ProjectTile", () => {
     ).toEqual(["hub-eu-1, Halted", "hub-us-1, Running", "pvp, Stopped"]);
     expect(tile.host.querySelector('[aria-label="Servers in this project"]')).toBeNull();
     expect(tile.host.textContent).toContain("1/3");
+    expect(tile.host.textContent).toContain("Waiting for metrics");
+    expect(tile.host.textContent).not.toContain("0%");
     await tile.unmount();
   });
 

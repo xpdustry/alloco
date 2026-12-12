@@ -5,7 +5,6 @@ import { useState, type ReactNode } from "react";
 import { useCapability } from "../api/capabilities.ts";
 import { projectQuery, unitsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
-import { useSampleHistories } from "../api/events.ts";
 import { operationsQuery } from "../api/operations.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import { volumesQuery } from "../api/storage.ts";
@@ -22,16 +21,15 @@ import { Button } from "../ui/shadcn/button.tsx";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { Tabs } from "../ui/Tabs.tsx";
-import { ServerCard } from "../units/ServerCard.tsx";
-import { pulseOf, sortedBy, type SortKey } from "../units/telemetry.ts";
+import { isRunning } from "../units/UnitState.tsx";
 import { VariablesPanel } from "../variables/VariablesPanel.tsx";
 import { AddressesGrid } from "./AddressesGrid.tsx";
 import { BuildsTab } from "./BuildsTab.tsx";
+import { Fleet } from "./Fleet.tsx";
 import { IconPicker } from "./IconPicker.tsx";
 import { lookOf, useLooks } from "./look.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 import { ProjectMenu } from "./ProjectMenu.tsx";
-import { PulseStrip } from "./ProjectPulse.tsx";
 import { useProjectTabGates, visibleProjectTabs } from "./tabs.ts";
 import { Volumes } from "./Volumes.tsx";
 
@@ -41,18 +39,24 @@ type Unit = Schemas["Unit"];
 function NewServerButton({
   org,
   project,
-  variant = "default",
+  variant = "brand",
 }: {
   readonly org: string;
   readonly project: Project;
-  readonly variant?: "default" | "outline";
+  readonly variant?: "brand" | "outline";
 }) {
   const create = useCapability({ action: "unit.create", targets: { project: project.id } });
   if (!create.allowed) return null;
   return (
-    <Button variant={variant} onClick={() => navigate(paths.newServer(org, project.id))}>
+    <Button
+      aria-label="New server"
+      variant={variant}
+      onClick={() => navigate(paths.newServer(org, project.id))}
+    >
       <Plus />
-      New server
+      <span className={variant === "brand" ? "hidden min-[23rem]:inline" : undefined}>
+        New server
+      </span>
     </Button>
   );
 }
@@ -103,22 +107,7 @@ function Servers({
       </Empty>
     );
   }
-  return <Fleet org={org} units={units} />;
-}
-
-function Fleet({ org, units }: { readonly org: string; readonly units: ReadonlyArray<Unit> }) {
-  const histories = useSampleHistories();
-  const [sort, setSort] = useState<SortKey | null>(null);
-  return (
-    <div className="flex flex-col gap-4">
-      <PulseStrip pulse={pulseOf(units, histories)} sort={sort} onSort={setSort} />
-      <div className="grid grid-cards gap-3">
-        {sortedBy(units, histories, sort).map((unit) => (
-          <ServerCard key={unit.id} org={org} unit={unit} />
-        ))}
-      </div>
-    </div>
-  );
+  return <Fleet org={org} project={project.id} units={units} />;
 }
 
 function History({
@@ -176,7 +165,7 @@ function ProjectView({
     ?.volumes.length;
   const read = remoteOf(units, (data) => data.units);
   const list = dataOf(read);
-  const running = list?.filter((unit) => unit.observedState === "running").length;
+  const running = list?.filter(isRunning).length;
   const counts: Partial<Record<ProjectTab, number | undefined>> = {
     servers: list?.length,
     volumes,
@@ -190,13 +179,16 @@ function ProjectView({
     servers: withUnits((each) => <Servers org={org} project={project} units={each} />),
     builds: () => <BuildsTab org={org} project={project.id} />,
     volumes: () => <Volumes org={org} project={project.id} />,
-    variables: () => <VariablesPanel owner={{ kind: "project", id: project.id }} />,
+    variables: () => (
+      <VariablesPanel key={project.id} owner={{ kind: "project", id: project.id }} />
+    ),
     network: withUnits((each) => <AddressesGrid org={org} units={each} />),
     access: () => <AccessTab org={org} scope={`project:${project.id}`} />,
     history: withUnits((each) => <History org={org} project={project} units={each} />),
   };
   return (
     <Page
+      headerClassName="-mb-3 flex-row flex-wrap items-center justify-between gap-2"
       icon={
         <Tooltip>
           <TooltipTrigger
@@ -214,7 +206,7 @@ function ProjectView({
           <TooltipContent>Change icon</TooltipContent>
         </Tooltip>
       }
-      title={project.name}
+      title={<span className="text-2xl tracking-tight">{project.name}</span>}
       description={
         list === undefined ? undefined : (
           <>
