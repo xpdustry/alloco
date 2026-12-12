@@ -12,6 +12,7 @@ import {
   type Page,
 } from "@playwright/test";
 
+import type { components } from "../src/api/schema.d.ts";
 import { nodeOf } from "./nodes.ts";
 
 const ADMIN = { username: "admin", password: "alloco-fake-admin" };
@@ -125,14 +126,245 @@ const properties = (page: Page) =>
 
 const tab = (page: Page, name: string) => page.getByRole("tab", { name, exact: true }).click();
 
-test("signs in and lands on the organisation's home", { tag: "@mobile" }, async ({ page }) => {
+const signInAt = async (page: Page, path: string) => {
+  // Leave the previous screen before clearing cookies so its pending reads can finish or cancel.
+  await page.goto("about:blank");
   await page.context().clearCookies();
-  await page.goto("/");
+  await page.goto(path);
   await page.getByLabel("Username").fill(ADMIN.username);
   await page.getByLabel("Password", { exact: true }).fill(ADMIN.password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
+};
+
+test("signs in and lands on the organisation's home", { tag: "@mobile" }, async ({ page }) => {
+  await signInAt(page, "/");
   await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
   await expect(page.getByText("survival").first()).toBeVisible();
+});
+
+test("filters projects and opens a matching server from Home @mobile", async ({ page }) => {
+  await openHome(page);
+  const main = page.getByRole("main");
+  const filter = main.getByRole("textbox", { name: "Filter projects and servers" });
+  const project = main.getByRole("link", { name: "survival", exact: true });
+  await expect(project).toBeVisible();
+  await page.keyboard.press("/");
+  await expect(filter).toBeFocused();
+  await filter.fill("no-matching-project-or-server");
+  await expect(main.getByText(/No projects or servers match/u)).toBeVisible();
+  await filter.press("Escape");
+  await expect(project).toBeVisible();
+  await filter.fill("PAPER");
+  await expect(main.getByRole("link", { name: /^paper, /u })).toBeVisible();
+  await filter.press("Enter");
+  await expect(page.getByRole("heading", { name: "paper", level: 1 })).toBeVisible();
+});
+
+test("switches server views without losing the filter or sort", async ({ page }) => {
+  await openHome(page);
+  const main = page.getByRole("main");
+  await main.getByRole("link", { name: "survival", exact: true }).click();
+  const cards = main.getByRole("button", { name: "Card view" });
+  const table = main.getByRole("table", { name: "Servers" });
+  const filter = main.getByRole("textbox", { name: "Filter by name or status" });
+  const sort = main
+    .getByRole("group", { name: "Sort servers" })
+    .getByRole("button", { name: /^Memory/u });
+  await expect(cards).toHaveAttribute("aria-pressed", "true");
+  await sort.click();
+  await page.keyboard.press("/");
+  await expect(filter).toBeFocused();
+  await filter.fill("PAPER");
+  await main.getByRole("button", { name: "Table view" }).click();
+  await expect(sort).toHaveAttribute("aria-pressed", "true");
+  await expect(table.getByRole("link", { name: "paper", exact: true })).toBeVisible();
+  await expect(table.getByRole("link", { name: "map", exact: true })).toHaveCount(0);
+  const servers = main.getByRole("region", { name: "Servers" });
+  const card = servers.locator('[data-slot="card"]');
+  for (const width of [820, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(card.getByRole("link", { name: "paper", exact: true })).toBeVisible();
+    await expect(servers.getByRole("group", { name: "Server view" })).toBeHidden();
+    await expect(table).toHaveCount(0);
+    await expect(sort).toHaveAttribute("aria-pressed", "true");
+    await expect(filter).toHaveValue("PAPER");
+  }
+  await filter.fill("no-matching-server");
+  await expect(main.getByText(/No servers match/u)).toBeVisible();
+  await main.getByRole("button", { name: "Clear filter" }).click();
+  await expect(filter).toBeFocused();
+  await expect(card.getByRole("link", { name: "map", exact: true })).toBeVisible();
+  await page.reload();
+  await expect(card.getByRole("link", { name: "paper", exact: true })).toBeVisible();
+  await expect(table).toHaveCount(0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(table).toBeVisible();
+  await expect(main.getByRole("button", { name: "Table view" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(card).toHaveCount(0);
+  await filter.fill("paper");
+  await filter.press("Enter");
+  await expect(main.getByRole("heading", { name: "paper", level: 1 })).toBeVisible();
+});
+
+test(
+  "shows the copy hint on hover, keyboard focus and touch without moving the address",
+  { tag: "@mobile" },
+  async ({ page }, testInfo) => {
+    await openHome(page);
+    const main = page.getByRole("main");
+    await main.getByRole("link", { name: "survival", exact: true }).click();
+    const address = main.getByRole("button", { name: "Copy paper:25565, private to project" });
+    const icon = address.locator('[data-slot="copy-icon"]');
+    await expect(address).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const before = await address.boundingBox();
+    if (testInfo.project.use.hasTouch) {
+      await expect(icon).toHaveCSS("opacity", "1");
+      await address.tap();
+    } else {
+      await page.mouse.move(0, 0);
+      await expect(icon).toHaveCSS("opacity", "0");
+      await address.hover();
+      await expect(icon).toHaveCSS("opacity", "1");
+      expect(await address.boundingBox()).toEqual(before);
+      await page.mouse.move(0, 0);
+      await expect(icon).toHaveCSS("opacity", "0");
+      await page.keyboard.press("Tab");
+      await address.focus();
+      await expect(icon).toHaveCSS("opacity", "1");
+      await address.press("Enter");
+      await page.keyboard.press("Tab");
+    }
+    await expect(address.locator('[data-slot="copy-check"]')).toHaveCSS("opacity", "1");
+    expect(await address.boundingBox()).toEqual(before);
+    await expect(icon).toHaveCSS("opacity", testInfo.project.use.hasTouch ? "1" : "0");
+  },
+);
+
+test("keeps long server statuses on one line inside their column", async ({ page }) => {
+  const cause = "Disk limit exceeded while writing a world backup.";
+  const stopMap = (unit: components["schemas"]["Unit"]) => {
+    if (unit.name !== "map") return;
+    unit.observedState = "stopped";
+    unit.wantedState = "running";
+    unit.runtime.cause = cause;
+  };
+  await page.route("**/v1/projects/*/units", async (route) => {
+    const response = await route.fetch();
+    const data: components["schemas"]["UnitList"] = await response.json();
+    data.units.forEach(stopMap);
+    await route.fulfill({ response, json: data });
+  });
+  await page.route("**/v1/units/*", async (route) => {
+    const response = await route.fetch();
+    const data: components["schemas"]["UnitSnapshot"] = await response.json();
+    stopMap(data.unit);
+    await route.fulfill({ response, json: data });
+  });
+  await openHome(page);
+  const main = page.getByRole("main");
+  await main.getByRole("link", { name: "survival", exact: true }).click();
+  await expect(main.getByText("Unexpected stop")).toBeVisible();
+  await expect(main.getByText(cause)).toHaveCount(0);
+  await main.getByRole("button", { name: "Table view" }).click();
+  const table = main.getByRole("table", { name: "Servers" });
+  const warning = main.getByText("Unexpected stop");
+  await expect(table.getByText("Unexpected stop")).toBeVisible();
+  await expect(table.getByText(cause)).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [320, 390, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(table).toHaveCount(width < 768 ? 0 : 1);
+    const fits = await warning.evaluate((badge) => {
+      const cell = badge.closest('td, [data-slot="card"]')?.getBoundingClientRect();
+      const bounds = badge.getBoundingClientRect();
+      const range = document.createRange();
+      if (badge.lastChild === null) return false;
+      range.selectNodeContents(badge.lastChild);
+      return (
+        cell !== undefined &&
+        bounds.left >= cell.left &&
+        bounds.right <= cell.right &&
+        range.getClientRects().length === 1 &&
+        badge.scrollWidth <= badge.clientWidth
+      );
+    });
+    expect(fits, `Unexpected stop should fit at ${width}px`).toBe(true);
+  }
+  await table.getByRole("link", { name: "map", exact: true }).click();
+  await expect(main.getByRole("alert").getByText(cause)).toBeVisible();
+});
+
+test("aligns server metrics with their labels as the table collapses", async ({ page }) => {
+  await openHome(page);
+  const main = page.getByRole("main");
+  await main.getByRole("link", { name: "survival", exact: true }).click();
+  await main.getByRole("button", { name: "Table view" }).click();
+  const table = main.getByRole("table", { name: "Servers" });
+  const paper = table
+    .getByRole("row")
+    .filter({ has: page.getByRole("link", { name: "paper", exact: true }) });
+  const traffic = paper.getByRole("button", { name: /^Network traffic for paper,/u });
+  await expect(traffic).toBeVisible({ timeout: 12_000 });
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [900, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const labels = table.getByRole("columnheader").getByRole("button");
+    const values = paper.getByText(/^\d+%$/u).or(traffic);
+    const leftEdges = (elements: Element[]) =>
+      elements.map((el) => Math.round(el.getBoundingClientRect().left));
+    const expected = await labels.evaluateAll(leftEdges);
+    expect(expected).toHaveLength(3);
+    expect(await values.evaluateAll(leftEdges), `Metric columns at ${width}px`).toEqual(expected);
+  }
+});
+
+test("keeps power controls on the unit page and traffic details in both views @mobile", async ({
+  page,
+  isMobile,
+}) => {
+  await openHome(page);
+  const main = page.getByRole("main");
+  await main.getByRole("link", { name: "survival", exact: true }).click();
+  const servers = main.getByRole("region", { name: "Servers" });
+  if (isMobile) await expect(servers.getByRole("group", { name: "Server view" })).toBeHidden();
+  for (const view of isMobile ? ["Card"] : ["Card", "Table"]) {
+    if (view === "Table") await servers.getByRole("button", { name: "Table view" }).click();
+    const traffic = servers.getByRole("button", { name: /^Network traffic for paper,/u });
+    await expect(traffic).toBeVisible({ timeout: 12_000 });
+    await expect(servers.getByRole("button", { name: /^(Start|Stop|Restart)\b/u })).toHaveCount(0);
+    await traffic.click();
+    const details = page.getByRole("dialog", { name: "Network traffic for paper" });
+    await expect(details.getByText("In", { exact: true })).toBeVisible();
+    await expect(details.getByText("Out", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(details).toBeHidden();
+  }
+  await servers.getByRole("link", { name: "paper", exact: true }).click();
+  const actions = main.getByRole("group", { name: "Server actions" });
+  for (const name of ["Update", "Restart", "Stop", "More actions"]) {
+    await expect(actions.getByRole("button", { name, exact: true }).locator("svg")).toBeVisible();
+  }
+  if (isMobile) {
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      const buttons = await actions.getByRole("button").evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const { top, right, width, height } = button.getBoundingClientRect();
+          return { top, right, width, height };
+        }),
+      );
+      expect(new Set(buttons.map((button) => button.top)).size).toBe(1);
+      for (const button of buttons) {
+        expect(button.right).toBeLessThanOrEqual(width);
+        expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(44);
+      }
+    }
+  }
 });
 
 test(
@@ -162,6 +394,48 @@ test(
   },
 );
 
+test("keeps the chosen volume when the project changes during a mount", async ({
+  page,
+  request,
+}) => {
+  const node = await other(request);
+  const path = `/v1/projects/${node.project}/volumes`;
+  const create = (name: string) =>
+    node.call<{ id: string }>("POST", path, { name, capBytes: 1024 ** 3 });
+  const drop = (id: string) => node.call("DELETE", `/v1/volumes/${id}?deleteBackups=true`);
+  const added = new Set<string>();
+  try {
+    const mine = await create("aa-mine");
+    added.add(mine.id);
+    await openHome(page);
+    await openPaper(page);
+    await tab(page, "Volumes");
+    await page.getByRole("button", { name: "Mount volume" }).click();
+    const dialog = page.getByRole("dialog", { name: "Mount volume" });
+    const choice = dialog.getByRole("combobox");
+    await expect(choice).toContainText("aa-mine");
+    const target = dialog.getByLabel("Mount path in paper");
+    await target.fill("/mine");
+    const refreshed = page.waitForResponse(
+      (response) => pathOf(response.url()) === path && response.request().method() === "GET",
+    );
+    added.add((await create("aa-first")).id);
+    await refreshed;
+    await choice.click();
+    await expect(page.getByRole("option", { name: "aa-first" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(choice).toContainText("aa-mine");
+    await drop(mine.id);
+    added.delete(mine.id);
+    await expect(dialog.getByText(/no longer available/u)).toBeVisible();
+    await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await expect(target).toHaveValue("/mine");
+  } finally {
+    await page.goto("about:blank");
+    for (const id of added) await drop(id);
+  }
+});
+
 test("saves a server's mount directly and restarts it to apply", async ({ page }) => {
   await openHome(page);
   await openPaper(page);
@@ -169,7 +443,7 @@ test("saves a server's mount directly and restarts it to apply", async ({ page }
   const needed = page.getByRole("main").getByText("Restart needed").first();
   const readOnly = page.getByRole("list", { name: "Volumes" }).getByText("Read-only");
   const flip = async (item: string, save: string) => {
-    await page.getByRole("button", { name: "Actions for world" }).click();
+    await page.getByRole("button", { name: "Actions for world", exact: true }).click();
     await page.getByRole("menuitem", { name: item }).click();
     const dialog = page.getByRole("dialog", { name: /^Make world/u });
     await dialog.getByRole("button", { name: save, exact: true }).click();
@@ -190,17 +464,19 @@ test("saves a server's mount directly and restarts it to apply", async ({ page }
 test(
   "includes a volume's managed files in its backups only once confirmed",
   { tag: "@mobile" },
-  async ({ page }) => {
+  async ({ page, refusals }) => {
     await openHome(page);
     await openPaper(page);
     await tab(page, "Volumes");
     const badge = page.getByRole("list", { name: "Volumes" }).getByText("Managed files in backups");
     const setting = async () => {
-      await page.getByRole("button", { name: "Actions for world" }).click();
+      await page.getByRole("button", { name: "Actions for world", exact: true }).click();
       await page.getByRole("menuitem", { name: /^Include managed files in backups/u }).click();
     };
     const confirm = page.getByRole("alertdialog", { name: "Include managed files in backups?" });
-    await expect(page.getByRole("button", { name: "Actions for world" })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Actions for world", exact: true }),
+    ).toBeVisible();
     // Each width runs on the same node: start from off, which asks nothing.
     if (await badge.isVisible()) {
       await setting();
@@ -216,7 +492,7 @@ test(
     const marked = page.getByRole("cell", { name: /Managed files/u });
     const listed = page
       .getByText("No backups yet")
-      .or(page.getByRole("button", { name: "Backup actions", exact: true }).first());
+      .or(page.getByRole("button", { name: /^Backup actions for /u }).first());
     await tab(page, "Backups");
     await expect(listed).toBeVisible();
     const before = await marked.count();
@@ -224,6 +500,24 @@ test(
     await expect(marked).toHaveCount(before + 1, { timeout: 20_000 });
     // Turning it off asks nothing and leaves the backups it took marked.
     await tab(page, "Volumes");
+    await page.route(
+      "**/v1/volumes/*/backup-policy",
+      async (route) => {
+        refusals.push({ method: "PUT", path: pathOf(route.request().url()), status: 409 });
+        await route.fulfill({
+          status: 409,
+          json: { title: "Backup settings changed", status: 409 },
+        });
+      },
+      { times: 1 },
+    );
+    await setting();
+    await expect(
+      page
+        .getByRole("region", { name: "Notifications" })
+        .getByText("Backup settings changed", { exact: true }),
+    ).toBeVisible();
+    await expect(badge).toBeVisible();
     await setting();
     await expect(confirm).toBeHidden();
     await expect(badge).toBeHidden();
@@ -245,8 +539,68 @@ test(
     await expect(state).toHaveText("Running");
     await page.getByRole("button", { name: "Stop", exact: true }).click();
     await expect(state).toHaveText("Stopped", { timeout: 20_000 });
+    await expect(page.getByRole("log", { name: "Console output" })).toHaveCount(0);
     await page.getByRole("button", { name: "Start", exact: true }).click();
     await expect(state).toHaveText("Running", { timeout: 20_000 });
+    await expect(page.getByRole("log", { name: "Console output" })).toBeVisible();
+  },
+);
+
+test(
+  "pins the console to the overview and sends commands there",
+  { tag: "@mobile" },
+  async ({ page }) => {
+    await openHome(page);
+    await openPaper(page);
+    const output = page.getByRole("log", { name: "Console output" });
+    const command = page.getByLabel("Command");
+    await expect(output).toBeVisible();
+    await expect(command).toBeEnabled({ timeout: 20_000 });
+    await command.fill("say hello from the overview");
+    await command.press("Enter");
+    await expect(command).toHaveValue("");
+    await page.getByRole("button", { name: "Unpin from overview" }).click();
+    await expect(output).toBeHidden();
+    await page.reload();
+    await expect(page.getByRole("region", { name: "Usage" })).toBeVisible();
+    await expect(output).toBeHidden();
+    await tab(page, "Console");
+    await page.getByRole("button", { name: "Pin to overview" }).click();
+    await tab(page, "Overview");
+    await expect(output).toBeVisible();
+    await page.getByRole("link", { name: "Open full console" }).click();
+    await expect(page.getByRole("tab", { name: "Console" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+  },
+);
+
+test(
+  "changes the overview time range and inspects network traffic",
+  { tag: "@mobile" },
+  async ({ page }) => {
+    await openHome(page);
+    await openPaper(page);
+    const usage = page.getByRole("region", { name: "Usage" });
+    await expect(usage).toBeVisible();
+    const range = page.getByRole("combobox", { name: "Time range" });
+    if (await range.isVisible()) {
+      await range.click();
+      await page.getByRole("option", { name: "24h" }).click();
+      await expect(range).toHaveText("24h");
+    } else {
+      const day = page.getByRole("button", { name: "24h" });
+      await day.click();
+      await expect(day).toHaveAttribute("aria-pressed", "true");
+    }
+    await expect(usage.getByRole("img", { name: "CPU usage over the last day" })).toBeVisible({
+      timeout: 15_000,
+    });
+    await usage.getByRole("button", { name: /Network breakdown/u }).click();
+    const info = page.getByRole("dialog", { name: "Network breakdown" });
+    await expect(info.getByText("In", { exact: true })).toBeVisible();
+    await expect(info.getByText("Out", { exact: true })).toBeVisible();
   },
 );
 
@@ -375,6 +729,7 @@ const other = async (request: APIRequestContext) => {
           unit: {
             revision: number;
             observedState: string;
+            startsAfter: string[];
             limits: { cpuMillis: number; memoryMiB: number; pidsLimit: number };
           };
         }>(request.get(`/v1/units/${paper}`))
@@ -385,6 +740,206 @@ const other = async (request: APIRequestContext) => {
     wait,
   };
 };
+
+test("shares short panel links and keeps old file bookmarks working", async ({ page, request }) => {
+  const { org, project, paper } = await other(request);
+  const home = `/o/${org.slice(-10)}`;
+  const survival = `/projects/${project.slice(-10)}`;
+  const server = `/servers/${paper.slice(-10)}`;
+  const files = `${server}/files?path=%2Fdata`;
+  const lookups: string[] = [];
+  page.on("request", (sent) => {
+    const path = pathOf(sent.url());
+    if (path.startsWith("/v1/links/")) lookups.push(path);
+  });
+  await openHome(page);
+  await expect(page.getByRole("link", { name: "survival" }).first()).toHaveAttribute(
+    "href",
+    survival,
+  );
+  await openPaper(page);
+  await expect(page).toHaveURL(server);
+  await page.goBack();
+  await expect(page).toHaveURL(survival);
+  await page.goForward();
+  await expect(page.getByRole("heading", { name: "paper", level: 1 })).toBeVisible();
+  expect(lookups).toEqual([]);
+
+  await page.goto(`/o/${org}/servers/${paper}/files?path=%2Fdata`);
+  await expect(properties(page)).toBeVisible();
+  await expect(page).toHaveURL(files);
+  await page.goto(home);
+  await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+  await page.goto(survival);
+  await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
+  await signInAt(page, files);
+  await expect(properties(page)).toBeVisible();
+  await expect(page).toHaveURL(files);
+  expect(lookups).toEqual([
+    `/v1/links/org/${org.slice(-10)}`,
+    `/v1/links/project/${project.slice(-10)}`,
+    `/v1/links/unit/${paper.slice(-10)}`,
+  ]);
+});
+
+test("offers a way home from an unavailable short link", async ({ page, refusals }) => {
+  refusals.push({ method: "GET", path: "/v1/links/unit/0000000000", status: 404 });
+  await page.goto("/servers/0000000000/console");
+  await expect(page.getByText("Page not found", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Go home" }).click();
+  await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+});
+
+test(
+  "highlights managed YAML in the read-only preview and the editor",
+  { tag: "@mobile" },
+  async ({ page, request }) => {
+    const node = await other(request);
+    const files = `/v1/units/${node.paper}/managed-files`;
+    const target = "/data/application.yaml";
+    const content = [
+      "server:",
+      '  name: "{{SERVER_NAME}}"',
+      '  url: "https://{{ HOST }}{{PATH}}"',
+      '  literal: "{{{{LITERAL}}"',
+      "  port: 8080 # HTTP",
+    ].join("\n");
+    const variables = ["{{SERVER_NAME}}", "{{ HOST }}", "{{PATH}}"];
+    const read = async () =>
+      (await node.call<components["schemas"]["ManagedFileList"]>("GET", files)).files.find(
+        (file) => file.target === target,
+      );
+    // On a running server the managed version only reaches the volume at the next start.
+    await node.write(target, "previous: true");
+    try {
+      await openHome(page);
+      await openPaper(page);
+      await tab(page, "Files");
+      await page.getByRole("button", { name: "New", exact: true }).click();
+      await page.getByRole("menuitem", { name: /New managed file/u }).click();
+      const dialog = page.getByRole("dialog", { name: /managed file/u });
+      const path = dialog.getByLabel("File path");
+      await path.fill("/data/new.txt");
+      const editor = dialog.getByRole("textbox", { name: "Contents" });
+      await editor.focus();
+      await page.keyboard.insertText("scratch");
+      await editor.press("Tab");
+      await expect(dialog.getByRole("checkbox", { name: "Executable" })).toBeFocused();
+      await path.fill(target);
+      await editor.press("ControlOrMeta+z");
+      await expect(editor).toHaveText("");
+      await editor.focus();
+      await page.keyboard.insertText(content);
+      await expect(editor.getByText("server", { exact: true })).toBeVisible();
+      await editor.press("Escape");
+      const discard = page.getByRole("alertdialog", { name: "Discard unsaved changes?" });
+      await discard.getByRole("button", { name: "Keep editing" }).click();
+      await expect(discard).toBeHidden();
+      await expect(editor).toContainText("SERVER_NAME");
+      const templated = dialog.getByRole("checkbox", { name: "Templated" });
+      const highlights = editor.locator(".cm-templateVariable");
+      await expect(highlights).toHaveCount(0);
+      await templated.check();
+      await expect(highlights).toHaveText(variables);
+      const save = dialog.getByRole("button", { name: "Save", exact: true });
+      await save.click();
+      await expect(dialog).toBeHidden();
+
+      await page.getByRole("button", { name: "application.yaml", exact: true }).click();
+      const preview = page.getByRole("textbox", { name: `Contents of ${target}` });
+      await expect(preview).toHaveAttribute("aria-readonly", "true");
+      await expect(preview.locator(".cm-templateVariable")).toHaveText(variables);
+      const managed = page.getByRole("button", { name: "Managed by alloco" });
+      await managed.click();
+      await expect(page.getByRole("dialog", { name: "Managed file details" })).toContainText(
+        "before each start",
+      );
+      await page.keyboard.press("Escape");
+      const comment = preview.getByText("# HTTP", { exact: true });
+      await expect(comment).toBeVisible();
+      const color = await comment.evaluate((element) => getComputedStyle(element).color);
+      await expect(preview.getByText("server", { exact: true })).not.toHaveCSS("color", color);
+
+      await page.getByRole("button", { name: "Edit", exact: true }).click();
+      await expect(editor.getByText("server", { exact: true })).toBeVisible();
+      await expect(highlights).toHaveText(variables);
+      await templated.uncheck();
+      await expect(highlights).toHaveCount(0);
+      await templated.check();
+      await editor.press("ControlOrMeta+End");
+      await page.keyboard.type(" port");
+      await save.click();
+      await expect(dialog).toBeHidden();
+      expect(await read()).toMatchObject({ content: `${content} port`, templated: true });
+      const reads: string[] = [];
+      page.on("request", (req) => {
+        if (pathOf(req.url()) === `/v1/units/${node.paper}/files/content`) reads.push(req.url());
+      });
+      const remove = page.getByRole("button", { name: "Delete managed file" });
+      await remove.click();
+      const confirmation = page.getByRole("alertdialog", { name: "Delete managed file?" });
+      await confirmation.getByRole("button", { name: "Cancel" }).click();
+      await expect(preview).toBeVisible();
+      await remove.click();
+      await confirmation.getByRole("button", { name: "Delete file" }).click();
+      await expect(page.getByRole("button", { name: "Close file" })).toBeHidden();
+      await expect(page).not.toHaveURL(/[?&]file=/u);
+      expect(await read()).toBeUndefined();
+      expect(reads).toEqual([]);
+    } finally {
+      const file = await read();
+      if (file) await node.call("DELETE", `${files}/${file.id}?revision=${file.revision}`);
+      await node.remove(target);
+    }
+  },
+);
+
+test(
+  "sorts files by size and copies a complete path from a long row",
+  { tag: "@mobile" },
+  async ({ page, request }) => {
+    const node = await other(request);
+    const name = `survival-world-region-backup-for-the-northern-islands-${Date.now()}.tar.gz`;
+    const path = `/data/${name}`;
+    await node.write(path, "x".repeat(8192));
+    try {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          value: {
+            writeText: async (text: string) => {
+              document.body.dataset["copied"] = text;
+            },
+          },
+        });
+      });
+      await openHome(page);
+      await page.goto(`/o/${node.org}/servers/${node.paper}/files`);
+      const table = page.getByRole("table");
+      const size = table.getByRole("button", { name: "Size" });
+      await size.click();
+      await size.click();
+      await expect(table.getByRole("columnheader", { name: "Size" })).toHaveAttribute(
+        "aria-sort",
+        "descending",
+      );
+      const action = table.getByRole("button", { name: `Actions for ${name}` });
+      await expect(action).toBeInViewport();
+      const names = await table.locator("tbody tr").allTextContents();
+      expect(names.findIndex((text) => text.includes(name))).toBeLessThan(
+        names.findIndex((text) => text.includes("server.properties")),
+      );
+      await action.click();
+      await page.getByRole("menuitem", { name: "Copy path" }).click();
+      await expect(page.locator("body")).toHaveAttribute("data-copied", path);
+      await page.locator("body").evaluate((body) => body.removeAttribute("data-copied"));
+      await table.getByRole("button", { name, exact: true }).click();
+      await page.getByRole("button", { name: "Copy file path" }).click();
+      await expect(page.locator("body")).toHaveAttribute("data-copied", path);
+    } finally {
+      await node.remove(path);
+    }
+  },
+);
 
 test("asks before an upload replaces a file that appeared after the folder was listed", async ({
   page,
@@ -409,6 +964,54 @@ test("asks before an upload replaces a file that appeared after the folder was l
   await expect(page.getByText("File uploaded")).toBeVisible();
   expect(await node.read(`/data/${name}`)).toBe("mine");
   await node.remove(`/data/${name}`);
+});
+
+test("keeps a batch upload in its original folder after navigation", async ({ page, request }) => {
+  const node = await other(request);
+  const folder = `batch-${Date.now()}`;
+  const path = `/data/${folder}`;
+  const target = `${path}/readme.txt`;
+  await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path });
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await node.write(target, "before");
+    await openHome(page);
+    await page.goto(`/o/${node.org}/servers/${node.paper}/files?path=${encodeURIComponent(path)}`);
+    await expect(page.getByRole("button", { name: "Actions for readme.txt" })).toBeVisible();
+    const uploads = `**/v1/units/${node.paper}/uploads`;
+    await page.route(
+      uploads,
+      async (route) => {
+        await held;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    const started = page.waitForRequest(uploads);
+    await page.locator("input[type=file]").setInputFiles([
+      { name: "first.txt", mimeType: "text/plain", buffer: Buffer.from("first") },
+      { name: "readme.txt", mimeType: "text/plain", buffer: Buffer.from("after") },
+    ]);
+    await started;
+    await page
+      .getByRole("navigation", { name: "Folder path" })
+      .getByRole("button", { name: "/data" })
+      .click();
+    await expect(page.getByRole("button", { name: "Actions for server.properties" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Upload", exact: true })).toBeDisabled();
+    release();
+    const prompt = page.getByRole("alertdialog", { name: "Replace readme.txt?" });
+    await expect(prompt).toContainText(target);
+    await prompt.getByRole("button", { name: "Replace", exact: true }).click();
+    await expect.poll(() => node.read(target)).toBe("after");
+    expect(await node.read(`${path}/first.txt`)).toBe("first");
+  } finally {
+    release();
+    await node.remove(path);
+  }
 });
 
 test("asks before an extraction replaces what is already in the folder", async ({
@@ -559,6 +1162,82 @@ test(
   },
 );
 
+test(
+  "keeps start order picks through a search and a concurrent resources edit",
+  { tag: "@mobile" },
+  async ({ page, request, refusals }) => {
+    const node = await other(request);
+    const before = await node.unit();
+    refusals.push({ method: "PATCH", path: `/v1/units/${node.paper}`, status: 409 });
+    try {
+      await openHome(page);
+      await page.goto(`/o/${node.org}/servers/${node.paper}/settings`);
+      await expect(page.getByText("Managed by recipe")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Edit process" })).toHaveCount(0);
+      await page.getByRole("button", { name: "Edit start order" }).click();
+      const dialog = page.getByRole("dialog", { name: "Edit start order" });
+      const save = dialog.getByRole("button", { name: "Save", exact: true });
+      const search = dialog.getByRole("searchbox");
+      const lobby = dialog.getByRole("checkbox", { name: /^lobby/u });
+      await expect(save).toBeDisabled();
+      await search.fill("LOBBY");
+      await lobby.check();
+      await search.fill("no-such-server");
+      await expect(dialog.getByText("No matching servers")).toBeVisible();
+      await search.clear();
+      await expect(lobby).toBeChecked();
+      const limits = { ...before.limits, pidsLimit: before.limits.pidsLimit + 1 };
+      await node.patch({ revision: before.revision, limits });
+      await save.click();
+      await expect(dialog.getByText("changed while you were editing")).toBeVisible();
+      await expect(lobby).toBeChecked();
+      await expect(save).toBeEnabled();
+      await save.click();
+      await expect(dialog).toBeHidden();
+      await expect(
+        page.getByRole("list", { name: "Wait for" }).getByRole("link", { name: /lobby/u }),
+      ).toBeVisible();
+      const after = await node.unit();
+      expect(after.limits).toEqual(limits);
+      expect(after.startsAfter).toHaveLength(before.startsAfter.length + 1);
+    } finally {
+      await page.goto("about:blank");
+      const now = await node.unit();
+      await node.patch({
+        revision: now.revision,
+        startsAfter: before.startsAfter,
+        limits: before.limits,
+      });
+    }
+  },
+);
+
+test("can retry unchanged limits after a live update failed", async ({ page, request }) => {
+  const node = await other(request);
+  const path = `/v1/units/${node.paper}`;
+  const before = await node.unit();
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const response = await route.fetch();
+    const data: components["schemas"]["UnitSnapshot"] = await response.json();
+    if (data.unit.config !== null) {
+      data.unit.config.pendingRestart = true;
+      data.unit.config.pendingRestartReasons = ["limits_live_failed"];
+    }
+    await route.fulfill({ response, json: data });
+  });
+  await openHome(page);
+  await page.goto(`/o/${node.org}/servers/${node.paper}/settings`);
+  await page.getByRole("button", { name: "Edit resources" }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit resources" });
+  await expect(dialog.getByText(/retry applying these limits/u)).toBeVisible();
+  const sent = page.waitForRequest((req) => req.method() === "PATCH" && pathOf(req.url()) === path);
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  expect((await sent).postDataJSON()).toMatchObject({ limits: before.limits });
+  await expect(dialog).toBeHidden();
+  await page.unrouteAll({ behavior: "wait" });
+});
+
 test("saves a stale resources edit without reverting what someone else saved meanwhile", async ({
   page,
   request,
@@ -570,8 +1249,9 @@ test("saves a stale resources edit without reverting what someone else saved mea
   try {
     await openHome(page);
     await page.goto(`/o/${node.org}/servers/${node.paper}/settings`);
-    await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await page.getByRole("button", { name: "Edit resources", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Edit resources" });
+    await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
     const processes = dialog.getByRole("spinbutton", { name: "Processes", exact: true });
     await expect(processes).toHaveValue(String(before.limits.pidsLimit));
     await dialog.getByRole("slider").first().press("ArrowRight");
@@ -646,7 +1326,7 @@ test("saves a variable once however often Save is pressed, never over a change m
     (await node.call<Listed>("GET", vars)).variables.find((v) => v.key === key);
   const set = (value: string, revision: number | null) =>
     node.call("POST", vars, { edits: [{ op: "set", key, kind: "value", value, revision }] });
-  await set("original", null);
+  await set("original\nsecond line", null);
   refusals.push({ method: "POST", path: vars, status: 409 });
   // The first save is held until both clicks landed, so the second cannot slip in after it.
   let posts = 0;
@@ -664,7 +1344,9 @@ test("saves a variable once however often Save is pressed, never over a change m
     await page.getByRole("button", { name: `Actions for ${key}` }).click();
     await page.getByRole("menuitem", { name: "Edit…", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: `Edit ${key}` });
-    await dialog.getByLabel("Value", { exact: true }).fill("mine");
+    const value = dialog.getByLabel("Value", { exact: true });
+    await expect(value).toHaveValue("original\nsecond line");
+    await value.fill("mine\nsecond line");
     // Someone else changes it while this dialog is open.
     await set("theirs", (await read())?.revision ?? null);
     await dialog.getByRole("button", { name: "Save", exact: true }).dblclick();
@@ -676,7 +1358,7 @@ test("saves a variable once however often Save is pressed, never over a change m
     // Saving again is the person's decision, made with theirs on screen.
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect(dialog).toBeHidden();
-    expect((await read())?.value).toBe("mine");
+    expect((await read())?.value).toBe("mine\nsecond line");
   } finally {
     release();
     const now = await read();
@@ -685,6 +1367,65 @@ test("saves a variable once however often Save is pressed, never over a change m
     }
   }
 });
+
+test(
+  "overrides a project secret and restores inheritance without revealing it",
+  { tag: "@mobile" },
+  async ({ page, request }) => {
+    const node = await other(request);
+    const project = `/v1/projects/${node.project}/variables`;
+    const unit = `/v1/units/${node.paper}/variables`;
+    const key = `SMOKE_SECRET_${Date.now()}`;
+    type Listed = {
+      variables: Array<{ key: string; kind: string; value: string | null; revision: number }>;
+    };
+    const read = async (path: string) =>
+      (await node.call<Listed>("GET", path)).variables.find((v) => v.key === key);
+    let reveals = 0;
+    page.on("request", (req) => {
+      if (req.url().endsWith(`/variables/${key}/reveal`)) reveals++;
+    });
+    await node.call("POST", project, {
+      edits: [{ op: "set", key, kind: "secret", value: "project fixture", revision: null }],
+    });
+    try {
+      const original = await read(project);
+      await openHome(page);
+      await page.goto(`/o/${node.org}/servers/${node.paper}/variables`);
+      const menu = page.getByRole("button", { name: `Actions for ${key}` });
+      const row = page.getByRole("row").filter({ has: menu });
+      await expect(row).toContainText("Project");
+      await menu.click();
+      await page.getByRole("menuitem", { name: "Override…", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: `Override ${key}` });
+      const input = dialog.getByLabel("Value", { exact: true });
+      await expect(input).toHaveAttribute("type", "password");
+      await expect(input).toHaveValue("");
+      await expect(dialog.getByRole("checkbox", { name: /Secret/u })).toBeChecked();
+      await input.fill("server fixture");
+      await dialog.getByRole("button", { name: "Override", exact: true }).click();
+      await expect(row).toContainText("Override");
+      expect(await read(unit)).toMatchObject({ kind: "secret", value: null });
+      await menu.click();
+      await page.getByRole("menuitem", { name: "Use project value…" }).click();
+      await page.getByRole("alertdialog").getByRole("button", { name: "Remove override" }).click();
+      await expect(row).toContainText("Project");
+      expect(await read(unit)).toBeUndefined();
+      expect(await read(project)).toEqual(original);
+      expect(reveals).toBe(0);
+    } finally {
+      await page.goto("about:blank");
+      for (const path of [unit, project]) {
+        const current = await read(path);
+        if (current !== undefined) {
+          await node.call("POST", path, {
+            edits: [{ op: "remove", key, revision: current.revision }],
+          });
+        }
+      }
+    }
+  },
+);
 
 test("never saves a budget draft over a change made since it began", async ({ page, request }) => {
   const node = await other(request);
@@ -830,7 +1571,7 @@ test("drops an abandoned setup's warning, and leaves a server once it is deleted
     await removal.getByRole("textbox", { name: `Type ${slug} to confirm` }).fill(slug);
     await go.click();
     // Straight to its project, never through a page for a server that is gone.
-    await expect(page).toHaveURL(new RegExp(`/o/${node.org}/projects/${node.project}`, "u"));
+    await expect(page).toHaveURL(`/projects/${node.project.slice(-10)}`);
     await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
   } finally {
     await request.delete(`/v1/units/${unit}`, { headers: { origin: new URL(page.url()).origin } });
@@ -885,7 +1626,7 @@ test("shows a manual backup that committed even when its HTTP reply is lost", as
     await openPaper(page);
     await tab(page, "Backups");
     const backUp = page.getByRole("button", { name: "Back up now", exact: true });
-    const rows = page.getByRole("button", { name: "Backup actions", exact: true });
+    const rows = page.getByRole("button", { name: /^Backup actions for /u });
     await expect(backUp).toBeVisible();
     if (before.length === 0) await expect(page.getByText("No backups yet")).toBeVisible();
     else await expect(rows).toHaveCount(before.length);
@@ -1115,91 +1856,6 @@ test(
 );
 
 test(
-  "filters activity by project, server and event type and opens runs separately",
-  { tag: "@mobile" },
-  async ({ page, request }) => {
-    const node = await other(request);
-    await openHome(page);
-    await page.goto(`/o/${node.org}/history`);
-    const main = page.getByRole("main");
-    const filters = main.getByRole("button", { name: /^Filters/u });
-    const grouping = main.getByRole("checkbox", { name: "Group related events" });
-    const search = main.getByRole("textbox", { name: "Search activity" });
-    await expect(filters).toHaveAttribute("aria-expanded", "false");
-    await expect(main.getByRole("button", { name: /^(Summary|All events)$/u })).toHaveCount(0);
-    const searchBox = main.locator('[data-slot="input-group"]').filter({
-      has: page.getByRole("textbox", { name: "Search activity" }),
-    });
-    const bounds = await filters.boundingBox();
-    expect(await searchBox.boundingBox()).toMatchObject({ y: bounds?.y, height: bounds?.height });
-    await filters.click();
-    await expect(grouping).toBeChecked();
-    const choose = async (label: string, option: string) => {
-      await main.getByRole("combobox", { name: label, exact: true }).click();
-      await page.getByRole("option", { name: option, exact: true }).click();
-    };
-    await choose("Project", "survival");
-    await choose("Server", "paper");
-    await choose("Event type", "Server lifecycle");
-    const match = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return (
-        url.pathname === "/v1/history" &&
-        url.searchParams.get("scope") === `unit:${node.paper}` &&
-        url.searchParams.get("category") === "servers" &&
-        url.searchParams.get("search") === "paper"
-      );
-    });
-    await search.fill("paper");
-    expect((await match).ok()).toBe(true);
-    await expect(main.locator("ol li").first()).toContainText("paper");
-    await grouping.click();
-    await expect(grouping).not.toBeChecked();
-    await filters.click();
-    await expect(grouping).toBeHidden();
-    await expect(filters).toHaveAccessibleName("Filters (4)");
-    await expect(search).toHaveValue("paper");
-    await filters.click();
-    await expect(grouping).not.toBeChecked();
-    await search.fill("no-such-event-in-this-history");
-    await main.getByRole("button", { name: "Clear filters" }).click();
-    await expect(grouping).toBeChecked();
-    await expect(filters).toHaveAccessibleName("Filters");
-    await expect(search).toHaveValue("");
-    await expect(main.getByRole("combobox", { name: "Project", exact: true })).toContainText(
-      "All projects",
-    );
-    await expect(main.getByRole("combobox", { name: "Server", exact: true })).toContainText(
-      "All servers",
-    );
-    await page.goto(`/o/${node.org}/servers/${node.paper}/history`);
-    await filters.click();
-    await grouping.click();
-    await filters.click();
-    await main.getByRole("button", { name: "Runs", exact: true }).click();
-    await expect(
-      main.getByRole("list", { name: "Run history" }).or(main.getByText("No runs yet")),
-    ).toBeVisible();
-    await main.getByRole("button", { name: "Back to activity" }).click();
-    await expect(search).toBeVisible();
-    await expect(filters).toHaveAccessibleName("Filters (1)");
-    await filters.click();
-    await expect(grouping).not.toBeChecked();
-    await main.getByRole("button", { name: "Reset filters" }).click();
-    await expect(grouping).toBeChecked();
-    await page.goto(`/o/${node.org}/projects/${node.project}/history`);
-    const operations = main.getByRole("button", { name: "Operations", exact: true });
-    await operations.press("Enter");
-    const back = main.getByRole("button", { name: "Back to activity" });
-    await expect(back).toBeFocused();
-    await expect(main.getByRole("combobox", { name: "Operation status" })).toBeVisible();
-    await back.press("Enter");
-    await expect(operations).toBeFocused();
-    await expect(search).toBeVisible();
-  },
-);
-
-test(
   "creates a game server through the quick path, its port published",
   { tag: "@mobile" },
   async ({ page, request }) => {
@@ -1314,14 +1970,148 @@ test(
   },
 );
 
-test("lands a friend invited to one server on that server", async ({ page, request }) => {
+test(
+  "filters activity by project, server and event type and opens runs separately",
+  { tag: "@mobile" },
+  async ({ page, request }) => {
+    const node = await other(request);
+    await openHome(page);
+    await page.goto(`/o/${node.org}/history`);
+    const main = page.getByRole("main");
+    const filters = main.getByRole("button", { name: /^Filters/u });
+    const grouping = main.getByRole("checkbox", { name: "Group related events" });
+    const search = main.getByRole("textbox", { name: "Search activity" });
+    await expect(filters).toHaveAttribute("aria-expanded", "false");
+    await expect(main.getByRole("button", { name: /^(Summary|All events)$/u })).toHaveCount(0);
+    const searchBox = main.locator('[data-slot="input-group"]').filter({
+      has: page.getByRole("textbox", { name: "Search activity" }),
+    });
+    const bounds = await filters.boundingBox();
+    expect(await searchBox.boundingBox()).toMatchObject({ y: bounds?.y, height: bounds?.height });
+    await filters.click();
+    await expect(grouping).toBeChecked();
+    const choose = async (label: string, option: string) => {
+      await main.getByRole("combobox", { name: label, exact: true }).click();
+      await page.getByRole("option", { name: option, exact: true }).click();
+    };
+    await choose("Project", "survival");
+    await choose("Server", "paper");
+    await choose("Event type", "Server lifecycle");
+    const match = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === "/v1/history" &&
+        url.searchParams.get("scope") === `unit:${node.paper}` &&
+        url.searchParams.get("category") === "servers" &&
+        url.searchParams.get("search") === "paper"
+      );
+    });
+    await search.fill("paper");
+    expect((await match).ok()).toBe(true);
+    await expect(main.locator("ol li").first()).toContainText("paper");
+    await grouping.click();
+    await expect(grouping).not.toBeChecked();
+    await filters.click();
+    await expect(grouping).toBeHidden();
+    await expect(filters).toHaveAccessibleName("Filters (4)");
+    await expect(search).toHaveValue("paper");
+    await filters.click();
+    await expect(grouping).not.toBeChecked();
+    await search.fill("no-such-event-in-this-history");
+    await main.getByRole("button", { name: "Clear filters" }).click();
+    await expect(grouping).toBeChecked();
+    await expect(filters).toHaveAccessibleName("Filters");
+    await expect(search).toHaveValue("");
+    await expect(main.getByRole("combobox", { name: "Project", exact: true })).toContainText(
+      "All projects",
+    );
+    await expect(main.getByRole("combobox", { name: "Server", exact: true })).toContainText(
+      "All servers",
+    );
+    await page.goto(`/o/${node.org}/servers/${node.paper}/history`);
+    await filters.click();
+    await grouping.click();
+    await filters.click();
+    await main.getByRole("button", { name: "Runs", exact: true }).click();
+    await expect(
+      main.getByRole("list", { name: "Run history" }).or(main.getByText("No runs yet")),
+    ).toBeVisible();
+    await main.getByRole("button", { name: "Back to activity" }).click();
+    await expect(search).toBeVisible();
+    await expect(filters).toHaveAccessibleName("Filters (1)");
+    await filters.click();
+    await expect(grouping).not.toBeChecked();
+    await main.getByRole("button", { name: "Reset filters" }).click();
+    await expect(grouping).toBeChecked();
+    await page.goto(`/o/${node.org}/projects/${node.project}/history`);
+    const operations = main.getByRole("button", { name: "Operations", exact: true });
+    await operations.press("Enter");
+    const back = main.getByRole("button", { name: "Back to activity" });
+    await expect(back).toBeFocused();
+    await expect(main.getByRole("combobox", { name: "Operation status" })).toBeVisible();
+    await back.press("Enter");
+    await expect(operations).toBeFocused();
+    await expect(search).toBeVisible();
+  },
+);
+
+test(
+  "creates and withdraws a Viewer invite for one server",
+  { tag: "@mobile" },
+  async ({ page, request }) => {
+    const node = await other(request);
+    await openHome(page);
+    await page.goto(`/o/${node.org}/servers/${node.paper}/access`);
+    const main = page.getByRole("main");
+    await main.getByRole("button", { name: "Invite", exact: true }).click();
+    const form = page.getByRole("dialog", { name: "Create invite link" });
+    await expect(form.getByLabel("Role", { exact: true })).toContainText("Viewer");
+    await form.getByText("Permissions", { exact: true }).click();
+    await expect(form.getByText("Browse and download files", { exact: true })).toBeVisible();
+    const response = page.waitForResponse(
+      (res) => pathOf(res.url()) === "/v1/invites" && res.request().method() === "POST",
+    );
+    await form.getByRole("button", { name: "Create invite link", exact: true }).click();
+    const { invite }: components["schemas"]["InviteCreated"] = await (await response).json();
+    expect(invite.scope).toBe(`unit:${node.paper}`);
+    await page
+      .getByRole("dialog", { name: "Invite link created" })
+      .getByRole("button", { name: "Done" })
+      .click();
+    const pending = main.getByRole("list", { name: "Pending server invites" });
+    const link = pending
+      .getByRole("listitem")
+      .filter({ hasText: /Viewer\s*on\s*paper/u })
+      .first();
+    await expect(link).toContainText("Created by you");
+    const withdraw = link.getByRole("button", { name: "Withdraw" });
+    await withdraw.click();
+    const confirm = page.getByRole("alertdialog", { name: "Withdraw invite?" });
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await expect(link).toBeVisible();
+    await withdraw.click();
+    await confirm.getByRole("button", { name: "Withdraw" }).click();
+    await expect(link).toBeHidden();
+    const history = await node.call<components["schemas"]["InviteList"]>(
+      "GET",
+      `/v1/orgs/${node.org}/invites`,
+    );
+    expect(history.invites.find(({ id }) => id === invite.id)?.state).toBe("withdrawn");
+  },
+);
+
+const joinServer = async (
+  page: Page,
+  request: APIRequestContext,
+  roleName: "Operator" | "Owner",
+) => {
   const node = await other(request);
   await page.context().clearCookies();
   const roles = await node.call<{ roles: Array<{ id: string; name: string }> }>(
     "GET",
     `/v1/orgs/${node.org}/roles`,
   );
-  const role = roles.roles.find((each) => each.name === "Operator")?.id ?? "";
+  const role = roles.roles.find((each) => each.name === roleName)?.id ?? "";
   const invite = await node.call<{ code: string }>("POST", "/v1/invites", {
     scope: `unit:${node.paper}`,
     roleId: role,
@@ -1332,7 +2122,51 @@ test("lands a friend invited to one server on that server", async ({ page, reque
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByLabel("Confirm password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Create account and join", exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/o/${node.org}/servers/${node.paper}$`, "u"));
+  return node;
+};
+
+test("lets a server owner withdraw a link without access to the organisation invite list", async ({
+  page,
+  request,
+}) => {
+  const node = await joinServer(page, request, "Owner");
+  await tab(page, "Access");
+  const main = page.getByRole("main");
+  await expect(main.getByRole("link", { name: "Manage organisation members" })).toHaveCount(0);
+  await main
+    .getByRole("button", { name: "View Owner permissions on this server", exact: true })
+    .click();
+  const permissions = page.getByRole("dialog", { name: "Owner permissions" });
+  await expect(permissions).toContainText("Browse, download and edit files");
+  await expect(permissions).not.toContainText("backups");
+  await page.keyboard.press("Escape");
+  await main.getByRole("button", { name: "Invite", exact: true }).click();
+  const response = page.waitForResponse(
+    (res) => pathOf(res.url()) === "/v1/invites" && res.request().method() === "POST",
+  );
+  await page
+    .getByRole("dialog", { name: "Create invite link" })
+    .getByRole("button", { name: "Create invite link", exact: true })
+    .click();
+  const { invite }: components["schemas"]["InviteCreated"] = await (await response).json();
+  const created = page.getByRole("dialog", { name: "Invite link created" });
+  await expect(created.getByText(/can’t view the organisation/u)).toBeVisible();
+  await created.getByRole("button", { name: "Withdraw" }).click();
+  await page
+    .getByRole("alertdialog", { name: "Withdraw invite?" })
+    .getByRole("button", { name: "Withdraw" })
+    .click();
+  await expect(page.getByRole("alertdialog")).toBeHidden();
+  const history = await node.call<components["schemas"]["InviteList"]>(
+    "GET",
+    `/v1/orgs/${node.org}/invites`,
+  );
+  expect(history.invites.find(({ id }) => id === invite.id)?.state).toBe("withdrawn");
+});
+
+test("lands a friend invited to one server on that server", async ({ page, request }) => {
+  const node = await joinServer(page, request, "Operator");
+  await expect(page).toHaveURL(`/servers/${node.paper.slice(-10)}`);
   await expect(page.getByRole("heading", { name: "paper", level: 1 })).toBeVisible();
 });
 
@@ -1426,7 +2260,7 @@ test("lets a friend invited as Host run a recipe server, and offers them nothing
     await page.getByLabel("Password", { exact: true }).fill(password);
     await page.getByLabel("Confirm password", { exact: true }).fill(password);
     await page.getByRole("button", { name: "Create account and join", exact: true }).click();
-    await expect(page).toHaveURL(new RegExp(`/o/${node.org}/projects/${node.project}$`, "u"));
+    await expect(page).toHaveURL(`/projects/${node.project.slice(-10)}`);
     await expect(page.getByRole("heading", { name: "survival", level: 1 })).toBeVisible();
     await page.getByRole("button", { name: "New server", exact: true }).first().click();
     await expect(page.getByRole("heading", { name: "New server", level: 1 })).toBeVisible();
@@ -1562,10 +2396,14 @@ const gameServer = async (node: Node, stamp: string) => {
   };
 };
 
-test("claims a domain whose DNS records alloco keeps at Cloudflare", async ({ page, request }) => {
+test("claims a domain whose DNS records alloco keeps at Cloudflare @mobile", async ({
+  page,
+  request,
+  isMobile,
+}) => {
   const node = await other(request);
   const zone = `smoke-${Date.now().toString(36)}.test`;
-  const hostname = `site.${zone}`;
+  const hostname = `${"website".repeat(8)}.${zone}`;
   const integration = await cloudflareFor(node, zone);
   const units = await node.call<{ units: Array<{ id: string; name: string }> }>(
     "GET",
@@ -1575,6 +2413,15 @@ test("claims a domain whose DNS records alloco keeps at Cloudflare", async ({ pa
   try {
     await openHome(page);
     await page.goto(`/o/${node.org}/servers/${map}/network`);
+    const port = page.getByRole("row").filter({
+      has: page.getByRole("button", { name: "Actions for 8080/tcp" }),
+    });
+    const privateLabel = port.getByText("Private", { exact: true });
+    await expect(privateLabel).toBeVisible();
+    if (isMobile) await privateLabel.tap();
+    else await privateLabel.focus();
+    await expect(page.getByRole("tooltip")).toContainText("servers in this project");
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Claim domain", exact: true }).click();
     await expect(page.getByRole("dialog").getByLabel("Port", { exact: true })).toContainText(
       "8080/tcp (HTTP)",
@@ -1589,6 +2436,24 @@ test("claims a domain whose DNS records alloco keeps at Cloudflare", async ({ pa
     await page.getByRole("button", { name: "Claim", exact: true }).click();
     const row = page.getByRole("row").filter({ hasText: hostname }).first();
     await expect(row).toContainText("Synced", { timeout: 20_000 });
+    const linked = port.getByRole("button", { name: "1 domain", exact: true });
+    await expect(linked).toBeVisible();
+    await expect(linked).toHaveAccessibleDescription("Public access");
+    await expect(privateLabel).toHaveCount(0);
+    await expect(port.getByText("Public", { exact: true })).toHaveCount(0);
+    await expect(row.getByRole("button", { name: /Copy map:8080,/u })).toBeVisible();
+    const details = row.getByRole("button", { name: `Details for ${hostname}` });
+    const copy = row.getByRole("button", { name: `Copy ${hostname}, public domain` });
+    const right = await copy.evaluate((element) => element.getBoundingClientRect().right);
+    const left = await details.evaluate((element) => element.getBoundingClientRect().left);
+    expect(right).toBeLessThan(left);
+    await details.scrollIntoViewIfNeeded();
+    await expect(details).toBeInViewport();
+    await expect(details).toHaveAttribute("aria-expanded", "false");
+    await details.click();
+    await expect(page.getByRole("button", { name: "Check again" })).toBeVisible();
+    await details.click();
+    await expect(page.getByRole("button", { name: "Check again" })).toBeHidden();
   } finally {
     await page.goto("about:blank");
     const claimed = await node.call<{ domains: Array<{ id: string; hostname: string }> }>(
@@ -1602,7 +2467,65 @@ test("claims a domain whose DNS records alloco keeps at Cloudflare", async ({ pa
   }
 });
 
-test("names a published game port through Cloudflare, shows it as its address, then releases it", async ({
+test("confirms the domains released when removing a port", async ({ page, request, refusals }) => {
+  const node = await other(request);
+  const unit = `/v1/units/${node.paper}`;
+  const port = await node.call<{ id: string }>("POST", `${unit}/ports`, {
+    containerPort: 8181,
+    protocol: "tcp",
+    http: true,
+  });
+  const path = `${unit}/ports/${port.id}`;
+  const hostname = "port-removal.example.org";
+  const sent: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() === "DELETE" && pathOf(req.url()) === path) sent.push(req.url());
+  });
+  try {
+    await node.call("POST", `${unit}/domains`, { portId: port.id, hostname });
+    await openHome(page);
+    await openPaper(page);
+    await tab(page, "Network");
+    const actions = page.getByRole("button", { name: "Actions for 8181/tcp" });
+    const ask = async () => {
+      await actions.click();
+      await page.getByRole("menuitem", { name: "Remove port…" }).click();
+    };
+    const dialog = page.getByRole("alertdialog", { name: /Remove port 8181/u });
+    await ask();
+    await expect(dialog).toContainText(hostname);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
+    expect(sent).toHaveLength(0);
+    // A previous list of domains cannot stand in for a failed check.
+    refusals.push({ method: "GET", path: `${unit}/domains`, status: 403 });
+    await page.route(
+      `**${unit}/domains`,
+      (route) => route.fulfill({ status: 403, json: { title: "Access denied" } }),
+      { times: 1 },
+    );
+    await ask();
+    const confirm = dialog.getByRole("button", { name: "Remove port" });
+    await expect(dialog.getByRole("alert")).toContainText("Could not check the port");
+    await expect(confirm).toBeDisabled();
+    await dialog.getByRole("button", { name: "Try again" }).click();
+    await expect(dialog).toContainText(hostname);
+    await confirm.click();
+    await expect(actions).toHaveCount(0);
+    expect(sent).toHaveLength(1);
+    const { domains } = await node.call<components["schemas"]["DomainList"]>(
+      "GET",
+      `${unit}/domains`,
+    );
+    expect(domains.some((domain) => domain.hostname === hostname)).toBe(false);
+  } finally {
+    await page.goto("about:blank");
+    const { ports } = await node.call<components["schemas"]["PortList"]>("GET", `${unit}/ports`);
+    if (ports.some((each) => each.id === port.id)) await node.call("DELETE", path);
+  }
+});
+
+test("names a published game port through Cloudflare, shows it as its address, then releases it @mobile", async ({
   page,
   request,
 }) => {
@@ -1629,15 +2552,30 @@ test("names a published game port through Cloudflare, shows it as its address, t
     const row = page.getByRole("row").filter({ hasText: hostname }).first();
     await expect(row).toContainText(`Direct (${GAME_PORT})`);
     await expect(row).toContainText("DNS only");
+    await expect(
+      row.getByRole("button", { name: `Copy ${hostname}:${GAME_PORT}, public port` }),
+    ).toBeVisible();
+    await row.getByRole("button", { name: `Details for ${hostname}` }).click();
+    await expect(page.getByText("Expected DNS records")).toBeVisible();
     await expect(row).toContainText("Synced", { timeout: 20_000 });
     // One integration holds the zone, and a direct domain takes nothing else: nothing to edit.
-    await expect(row.getByRole("button", { name: `Edit ${hostname}`, exact: true })).toHaveCount(0);
+    await row.getByRole("button", { name: `Actions for ${hostname}` }).click();
+    await expect(page.getByRole("menuitem", { name: "Release domain…" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Edit domain…" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
 
     await tab(page, "Overview");
     await expect(named.first()).toBeVisible();
 
     await tab(page, "Network");
-    await row.getByRole("button", { name: `Release ${hostname}`, exact: true }).click();
+    await row.getByRole("button", { name: `Actions for ${hostname}` }).click();
+    await page.getByRole("menuitem", { name: "Release domain…" }).click();
+    const confirmation = page.getByRole("alertdialog");
+    await confirmation.getByRole("button", { name: "Cancel" }).click();
+    await expect(row).toBeVisible();
+    await row.getByRole("button", { name: `Actions for ${hostname}` }).click();
+    await page.getByRole("menuitem", { name: "Release domain…" }).click();
+    await confirmation.getByRole("button", { name: "Release domain" }).click();
     await expect(page.getByRole("row").filter({ hasText: hostname })).toHaveCount(0);
     await expect(claim).toBeFocused();
     await expect(named).toHaveCount(0);
@@ -1677,12 +2615,75 @@ test("shows the records to add by hand for a game port's domain without an integ
     await expect(dialog.getByRole("button", { name: "Claim", exact: true })).toHaveCount(0);
     await dialog.getByRole("button", { name: "Done", exact: true }).click();
     await expect(dialog).toHaveCount(0);
+    const domains = page.getByRole("button", { name: "Domains", exact: true });
+    await expect(domains).toHaveAttribute("aria-expanded", "false");
+    await domains.click();
+    await expect(domains).toHaveAttribute("aria-expanded", "true");
     await expect(page.getByText("No domains yet", { exact: true })).toBeVisible();
     expect(sent).toEqual([]);
   } finally {
     await page.goto("about:blank");
     await server.remove();
   }
+});
+
+test("selects startup dependencies without leaving the network step @mobile", async ({
+  page,
+  request,
+}) => {
+  const node = await other(request);
+  await openHome(page);
+  await page.goto(`/o/${node.org}/projects/${node.project}/new`);
+  await page
+    .getByRole("radio", { name: /^Nginx/iu })
+    .first()
+    .click();
+  const next = page.getByRole("button", { name: "Next", exact: true });
+  await next.click();
+  await page.getByLabel("Name", { exact: true }).fill("startup-test");
+  await next.click();
+  await next.click();
+  const pick = page.getByRole("button", { name: "Choose servers to wait for" });
+  await pick.click();
+  const dialog = page.getByRole("dialog", { name: "Wait for" });
+  await dialog.getByRole("searchbox").fill("LOBBY");
+  await dialog.getByRole("checkbox", { name: "lobby", exact: true }).click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  const remove = page.getByRole("button", { name: "Remove survival / lobby" });
+  await expect(remove).toBeVisible();
+  await pick.click();
+  await expect(dialog.getByRole("checkbox", { name: "lobby", exact: true })).toBeChecked();
+  await page.keyboard.press("Escape");
+  await remove.click();
+  await expect(remove).toHaveCount(0);
+});
+
+test("keeps a single port separate from the range draft @mobile", async ({ page, request }) => {
+  const node = await other(request);
+  await openHome(page);
+  await page.goto(`/o/${node.org}/budget`);
+  await page.getByRole("button", { name: "Add ports" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add public ports" });
+  const port = dialog.getByLabel("Port", { exact: true });
+  await port.fill("25565");
+  await dialog.getByRole("button", { name: "Range", exact: true }).click();
+  const submit = dialog.getByRole("button", { name: "Add range" });
+  await expect(submit).toBeDisabled();
+  await dialog.getByLabel("End port", { exact: true }).fill("25564");
+  await expect(submit).toBeDisabled();
+  await dialog.getByLabel("End port", { exact: true }).fill("25580");
+  await expect(submit).toBeEnabled();
+  await dialog.getByRole("button", { name: "Single port" }).click();
+  await expect(port).toHaveValue("25565");
+  await expect(dialog.getByRole("spinbutton")).toHaveCount(1);
+  await expect(dialog.getByRole("button", { name: "Add port", exact: true })).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Edit ports" }).click();
+  await page.getByRole("button", { name: "Add single port" }).click();
+  const added = page.getByRole("list", { name: "Port range draft" }).getByRole("listitem").last();
+  await expect(added.getByRole("spinbutton").first()).toBeFocused();
+  await expect(added.getByRole("spinbutton").last()).toHaveValue("");
+  await expect(added).toContainText("1 port");
 });
 
 test("focuses a form dialog's first field and returns focus to its opener on close", async ({
@@ -1692,7 +2693,7 @@ test("focuses a form dialog's first field and returns focus to its opener on clo
   const node = await other(request);
   await openHome(page);
   await page.goto(`/o/${node.org}/integrations`);
-  const add = page.getByRole("button", { name: "Add integration", exact: true });
+  const add = page.getByRole("button", { name: "Add Cloudflare DNS", exact: true });
   await add.click();
   const dialog = page.getByRole("dialog", { name: "Add integration" });
   await expect(dialog.getByLabel("Name", { exact: true })).toBeFocused();
@@ -1725,10 +2726,9 @@ test("adds a Git integration that builds fetch private repositories with", async
   try {
     await openHome(page);
     await page.goto(`/o/${node.org}/integrations`);
-    await page.getByRole("button", { name: "Add integration", exact: true }).click();
+    await page.getByRole("button", { name: "Add Git", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Add integration" });
-    await dialog.getByLabel("Type", { exact: true }).click();
-    await page.getByRole("option", { name: "Git", exact: true }).click();
+    await expect(dialog.getByLabel("Type", { exact: true })).toContainText("Git");
     await dialog.getByLabel("Name", { exact: true }).fill(name);
     await dialog.getByLabel("Address", { exact: true }).fill("https://github.com/acme");
     await dialog.getByLabel("Access token", { exact: true }).fill("ghp_smoke");
@@ -1897,8 +2897,12 @@ interface Process {
 /** Edits `unit`'s process in its Settings tab: a command, /dev/shm and three capabilities. */
 const editProcess = async (page: Page, org: string, unit: string) => {
   await page.goto(`/o/${org}/servers/${unit}/settings`);
-  await page.getByRole("button", { name: "Edit", exact: true }).nth(1).click();
+  const card = page.getByRole("main");
+  await expect(card.getByRole("button", { name: "Redeploy", exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: /^(Update|Reinstall)$/u })).toHaveCount(0);
+  await page.getByRole("button", { name: "Edit process", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Edit process" });
+  await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   const advanced = dialog.getByRole("button", { name: /^Advanced/u });
   // A process set past its image's defaults opens folded out already.
   if ((await advanced.getAttribute("aria-expanded")) !== "true") await advanced.click();
@@ -1911,9 +2915,19 @@ const editProcess = async (page: Page, org: string, unit: string) => {
   }
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dialog).toBeHidden({ timeout: 20_000 });
-  const card = page.getByRole("main");
   await expect(card.getByText("CHOWN SETUID SETGID")).toBeVisible();
   await expect(card.getByText("256 MiB")).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (text: string) => {
+          document.body.dataset["copied"] = text;
+        },
+      },
+    });
+  });
+  await card.getByRole("button", { name: "Copy command", exact: true }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-copied", "serve\n--quiet");
 };
 
 test("edits an app's whole process, and a custom game's, after creating them", async ({
@@ -1987,7 +3001,14 @@ test("invites a new node admin from the node's people, who joins with the link",
   await expect(form.getByText("Node (all organisations)", { exact: true })).toBeVisible();
   await form.getByRole("button", { name: "Create invite link", exact: true }).click();
   const made = page.getByRole("dialog", { name: "Invite link created" });
-  const link = await made.locator("code").innerText();
+  const value = made.locator("code");
+  const link = await value.innerText();
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+  await value.click();
+  await expect(
+    page.getByRole("region", { name: "Notifications" }).getByText("Could not copy to clipboard"),
+  ).toBeVisible();
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe(link);
   await made.getByRole("button", { name: "Done", exact: true }).click();
   const invites = page.getByRole("list", { name: "Invite links" });
   await expect(invites.getByRole("listitem").first()).toContainText(
