@@ -38,7 +38,7 @@ const STATES: Readonly<Record<UnitState, { readonly label: string; readonly tone
 
 const UNKNOWN = { label: "Unknown", tone: "idle" } as const;
 
-export const stateView = (state: UnitState | null) => (state === null ? UNKNOWN : STATES[state]);
+const stateView = (state: UnitState | null) => (state === null ? UNKNOWN : STATES[state]);
 
 type Look = "game" | "web" | "database" | "service";
 

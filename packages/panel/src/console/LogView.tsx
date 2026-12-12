@@ -5,6 +5,7 @@
 import { Clock as ClockIcon } from "lucide-react";
 import { useSyncExternalStore, type ReactNode, type RefObject, type UIEventHandler } from "react";
 
+import type { Schemas } from "../api/client.ts";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { Icon } from "../ui/Icons.tsx";
@@ -65,6 +66,12 @@ const useFlag = (key: string, fallback: boolean) => {
   return [on, () => store(key, !on)] as const;
 };
 
+export const interactive = (unit: Schemas["Unit"]) =>
+  unit.config?.process?.console ?? unit.kind === "game";
+
+export const useConsolePin = (unit: Schemas["Unit"]) =>
+  useFlag(`alloco:console:overview:${unit.id}`, interactive(unit));
+
 export interface LogLook {
   readonly wrap: boolean;
   readonly stamps: boolean;
@@ -79,7 +86,7 @@ export const useLogLook = (): LogLook => {
   return { wrap, stamps, toggleWrap, toggleStamps };
 };
 
-function ViewToggle({
+export function ViewToggle({
   pressed,
   label,
   onToggle,
@@ -167,6 +174,7 @@ export const atBottom = (box: HTMLElement) =>
  * the lines with a button that jumps back to the newest one, so it never covers a line.
  */
 export function LogArea({
+  compact = false,
   wrap,
   label,
   viewportRef,
@@ -175,6 +183,7 @@ export function LogArea({
   className,
   children,
 }: {
+  readonly compact?: boolean;
   readonly wrap: boolean;
   readonly label: string;
   readonly viewportRef?: RefObject<HTMLDivElement | null>;
@@ -184,7 +193,7 @@ export function LogArea({
   readonly children: ReactNode;
 }) {
   return (
-    <div className={cn("flex min-h-0 flex-col", className)}>
+    <div className={cn("flex min-h-0 flex-col", compact && "py-2.5 sm:py-3", className)}>
       <ScrollArea
         axis={wrap ? "y" : "both"}
         viewportRef={viewportRef}
@@ -194,7 +203,10 @@ export function LogArea({
         tabIndex={0}
         onScroll={onScroll}
         className="min-h-0 flex-1"
-        viewportClassName="px-4 py-3 font-mono text-xs leading-relaxed outline-none"
+        viewportClassName={cn(
+          "font-mono text-xs leading-relaxed outline-none",
+          compact ? "px-3 sm:px-4" : "px-4 py-3",
+        )}
       >
         {children}
       </ScrollArea>

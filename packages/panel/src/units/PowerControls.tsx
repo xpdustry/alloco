@@ -50,7 +50,7 @@ const ACTIONS: Readonly<
   start: { label: "Start", icon: "play", action: "power.start" },
   stop: { label: "Stop", icon: "stop", action: "power.stop" },
   restart: { label: "Restart", icon: "restart", action: "power.restart" },
-  "cancel-wait": { label: "Stop waiting", icon: "chevronRight", action: "power.start" },
+  "cancel-wait": { label: "Start now", icon: "play", action: "power.start" },
 };
 
 const VARIANTS: Readonly<Record<PowerVerb, "default" | "outline">> = {
@@ -69,7 +69,7 @@ function PowerButton({ unit, verb }: { readonly unit: Unit; readonly verb: Power
       gate={gate}
       size="sm"
       variant={VARIANTS[verb]}
-      className="pointer-coarse:h-11 pointer-coarse:px-3"
+      className="max-sm:h-11 max-sm:w-full max-sm:px-1 pointer-coarse:h-11 sm:pointer-coarse:px-3"
       loading={power.pending}
       disabled={power.locked}
       onClick={power.run}
@@ -87,11 +87,5 @@ const verbsFor = (unit: Unit): ReadonlyArray<PowerVerb> => {
 };
 
 export function PowerControls({ unit }: { readonly unit: Unit }) {
-  return (
-    <div className="flex items-center gap-1.5 pointer-coarse:gap-2">
-      {verbsFor(unit).map((verb) => (
-        <PowerButton key={verb} unit={unit} verb={verb} />
-      ))}
-    </div>
-  );
+  return verbsFor(unit).map((verb) => <PowerButton key={verb} unit={unit} verb={verb} />);
 }

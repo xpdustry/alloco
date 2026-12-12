@@ -5,6 +5,7 @@ import {
   alignedEnd,
   ceilingOf,
   currentOf,
+  diskOf,
   hasPoints,
   nextCeiling,
   peakOf,
@@ -40,6 +41,22 @@ describe("the live hour", () => {
       sample(8, 4106, "run_2"),
     ];
     expect(rates(samples, (each) => each.rxBytesTotal)).toEqual([null, 1024, 0, null, 2048]);
+  });
+
+  it("only totals disk space when every mount has a complete reading", () => {
+    const first = {
+      volumeId: "world",
+      source: "walk",
+      bytesUsed: 300,
+      capBytes: 1024,
+      inodesUsed: 2,
+    } as const;
+    const second = { ...first, volumeId: "plugins", bytesUsed: 100 };
+    expect(diskOf([first, second])).toEqual({ volumes: 2, used: 400, cap: 2048 });
+    expect(diskOf([first, undefined])).toBeNull();
+    expect(diskOf([first, { ...second, unmeasured: { reason: "entries", path: "data" } }])).toBe(
+      "incomplete",
+    );
   });
 
   it("reads CPU, memory and disk against their limits, and says when there is nothing yet", () => {

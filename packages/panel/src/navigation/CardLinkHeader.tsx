@@ -1,7 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { CardTitle } from "../ui/shadcn/card.tsx";
 import { Link } from "./Link.tsx";
 
 export function CardLinkHeader({
@@ -15,10 +14,13 @@ export function CardLinkHeader({
     <Link
       to={to}
       data-slot="card-header"
-      className="group/head flex min-h-14 items-center gap-2 border-b px-4 py-3 focus-ring-inset transition-colors hover:bg-muted/50"
+      className="group/head flex min-h-11 items-center gap-1 border-b px-3 focus-ring-inset transition-colors hover:bg-muted/50"
     >
-      <CardTitle className="flex min-w-0 items-center gap-2 text-sm">{children}</CardTitle>
-      <ChevronRight className="ml-auto size-4 shrink-0 text-muted-foreground transition-transform group-hover/head:translate-x-0.5 group-hover/head:text-foreground" />
+      <h2 className="mr-auto text-sm font-medium">{children}</h2>
+      <span className="text-xs font-medium text-muted-foreground group-hover/head:text-foreground">
+        View all
+      </span>
+      <ChevronRight className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover/head:translate-x-0.5 group-hover/head:text-foreground" />
     </Link>
   );
 }

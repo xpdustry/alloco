@@ -1,7 +1,8 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ChevronDown, CornerDownLeft, Eraser } from "lucide-react";
+import { ChevronDown, CornerDownLeft, Eraser, Maximize2, Pin, SquareTerminal } from "lucide-react";
 import {
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -14,7 +15,8 @@ import { useCapability, type Capability } from "../api/capabilities.ts";
 import { unitRunsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { rowsOf, useConsole, type ConsoleStatus, type Hole } from "../api/console.ts";
-import { useSearchParam } from "../navigation/router.ts";
+import { Link } from "../navigation/Link.tsx";
+import { paths, useSearchParam } from "../navigation/router.ts";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -34,7 +36,16 @@ import { RunLogsSheet, type RunSummary } from "../units/RunLogsSheet.tsx";
 import { describeRun, linkedRunOf, type RunDescription, type RunLink } from "../units/runs.ts";
 import { isActive } from "../units/UnitState.tsx";
 import { ConsoleLineRow, HoleRow, RunMarkRow } from "./ConsoleLine.tsx";
-import { atBottom, FollowToggle, LogArea, LogToggles, useLogLook } from "./LogView.tsx";
+import {
+  atBottom,
+  FollowToggle,
+  interactive,
+  LogArea,
+  LogToggles,
+  useConsolePin,
+  useLogLook,
+  ViewToggle,
+} from "./LogView.tsx";
 import { repliesTo } from "./replies.ts";
 import { withRunMarks } from "./runMarks.ts";
 
@@ -151,6 +162,7 @@ const BADGE: Readonly<
 const statusAs = <K extends keyof StatusOf>(kind: K, status: StatusOf[K]) => STATUSES[kind](status);
 
 function Output({
+  compact = false,
   lines,
   holes,
   connecting,
@@ -161,6 +173,7 @@ function Output({
   wrap,
   stamps,
 }: {
+  readonly compact?: boolean;
   readonly lines: ReadonlyArray<Line>;
   readonly holes: ReadonlyArray<Hole>;
   readonly runs: ReadonlyArray<Schemas["UnitRun"]>;
@@ -173,16 +186,26 @@ function Output({
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const pinnedAt = useRef<number | null>(null);
-  // Pin the log viewport (not the page) to the bottom and record scrollTop so delayed scroll events after new lines do not disable auto-follow.
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keeps the console viewport pinned to the latest line while following.
-  useLayoutEffect(() => {
+  const pin = useEffectEvent(() => {
     const box = viewportRef.current;
-    if (!follow || box === null || lines.length + holes.length === 0) return;
+    if (box === null) return;
     box.scrollTop = box.scrollHeight;
+    // Delayed scroll events from moving to the last line must not turn off follow.
     pinnedAt.current = box.scrollTop;
-  }, [lines, holes, follow]);
+  });
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keep the last line in view when output arrives or rewraps.
+  useLayoutEffect(() => {
+    if (follow && lines.length + holes.length > 0) pin();
+  });
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- rotation or resizing can reflow old output without adding a line.
+  useEffect(() => {
+    if (!follow) return;
+    globalThis.addEventListener("resize", pin);
+    return () => globalThis.removeEventListener("resize", pin);
+  }, [follow]);
   return (
     <LogArea
+      compact={compact}
       wrap={wrap}
       label="Console output"
       viewportRef={viewportRef}
@@ -193,7 +216,7 @@ function Output({
         if (bottom !== follow) onFollow(bottom);
       }}
       onLatest={follow || lines.length + holes.length === 0 ? null : () => onFollow(true)}
-      className="h-console bg-background"
+      className={compact ? "h-44 bg-background/50 sm:h-60" : "h-console bg-background"}
     >
       {lines.length + holes.length === 0 && !connecting ? (
         <div className="flex flex-col items-start gap-2">
@@ -238,7 +261,7 @@ const blockOf = (write: Capability, live: boolean, running: boolean) => {
 
 const placeholderOf = (write: Capability, running: boolean) => {
   if (!write.allowed) return "Read-only console";
-  return running ? "Type a command and press Enter" : "Server is stopped";
+  return running ? "Type a command" : "Server is stopped";
 };
 
 function CommandBar({
@@ -503,6 +526,94 @@ export const afterCleared = <T,>(
     ? items
     : items.filter((item) => last(item) > cleared.seq);
 
+function PinToggle({ unit }: { readonly unit: Schemas["Unit"] }) {
+  const [pinned, toggle] = useConsolePin(unit);
+  return (
+    <ViewToggle
+      pressed={pinned}
+      label={pinned ? "Unpin from overview" : "Pin to overview"}
+      onToggle={toggle}
+    >
+      <Pin className={pinned ? "text-warning-foreground" : undefined} />
+    </ViewToggle>
+  );
+}
+
+/** Mount only when console.read is granted. The full tab owns past runs and scrollback. */
+export function ConsolePreview({
+  org,
+  unit,
+}: {
+  readonly org: string;
+  readonly unit: Schemas["Unit"];
+}) {
+  const { lines, holes, status, notice, send } = useConsole(unit.id);
+  const [follow, setFollow] = useState(true);
+  const [asked, setAsked] = useState<number | null>(null);
+  const look = useLogLook();
+  const canType = interactive(unit);
+  const view = statusAs(status.kind, status);
+  const recent = lines.length > 100 ? lines.slice(-100) : lines;
+  const from = recent === lines ? undefined : recent[0]?.seq;
+  return (
+    <Card className="min-w-0 overflow-hidden">
+      <div className="flex min-h-11 flex-wrap items-center justify-between gap-1 border-b py-1.5 pr-2 pl-3">
+        <h2 className="flex items-center gap-2 text-sm font-medium">
+          <SquareTerminal className="size-4 text-muted-foreground" />
+          {canType ? "Console" : "Logs"}
+        </h2>
+        <div className="flex items-center gap-1">
+          <LogToggles look={look} />
+          <PinToggle unit={unit} />
+          <Link
+            to={paths.server(org, unit.id, "console")}
+            className="grid size-7 place-items-center rounded-lg focus-ring hover:bg-muted"
+            aria-label="Open full console"
+          >
+            <Maximize2 className="size-4" />
+          </Link>
+        </div>
+      </div>
+      {view === null && notice === null ? null : (
+        <div
+          role="status"
+          className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
+        >
+          {view === null ? null : (
+            <>
+              <StatusDot tone={view.tone} />
+              {view.label}
+            </>
+          )}
+          {notice}
+        </div>
+      )}
+      <Output
+        compact
+        lines={recent}
+        holes={from === undefined ? holes : holes.filter((hole) => hole.to >= from)}
+        runs={NO_RUNS}
+        connecting={status.kind === "connecting"}
+        follow={follow}
+        onFollow={setFollow}
+        wrap={look.wrap}
+        stamps={look.stamps}
+        lastRun={null}
+      />
+      {canType ? (
+        <CommandBar
+          unit={unit.id}
+          live={status.kind === "live"}
+          running={isActive(unit.observedState)}
+          send={send}
+          onSent={() => setAsked(lines.at(-1)?.seq ?? -1)}
+        />
+      ) : null}
+      <Announcements lines={lines} asked={asked} status={status} />
+    </Card>
+  );
+}
+
 export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const { lines, holes, stream, status, notice, send } = useConsole(unit.id);
   const [follow, setFollow] = useState(true);
@@ -524,7 +635,12 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
         pastRuns={
           logs.past.length === 0 ? null : <PastRunsMenu runs={logs.past} onOpen={logs.open} />
         }
-        toggles={<LogToggles look={look} />}
+        toggles={
+          <>
+            <LogToggles look={look} />
+            <PinToggle unit={unit} />
+          </>
+        }
         follow={follow}
         onFollow={setFollow}
         onClear={() => {

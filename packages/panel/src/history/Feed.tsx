@@ -33,7 +33,7 @@ import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { cn } from "../ui/cn.ts";
 import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
-import { dayHeading, useNow } from "../ui/Time.tsx";
+import { dayHeading, Time, useNow } from "../ui/Time.tsx";
 import { actorDisplay, type ActorView } from "./actor.ts";
 import { readingOf, type EventRow as Entry } from "./timeline.ts";
 import { namesServer, runSearchOf, serverTabOf, type Glyph, type Tone } from "./verbs.ts";
@@ -360,6 +360,60 @@ function Row({ expand, ...props }: RowProps & { readonly expand: boolean }) {
 }
 
 const dayOf = (at: string, now: number) => dayHeading(at, now) ?? { label: at, date: "" };
+
+/** The unit overview keeps the actor and time on screen, with details in Activity. */
+export function RecentActivity({
+  entries,
+  unit,
+  org,
+}: {
+  readonly entries: ReadonlyArray<Entry>;
+  readonly unit: Pick<Schemas["Unit"], "id" | "name">;
+  readonly org: string;
+}) {
+  if (entries.length === 0)
+    return <p className="py-2 text-sm text-muted-foreground">No activity yet</p>;
+  const units = new Map([[unit.id, { name: unit.name, org }]]);
+  return (
+    <ol className="divide-y divide-border/60">
+      {entries.map((entry) => {
+        const reading = readingOf(entry);
+        const Glyph = GLYPH[reading.glyph];
+        const actor = actorDisplay(entry);
+        const to = followUp(entry, units, unit.id);
+        return (
+          <li key={entry.id} className="relative flex items-center gap-2.5 py-2">
+            <span
+              className={cn(
+                "flex size-7 shrink-0 items-center justify-center rounded-md ring-1 ring-inset",
+                TONE[reading.tone],
+              )}
+            >
+              <Glyph className="size-3.5" aria-hidden />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="line-clamp-2 text-sm leading-5 wrap-anywhere">
+                <Sentence entry={entry} units={units} here={unit.id} />
+              </p>
+              <p className="truncate text-xs text-muted-foreground">
+                {actor.name}
+                {actor.owner === null ? null : ` (agent of ${actor.owner})`}
+              </p>
+            </div>
+            <Time at={entry.at} className="relative z-2 text-xs text-muted-foreground" />
+            {to === null ? null : (
+              <Link
+                to={to}
+                aria-label={sentenceText(entry, units)}
+                className="absolute inset-0 rounded-md focus-ring hover:bg-muted/20"
+              />
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
 
 const byDay = (entries: ReadonlyArray<Entry>) => {
   const days: Array<{ readonly key: string; readonly at: string; readonly entries: Array<Entry> }> =

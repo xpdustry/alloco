@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { MoreHorizontal, Pencil } from "lucide-react";
+import { Clock3, MoreHorizontal, Pencil } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import {
@@ -21,9 +21,12 @@ import { navigate, paths, SERVER_TABS, type ServerTab } from "../navigation/rout
 import { AccessTab } from "../org/AccessTab.tsx";
 import { allOf } from "../org/gates.ts";
 import { Volumes } from "../projects/Volumes.tsx";
+import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
+import { Pills } from "../ui/Pills.tsx";
+import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import {
   DropdownMenu,
@@ -31,9 +34,26 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/shadcn/popover.tsx";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/shadcn/select.tsx";
 import { Tabs, type TabItem } from "../ui/Tabs.tsx";
+import { Duration, Time } from "../ui/Time.tsx";
 import { VariablesPanel } from "../variables/VariablesPanel.tsx";
-import { AddressLine, useAddresses } from "./Addresses.tsx";
+import {
+  ADDRESS_WORD,
+  AddressLine,
+  primaryAddress,
+  useAddressRead,
+  type Address,
+} from "./Addresses.tsx";
+import { ImageAction } from "./ImageCard.tsx";
+import { RANGES, type Range } from "./metrics.ts";
 import { NetworkTab } from "./NetworkTab.tsx";
 import { Overview } from "./Overview.tsx";
 import { PowerControls } from "./PowerControls.tsx";
@@ -42,7 +62,7 @@ import { RestartBadge } from "./RestartNeeded.tsx";
 import { RunsCard } from "./RunsCard.tsx";
 import { RunsWhat } from "./RunsWhat.tsx";
 import { SettingsTab } from "./SettingsTab.tsx";
-import { KindTile, StateBadge } from "./UnitState.tsx";
+import { isRunning, KindTile, StateBadge } from "./UnitState.tsx";
 
 type Unit = Schemas["Unit"];
 
@@ -97,13 +117,13 @@ interface TabProps {
   readonly unit: Unit;
 }
 
-const TABS: Readonly<Record<ServerTab, (props: TabProps) => ReactNode>> = {
-  overview: ({ org, unit }) => <Overview org={org} unit={unit} />,
+const TABS: Readonly<Record<Exclude<ServerTab, "overview">, (props: TabProps) => ReactNode>> = {
   console: ({ unit }) => <ConsoleTab key={unit.id} unit={unit} />,
-  files: ({ unit }) => <FilesTab unit={unit} />,
+  files: ({ unit }) => <FilesTab key={unit.id} unit={unit} />,
   backups: ({ org, unit }) => <ServerBackups org={org} unit={unit} />,
   variables: ({ unit }) => (
     <VariablesPanel
+      key={unit.id}
       owner={{ kind: "unit", id: unit.id }}
       project={unit.projectId}
       recipe={
@@ -114,8 +134,8 @@ const TABS: Readonly<Record<ServerTab, (props: TabProps) => ReactNode>> = {
     />
   ),
   volumes: ({ org, unit }) => <Volumes org={org} project={unit.projectId} server={unit} />,
-  settings: ({ org, unit }) => <SettingsTab org={org} unit={unit} />,
-  network: ({ unit }) => <NetworkTab unit={unit} />,
+  settings: ({ org, unit }) => <SettingsTab key={unit.id} org={org} unit={unit} />,
+  network: ({ unit }) => <NetworkTab key={unit.id} unit={unit} />,
   access: ({ org, unit }) => <AccessTab org={org} scope={`unit:${unit.id}`} />,
   history: ({ org, unit }) => (
     <HistoryList
@@ -127,12 +147,134 @@ const TABS: Readonly<Record<ServerTab, (props: TabProps) => ReactNode>> = {
   ),
 };
 
+const reachOf = (address: Address) => {
+  if (address.certificate === "failed") return "Certificate failed";
+  if (address.certificate === "waiting_for_dns") return "Waiting for DNS";
+  if (address.certificate === "pending") return "Certificate pending";
+  if (address.kind === "domain") return address.redirects ? "Redirect (HTTPS)" : "Public (HTTPS)";
+  if (address.kind === "port") return `Public (${(address.protocol ?? "tcp").toUpperCase()})`;
+  return ADDRESS_WORD.inside;
+};
+
+function AddressesMenu({
+  addresses,
+  failure,
+}: Pick<ReturnType<typeof useAddressRead>, "addresses" | "failure">) {
+  if (addresses.length <= 1 && failure === null) return null;
+  return (
+    <Popover>
+      <PopoverTrigger
+        aria-label="All addresses"
+        className="h-6 shrink-0 rounded-md border px-1.5 text-xs focus-ring hover:bg-muted"
+      >
+        {failure === null ? `+${addresses.length - 1}` : "Addresses"}
+      </PopoverTrigger>
+      <PopoverContent align="start" className="max-w-(--available-width) gap-0">
+        <PopoverTitle className="border-b px-3 py-2">Addresses</PopoverTitle>
+        {failure === null ? null : (
+          <ProblemBanner
+            className="m-2"
+            title="Some addresses could not be loaded"
+            error={failure.error}
+            onRetry={failure.retry}
+          />
+        )}
+        <ul className="divide-y overflow-y-auto">
+          {addresses.map((each) => (
+            <li key={each.text} className="flex flex-col px-3 py-2">
+              <AddressLine address={each} />
+              <span className="pl-5 text-xs text-muted-foreground">{reachOf(each)}</span>
+            </li>
+          ))}
+        </ul>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function Subtitle({ unit, network }: { readonly unit: Unit; readonly network: boolean }) {
-  const address = useAddresses(unit, network).find((each) => each.kind !== "inside");
+  const { addresses, loading, failure } = useAddressRead(unit, network);
+  const address = loading ? undefined : primaryAddress(addresses);
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-3 text-xs">
+      {loading ? (
+        <span aria-hidden className="h-4 w-32 rounded-sm bg-muted" />
+      ) : address === undefined && failure === null ? null : (
+        <div className="flex max-w-full min-w-0 shrink-0 items-center gap-1">
+          {address === undefined ? null : <AddressLine address={address} />}
+          {address?.certificate === "failed" ? (
+            <span className="shrink-0 text-destructive-foreground">TLS failed</span>
+          ) : address?.certificate === "pending" || address?.certificate === "waiting_for_dns" ? (
+            <span className="text-warning-foreground">Pending</span>
+          ) : null}
+          <AddressesMenu addresses={addresses} failure={failure} />
+        </div>
+      )}
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 gap-2 overflow-hidden",
+          (loading || address) && "max-sm:hidden",
+        )}
+      >
+        <RunsWhat unit={unit} />
+      </div>
+    </div>
+  );
+}
+
+function Age({ unit }: { readonly unit: Unit }) {
+  const running = isRunning(unit);
+  const at = running ? unit.runtime.startedAt : unit.runtime.observedAt;
+  if (at === null) return null;
+  return (
+    <span className="flex items-center gap-1 text-xs font-normal tracking-normal text-muted-foreground">
+      <Clock3 className="size-3.5" />
+      {running ? (
+        <>
+          <span className="sr-only">Uptime</span>
+          <Duration since={at} />
+        </>
+      ) : (
+        <>
+          Last seen <Time at={at} />
+        </>
+      )}
+    </span>
+  );
+}
+
+function TimeRange({
+  value,
+  onChange,
+}: {
+  readonly value: Range;
+  readonly onChange: (next: Range) => void;
+}) {
+  const choices = Object.values(RANGES);
   return (
     <>
-      <RunsWhat unit={unit} />
-      {address === undefined ? null : <AddressLine address={address} />}
+      <div className="hidden @5xl:flex">
+        <Pills label="Time range" choices={choices} value={value} onChange={onChange} />
+      </div>
+      <div className="@5xl:hidden">
+        <Select
+          value={value}
+          onValueChange={(next) => {
+            if (next !== null) onChange(next);
+          }}
+        >
+          <SelectTrigger aria-label="Time range" className="w-17 text-xs md:text-xs">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="end">
+            {choices.map((choice) => (
+              <SelectItem key={choice.value} value={choice.value}>
+                {choice.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
     </>
   );
 }
@@ -149,7 +291,7 @@ function MoreMenu({ unit }: { readonly unit: Unit }) {
             <Button
               variant="outline"
               size="icon-sm"
-              className="pointer-coarse:size-11"
+              className="max-sm:size-11 pointer-coarse:size-11"
               aria-label="More actions"
             />
           }
@@ -178,6 +320,7 @@ function ServerView({
   readonly tab: ServerTab;
 }) {
   const gates = useTabGates(unit);
+  const [range, setRange] = useState<Range>("1h");
   // Backups used to live under Volumes: links there from people who only see backups land on them.
   const tab =
     asked === "volumes" && !shown(gates.volumes) && shown(gates.backups) ? "backups" : asked;
@@ -186,29 +329,47 @@ function ServerView({
   );
   return (
     <Page
+      headerClassName="gap-2.5 sm:max-lg:flex-col sm:max-lg:items-start"
       icon={<KindTile unit={unit} size="lg" />}
       title={
-        <span className="flex flex-wrap items-center gap-x-2">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           {unit.name}
           <StateBadge unit={unit} />
+          <Age unit={unit} />
           <RestartBadge unit={unit} />
         </span>
       }
       description={<Subtitle unit={unit} network={gates.network.allowed} />}
       actions={
-        <>
-          <PowerControls unit={unit} />
+        <div
+          role="group"
+          aria-label="Server actions"
+          className="flex min-w-0 items-center gap-2 max-sm:@container/actions max-sm:w-full max-sm:max-w-md max-sm:gap-1.5"
+        >
+          <div className="grid grow grid-flow-col gap-1.5 sm:gap-2 @max-xs/actions:[&_button]:text-xs @max-xs/actions:[&_svg]:size-3.5">
+            <ImageAction unit={unit} />
+            <PowerControls unit={unit} />
+          </div>
           <MoreMenu unit={unit} />
-        </>
+        </div>
       }
     >
-      <Tabs
-        label="Server sections"
-        items={items}
-        value={tab}
-        onChange={(next) => navigate(paths.server(org, unit.id, next))}
-      />
-      {shown(gates[tab]) ? (
+      <div className="@container -mt-2 flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <Tabs
+            label="Server sections"
+            items={items}
+            value={tab}
+            onChange={(next) => navigate(paths.server(org, unit.id, next))}
+          />
+        </div>
+        {tab === "overview" ? <TimeRange value={range} onChange={setRange} /> : null}
+      </div>
+      {tab === "overview" ? (
+        <div className="@container -mt-2 flex min-w-0 flex-col gap-3">
+          <Overview org={org} unit={unit} range={range} consoleAllowed={gates.console.allowed} />
+        </div>
+      ) : shown(gates[tab]) ? (
         TABS[tab]({ org, unit })
       ) : (
         <EmptyState icon="lock" title="You do not have access to this section">

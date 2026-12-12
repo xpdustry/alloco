@@ -208,6 +208,3 @@ export function AddressLine({
     </span>
   );
 }
-
-export const useAddresses = (unit: Schemas["Unit"], enabled: boolean): ReadonlyArray<Address> =>
-  useAddressRead(unit, enabled).addresses;

@@ -169,14 +169,17 @@ const inside = (box: DOMRect, at: { readonly x: number; readonly y: number }) =>
 /** What the chart shows under a pointer at `clientX`, the right edge being at `edge`. */
 const hoverOf = (box: DOMRect, now: Geometry, edge: number, clientX: number): Hover | null => {
   if (box.width === 0) return null;
-  const left = Math.min(Math.max((clientX - box.left) / box.width, 0), 1);
-  const at = edge - now.windowMs + left * now.windowMs;
+  const fraction = Math.min(Math.max((clientX - box.left) / box.width, 0), 1);
+  const start = edge - now.windowMs;
+  const at = start + fraction * now.windowMs;
   const found = now.lines.map((line) => nearest(line.points, at, now.stepMs / 2));
+  const snapped = found.find((point) => point !== undefined)?.at ?? at;
+  const left = Math.min(Math.max((snapped - start) / now.windowMs, 0), 1);
   return {
     left,
     x: box.left + left * box.width,
     top: box.top,
-    at: found.find((point) => point !== undefined)?.at ?? at,
+    at: snapped,
     values: now.lines.map((line, index) => ({ line, value: found[index]?.value ?? null })),
   };
 };
@@ -278,7 +281,6 @@ export function Sparkline({
   lagMs,
   stepMs,
   label,
-  ceiling,
   stamp,
   className,
 }: {
@@ -293,8 +295,6 @@ export function Sparkline({
   /** How far apart points are: hovering further than half of it from one shows nothing. */
   readonly stepMs: number;
   readonly label: string;
-  /** What the top edge stands for, shown faintly in its corner. */
-  readonly ceiling?: string | undefined;
   readonly stamp: (at: number) => string;
   readonly className?: string;
 }) {
@@ -375,10 +375,7 @@ export function Sparkline({
       <div
         ref={layer}
         aria-hidden
-        className={cn(
-          "absolute bottom-0 left-0 will-change-transform",
-          ceiling === undefined ? "top-0" : "top-4",
-        )}
+        className="absolute inset-y-0 left-0 will-change-transform"
         style={{
           width: `${(span / windowMs) * 100}%`,
           transformOrigin: `0 ${((HEIGHT - BOTTOM) / HEIGHT) * 100}%`,
@@ -423,21 +420,26 @@ export function Sparkline({
           })}
         </svg>
       </div>
-      {ceiling === undefined ? null : (
-        <span
-          aria-hidden
-          className="pointer-events-none absolute top-0 right-3 text-2xs leading-4 text-muted-foreground/70 tabular-nums"
-        >
-          {ceiling}
-        </span>
-      )}
       {hover === null ? null : (
         <>
           <div
             aria-hidden
             className="pointer-events-none absolute inset-y-0 w-px bg-foreground/30"
             style={{ left: `${hover.left * 100}%` }}
-          />
+          >
+            {hover.values.map(({ line, value }) =>
+              value === null ? null : (
+                <span
+                  key={line.key}
+                  className={cn(
+                    "absolute left-1/2 size-1.5 -translate-1/2 rounded-full ring-1 ring-background",
+                    TONE[line.tone],
+                  )}
+                  style={{ top: `${yOf(value, max)}%` }}
+                />
+              ),
+            )}
+          </div>
           <Tip hover={hover} stamp={stamp} />
         </>
       )}

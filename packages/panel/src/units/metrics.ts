@@ -184,6 +184,21 @@ export interface Disk {
   readonly cap: number;
 }
 
+/** A scan that hit a limit returns partial byte counts. Never add those to a measured total. */
+export const diskOf = (
+  usages: ReadonlyArray<Schemas["VolumeUsage"] | undefined>,
+): Disk | "incomplete" | null => {
+  if (usages.some((usage) => usage?.unmeasured !== undefined)) return "incomplete";
+  let used = 0;
+  let cap = 0;
+  for (const usage of usages) {
+    if (usage === undefined) return null;
+    used += usage.bytesUsed;
+    cap += usage.capBytes;
+  }
+  return { volumes: usages.length, used, cap };
+};
+
 export const statsOf = (
   unit: Pick<Schemas["Unit"], "limits">,
   last: Sample | undefined,

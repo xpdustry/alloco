@@ -46,7 +46,7 @@ const mount = async (points: ReadonlyArray<Point>, max = 10) => {
     box = to;
     await act(async () => globalThis.dispatchEvent(new Event("resize")));
   };
-  return { drawn, paths, hoverAt, tip, resize };
+  return { chart, drawn, paths, hoverAt, tip, resize };
 };
 
 afterEach(() => {
@@ -81,13 +81,17 @@ describe("a sparkline", () => {
     }
   });
 
-  it("shows a value only within half a step of a point", async () => {
-    const { hoverAt } = await mount([
+  it("snaps the marker and tooltip to a sample and leaves gaps unmarked", async () => {
+    const { chart, hoverAt } = await mount([
       { at: END - 20_000, value: 5 },
       { at: END - 18_000, value: 7 },
     ]);
-    expect(await hoverAt(400)).toBe(`t${END - 20_000}CPU 5`);
+    expect(await hoverAt(405)).toBe(`t${END - 20_000}CPU 5`);
+    const marker = chart.querySelector("span");
+    expect(marker?.style.top).toBe("50.5%");
+    expect(Number.parseFloat(marker?.parentElement?.style.left ?? "")).toBeCloseTo((100 * 2) / 3);
     expect(await hoverAt(380)).toBe(`t${END - 22_000}CPU –`);
+    expect(chart.querySelector("span")).toBeNull();
   });
 
   it("keeps its tooltip on the chart through a resize, and drops it once the pointer is off it", async () => {
