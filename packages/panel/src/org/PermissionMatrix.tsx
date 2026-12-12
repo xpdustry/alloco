@@ -133,7 +133,11 @@ function PickCells({
         return (
           <Tooltip
             key={level}
-            content={blocked && !row.locked && !checking ? ABOVE : hintOf(row, level)}
+            content={
+              blocked && !row.locked && !checking
+                ? `${hintOf(row, level)} ${ABOVE}`
+                : hintOf(row, level)
+            }
             className="flex w-full"
           >
             <button
@@ -141,6 +145,7 @@ function PickCells({
               role="radio"
               aria-checked={!row.locked && level === value}
               aria-label={LEVEL_LABELS[level]}
+              aria-description={row.means[level]}
               tabIndex={level === value ? 0 : -1}
               disabled={blocked}
               className={cn(
@@ -246,17 +251,8 @@ export function PermissionMatrix({
           </div>
         ))}
       </div>
-      <p className="flex flex-wrap gap-x-3 gap-y-0.5 border-t border-border px-3 py-2 text-xs text-muted-foreground">
-        <span>
-          <b className="font-medium text-foreground/80">Read</b> views
-        </span>
-        <span>
-          <b className="font-medium text-foreground/80">Write</b> changes
-        </span>
-        <span>
-          <b className="font-medium text-foreground/80">Full</b> deletes, reveals secrets, and
-          manages access
-        </span>
+      <p className="border-t px-3 py-2 text-xs text-muted-foreground">
+        Each level includes the ones below it. Config Write can reveal secrets.
       </p>
     </div>
   );

@@ -46,6 +46,7 @@ import {
   withLevel,
 } from "./grid.ts";
 import { PermissionMatrix, useMatrixGates } from "./PermissionMatrix.tsx";
+import { RoleIcon } from "./RoleAccess.tsx";
 
 type Role = Schemas["Role"];
 
@@ -192,6 +193,7 @@ function RoleCard({
   return (
     <Card className="flex flex-col">
       <header className="flex min-h-14 flex-wrap items-center gap-2 border-b border-border px-4 py-3">
+        <RoleIcon id={role.id} className="size-4 shrink-0 text-muted-foreground" />
         <h3 className="min-w-0 text-sm font-medium break-words md:truncate">{role.name}</h3>
         {role.builtIn ? <Badge tone="outline">Built-in</Badge> : null}
         <CardActions home={home} role={role} onAsk={onAsk} />

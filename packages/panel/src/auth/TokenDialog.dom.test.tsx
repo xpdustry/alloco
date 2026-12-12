@@ -351,8 +351,14 @@ describe("New token", () => {
     const dialog = await open();
     expect(dialog.pressed("Expires")).toEqual(["30d"]);
     expect(document.body.querySelector("input[type=date]")).toBeNull();
+    const warning = "This token stays active until you revoke it.";
+    expect(document.body.textContent).not.toContain(warning);
     await act(async () => dialog.pill("Expires", "Never")?.click());
     expect(dialog.pressed("Expires")).toEqual(["Never"]);
+    expect(document.body.textContent).toContain(warning);
+    await act(async () => dialog.pill("Expires", "7d")?.click());
+    expect(document.body.textContent).not.toContain(warning);
+    await act(async () => dialog.pill("Expires", "Never")?.click());
     await dialog.named("claude-sandbox");
     const minted = await dialog.create();
     expect(minted).not.toHaveProperty("expiresAt");

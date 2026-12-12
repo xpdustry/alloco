@@ -6,6 +6,7 @@ import { PROJECT_SHARING } from "../projects/ProjectDialogs.tsx";
 import { Field, Select } from "../ui/Field.tsx";
 import type { Options } from "../ui/options.ts";
 import { type RoleHome, roleGroupsOf, roleSummaryOf } from "./grid.ts";
+import { roleIcon } from "./RoleAccess.tsx";
 import { useScopeOptions } from "./ScopeName.tsx";
 
 type Role = Schemas["Role"];
@@ -17,15 +18,19 @@ export const roleOptions = (
   home: RoleHome = "org",
 ): Options =>
   roleGroupsOf(roles, home).flatMap(({ group, roles: grouped }): Options => {
-    const options = grouped.map((role) => ({ value: role.id, label: role.name }));
+    const options = grouped.map((role) => ({
+      value: role.id,
+      label: role.name,
+      icon: roleIcon(role.id),
+    }));
     return group === null ? options : [{ group, options }];
   });
 
 const CEILING = "You can only grant permissions up to your own level.";
 
 /** Says what the picked built-in role is for, then the grant ceiling. */
-export const roleHint = (roleId: string) => {
-  const summary = roleSummaryOf(roleId);
+const roleHint = (roleId: string, scope: string) => {
+  const summary = roleSummaryOf(roleId, scope);
   return summary === null ? CEILING : `${summary} ${CEILING}`;
 };
 
@@ -38,7 +43,7 @@ export function PlaceAndRole({
   onRole,
 }: {
   readonly org: string;
-  readonly roles: ReadonlyArray<Role>;
+  readonly roles: ReadonlyArray<Pick<Role, "id" | "name">>;
   readonly scope: string;
   readonly roleId: string;
   readonly onScope: (scope: string) => void;
@@ -47,7 +52,7 @@ export function PlaceAndRole({
   const scopes = useScopeOptions(org);
   return (
     <div className="grid gap-4 sm:grid-cols-2">
-      <Field label="Role" hint={roleHint(roleId)}>
+      <Field label="Role" hint={roleHint(roleId, scope)}>
         {(id, hint) => (
           <Select
             id={id}

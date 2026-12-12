@@ -16,6 +16,7 @@ import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { FormDialog } from "./FormDialog.tsx";
+import { viewerRoleOf } from "./grid.ts";
 import { InviteDialog, InvitesCard } from "./Invites.tsx";
 import { MemberRow, RemoveMemberDialog } from "./MemberRow.tsx";
 import { byPlace, countOf, holdersOf } from "./members.ts";
@@ -35,14 +36,14 @@ function AddMemberDialog({ org, onClose }: { readonly org: string; readonly onCl
   const [role, setRole] = useState("");
   const active = answered(people) ? people.data : [];
   const personId = selected(person, active);
-  const roleId = selected(role, roles);
+  const roleId = role || viewerRoleOf(org);
   return (
     <FormDialog
       title="Add member"
       description="Assign a role directly to an existing account on this node without sending an invite."
       submitLabel="Add member"
       pending={grant.isPending}
-      ready={personId !== "" && roleId !== ""}
+      ready={personId !== "" && roles.some((item) => item.id === roleId)}
       error={grant.error}
       onSubmit={() => grant.mutate({ personId, scope, roleId }, { onSuccess: onClose })}
       onClose={onClose}

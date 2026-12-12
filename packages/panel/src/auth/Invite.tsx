@@ -186,6 +186,9 @@ export function AcceptInvite() {
       <Card className="p-6">
         <ScreenHeading className="mb-4 text-lg">You're invited</ScreenHeading>
         <WithInvite code={code}>
+          <p className="mb-3 text-xs text-muted-foreground">
+            If you already have a role at this scope, accepting replaces it.
+          </p>
           <ProblemBanner className="mb-3" error={accept.error} />
           <Button
             variant="default"

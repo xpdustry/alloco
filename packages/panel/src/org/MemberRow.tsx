@@ -98,13 +98,13 @@ export function PersonLabel({
   readonly me: string | undefined;
 }) {
   return (
-    <span className="flex min-w-0 items-center gap-3">
+    <span className="flex min-w-0 items-center gap-3 @xs:@max-sm:gap-1.5">
       <Avatar size="sm">
         <AvatarFallback className="text-2xs">
           {person.username.slice(0, 2).toUpperCase()}
         </AvatarFallback>
       </Avatar>
-      <span className="min-w-0 font-medium break-words md:truncate">{person.username}</span>
+      <span className="min-w-0 font-medium wrap-anywhere">{person.username}</span>
       {person.id === me ? <Badge tone="outline">You</Badge> : null}
     </span>
   );

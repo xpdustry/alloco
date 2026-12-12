@@ -9,7 +9,7 @@ import { PermissionMatrix, useMatrixGates } from "../org/PermissionMatrix.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
-import { CopyButton } from "../ui/CopyButton.tsx";
+import { CopyField } from "../ui/CopyButton.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -60,6 +60,12 @@ function ExpiryField({
     <div className="flex flex-col gap-1.5">
       <span className="text-xs text-muted-foreground">Expires</span>
       <Pills label="Expires" value={expiry} choices={EXPIRIES} onChange={onExpiry} />
+      {expiry === "never" ? (
+        <p role="status" className="flex items-start gap-1.5 text-xs text-warning-foreground">
+          <Icon name="alert" className="mt-0.5 size-3.5 shrink-0" />
+          This token stays active until you revoke it.
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -591,12 +597,7 @@ function MintedDialog({
     >
       <div className="flex flex-col gap-2">
         <p className="text-sm">Copy it now. It is shown only once.</p>
-        <div className="flex items-center gap-2 rounded-md border border-border bg-background p-2">
-          <code className="min-w-0 flex-1 font-mono text-xs break-all select-all">{secret}</code>
-          <CopyButton text={secret} what="Token">
-            Copy
-          </CopyButton>
-        </div>
+        <CopyField text={secret} what="Token" />
       </div>
     </Dialog>
   );
