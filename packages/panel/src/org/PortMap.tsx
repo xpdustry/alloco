@@ -6,39 +6,26 @@ import {
   covers,
   mapPieces,
   pieceHint,
-  placePieces,
   placeWithin,
-  POOL_START,
-  positionOf,
+  rangeWeight,
   runsOf,
   type OrgRanges,
-  type Placed,
+  type Piece,
 } from "./portMap.ts";
-import { MAX_PORT } from "./ports.ts";
+import { rangeLabel } from "./ports.ts";
 
 const HATCH: CSSProperties = {
   backgroundImage:
     "repeating-linear-gradient(135deg, color-mix(in oklab, var(--muted-foreground) 35%, transparent) 0 1px, transparent 1px 4px)",
 };
 
-const FILL: Readonly<Record<Placed["kind"], string>> = {
+const FILL: Readonly<Record<Piece["kind"], string>> = {
   reserved: "",
   free: "bg-muted",
   own: "bg-addr-port",
   other: "bg-muted-foreground/50",
   clash: "bg-destructive",
 };
-
-/** Held pieces draw over the unassigned ones around them: a single port is thinner than its minimum width. */
-const LAYER: Readonly<Record<Placed["kind"], string>> = {
-  reserved: "",
-  free: "",
-  own: "z-1",
-  other: "z-1",
-  clash: "z-1",
-};
-
-const AXIS_PORTS: ReadonlyArray<number> = [POOL_START, 4096, 16_384];
 
 const percent = (fraction: number) => `${fraction * 100}%`;
 const clampedLeft = (fraction: number, minWidth: string) =>
@@ -54,13 +41,13 @@ export interface PortMapProps {
 }
 
 export function PortMap({ own, sets, names, used, complete, className }: PortMapProps) {
-  const placed = placePieces(mapPieces(sets, own));
+  const pieces = mapPieces(sets, own);
   const nameOf = (org: string) => names.get(org) ?? "Another organisation";
-  const hint = (piece: Placed) => pieceHint(piece, { own, nameOf, used, complete });
+  const hint = (piece: Piece) => pieceHint(piece, { own, nameOf, used, complete });
   return (
     <div className={cn("flex min-w-0 flex-col gap-1.5", className)} data-slot="port-map">
-      <div className="relative h-6 w-full overflow-hidden rounded-md" role="list">
-        {placed.map((piece) => (
+      <div className="flex h-8 w-full overflow-x-auto overflow-y-hidden rounded-md" role="list">
+        {pieces.map((piece) => (
           <Tooltip key={piece.fromPort}>
             <TooltipTrigger
               render={
@@ -70,13 +57,12 @@ export function PortMap({ own, sets, names, used, complete, className }: PortMap
                   aria-label={hint(piece)}
                   data-piece={piece.kind}
                   className={cn(
-                    "absolute inset-y-0 min-w-0.75 overflow-hidden border-r border-card focus-ring-inset",
+                    "@container relative flex min-w-1 basis-0 items-center justify-center overflow-hidden border-r border-card focus-ring-inset",
                     FILL[piece.kind],
-                    LAYER[piece.kind],
+                    piece.orgs.length > 0 && "min-w-7",
                   )}
                   style={{
-                    left: clampedLeft(piece.left, "0.1875rem"),
-                    width: percent(piece.width),
+                    flexGrow: rangeWeight(piece),
                     ...(piece.kind === "reserved" ? HATCH : {}),
                   }}
                 />
@@ -98,27 +84,27 @@ export function PortMap({ own, sets, names, used, complete, className }: PortMap
                     );
                   })
                 : null}
+              {piece.kind === "own" ? (
+                <span
+                  aria-hidden
+                  className={cn(
+                    "relative rounded-sm bg-card/90 px-0.5 font-mono text-2xs text-foreground",
+                    piece.fromPort !== piece.toPort
+                      ? "hidden @min-[5rem]:block"
+                      : piece.fromPort < 10_000
+                        ? "hidden @min-[1.875rem]:block"
+                        : "hidden @min-[2.5rem]:block",
+                  )}
+                >
+                  {rangeLabel(piece)}
+                </span>
+              ) : null}
             </TooltipTrigger>
             <TooltipContent className="font-mono tabular-nums">{hint(piece)}</TooltipContent>
           </Tooltip>
         ))}
       </div>
-      <Axis />
       <Legend own={nameOf(own)} others={sets.some((set) => set.org !== own)} complete={complete} />
-    </div>
-  );
-}
-
-function Axis() {
-  return (
-    <div aria-hidden className="relative h-4 font-mono text-2xs text-muted-foreground tabular-nums">
-      <span className="absolute left-0">1</span>
-      {AXIS_PORTS.map((port) => (
-        <span key={port} className="absolute" style={{ left: percent(positionOf(port)) }}>
-          {port}
-        </span>
-      ))}
-      <span className="absolute right-0">{MAX_PORT}</span>
     </div>
   );
 }
@@ -162,6 +148,7 @@ function Legend({
         <Swatch style={HATCH} />
         System ports
       </li>
+      <li className="ml-auto">Log scale by range size</li>
     </ul>
   );
 }

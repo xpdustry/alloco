@@ -150,7 +150,7 @@ export const summaryOf = (draft: Draft, known: SummaryNames): ReadonlyArray<Summ
     mono: draft.variables.length > 0,
   },
   {
-    label: "Starts after",
+    label: "Wait for",
     value: listOr(
       draft.startsAfter.map((id) => known.names.get(id) ?? id),
       "None",

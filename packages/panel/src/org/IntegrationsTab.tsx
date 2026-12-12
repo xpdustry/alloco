@@ -22,8 +22,8 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu } from "../ui/Menu.tsx";
-import { StatusDot } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
 import { FormDialog } from "./FormDialog.tsx";
 import {
   blankDraft,
@@ -481,7 +481,7 @@ function AskDialog({
   );
 }
 
-function ProviderCard({
+function ProviderButton({
   provider,
   list,
   gate,
@@ -494,50 +494,19 @@ function ProviderCard({
 }) {
   const state = list === undefined ? null : providerState(provider, list);
   return (
-    <section
-      aria-label={provider.name}
-      className="flex min-h-36 flex-col gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10"
-    >
-      <span className="flex size-8 items-center justify-center rounded-md bg-muted text-muted-foreground">
+    <Tooltip content={gate.allowed ? provider.purpose : null}>
+      <GatedButton
+        gate={gate}
+        size="sm"
+        onClick={onConnect}
+        aria-label={`Add ${provider.name}`}
+        aria-description={state?.label}
+      >
         <Icon name={KIND_ICONS[provider.kind]} />
-      </span>
-      <div className="min-w-0">
-        <h3 className="truncate text-sm font-medium">{provider.name}</h3>
-        <p className="truncate text-xs text-muted-foreground">{provider.purpose}</p>
-      </div>
-      <div className="mt-auto flex min-h-7 items-center gap-2 text-xs">
-        {state === null ? null : (
-          <>
-            <StatusDot tone={state.tone} />
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">{state.label}</span>
-            <GatedButton gate={gate} size="xs" variant="outline" onClick={onConnect}>
-              {state.connected === 0 ? "Connect" : "Add"}
-            </GatedButton>
-          </>
-        )}
-      </div>
-    </section>
-  );
-}
-
-function PlannedCard({ name, purpose }: { readonly name: string; readonly purpose: string }) {
-  return (
-    <section
-      aria-label={`${name}, planned`}
-      className="flex min-h-36 flex-col gap-3 rounded-xl border border-dashed p-4 text-muted-foreground"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <span className="flex size-8 items-center justify-center rounded-md bg-muted/50">
-          <Icon name="key" />
-        </span>
-        <Badge tone="outline">Planned</Badge>
-      </div>
-      <div className="min-w-0">
-        <h3 className="truncate text-sm font-medium">{name}</h3>
-        <p className="truncate text-xs">{purpose}</p>
-      </div>
-      <p className="mt-auto flex min-h-7 items-center text-xs">Not available yet</p>
-    </section>
+        {provider.name}
+        {state?.tone === "warn" ? <Badge tone="outline">{state.label}</Badge> : null}
+      </GatedButton>
+    </Tooltip>
   );
 }
 
@@ -548,46 +517,13 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
   const list = integrations.data?.integrations;
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {PROVIDERS.map((provider) => (
-          <ProviderCard
-            key={provider.kind}
-            provider={provider}
-            list={list}
-            gate={gate}
-            onConnect={() => setAsking({ kind: "create", provider: provider.kind })}
-          />
-        ))}
-        {PLANNED.map((planned) => (
-          <PlannedCard key={planned.name} name={planned.name} purpose={planned.purpose} />
-        ))}
-      </div>
       <Card>
-        <CardHeader
-          title="Integrations"
-          count={list?.length}
-          stack
-          description="Connect external services for DNS, Git builds, backups, and private images. Credentials are stored encrypted and never shown again."
-          actions={
-            <GatedButton
-              gate={gate}
-              size="sm"
-              variant="outline"
-              onClick={() => setAsking({ kind: "create", provider: "cloudflare" })}
-            >
-              <Icon name="plus" />
-              Add integration
-            </GatedButton>
-          }
-        />
+        <CardHeader title="Integrations" count={list?.length} />
         <Loaded query={integrations} className="m-4">
           {({ integrations: loaded }) =>
             loaded.length === 0 ? (
               <EmptyState icon="globe" title="No integrations yet">
-                Standard domains can still use HTTP certificates, while wildcard domains require
-                Cloudflare DNS. Builds fetch only public repositories until you add Git, backups
-                remain local until you add S3 storage, and servers pull only public images until you
-                add an image registry.
+                Choose a provider below to connect your first account.
               </EmptyState>
             ) : (
               <ul className="divide-y divide-border/60">
@@ -608,6 +544,29 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
           <AskDialog org={org} asking={asking} list={list} onClose={() => setAsking(null)} />
         )}
       </Card>
+      <section aria-label="Add integration" className="flex flex-col gap-2">
+        <h2 className="text-sm font-medium">Add integration</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          {PROVIDERS.map((provider) => (
+            <ProviderButton
+              key={provider.kind}
+              provider={provider}
+              list={list}
+              gate={gate}
+              onConnect={() => setAsking({ kind: "create", provider: provider.kind })}
+            />
+          ))}
+          {PLANNED.map(({ name, purpose }) => (
+            <Tooltip key={name} content={purpose}>
+              <span className="inline-flex items-center gap-2 px-2 text-xs text-muted-foreground">
+                <Icon name="key" />
+                {name}
+                <Badge tone="outline">Planned</Badge>
+              </span>
+            </Tooltip>
+          ))}
+        </div>
+      </section>
     </>
   );
 }

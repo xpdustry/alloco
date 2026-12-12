@@ -90,13 +90,15 @@ export function AddRangeDialog({
   const add = useAddPortRange(org);
   const [fromText, setFrom] = useState("");
   const [toText, setTo] = useState("");
-  const range = typedRange(fromText, toText);
-  const error = rangeProblem(fromText, toText);
+  const [multiple, setMultiple] = useState(false);
+  const end = multiple ? toText : "";
+  const range = multiple && !end.trim() ? null : typedRange(fromText, end);
+  const error = rangeProblem(fromText, end);
   return (
     <FormDialog
-      title="Add port range"
-      description="Public ports available to servers in this organisation. Ranges cannot overlap across organisations."
-      submitLabel="Add range"
+      title="Add public ports"
+      description="Only this organisation can publish the ports you assign here."
+      submitLabel={multiple ? "Add range" : "Add port"}
       pending={add.isPending}
       ready={range !== null}
       error={add.error}
@@ -105,8 +107,28 @@ export function AddRangeDialog({
       }}
       onClose={onClose}
     >
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Start port" error={error}>
+      <div role="group" aria-label="Allocation" className="flex gap-1">
+        <Button
+          type="button"
+          size="sm"
+          aria-pressed={!multiple}
+          variant={multiple ? "ghost" : "secondary"}
+          onClick={() => setMultiple(false)}
+        >
+          Single port
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          aria-pressed={multiple}
+          variant={multiple ? "secondary" : "ghost"}
+          onClick={() => setMultiple(true)}
+        >
+          Range
+        </Button>
+      </div>
+      <div className={multiple ? "grid gap-4 sm:grid-cols-2" : ""}>
+        <Field label={multiple ? "Start port" : "Port"} error={error}>
           {(id, hint) => (
             <PortInput
               id={id}
@@ -118,17 +140,13 @@ export function AddRangeDialog({
             />
           )}
         </Field>
-        <Field label="End port" hint="Leave empty for a single port.">
-          {(id, hint) => (
-            <PortInput
-              id={id}
-              hint={hint}
-              placeholder={fromText.trim() === "" ? "Same as start" : fromText.trim()}
-              value={toText}
-              onChange={setTo}
-            />
-          )}
-        </Field>
+        {multiple ? (
+          <Field label="End port">
+            {(id, hint) => (
+              <PortInput id={id} hint={hint} placeholder="25580" value={toText} onChange={setTo} />
+            )}
+          </Field>
+        ) : null}
       </div>
     </FormDialog>
   );
@@ -424,6 +442,8 @@ function UsedTotal({
 
 export function PortRangesCard({ organisation }: { readonly organisation: Organisation }) {
   const org = organisation.id;
+  const [adding, setAdding] = useState(false);
+  const add = useCapability({ action: "org.addPortRange", targets: { org } });
   const edit = useCapability({ action: "org.setPortRanges", targets: { org } });
   const published = usePublished(org);
   const [editing, setEditing] = useState<{ readonly lanes: ReadonlyArray<Lane> } | null>(null);
@@ -435,19 +455,28 @@ export function PortRangesCard({ organisation }: { readonly organisation: Organi
   return (
     <Card>
       <CardHeader
-        title="Public ports"
-        actions={
+        title={
           <>
-            <UsedTotal ranges={ranges} published={published} />
-            {lanes === null ? (
+            Public ports <UsedTotal ranges={ranges} published={published} />
+          </>
+        }
+        stack={lanes === null}
+        actions={
+          lanes === null ? (
+            <>
+              <GatedButton gate={add} size="sm" onClick={() => setAdding(true)}>
+                <Icon name="plus" />
+                Add ports
+              </GatedButton>
               <GatedButton gate={edit} size="sm" onClick={open}>
                 <Icon name="edit" />
                 Edit ports
               </GatedButton>
-            ) : null}
-          </>
+            </>
+          ) : undefined
         }
       />
+      {adding ? <AddRangeDialog org={org} onClose={() => setAdding(false)} /> : null}
       <PortMap
         className="px-4 pt-4 pb-3"
         own={org}

@@ -7,8 +7,6 @@ export interface Span {
 
 export const POOL_START = 1024;
 const GATEWAY_PORTS: ReadonlyArray<number> = [80, 443];
-const RESERVED_SHARE = 0.1;
-const POOL_SPAN = Math.log((MAX_PORT + 1) / POOL_START);
 export const NEW_RANGE_SIZE = 100;
 
 export const possessive = (name: string) => (name.endsWith("s") ? `${name}'` : `${name}'s`);
@@ -69,35 +67,14 @@ export const mapPieces = (sets: ReadonlyArray<OrgRanges>, own: string): Readonly
   return pieces;
 };
 
-export interface Placed extends Piece {
-  readonly left: number;
-  readonly width: number;
-}
+/** Give single ports a visible share even next to tens of thousands of unassigned ports. */
+export const rangeWeight = (span: Span) => 1 + Math.log10(sizeOf(span));
 
-/**
- * Where a port starts along the bar, from 0 at port 1 to 1 past the last port. One scale for every
- * piece: the system ports share a fixed slice evenly, and the pool beyond is laid out by the
- * logarithm of the port, so each doubling (1024, 2048, 4096...) takes the same width. Where a
- * port sits never depends on how the ports around it are split up.
- */
-export const positionOf = (port: number) =>
-  port <= POOL_START
-    ? ((port - 1) / (POOL_START - 1)) * RESERVED_SHARE
-    : RESERVED_SHARE + ((1 - RESERVED_SHARE) * Math.log(port / POOL_START)) / POOL_SPAN;
-
-const placeOf = (span: Span) => {
-  const left = positionOf(span.fromPort);
-  return { left, width: positionOf(span.toPort + 1) - left };
-};
-
-export const placePieces = (pieces: ReadonlyArray<Piece>): ReadonlyArray<Placed> =>
-  pieces.map((piece) => ({ ...piece, ...placeOf(piece) }));
-
-/** Where a run of ports sits inside the piece that holds it, as fractions of the piece. */
-export const placeWithin = (piece: Placed, run: Span) => {
-  const place = placeOf(run);
-  return { left: (place.left - piece.left) / piece.width, width: place.width / piece.width };
-};
+/** Within a range, the shaded fraction is the actual share of ports in use. */
+export const placeWithin = (piece: Span, run: Span) => ({
+  left: (run.fromPort - piece.fromPort) / sizeOf(piece),
+  width: sizeOf(run) / sizeOf(piece),
+});
 
 export interface HintView {
   readonly own: string;

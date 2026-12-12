@@ -7,6 +7,7 @@ import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { AddRangeDialog } from "../org/PortRanges.tsx";
 import { sharedServers } from "../shares/shares.ts";
 import { Button } from "../ui/Button.tsx";
+import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -242,7 +243,7 @@ function Variables({
     <section className="flex flex-col gap-3">
       <Heading
         title="Environment variables"
-        hint="Server-specific overrides on top of project variables. Secrets are stored encrypted, and every reveal is recorded in Activity."
+        hint="These values override project variables. Activity records who reveals a secret."
       />
       {rows.length === 0 ? null : (
         <ul ref={focus.list} aria-label="Environment variables" className="flex flex-col gap-2">
@@ -282,38 +283,6 @@ interface Picker {
   readonly onChange: (selected: ReadonlyArray<string>) => void;
 }
 
-function UnitChoice({
-  id,
-  name,
-  picker,
-}: {
-  readonly id: string;
-  readonly name: ReactNode;
-  readonly picker: Picker;
-}) {
-  return (
-    <Checkbox
-      label={<span className="truncate font-medium">{name}</span>}
-      checked={picker.selected.includes(id)}
-      onCheckedChange={() => picker.onChange(toggled(picker.selected, id))}
-    />
-  );
-}
-
-function Shared({ org, picker }: { readonly org: string; readonly picker: Picker }) {
-  const gate = useCapability({ action: "share.list", targets: { org } });
-  const incoming = useQuery({ ...orgSharesQuery(org), enabled: gate.allowed }).data?.incoming;
-  const shared = sharedServers(incoming ?? []);
-  return shared.length === 0 ? null : (
-    <fieldset className="flex min-w-0 flex-col gap-2">
-      <legend className="mb-1 truncate text-xs text-muted-foreground">Shared with you</legend>
-      {shared.map((server) => (
-        <UnitChoice key={server.id} id={server.id} name={server.name} picker={picker} />
-      ))}
-    </fieldset>
-  );
-}
-
 function StartsAfter({
   org,
   orgUnits,
@@ -323,32 +292,133 @@ function StartsAfter({
   readonly orgUnits: ReturnType<typeof useOrgUnits>;
   readonly picker: Picker;
 }) {
-  const groups = orgUnits.rows.filter((row) => (row.units ?? []).length > 0);
-  const loading = orgUnits.projects.data === undefined;
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const gate = useCapability({ action: "share.list", targets: { org } });
+  const shares = useQuery({ ...orgSharesQuery(org), enabled: gate.allowed });
+  const shared = gate.allowed && shares.data ? sharedServers(shares.data.incoming) : [];
+  const groups = [
+    ...orgUnits.rows.map(({ project, units }) => ({ id: project.id, name: project.name, units })),
+    {
+      id: "shared",
+      name: "Shared with you",
+      units: shared.map((server) => ({ id: server.id, name: `${server.from} / ${server.name}` })),
+    },
+  ];
+  const needle = search.trim().toLowerCase();
+  const matches = groups.flatMap((group) => {
+    const units = group.units?.filter((unit) =>
+      `${group.name} ${unit.name}`.toLowerCase().includes(needle),
+    );
+    return units?.length ? [{ ...group, units }] : [];
+  });
+  const loading =
+    orgUnits.projects.isPending ||
+    orgUnits.rows.some((row) => row.read.state === "loading") ||
+    (gate.allowed && shares.isPending);
+  const failed =
+    orgUnits.projects.isError ||
+    orgUnits.rows.some((row) => row.read.state === "failed") ||
+    (gate.allowed && shares.isError);
+  const toggle = (id: string) => picker.onChange(toggled(picker.selected, id));
+  const close = () => {
+    setOpen(false);
+    setSearch("");
+  };
   return (
-    <section className="flex flex-col gap-3">
-      <Heading
-        title="Starts after"
-        hint="This server waits for the selected servers to be running before starting."
-      />
-      {groups.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          {loading ? "Loading organisation servers…" : "No other servers in this organisation yet."}
-        </p>
-      ) : null}
-      <div className="grid gap-4 empty:hidden sm:grid-cols-2">
-        {groups.map((row) => (
-          <fieldset key={row.project.id} className="flex min-w-0 flex-col gap-2">
-            <legend className="mb-1 truncate text-xs text-muted-foreground">
-              {row.project.name}
-            </legend>
-            {(row.units ?? []).map((unit) => (
-              <UnitChoice key={unit.id} id={unit.id} name={unit.name} picker={picker} />
-            ))}
-          </fieldset>
-        ))}
-        <Shared org={org} picker={picker} />
+    <section className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="mr-auto text-sm font-medium">Wait for</h3>
+        {picker.selected.map((id) => {
+          const group = groups.find((g) => g.units?.some((unit) => unit.id === id));
+          const server = group?.units?.find((unit) => unit.id === id);
+          const label = group && server ? `${group.name} / ${server.name}` : id;
+          return (
+            <Button
+              key={id}
+              type="button"
+              className="max-w-full min-w-0"
+              size="sm"
+              aria-label={`Remove ${label}`}
+              onClick={() => toggle(id)}
+            >
+              <span className="truncate">{label}</span>
+              <Icon name="close" />
+            </Button>
+          );
+        })}
+        <Button
+          type="button"
+          size="icon-sm"
+          aria-label="Choose servers to wait for"
+          onClick={() => setOpen(true)}
+        >
+          <Icon name="plus" />
+        </Button>
       </div>
+      <p className="text-xs text-muted-foreground">
+        Wait for these servers to be ready. If a readiness check times out, startup continues.
+      </p>
+      {open ? (
+        <Dialog
+          open
+          title="Wait for"
+          onClose={close}
+          footer={
+            <>
+              <span className="mr-auto text-xs text-muted-foreground">
+                {picker.selected.length} selected
+              </span>
+              <Button type="button" variant="default" onClick={close}>
+                Done
+              </Button>
+            </>
+          }
+        >
+          <div className="flex flex-col gap-3">
+            <Input
+              type="search"
+              data-autofocus
+              aria-label="Find a server or project"
+              placeholder="Find a server or project…"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+            <div className="flex max-h-80 flex-col gap-4 overflow-y-auto p-1">
+              {matches.map((group) => (
+                <fieldset key={group.id} className="flex min-w-0 flex-col gap-2">
+                  <legend className="mb-1 truncate text-xs text-muted-foreground">
+                    {group.name}
+                  </legend>
+                  {group.units.map((unit) => (
+                    <Checkbox
+                      key={unit.id}
+                      label={<span className="truncate font-medium">{unit.name}</span>}
+                      checked={picker.selected.includes(unit.id)}
+                      onCheckedChange={() => toggle(unit.id)}
+                    />
+                  ))}
+                </fieldset>
+              ))}
+              {failed ? (
+                <p role="alert" className="text-sm text-destructive">
+                  Some servers could not be loaded.
+                </p>
+              ) : null}
+              {loading ? (
+                <p role="status" className="text-sm text-muted-foreground">
+                  Loading servers…
+                </p>
+              ) : null}
+              {!failed && !loading && matches.length === 0 ? (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {needle ? "No matching servers." : "No other servers available."}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        </Dialog>
+      ) : null}
     </section>
   );
 }

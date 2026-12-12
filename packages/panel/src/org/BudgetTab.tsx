@@ -379,7 +379,15 @@ export function BudgetTab({ organisation }: { readonly organisation: Organisatio
       />
       <PortRangesCard organisation={organisation} />
       <Loaded query={projects}>
-        {() => <ByProjectCard org={organisation.id} holdings={holdings} inkOf={inkOf} />}
+        {() => (
+          <details className="group">
+            <summary className="flex w-fit cursor-pointer items-center gap-2 text-sm text-muted-foreground group-open:mb-3 hover:text-foreground">
+              <Icon name="chevronRight" className="group-open:rotate-90" />
+              Project breakdown
+            </summary>
+            <ByProjectCard org={organisation.id} holdings={holdings} inkOf={inkOf} />
+          </details>
+        )}
       </Loaded>
     </div>
   );

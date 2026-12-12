@@ -1,73 +1,53 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  laneProblem,
-  mapPieces,
-  placePieces,
-  placeWithin,
-  POOL_START,
-  positionOf,
-  spanOf,
-} from "./portMap.ts";
+import { laneProblem, mapPieces, placeWithin, rangeWeight, spanOf } from "./portMap.ts";
 import { MAX_PORT } from "./ports.ts";
 
-const placedFor = (ranges: ReadonlyArray<readonly [number, number]>) =>
-  placePieces(
-    mapPieces(
-      [{ org: "me", ranges: ranges.map(([fromPort, toPort]) => ({ fromPort, toPort })) }],
-      "me",
-    ),
+const piecesFor = (ranges: ReadonlyArray<readonly [number, number]>) =>
+  mapPieces(
+    [{ org: "me", ranges: ranges.map(([fromPort, toPort]) => ({ fromPort, toPort })) }],
+    "me",
   );
 
 describe("the public ports bar", () => {
-  it("lays every port out on one scale, from port 1 to the last", () => {
-    expect(positionOf(1)).toBe(0);
-    expect(positionOf(MAX_PORT + 1)).toBeCloseTo(1, 12);
-    expect(positionOf(POOL_START + 1) - positionOf(POOL_START)).toBeLessThan(0.002);
-    let rising = true;
-    for (let port = 1; port <= MAX_PORT; port += 1) {
-      rising &&= positionOf(port + 1) > positionOf(port);
-    }
-    expect(rising).toBe(true);
-  });
-
-  it("gives each doubling of the pool the same width", () => {
-    const octave = positionOf(2048) - positionOf(1024);
-    expect(positionOf(4096) - positionOf(2048)).toBeCloseTo(octave, 12);
-    expect(positionOf(65_536) - positionOf(32_768)).toBeCloseTo(octave, 12);
-  });
-
-  it("draws a single port as a sliver, not a block", () => {
-    const port = placedFor([[4190, 4190]]).find((piece) => piece.kind === "own");
-    expect(port?.fromPort).toBe(4190);
-    expect(port?.width).toBeLessThan(0.001);
-    expect(port?.left).toBeCloseTo(positionOf(4190), 12);
-  });
-
-  it("tiles the bar without gaps, however the ports are split", () => {
-    const placed = placedFor([
+  it("scales by range length, including single ports in the system band", () => {
+    const pieces = piecesFor([
+      [25, 25],
       [4190, 4190],
+      [50000, 50009],
+      [50100, 50199],
+    ]);
+    expect(pieces.filter((piece) => piece.kind === "own").map(rangeWeight)).toEqual([1, 1, 2, 3]);
+    expect(pieces.every((piece) => rangeWeight(piece) >= 1)).toBe(true);
+    expect(rangeWeight({ fromPort: 1, toPort: MAX_PORT })).toBeLessThan(6);
+  });
+
+  it("covers every port in order without merging adjacent allocations", () => {
+    const pieces = piecesFor([
+      [4190, 4190],
+      [4191, 4191],
       [25_565, 25_600],
       [30_000, 30_099],
     ]);
-    expect(placed[0]?.left).toBe(0);
-    for (const [index, piece] of placed.entries()) {
-      const next = placed[index + 1];
-      expect(piece.left + piece.width).toBeCloseTo(next?.left ?? 1, 12);
+    expect(pieces[0]?.fromPort).toBe(1);
+    expect(pieces.filter((piece) => piece.kind === "own")).toHaveLength(4);
+    for (const [index, piece] of pieces.entries()) {
+      expect(piece.toPort + 1).toBe(pieces[index + 1]?.fromPort ?? MAX_PORT + 1);
     }
-    const alone = placedFor([[25_565, 25_600]]).find((piece) => piece.kind === "own");
-    const among = placed.find((piece) => piece.fromPort === 25_565);
-    expect(among?.left).toBe(alone?.left);
-    expect(among?.width).toBe(alone?.width);
   });
 
-  it("marks used ports inside their range on the same scale", () => {
-    const range = placedFor([[2000, 2999]]).find((piece) => piece.kind === "own");
+  it("marks the actual share of used ports within a range", () => {
+    const range = piecesFor([[2000, 2999]]).find((piece) => piece.kind === "own");
     if (range === undefined) throw new Error("no own piece");
     expect(placeWithin(range, { fromPort: 2000, toPort: 2999 })).toEqual({ left: 0, width: 1 });
-    const last = placeWithin(range, { fromPort: 2999, toPort: 2999 });
-    expect(last.left + last.width).toBeCloseTo(1, 12);
-    expect(last.width).toBeLessThan(0.002);
+    expect(placeWithin(range, { fromPort: 2250, toPort: 2499 })).toEqual({
+      left: 0.25,
+      width: 0.25,
+    });
+    expect(placeWithin(range, { fromPort: 2999, toPort: 2999 })).toEqual({
+      left: 0.999,
+      width: 0.001,
+    });
   });
 });
 

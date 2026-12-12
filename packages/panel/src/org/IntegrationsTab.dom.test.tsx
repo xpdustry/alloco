@@ -63,11 +63,13 @@ const mount = async () => {
       </QueryClientProvider>,
     ),
   );
-  const card = (name: string) => host.querySelector(`section[aria-label="${name}"]`);
+  const provider = (name: string) => host.querySelector(`button[aria-label="Add ${name}"]`);
   await act(async () => {
-    await vi.waitFor(() => expect(card("Cloudflare DNS")?.textContent).toContain("connected"));
+    await vi.waitFor(() =>
+      expect(provider("Cloudflare DNS")?.getAttribute("aria-description")).toContain("connected"),
+    );
   });
-  return { host, card, unmount: () => act(async () => root.unmount()) };
+  return { host, provider, unmount: () => act(async () => root.unmount()) };
 };
 
 describe("IntegrationsTab", () => {
@@ -76,26 +78,26 @@ describe("IntegrationsTab", () => {
     document.body.innerHTML = "";
   });
 
-  it("shows one card per provider with what is connected", async () => {
+  it("offers a direct action per provider and describes its state", async () => {
     const tab = await mount();
-    expect(tab.card("Cloudflare DNS")?.textContent).toContain("2 zones connected");
-    expect(tab.card("Git")?.textContent).toContain("Not connected");
-    expect(tab.card("Git")?.textContent).toContain("Connect");
-    expect(tab.card("S3 storage")?.textContent).toContain("Off-node volume backups.");
-    expect(tab.card("Image registry")?.textContent).toContain("Not connected");
+    expect(tab.provider("Cloudflare DNS")?.getAttribute("aria-description")).toBe(
+      "2 zones connected",
+    );
+    for (const name of ["Git", "S3 storage", "Image registry"]) {
+      expect(tab.provider(name)?.getAttribute("aria-description")).toBe("Not connected");
+      expect(tab.provider(name)?.textContent).toBe(name);
+    }
     await tab.unmount();
   });
 
   it("keeps planned providers inert", async () => {
     const tab = await mount();
-    for (const name of ["OIDC sign-in, planned"]) {
-      expect(tab.card(name)?.textContent).toContain("Not available yet");
-      expect(tab.card(name)?.querySelector("button")).toBeNull();
-    }
+    expect(tab.host.textContent).toContain("OIDC sign-in");
+    expect(tab.provider("OIDC sign-in")).toBeNull();
     await tab.unmount();
   });
 
-  it("still lists each connected integration below the cards", async () => {
+  it("still lists each connected integration", async () => {
     const tab = await mount();
     const items = [...tab.host.querySelectorAll("li")].map((each) => each.textContent ?? "");
     expect(items.some((each) => each.includes("xpdustry.com"))).toBe(true);

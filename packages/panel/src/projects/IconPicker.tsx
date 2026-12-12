@@ -5,6 +5,7 @@ import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
 import { COLOURS, DEFAULT_LOOK, type Look, saveLook, searchGlyphs } from "./look.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 
@@ -75,26 +76,28 @@ export function IconPicker({
             No icons match "{query.trim()}".
           </p>
         ) : (
-          <div role="radiogroup" aria-label="Icon" className="grid grid-cols-8 gap-1.5">
+          <div role="radiogroup" aria-label="Icon" className="grid grid-cols-8 gap-1 p-1">
             {found.map(({ id, glyph: Glyph }) => (
-              <label key={id} className="relative aspect-square">
-                <input
-                  type="radio"
-                  name={`${group}-icon`}
-                  aria-label={id}
-                  className="peer sr-only"
-                  checked={draft.icon === id}
-                  onChange={() => setDraft({ ...draft, icon: id })}
-                />
-                <span
-                  className={cn(
-                    "flex size-full cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors peer-checked:bg-muted peer-checked:text-foreground hover:bg-muted hover:text-foreground [&_svg]:size-4",
-                    RING,
-                  )}
-                >
-                  <Glyph aria-hidden />
-                </span>
-              </label>
+              <Tooltip key={id} content={id.charAt(0).toUpperCase() + id.slice(1)}>
+                <label className="relative h-9 w-full">
+                  <input
+                    type="radio"
+                    name={`${group}-icon`}
+                    aria-label={id}
+                    className="peer sr-only"
+                    checked={draft.icon === id}
+                    onChange={() => setDraft({ ...draft, icon: id })}
+                  />
+                  <span
+                    className={cn(
+                      "flex size-full cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors peer-checked:bg-muted peer-checked:text-foreground hover:bg-muted hover:text-foreground [&_svg]:size-4",
+                      RING,
+                    )}
+                  >
+                    <Glyph aria-hidden />
+                  </span>
+                </label>
+              </Tooltip>
             ))}
           </div>
         )}
@@ -105,26 +108,28 @@ export function IconPicker({
           <div
             role="radiogroup"
             aria-labelledby={`${group}-colour`}
-            className="flex flex-wrap gap-2.5"
+            className="grid grid-cols-8 justify-items-center gap-2 px-1 py-1 sm:grid-cols-16 sm:gap-1.5"
           >
             {COLOURS.map((colour) => (
-              <label key={colour.id} className="relative">
-                <input
-                  type="radio"
-                  name={`${group}-colour`}
-                  aria-label={colour.label}
-                  className="peer sr-only"
-                  checked={draft.color === colour.id}
-                  onChange={() => setDraft({ ...draft, color: colour.id })}
-                />
-                <span
-                  className={cn(
-                    "block size-6 cursor-pointer rounded-full ring-offset-2 ring-offset-background",
-                    colour.swatch,
-                    SWATCH_RING,
-                  )}
-                />
-              </label>
+              <Tooltip key={colour.id} content={colour.label}>
+                <label className="relative">
+                  <input
+                    type="radio"
+                    name={`${group}-colour`}
+                    aria-label={colour.label}
+                    className="peer sr-only"
+                    checked={draft.color === colour.id}
+                    onChange={() => setDraft({ ...draft, color: colour.id })}
+                  />
+                  <span
+                    className={cn(
+                      "block size-6 cursor-pointer rounded-full ring-offset-2 ring-offset-background",
+                      colour.swatch,
+                      SWATCH_RING,
+                    )}
+                  />
+                </label>
+              </Tooltip>
             ))}
           </div>
         </div>

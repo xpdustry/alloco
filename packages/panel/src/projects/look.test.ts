@@ -22,7 +22,9 @@ describe("parseLooks", () => {
 describe("searchGlyphs", () => {
   it("matches ids and aliases", () => {
     expect(searchGlyphs("redis").map((each) => each.id)).toEqual(["layers"]);
-    expect(searchGlyphs("  ").length).toBeGreaterThan(30);
+    expect(searchGlyphs("  ")).toHaveLength(64);
+    expect(searchGlyphs("docker").map((each) => each.id)).toContain("container");
+    expect(Object.keys(GLYPH_BY_ID)).toHaveLength(64);
   });
 
   it("finds nothing for a word no icon knows", () => {
@@ -38,8 +40,9 @@ describe("searchGlyphs", () => {
 
 describe("COLOURS", () => {
   it("starts with Neutral and leaves out orange and amber", () => {
+    expect(new Set(COLOURS.map((each) => each.id)).size).toBe(COLOURS.length);
     expect(COLOURS[0]?.label).toBe("Neutral");
-    expect(COLOURS).toHaveLength(7);
+    expect(COLOURS).toHaveLength(16);
     expect(COLOURS.map((each) => each.id)).not.toContain("orange");
     expect(COLOURS.map((each) => each.id)).not.toContain("amber");
   });

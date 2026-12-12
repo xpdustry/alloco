@@ -1,3 +1,5 @@
+import { useRef } from "react";
+
 import { Button } from "../ui/Button.tsx";
 import { Input } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -194,17 +196,23 @@ export function PortLanes({
   readonly used: ReadonlyArray<number>;
   readonly onLanes: (lanes: ReadonlyArray<Lane>) => void;
 }) {
+  const list = useRef<HTMLOListElement>(null);
   const stranded = strandedPorts(lanes, used);
   const spans = lanes.flatMap((lane) => {
     const span = spanOf(lane);
     return span === null ? [] : [span];
   });
   const after = Math.max(POOL_START, ...spans.map((span) => span.toPort + 1));
-  const room = freeBlock(
-    [...neighbours.map((neighbour) => neighbour.span), ...spans],
-    NEW_RANGE_SIZE,
-    after,
-  );
+  const held = [...neighbours.map((neighbour) => neighbour.span), ...spans];
+  const room = freeBlock(held, NEW_RANGE_SIZE, after);
+  const append = (from: string, to: string) => {
+    onLanes([...lanes, { key: nextKey(lanes, original), from, to }]);
+    requestAnimationFrame(() => {
+      const first = list.current?.lastElementChild?.querySelector("input");
+      first?.focus();
+      first?.select();
+    });
+  };
   const replace = (key: number, next: ReadonlyArray<Lane>) =>
     onLanes(lanes.flatMap((lane) => (lane.key === key ? next : [lane])));
   return (
@@ -214,7 +222,7 @@ export function PortLanes({
           No port ranges assigned. Servers in this organisation cannot publish public ports.
         </p>
       ) : (
-        <ol aria-label="Port range draft" className="divide-y divide-border/60">
+        <ol ref={list} aria-label="Port range draft" className="divide-y divide-border/60">
           {lanes.map((lane, index) => (
             <LaneRow
               key={lane.key}
@@ -238,27 +246,31 @@ export function PortLanes({
             onAction={() => onLanes(putBack(lanes, original, stranded))}
           />
         ) : null}
-        <Button
-          variant="ghost"
-          size="sm"
-          className="self-start text-muted-foreground"
-          disabled={room === null}
-          onClick={() => {
-            if (room !== null) {
-              onLanes([
-                ...lanes,
-                {
-                  key: nextKey(lanes, original),
-                  from: String(room.fromPort),
-                  to: String(room.toPort),
-                },
-              ]);
-            }
-          }}
-        >
-          <Icon name="plus" />
-          Add range
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              const single = freeBlock(held, 1, after);
+              append(single === null ? "" : String(single.fromPort), "");
+            }}
+          >
+            <Icon name="plus" />
+            Add single port
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="self-start text-muted-foreground"
+            disabled={room === null}
+            onClick={() => {
+              if (room !== null) append(String(room.fromPort), String(room.toPort));
+            }}
+          >
+            <Icon name="plus" />
+            Add range
+          </Button>
+        </div>
       </div>
     </div>
   );
