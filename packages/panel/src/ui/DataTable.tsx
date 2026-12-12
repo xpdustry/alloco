@@ -17,6 +17,7 @@ export type Column =
       readonly hidden?: boolean;
       readonly end?: boolean;
       readonly wide?: boolean;
+      readonly className?: string;
     };
 
 const headOf = (column: Column) => (typeof column === "string" ? { label: column } : column);
@@ -66,7 +67,7 @@ function Th({
   readonly column: Column;
   readonly sorting: Sorting | undefined;
 }) {
-  const { label, hidden = false, end = false, wide = false } = headOf(column);
+  const { label, hidden = false, end = false, wide = false, className } = headOf(column);
   const direction = directionOf(sorting, label);
   return (
     <th
@@ -77,6 +78,7 @@ function Th({
         "sticky top-0 z-10 h-9 bg-card px-3 text-left text-xs font-medium whitespace-nowrap text-muted-foreground after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-border",
         end && "text-right",
         wide && "max-sm:hidden",
+        className,
       )}
     >
       {direction === null || sorting === undefined ? (

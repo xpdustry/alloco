@@ -68,7 +68,7 @@ function Heading({
   readonly icon: ReactNode;
 }) {
   return (
-    <div className="flex min-h-12 min-w-0 items-center gap-3">
+    <div className="flex min-h-12 max-w-full min-w-0 items-center gap-3">
       {icon}
       <div className="min-w-0">
         {eyebrow === undefined ? null : (
@@ -96,6 +96,7 @@ function Heading({
 
 export function Page({
   title,
+  headerClassName,
   eyebrow,
   description,
   icon,
@@ -103,6 +104,7 @@ export function Page({
   children,
 }: {
   readonly title: ReactNode;
+  readonly headerClassName?: string;
   readonly eyebrow?: ReactNode;
   readonly icon?: ReactNode;
   readonly description?: ReactNode;
@@ -111,7 +113,12 @@ export function Page({
 }) {
   return (
     <div className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col gap-6 px-4 pt-6 pb-12 md:px-6">
-      <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <header
+        className={cn(
+          "flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between",
+          headerClassName,
+        )}
+      >
         <Heading title={title} eyebrow={eyebrow} description={description} icon={icon} />
         {actions === undefined ? null : (
           <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>

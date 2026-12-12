@@ -76,7 +76,7 @@ export function FormDialog({
     >
       <form
         id={formId}
-        className="grid gap-4"
+        className="grid grid-cols-1 gap-4"
         onSubmit={(event) => {
           event.preventDefault();
           if (ready && submit.allowed) onSubmit();

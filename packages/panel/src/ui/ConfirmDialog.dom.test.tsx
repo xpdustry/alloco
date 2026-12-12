@@ -51,10 +51,11 @@ describe("ConfirmDialog", () => {
     const dialog = await open();
     const chip = dialog.button("Copy pvp-test");
     expect(chip?.textContent).toBe("pvp-test");
-    chip?.focus();
+    await act(async () => chip?.focus());
     await act(async () => chip?.click());
     expect(writeText).toHaveBeenCalledWith("pvp-test");
-    expect(chip?.textContent).toContain("Copied");
+    expect(chip?.textContent).toBe("pvp-test");
+    expect(chip?.querySelector('[data-slot="copy-check"]')).not.toBeNull();
     await act(async () => dialog.root.unmount());
   });
 

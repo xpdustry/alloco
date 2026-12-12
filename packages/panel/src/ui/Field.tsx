@@ -1,7 +1,7 @@
 import { useId, type ComponentProps, type ReactNode } from "react";
 
 import { cn } from "./cn.ts";
-import { labelOf, leavesOf, type Option, type Options } from "./options.ts";
+import { leavesOf, type Option, type Options } from "./options.ts";
 import { Checkbox as CheckboxPrimitive } from "./shadcn/checkbox.tsx";
 import {
   Field as FieldPrimitive,
@@ -31,10 +31,22 @@ export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
   );
 }
 
+function OptionLabel({ option }: { readonly option: Option }) {
+  const Glyph = option.icon;
+  return Glyph === undefined ? (
+    option.label
+  ) : (
+    <span className="flex min-w-0 items-center gap-2">
+      <Glyph aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      <span className="truncate">{option.label}</span>
+    </span>
+  );
+}
+
 function Choice({ option }: { readonly option: Option }) {
   return (
     <SelectItem value={option.value} disabled={option.disabled}>
-      {option.label}
+      <OptionLabel option={option} />
     </SelectItem>
   );
 }
@@ -62,11 +74,13 @@ export function Select({
   readonly "aria-describedby"?: string | undefined;
   readonly "aria-invalid"?: boolean | undefined;
 }) {
-  const label = labelOf(options, value);
+  // Base UI treats "" as unset even when it is a valid option.
+  const items = leavesOf(options);
+  const current = items.find((option) => option.value === value);
   return (
     <SelectRoot
       value={value}
-      items={leavesOf(options)}
+      items={items}
       disabled={disabled}
       onValueChange={(next: string | null) => {
         if (next !== null) onValueChange(next);
@@ -79,8 +93,8 @@ export function Select({
         aria-invalid={ariaInvalid}
         className={className}
       >
-        <SelectValue className={cn(label === undefined && "text-muted-foreground")}>
-          {() => label ?? placeholder}
+        <SelectValue className={cn(current === undefined && "text-muted-foreground")}>
+          {() => (current === undefined ? placeholder : <OptionLabel option={current} />)}
         </SelectValue>
       </SelectTrigger>
       <SelectContent>

@@ -175,7 +175,10 @@ function Track({
 const labelPlace = (index: number, span: number) => {
   if (index === 0) return "";
   if (index === span) return "-translate-x-full";
-  return cn("-translate-x-1/2", span > 5 && index % 2 === 1 && "max-sm:hidden");
+  return cn(
+    "-translate-x-1/2",
+    span > 5 && (index % 2 === 1 || index === span - 1) && "max-sm:hidden",
+  );
 };
 
 function StopLabels({

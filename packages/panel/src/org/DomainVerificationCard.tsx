@@ -6,7 +6,7 @@ import type { Schemas } from "../api/client.ts";
 import { orgDomainVerificationQuery, useRevokeProvenZone } from "../api/network.ts";
 import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyButton } from "../ui/CopyButton.tsx";
+import { CopyableValue } from "../ui/CopyButton.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Time } from "../ui/Time.tsx";
@@ -28,8 +28,7 @@ function ZoneRecord({ value }: { readonly value: string }) {
         <div className="flex min-w-0 items-center gap-3">
           <dt className="w-12 shrink-0 text-muted-foreground">Value</dt>
           <dd className="flex min-w-0 items-center gap-1">
-            <span className="min-w-0 font-mono break-all">{value}</span>
-            <CopyButton text={value} what="TXT value" />
+            <CopyableValue text={value} what="TXT value" />
           </dd>
         </div>
       </dl>
