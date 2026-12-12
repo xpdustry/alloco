@@ -135,7 +135,11 @@ export function RunMarkRow({ mark }: { readonly mark: RunMark<Schemas["UnitRun"]
     >
       <span aria-hidden className="h-px w-6 shrink-0 bg-current opacity-30" />
       <span className="shrink-0">
-        {ended ? `${view.label}${code} at ` : "Started at "}
+        {ended
+          ? `${view.label}${code} at `
+          : mark.kind === "restarted"
+            ? "Restarted at "
+            : "Started at "}
         <Clock at={ended ? (run.exitedAt ?? run.startedAt) : run.startedAt} precision="seconds" />
       </span>
       <span aria-hidden className="h-px min-w-6 flex-1 bg-current opacity-30" />

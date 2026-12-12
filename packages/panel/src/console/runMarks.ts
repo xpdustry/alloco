@@ -11,7 +11,7 @@ type Run = Pick<
 >;
 
 export interface RunMark<R extends Run = Run> {
-  readonly kind: "started" | "exited";
+  readonly kind: "started" | "restarted" | "exited";
   readonly run: R;
 }
 
@@ -35,6 +35,15 @@ const pushExit = <R extends Run>(marked: Array<MarkedRow<R>>, run: R | undefined
   }
 };
 
+// Keep unexpected exits and longer downtime explicit, even when the log lines are adjacent.
+const RESTART_GAP_MS = 10_000;
+
+const quickRestart = (previous: Run | undefined, next: Run) => {
+  if (previous?.cause !== "planned_stop" || previous.exitedAt === null) return false;
+  const gap = Date.parse(next.startedAt) - Date.parse(previous.exitedAt);
+  return gap >= 0 && gap <= RESTART_GAP_MS;
+};
+
 const stepBoundary = <R extends Run>(
   marked: Array<MarkedRow<R>>,
   begun: PlacedRun<R>,
@@ -45,6 +54,10 @@ const stepBoundary = <R extends Run>(
 ): PlacedRun<R> | undefined => {
   const crossed = shownTo === null ? begun.first === from : shownTo < begun.first;
   if (!crossed) return silent ? active : begun;
+  if (shownTo !== null && !silent && quickRestart(active?.run, begun.run)) {
+    marked.push({ kind: "mark", mark: { kind: "restarted", run: begun.run } });
+    return begun;
+  }
   if (shownTo !== null) pushExit(marked, active?.run);
   if (silent) {
     if (shownTo !== null) {

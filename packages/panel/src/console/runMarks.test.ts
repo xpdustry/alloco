@@ -30,6 +30,57 @@ const shape = (rows: ReturnType<typeof withRunMarks>) =>
   );
 
 describe("run dividers in the console", () => {
+  const stopped = { ...run("a", 1, true), cause: "planned_stop" as const, exitCode: 0 };
+  const next = { ...run("b", 2, false), startedAt: "2026-12-01T10:05:01Z" };
+
+  it.each(["00", "01", "10"])("merges a planned stop and a start %s seconds later", (gap) => {
+    const restarted = { ...next, startedAt: `2026-12-01T10:05:${gap}Z` };
+    const rows = withRunMarks([line(1), line(2)], [restarted, stopped]);
+    expect(shape(rows)).toEqual(["started a", 1, "restarted b", 2]);
+    expect(shape(withRunMarks([line(2)], [restarted, stopped]))).toEqual(["started b", 2]);
+  });
+
+  it.each(["10:05:10.001", "10:04:59"])("keeps a longer or overlapping gap at %s", (at) => {
+    const later = { ...next, startedAt: `2026-12-01T${at}Z` };
+    expect(shape(withRunMarks([line(1), line(2)], [stopped, later]))).toEqual([
+      "started a",
+      1,
+      "exited a",
+      "started b",
+      2,
+    ]);
+  });
+
+  it.each(["crash", "oom", "manual_stop", "engine_restart", "unknown", null] as const)(
+    "keeps the previous exit visible for %s even with a one-second gap",
+    (cause) => {
+      const previous = { ...stopped, cause };
+      expect(shape(withRunMarks([line(1), line(2)], [previous, next]))).toEqual([
+        "started a",
+        1,
+        "exited a",
+        "started b",
+        2,
+      ]);
+    },
+  );
+
+  it("does not merge across a silent run or a boundary inside a log gap", () => {
+    const silent = { ...stopped, id: "quiet", firstSeq: 2, startedAt: "2026-12-01T10:05:00Z" };
+    expect(shape(withRunMarks([line(1), line(2)], [stopped, silent, next]))).toEqual([
+      "started a",
+      1,
+      "exited a",
+      "started quiet",
+      "exited quiet",
+      "started b",
+      2,
+    ]);
+    expect(
+      shape(withRunMarks([line(1), hole(2, 4), line(5)], [stopped, { ...next, firstSeq: 3 }])),
+    ).toEqual(["started a", 1, "hole 2-4", 5]);
+  });
+
   it("mark each run's start and the exit of the run before it, newest runs first or not", () => {
     const rows = [line(1), line(2), line(3), line(4), line(5)];
     const runs = [run("c", 5, false), run("b", 3, true), run("a", 1, true)];
