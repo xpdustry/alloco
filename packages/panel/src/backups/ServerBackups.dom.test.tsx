@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { backupsQuery } from "../api/storage.ts";
+import { filterBackups } from "./BackupFilter.tsx";
 import { ServerBackups } from "./ServerBackups.tsx";
 
 const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
@@ -151,9 +153,10 @@ const press = (target: Element | null | undefined) =>
 const mount = async () => {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
+  const client = createQueryClient({ retryDelay: 0 });
   await act(async () => {
     root.render(
-      <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
+      <QueryClientProvider client={client}>
         <ServerBackups org="org_01m83gn9e8ef7bz15dxksj99sv" unit={UNIT} />
       </QueryClientProvider>,
     );
@@ -166,12 +169,15 @@ const mount = async () => {
     );
   const openActions = async () => {
     await until(() =>
-      expect(document.body.querySelector("button[aria-label='Backup actions']")).not.toBeNull(),
+      expect(
+        document.body.querySelector("button[aria-label^='Backup actions for world (']"),
+      ).not.toBeNull(),
     );
-    await press(document.body.querySelector("button[aria-label='Backup actions']"));
+    await press(document.body.querySelector("button[aria-label^='Backup actions for world (']"));
     await until(() => expect(document.body.querySelector("[role=menuitem]")).not.toBeNull());
   };
   return {
+    client,
     text,
     dialog,
     item,
@@ -186,11 +192,107 @@ const mount = async () => {
 describe("server backups", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("only counts completed backups as restore points, and filters by volume id", () => {
+    const manual = backupOf("manual", "done", null);
+    const safety = {
+      ...backupOf("safety", "done", null),
+      volume: { id: "another-volume", name: manual.volume.name },
+    };
+    const failed = backupOf("scheduled", "failed", null);
+    const missing = backupOf("manual", "missing", null);
+    const upload = backupOf("uploaded", "done", LATER);
+    const exported = backupOf("export", "done", LATER);
+    const rows = [
+      upload,
+      failed,
+      manual,
+      backupOf("manual", "running", null),
+      safety,
+      missing,
+      exported,
+    ];
+    expect(filterBackups(rows, "Restore points").rows).toEqual([manual, safety]);
+    expect(filterBackups(rows, "Problems").rows).toEqual([failed, missing]);
+    expect(filterBackups(rows, "Transfers").rows).toEqual([upload, exported]);
+    expect(filterBackups(rows, safety.volume.id).rows).toEqual([safety]);
+    expect(filterBackups(rows, "All").rows).toEqual(rows);
+  });
+
+  it("keeps a filter selected as rows finish or disappear", () => {
+    const manual = backupOf("manual", "done", null);
+    const other = { id: "another-volume", name: "plugins" };
+    const completed = filterBackups([manual], "Manual");
+    expect(completed.key).toBe("Manual");
+    expect(completed.rows).toEqual([manual]);
+    const noProblems = filterBackups([manual], "Problems");
+    expect(noProblems.key).toBe("Problems");
+    expect(noProblems.rows).toEqual([]);
+    const removed = filterBackups([manual], other);
+    expect(removed.label).toBe("plugins");
+    expect(removed.rows).toEqual([]);
+    expect(removed.options.map((option) => option.key)).toEqual(["All", other.id]);
+  });
+
+  it("identifies each backup in the menu and hides filters when the last rows disappear", async () => {
+    node([
+      backupOf("manual", "failed", null),
+      { ...backupOf("scheduled", "done", null), id: "another-backup" },
+    ]);
+    const page = await mount();
+    const filter = () => document.querySelector("button[aria-label^='Filter backups']");
+    try {
+      await until(() => expect(filter()).not.toBeNull());
+      const labels = Array.from(
+        document.querySelectorAll("button[aria-label^='Backup actions for world']"),
+        (button) => button.getAttribute("aria-label"),
+      );
+      expect(new Set(labels).size).toBe(2);
+      await press(filter());
+      await until(() => expect(page.item("Problems")).toBeDefined());
+      await press(page.item("Problems"));
+      await until(() => expect(filter()?.getAttribute("aria-label")).toContain("Problems"));
+      await act(async () => {
+        page.client.setQueryData(backupsQuery(PROJECT).queryKey, { cursor: "c2", backups: [] });
+      });
+      await until(() => expect(page.text()).toContain("No backups yet"));
+      expect(filter()).toBeNull();
+      expect(document.querySelector("button[aria-label='Clear backup filter']")).toBeNull();
+    } finally {
+      await page.unmount();
+    }
+  });
+
   it("shows a restored or superseded transfer as expired", async () => {
     node([backupOf("uploaded", "done", "2026-01-01T00:00:00.000Z")]);
     const page = await mount();
     await until(() => expect(page.text()).toContain("Expired"));
     expect(page.text()).not.toContain("Expires");
+    expect(page.text()).not.toContain("Ready");
+    await page.openActions();
+    expect(page.item("Import…")?.getAttribute("aria-description")).toBe("This upload has expired.");
+    await page.unmount();
+  });
+
+  it("disables download when an export has expired", async () => {
+    node([backupOf("export", "done", "2020-01-01T00:00:00.000Z")]);
+    const page = await mount();
+    await page.openActions();
+    expect(page.item("Download archive")?.getAttribute("aria-description")).toBe(
+      "This export has expired.",
+    );
+    expect(page.item("Restore…")).toBeUndefined();
+    await page.unmount();
+  });
+
+  it("calls out secrets and does not promise a safety copy on a fresh volume", async () => {
+    node([{ ...backupOf("manual", "done", null), includesManagedFiles: true }]);
+    const page = await mount();
+    await page.openActions();
+    await press(page.item("Restore…"));
+    await until(() => expect(page.dialog()).toContain("Restore world?"));
+    expect(page.dialog()).toContain("old secret values");
+    expect(page.dialog()).toContain("empty volume");
+    expect(page.dialog()).not.toContain("safety backup");
     await page.unmount();
   });
 
@@ -228,7 +330,7 @@ describe("server backups", () => {
     );
     await press(confirm);
     await until(() => expect(page.dialog()).toContain("Importing into world…"));
-    expect(page.dialog()).not.toContain("A safety backup is taken first");
+    expect(page.dialog()).not.toContain("empty volume");
     await page.unmount();
   });
 
