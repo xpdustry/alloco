@@ -6,6 +6,12 @@ import { humanize } from "../operations/words.ts";
 export type Tone = "up" | "down" | "cycle" | "self" | "domain" | "plain";
 
 export type Glyph =
+  | "create"
+  | "project"
+  | "domain"
+  | "command"
+  | "redeploy"
+  | "restart"
   | "start"
   | "stop"
   | "halt"
@@ -88,20 +94,26 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   "unit.created": () => ({
     before: "Created",
     after: "",
-    glyph: "other",
+    glyph: "create",
     tone: "plain",
     note: null,
   }),
-  "unit.start": () => ({ before: "Started", after: "", glyph: "start", tone: "up", note: null }),
+  "unit.start": () => ({
+    before: "Requested start of",
+    after: "",
+    glyph: "start",
+    tone: "up",
+    note: null,
+  }),
   "unit.start.now": () => ({
-    before: "Started",
+    before: "Requested start of",
     after: "without waiting for dependencies",
     glyph: "start",
     tone: "up",
     note: null,
   }),
   "unit.start.waitTimedOut": (detail) => ({
-    before: "Started",
+    before: "Requested start of",
     after: waitedOut(detail),
     glyph: "warn",
     tone: "self",
@@ -122,11 +134,11 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     note: null,
   }),
   "unit.stop": (detail) => ({
-    before: "Stopped",
+    before: "Requested stop of",
     after: "",
     glyph: "stop",
     tone: "plain",
-    note: text(detail["reason"]),
+    note: detail["reason"] === "Stopped." ? null : text(detail["reason"]),
   }),
   "unit.stopped.outside": () => ({
     before: "Stopped",
@@ -189,7 +201,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   "unit.exec": (detail) => ({
     before: "Ran a command in",
     after: "",
-    glyph: "other",
+    glyph: "command",
     tone: "plain",
     note: commandNote(detail),
   }),
@@ -197,9 +209,9 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     const from = text(detail["from"]);
     const to = text(detail["to"]);
     return {
-      before: "Redeployed",
+      before: "Requested redeploy of",
       after: detail["changed"] === true ? "on a new image digest" : "on the same image digest",
-      glyph: "start",
+      glyph: "redeploy",
       tone: "cycle",
       note:
         to === null
@@ -212,7 +224,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   "project.created": (detail) => ({
     before: `Created project ${text(detail["name"]) ?? ""}`.trim(),
     after: "",
-    glyph: "other",
+    glyph: "project",
     tone: "plain",
     note: null,
   }),
@@ -222,7 +234,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     return {
       before: to === null ? "Renamed the project" : `Renamed the project to ${to}`,
       after: "",
-      glyph: "other",
+      glyph: "project",
       tone: "plain",
       note: from === null ? null : `Was ${from}`,
     };
@@ -237,8 +249,8 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   "domain.zone.proven": (detail) => ({
     before: `Proved the zone ${text(detail["zone"]) ?? ""}`.trim(),
     after: "",
-    glyph: "other",
-    tone: "plain",
+    glyph: "domain",
+    tone: "domain",
     note: text(detail["hostname"]),
   }),
   "domain.zone.revoked": (detail) => ({
@@ -251,36 +263,36 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   "domain.verified.manually": (detail) => ({
     before: `Verified ${text(detail["hostname"]) ?? "a domain"} without proof`,
     after: "",
-    glyph: "other",
-    tone: "plain",
+    glyph: "domain",
+    tone: "domain",
     note: text(detail["despite"]),
   }),
   "domain.verified.approved": (detail) => ({
-    before: `Verified ${text(detail["hostname"]) ?? "a domain"}, approved by node policy`,
+    before: `Verified ${text(detail["hostname"]) ?? "a domain"}`,
     after: "",
-    glyph: "other",
-    tone: "plain",
-    note: text(detail["approvedDomain"]),
+    glyph: "domain",
+    tone: "domain",
+    note: `Approved by node policy${text(detail["approvedDomain"]) === null ? "" : ` for ${text(detail["approvedDomain"])}`}`,
   }),
   "domain.approved.changed": (detail) => ({
     before: "Changed the approved domains",
     after: "",
-    glyph: "other",
-    tone: "plain",
+    glyph: "domain",
+    tone: "domain",
     note: detailLine(detail),
   }),
   "domain.settings.changed": (detail) => ({
     before: "Changed the node's domain settings",
     after: "",
-    glyph: "other",
-    tone: "plain",
+    glyph: "domain",
+    tone: "domain",
     note: detailLine(detail),
   }),
   "domain.routing.changed": (detail) => ({
     before: `Changed where ${text(detail["hostname"]) ?? "a domain"} sends requests`,
     after: "",
-    glyph: "other",
-    tone: "plain",
+    glyph: "domain",
+    tone: "domain",
     note: routingNote(detail),
   }),
   "person.created": () => ({

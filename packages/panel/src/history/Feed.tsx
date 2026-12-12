@@ -3,6 +3,12 @@ import {
   Archive,
   ArrowRight,
   Bot,
+  Box,
+  Folder,
+  Globe,
+  RefreshCw,
+  RotateCw,
+  Terminal,
   ChevronRight,
   CircleX,
   Cog,
@@ -29,11 +35,17 @@ import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { dayHeading, useNow } from "../ui/Time.tsx";
 import { actorDisplay, type ActorView } from "./actor.ts";
-import { namesServer, readVerb, runSearchOf, serverTabOf, type Glyph, type Tone } from "./verbs.ts";
+import { readingOf, type EventRow as Entry } from "./timeline.ts";
+import { namesServer, runSearchOf, serverTabOf, type Glyph, type Tone } from "./verbs.ts";
 
-type Entry = Schemas["HistoryEntry"];
-
-export type UnitNames = ReadonlyMap<string, { readonly name: string; readonly org: string }>;
+export type UnitNames = ReadonlyMap<
+  string,
+  {
+    readonly name: string;
+    readonly org: string;
+    readonly project?: Pick<Schemas["Project"], "id" | "name">;
+  }
+>;
 
 const TONE: Readonly<Record<Tone, string>> = {
   up: "bg-success/10 text-success-foreground ring-success/25",
@@ -45,6 +57,12 @@ const TONE: Readonly<Record<Tone, string>> = {
 };
 
 const GLYPH: Readonly<Record<Glyph, LucideIcon>> = {
+  create: Box,
+  project: Folder,
+  domain: Globe,
+  command: Terminal,
+  redeploy: RefreshCw,
+  restart: RotateCw,
   start: Play,
   stop: Square,
   halt: OctagonX,
@@ -58,7 +76,7 @@ const GLYPH: Readonly<Record<Glyph, LucideIcon>> = {
   other: SlidersHorizontal,
 };
 
-const readingOf = (entry: Entry) => readVerb(entry.verb, entry.detail);
+const fallbackName = (id: string) => `server …${id.slice(-6)}`;
 
 function ServerName({
   unitId,
@@ -70,11 +88,34 @@ function ServerName({
   readonly here: string | undefined;
 }) {
   const unit = units.get(unitId);
-  if (unit === undefined) return <span className="font-medium">a server</span>;
-  if (unitId === here) return <span className="font-medium">{unit.name}</span>;
+  if (unit === undefined)
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              className="relative z-2 rounded-sm font-medium underline decoration-dotted focus-ring"
+            >
+              {fallbackName(unitId)}
+            </button>
+          }
+        />
+        <TooltipContent>{unitId}</TooltipContent>
+      </Tooltip>
+    );
+  const label = (
+    <>
+      {unit.project === undefined ? null : (
+        <span className="font-normal text-muted-foreground">{unit.project.name} / </span>
+      )}
+      {unit.name}
+    </>
+  );
+  if (unitId === here) return <span className="font-medium">{label}</span>;
   return (
     <Link to={paths.server(unit.org, unitId)} className="relative z-2 font-medium hover:underline">
-      {unit.name}
+      {label}
     </Link>
   );
 }
@@ -89,10 +130,13 @@ function Sentence({
   readonly here: string | undefined;
 }) {
   const reading = readingOf(entry);
-  if (entry.unitId === null || !namesServer(entry.verb)) return reading.before;
+  if (entry.unitId === null || (!namesServer(entry.verb) && !units.has(entry.unitId)))
+    return reading.before;
   return (
     <>
-      {reading.before} <ServerName unitId={entry.unitId} units={units} here={here} />
+      {reading.before}
+      {namesServer(entry.verb) ? " " : " on "}
+      <ServerName unitId={entry.unitId} units={units} here={here} />
       {reading.after === "" ? null : ` ${reading.after}`}
     </>
   );
@@ -100,9 +144,16 @@ function Sentence({
 
 const sentenceText = (entry: Entry, units: UnitNames) => {
   const reading = readingOf(entry);
-  if (entry.unitId === null || !namesServer(entry.verb)) return reading.before;
-  const name = units.get(entry.unitId)?.name ?? "a server";
-  return [reading.before, name, reading.after].filter((part) => part !== "").join(" ");
+  if (entry.unitId === null || (!namesServer(entry.verb) && !units.has(entry.unitId)))
+    return reading.before;
+  const unit = units.get(entry.unitId);
+  const name =
+    unit?.project === undefined
+      ? (unit?.name ?? fallbackName(entry.unitId))
+      : `${unit.project.name} / ${unit.name}`;
+  return [reading.before, namesServer(entry.verb) ? name : `on ${name}`, reading.after]
+    .filter((part) => part !== "")
+    .join(" ");
 };
 
 const MARK_TONE: Readonly<Record<ActorView["kind"], string>> = {
@@ -146,30 +197,28 @@ const full = new Intl.DateTimeFormat("en-GB", {
   year: "numeric",
   hour: "2-digit",
   minute: "2-digit",
+  second: "2-digit",
+  timeZoneName: "short",
 });
 
 function Facts({ entry }: { readonly entry: Entry }) {
   const actor = actorDisplay(entry);
   const at = new Date(entry.at);
   return (
-    <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-      <span className="flex min-w-0 items-center gap-1.5">
+    <div className="col-start-2 flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground @xl:contents">
+      <span className="flex min-w-0 items-start gap-1.5 @xl:col-start-3 @xl:pt-1.5">
         <ActorMark actor={actor} />
-        <span
-          className={cn("min-w-0 wrap-anywhere", actor.removed ? "italic" : "text-foreground/80")}
-        >
-          {actor.name}
+        <span className="min-w-0 wrap-anywhere">
+          <span className={actor.removed ? "italic" : "text-foreground/80"}>{actor.name}</span>
+          {actor.owner === null ? null : <span className="block">agent of {actor.owner}</span>}
         </span>
-        {actor.owner === null ? null : (
-          <span className="min-w-0 wrap-anywhere">agent of {actor.owner}</span>
-        )}
       </span>
       <Tooltip>
         <TooltipTrigger
           render={
             <time
               dateTime={entry.at}
-              className="relative z-2 cursor-help font-mono tabular-nums underline decoration-muted-foreground/40 decoration-dotted underline-offset-2"
+              className="relative z-2 shrink-0 cursor-help font-mono tabular-nums underline decoration-muted-foreground/40 decoration-dotted underline-offset-2 @xl:pt-1.5"
             >
               {clock.format(at)}
             </time>
@@ -177,7 +226,7 @@ function Facts({ entry }: { readonly entry: Entry }) {
         />
         <TooltipContent>{full.format(at)}</TooltipContent>
       </Tooltip>
-    </p>
+    </div>
   );
 }
 
@@ -195,34 +244,34 @@ function Line({
   const reading = readingOf(entry);
   const Glyph = GLYPH[reading.glyph];
   return (
-    <div className="flex gap-3">
+    <div className="grid grid-cols-activity items-start gap-x-2 gap-y-0.5 @sm:gap-x-3 @xl:grid-cols-activity-wide">
       <span
         className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-md bg-card ring-1 ring-inset [&_svg]:size-3.5",
+          "row-span-2 flex size-7 items-center justify-center self-start rounded-md bg-card ring-1 ring-inset @xl:row-span-1 [&_svg]:size-3.5",
           TONE[reading.tone],
         )}
       >
         <Glyph aria-hidden />
       </span>
-      <div className="min-w-0 flex-1 pt-1">
+      <div className="min-w-0 @xl:pt-1">
         <p className="text-sm leading-5 wrap-anywhere text-foreground">
           <Sentence entry={entry} units={units} here={here} />
         </p>
         {reading.note === null ? null : (
           <p className="text-xs wrap-anywhere text-muted-foreground">{reading.note}</p>
         )}
-        <Facts entry={entry} />
       </div>
+      <Facts entry={entry} />
       {cue === "go" ? (
         <ArrowRight
           aria-hidden
-          className="mt-1.5 size-4 shrink-0 text-muted-foreground transition group-hover/row:translate-x-0.5 group-hover/row:text-foreground motion-reduce:transition-none"
+          className="col-start-3 row-start-1 mt-1 size-4 text-muted-foreground transition group-hover/row:translate-x-0.5 group-hover/row:text-foreground motion-reduce:transition-none @xl:col-start-5 @xl:mt-1.5"
         />
       ) : cue === null ? null : (
         <ChevronRight
           aria-hidden
           className={cn(
-            "mt-1.5 size-4 shrink-0 text-muted-foreground transition-transform duration-200 group-hover/row:text-foreground motion-reduce:transition-none",
+            "col-start-3 row-start-1 mt-1 size-4 text-muted-foreground transition-transform duration-200 group-hover/row:text-foreground motion-reduce:transition-none @xl:col-start-5 @xl:mt-1.5",
             cue === "open" && "rotate-90",
           )}
         />
@@ -262,7 +311,7 @@ function OperationRow({ operation, ...props }: RowProps & { readonly operation: 
         />
       </div>
       <Collapsible.Panel className="collapsible-panel">
-        <div className="border-t border-border/70 py-3 pr-3 pl-13">
+        <div className="border-t border-border/70 px-3 py-3 @sm:pl-13">
           <OperationDetail operation={operation} />
         </div>
       </Collapsible.Panel>
@@ -343,20 +392,17 @@ export function Feed({
       {byDay(entries).map((day) => {
         const { label, date } = dayOf(day.at, now);
         return (
-          <section
-            key={day.key}
-            className="grid gap-y-2 border-b border-border/60 py-4 first:pt-0 last:border-b-0 last:pb-0"
-          >
-            <h3 className="flex items-baseline gap-1.5 pl-1 text-xs">
+          <section key={day.key} className="grid gap-y-1 py-2 first:pt-0 last:pb-0">
+            <h3 className="flex items-center gap-1.5 text-xs after:ml-2 after:h-px after:flex-1 after:bg-border/60">
               <span className="font-medium text-foreground">{label}</span>
               <span className="text-muted-foreground">{date}</span>
             </h3>
-            <ol className="-mx-2 flex min-w-0 flex-col gap-y-2">
+            <ol className="-mx-3 min-w-0">
               {day.entries.map((entry) => (
                 <li key={entry.id} className="group/entry relative">
                   <span
                     aria-hidden
-                    className="absolute top-9 -bottom-4 left-6.5 w-px bg-border group-last/entry:hidden"
+                    className="absolute top-9 -bottom-2 left-6.5 w-px bg-border group-last/entry:hidden"
                   />
                   <Row entry={entry} units={units} here={here} expand={expand} />
                 </li>

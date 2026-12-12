@@ -118,14 +118,12 @@ const TABS: Readonly<Record<ServerTab, (props: TabProps) => ReactNode>> = {
   network: ({ unit }) => <NetworkTab unit={unit} />,
   access: ({ org, unit }) => <AccessTab org={org} scope={`unit:${unit.id}`} />,
   history: ({ org, unit }) => (
-    <div className="flex flex-col gap-5">
-      <RunsCard unit={unit.id} />
-      <HistoryList
-        scope={`unit:${unit.id}`}
-        units={new Map([[unit.id, { name: unit.name, org }]])}
-        here={unit.id}
-      />
-    </div>
+    <HistoryList
+      extra={{ label: "Runs", content: <RunsCard unit={unit.id} /> }}
+      scope={`unit:${unit.id}`}
+      units={new Map([[unit.id, { name: unit.name, org }]])}
+      here={unit.id}
+    />
   ),
 };
 

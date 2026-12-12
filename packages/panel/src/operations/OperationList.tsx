@@ -3,9 +3,9 @@ import { useState } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { operationsQuery } from "../api/operations.ts";
-import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { LoadMore } from "../ui/LoadMore.tsx";
@@ -84,24 +84,39 @@ function Rows({
   );
 }
 
-export function OperationList({
-  scope,
-  state,
-  empty = "No operations yet",
-}: {
-  readonly scope: string;
-  readonly state?: Schemas["OperationState"];
-  readonly empty?: string;
-}) {
-  const list = useInfiniteQuery(operationsQuery(scope, state));
+const states = [
+  { value: "", label: "All operations" },
+  { value: "running", label: "Running" },
+  { value: "needs_attention", label: "Needs attention" },
+  { value: "done", label: "Done" },
+  { value: "failed", label: "Failed" },
+  { value: "cancelled", label: "Cancelled" },
+] as const;
+
+export function OperationList({ scope }: { readonly scope: string }) {
+  const [filter, setFilter] = useState("");
+  const state = states.find((option) => option.value === filter)?.value;
+  const list = useInfiniteQuery(operationsQuery(scope, state === "" ? undefined : state));
   return (
-    <Card>
+    <>
+      <div className="flex items-center border-b px-4 py-2">
+        <Select
+          className="w-44"
+          aria-label="Operation status"
+          options={states}
+          value={filter}
+          onValueChange={setFilter}
+        />
+      </div>
       <Loaded query={list} className="m-3">
         {(data) => (
-          <Rows operations={data.pages.flatMap((page) => page.operations)} empty={empty} />
+          <Rows
+            operations={data.pages.flatMap((page) => page.operations)}
+            empty={filter === "" ? "No operations yet" : "No matching operations"}
+          />
         )}
       </Loaded>
       <LoadMore query={list} />
-    </Card>
+    </>
   );
 }

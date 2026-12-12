@@ -1115,6 +1115,58 @@ test(
 );
 
 test(
+  "filters activity by project, server and event type and opens runs separately",
+  { tag: "@mobile" },
+  async ({ page, request }) => {
+    const node = await other(request);
+    await openHome(page);
+    await page.goto(`/o/${node.org}/history`);
+    const main = page.getByRole("main");
+    const filters = main.getByRole("button", { name: "Filters", exact: true });
+    await expect(main.getByRole("button", { name: "Summary", pressed: true })).toBeVisible();
+    if (await filters.isVisible()) await filters.click();
+    const choose = async (label: string, option: string) => {
+      await main.getByRole("combobox", { name: label, exact: true }).click();
+      await page.getByRole("option", { name: option, exact: true }).click();
+    };
+    await choose("Project", "survival");
+    await choose("Server", "paper");
+    await choose("Event type", "Server lifecycle");
+    const search = main.getByRole("textbox", { name: "Search activity" });
+    const match = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === "/v1/history" &&
+        url.searchParams.get("scope") === `unit:${node.paper}` &&
+        url.searchParams.get("category") === "servers" &&
+        url.searchParams.get("search") === "paper"
+      );
+    });
+    await search.fill("paper");
+    expect((await match).ok()).toBe(true);
+    await expect(main.locator("ol li").first()).toContainText("paper");
+    await main.getByRole("button", { name: "All events" }).click();
+    await expect(search).toHaveValue("paper");
+    await search.fill("no-such-event-in-this-history");
+    await main.getByRole("button", { name: "Clear filters" }).click();
+    await expect(search).toHaveValue("");
+    await expect(main.getByRole("combobox", { name: "Project", exact: true })).toContainText(
+      "All projects",
+    );
+    await expect(main.getByRole("combobox", { name: "Server", exact: true })).toContainText(
+      "All servers",
+    );
+    await page.goto(`/o/${node.org}/servers/${node.paper}/history`);
+    await main.getByRole("button", { name: "Runs", exact: true }).click();
+    await expect(
+      main.getByRole("list", { name: "Run history" }).or(main.getByText("No runs yet")),
+    ).toBeVisible();
+    await main.getByRole("button", { name: "Summary" }).click();
+    await expect(search).toBeVisible();
+  },
+);
+
+test(
   "creates a game server through the quick path, its port published",
   { tag: "@mobile" },
   async ({ page, request }) => {

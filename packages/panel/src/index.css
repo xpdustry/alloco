@@ -351,6 +351,13 @@
   grid-template-columns: minmax(0, 1fr) 11rem 15rem 7rem 2rem;
 }
 /* A scoped Access tab row: person, role badge, place held on. */
+@utility grid-cols-activity {
+  grid-template-columns: 1.75rem minmax(0, 1fr) 1rem;
+}
+@utility grid-cols-activity-wide {
+  grid-template-columns: 1.75rem minmax(0, 1fr) clamp(7rem, 15cqw, 10.5rem) 2.5rem 1rem;
+}
+
 @utility grid-cols-access {
   grid-template-columns: minmax(0, 1fr) 10rem 15rem;
 }

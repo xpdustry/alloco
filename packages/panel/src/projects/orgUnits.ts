@@ -31,5 +31,7 @@ export const useOrgUnits = (org: string) => {
 
 export const unitNamesOf = (org: string, rows: ReadonlyArray<ProjectUnits>): UnitNames =>
   new Map(
-    rows.flatMap((row) => (row.units ?? []).map((unit) => [unit.id, { name: unit.name, org }])),
+    rows.flatMap((row) =>
+      (row.units ?? []).map((unit) => [unit.id, { name: unit.name, org, project: row.project }]),
+    ),
   );

@@ -121,23 +121,3 @@ export function Page({
     </div>
   );
 }
-
-export function Section({
-  title,
-  actions,
-  children,
-}: {
-  readonly title: ReactNode;
-  readonly actions?: ReactNode;
-  readonly children: ReactNode;
-}) {
-  return (
-    <section className="flex flex-col gap-2.5">
-      <div className="flex min-h-8 items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-sm font-medium">{title}</h2>
-        {actions === undefined ? null : <div className="flex items-center gap-2">{actions}</div>}
-      </div>
-      {children}
-    </section>
-  );
-}

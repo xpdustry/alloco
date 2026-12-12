@@ -9,6 +9,7 @@ import type { Schemas } from "../api/client.ts";
 import { historyQuery } from "../api/operations.ts";
 import { volumeUsageQuery } from "../api/storage.ts";
 import { Feed } from "../history/Feed.tsx";
+import { summarize } from "../history/timeline.ts";
 import { CardLinkHeader } from "../navigation/CardLinkHeader.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
@@ -698,7 +699,7 @@ function Activity({ org, unit }: { readonly org: string; readonly unit: Unit }) 
         <Loaded query={history}>
           {(data) => (
             <Feed
-              entries={data.pages.flatMap((page) => page.entries).slice(0, 5)}
+              entries={summarize(data.pages.flatMap((page) => page.entries)).slice(0, 5)}
               units={new Map([[unit.id, { name: unit.name, org }]])}
               here={unit.id}
             />

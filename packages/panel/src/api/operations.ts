@@ -149,16 +149,23 @@ export const useRecoverOperation = (operation: string) =>
     },
   );
 
-export const historyQuery = (scope: string) =>
+export const historyQuery = (
+  scope: string,
+  filters: { readonly category?: Schemas["HistoryCategory"]; readonly search?: string } = {},
+) =>
   infiniteQueryOptions({
-    queryKey: keys.history(scope),
+    queryKey: [...keys.history(scope), filters],
     initialPageParam: "",
     queryFn: ({ signal, pageParam }) =>
       read(
         api.GET("/v1/history", {
           params: {
-            query:
-              pageParam === "" ? { scope, limit: "30" } : { scope, before: pageParam, limit: "30" },
+            query: {
+              scope,
+              limit: "30",
+              ...filters,
+              ...(pageParam === "" ? {} : { before: pageParam }),
+            },
           },
           signal,
         }),

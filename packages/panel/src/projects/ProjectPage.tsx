@@ -17,7 +17,7 @@ import { AccessTab } from "../org/AccessTab.tsx";
 import { togglePin, usePins } from "../pins/pins.ts";
 import { GatedPane } from "../ui/GatedPane.tsx";
 import { Loaded, Remote } from "../ui/Loaded.tsx";
-import { Page, Section } from "../ui/Page.tsx";
+import { Page } from "../ui/Page.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
@@ -58,10 +58,25 @@ function NewServerButton({
 }
 
 const useUnfinished = (scope: string) => {
-  const running = useInfiniteQuery(operationsQuery(scope, "running")).data?.pages[0]?.operations;
-  const stuck = useInfiniteQuery(operationsQuery(scope, "needs_attention")).data?.pages[0]
-    ?.operations;
-  return [...(running ?? []), ...(stuck ?? [])];
+  const running = useInfiniteQuery(operationsQuery(scope, "running")).data?.pages[0];
+  const stuck = useInfiniteQuery(operationsQuery(scope, "needs_attention")).data?.pages[0];
+  if (stuck?.operations.length)
+    return (
+      <span className="text-warning-foreground">
+        {stuck.operations.length}
+        {stuck.nextBefore === null ? "" : "+"}{" "}
+        {stuck.operations.length === 1 ? "operation needs" : "operations need"} attention
+      </span>
+    );
+  if (running?.operations.length)
+    return (
+      <span className="text-muted-foreground">
+        {running.operations.length}
+        {running.nextBefore === null ? "" : "+"}{" "}
+        {running.operations.length === 1 ? "operation" : "operations"} running
+      </span>
+    );
+  return undefined;
 };
 
 function Servers({
@@ -116,19 +131,13 @@ function History({
   readonly units: ReadonlyArray<Unit>;
 }) {
   const scope = `project:${project.id}`;
-  const unfinished = useUnfinished(scope).length;
+  const notice = useUnfinished(scope);
   return (
-    <>
-      {unfinished > 0 ? (
-        <Section title="Operations">
-          <OperationList scope={scope} />
-        </Section>
-      ) : null}
-      <HistoryList
-        scope={scope}
-        units={new Map(units.map((unit) => [unit.id, { name: unit.name, org }]))}
-      />
-    </>
+    <HistoryList
+      scope={scope}
+      extra={{ label: "Operations", content: <OperationList scope={scope} />, notice }}
+      units={new Map(units.map((unit) => [unit.id, { name: unit.name, org }]))}
+    />
   );
 }
 
