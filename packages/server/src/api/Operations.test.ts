@@ -4,6 +4,7 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import { SqlClient } from "effect/sql";
 
+import { NO_LEVELS } from "#access/PermissionMatrix.ts";
 import { ADMIN } from "#access/TestAccess.ts";
 import { appendHistory } from "#lifecycle/reconciler/ReconcileRows.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
@@ -138,6 +139,32 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
   });
 
   describe("GET /v1/operations/:operationId/log", () => {
+    it.effect("only offers a step log to a viewer who can read it", () =>
+      withOperations(({ send, cookie, org, first, stuck }) =>
+        Effect.gen(function* () {
+          const path = `/v1/operations/${stuck}`;
+          const read = (who: string) =>
+            send(path, { cookie: who }).pipe(
+              Effect.flatMap((sent) => as(Runtime.OperationSnapshot)(sent.json)),
+            );
+          yield* TestLifecycle.recordWorkerLog(stuck, "  \n");
+          assert.isFalse((yield* read(cookie)).operation.steps[0]?.hasLogs);
+          yield* TestLifecycle.recordWorkerLog(stuck, "prepared the volume");
+          assert.isTrue((yield* read(cookie)).operation.steps[0]?.hasLogs);
+
+          const role = yield* send(`/v1/orgs/${org}/roles`, {
+            method: "POST",
+            cookie,
+            json: { name: "Watcher", levels: { ...NO_LEVELS, power: "read" } },
+          }).pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));
+          yield* inviteBob(send, cookie, Access.unitScope(first.id), role.id);
+          const bob = yield* signIn(send, "bob");
+          assert.isFalse((yield* read(bob)).operation.steps[0]?.hasLogs);
+          yield* answersProblem(send(`${path}/log`, { cookie: bob }), 403);
+        }),
+      ),
+    );
+
     it.effect(
       "reads each step's output after a cursor, and returns null when none was printed",
       () =>
@@ -163,6 +190,10 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
             );
             assert.isAbove(log.entries.length, 0);
             assert.strictEqual(log.outputCursor, operation.outputCursor);
+            assert.deepStrictEqual(
+              operation.steps.filter((step) => step.hasLogs).map((step) => step.index),
+              log.entries.map((entry) => entry.step),
+            );
             for (const entry of log.entries) {
               assert.strictEqual(entry.outcome, "exited");
               assert.strictEqual(entry.exitCode, 0);
@@ -210,6 +241,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
             const failed = Arr.last(log.entries);
             assert.isTrue(failed._tag === "Some");
             if (failed._tag === "None") return;
+            assert.isTrue(op.steps.find((step) => step.index === failed.value.step)?.hasLogs);
             assert.deepInclude(failed.value, { attempts: 1, outcome: "exited", exitCode: 1 });
             assert.include(failed.value.output, "attempt 1 failed");
           }),

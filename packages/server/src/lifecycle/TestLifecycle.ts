@@ -36,6 +36,7 @@ import { Host } from "#host/Host.ts";
 import * as QuotaGuard from "#host/QuotaGuard.ts";
 import { silent } from "#observability/Logger.ts";
 import { StepFailed } from "#ops/Errors.ts";
+import { writeCheckpoint } from "#ops/Journal.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
@@ -396,6 +397,20 @@ export const stuckOperation = Effect.fn("TestLifecycle.stuckOperation")(function
   yield* operationRunner.awaitOperation(id);
   return id;
 });
+
+/** Give the stuck test operation a finished worker without running a container. */
+export const recordWorkerLog = (operation: Ids.OperationId, logs: string) =>
+  CommitCoordinator.use((commits) =>
+    commits.commit(
+      Effect.as(
+        writeCheckpoint(operation, 0, {
+          input: null,
+          worker: { phase: "exited", containerId: ContainerId.make("worker"), exitCode: 0, logs },
+        }),
+        { result: undefined },
+      ),
+    ),
+  );
 
 export type Container = ContainerId;
 
