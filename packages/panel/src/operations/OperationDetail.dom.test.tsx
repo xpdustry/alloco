@@ -10,6 +10,15 @@ import { OperationDetail } from "./OperationDetail.tsx";
 
 const OP = "opr_01m83gn9e8ef7bz15dxksj99sv";
 
+const resolved: Schemas["OperationStep"] = {
+  index: 0,
+  tag: "lifecycle.unit.process",
+  state: "done",
+  attempts: 1,
+  startedAt: "2026-12-10T02:00:00Z",
+  finishedAt: "2026-12-10T02:00:01Z",
+};
+
 const operationOf = (overrides: Partial<Schemas["Operation"]> = {}): Schemas["Operation"] => ({
   id: OP,
   kind: "unit.create",
@@ -18,16 +27,7 @@ const operationOf = (overrides: Partial<Schemas["Operation"]> = {}): Schemas["Op
   scope: "project:prj_01m83gn9e8ef7bz15dxksj99sv",
   error: null,
   problem: null,
-  steps: [
-    {
-      index: 0,
-      tag: "lifecycle.unit.process",
-      state: "done",
-      attempts: 1,
-      startedAt: "2026-12-10T02:00:00Z",
-      finishedAt: "2026-12-10T02:00:01Z",
-    },
-  ],
+  steps: [resolved],
   outputCursor: null,
   createdAt: "2026-12-10T02:00:00Z",
   finishedAt: "2026-12-10T02:00:01Z",
@@ -43,6 +43,7 @@ const json = (body: unknown) =>
 const mount = async (
   operation: Schemas["Operation"],
   entries: ReadonlyArray<Schemas["OperationOutput"]> = [],
+  timeline = false,
 ) => {
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
@@ -57,7 +58,7 @@ const mount = async (
     root.render(
       <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
         <TooltipProvider>
-          <OperationDetail operation={operation.id} />
+          <OperationDetail operation={operation.id} timeline={timeline} />
         </TooltipProvider>
       </QueryClientProvider>,
     );
@@ -82,8 +83,49 @@ describe("OperationDetail", () => {
 
   it("hides the output toggle when no step produced output", async () => {
     const view = await mount(operationOf({ outputCursor: null }));
+    expect(view.host.textContent).toContain("Finished");
     expect(view.buttons()).not.toContain("Show output");
     expect(view.buttons()).not.toContain("Hide output");
+    await view.unmount();
+  });
+
+  it("keeps activity steps in order, labels failures and only times completed attempts", async () => {
+    const view = await mount(
+      operationOf({
+        state: "failed",
+        steps: [
+          resolved,
+          {
+            ...resolved,
+            index: 1,
+            tag: "storage.volume.seed",
+            state: "failed",
+            attempts: 2,
+            finishedAt: "2026-12-10T02:00:00.008Z",
+          },
+          {
+            ...resolved,
+            index: 2,
+            tag: "lifecycle.unit.restart",
+            state: "cancelled",
+            startedAt: null,
+            finishedAt: null,
+          },
+        ],
+      }),
+      [],
+      true,
+    );
+    const rows = view.host.querySelectorAll('ol[aria-label="Operation steps"] > li');
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.textContent).toContain("Resolve the image");
+    expect(rows[0]?.textContent).not.toContain("Finished");
+    expect(rows[0]?.querySelector("button")?.textContent).toBe("1 s");
+    expect(rows[1]?.textContent).toContain("attempt 2");
+    expect(rows[1]?.textContent).toContain("Failed");
+    expect(rows[1]?.querySelector("button")?.textContent).toBe("8 ms");
+    expect(rows[2]?.textContent).toContain("Cancelled");
+    expect(rows[2]?.querySelector("button")).toBeNull();
     await view.unmount();
   });
 

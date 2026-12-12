@@ -357,6 +357,19 @@
 @utility grid-cols-activity-wide {
   grid-template-columns: 1.75rem minmax(0, 1fr) clamp(7rem, 15cqw, 10.5rem) 2.5rem 1rem;
 }
+/* Fork once off the event rail. Connect dots on the first line of each step,
+   even when the previous label or status wraps. */
+@utility activity-branch {
+  @apply relative py-1.5 pl-5;
+  &:first-child::before {
+    content: "";
+    @apply absolute top-0 left-0 size-4 rounded-bl-xl border-b border-l border-input;
+  }
+  &:not(:last-child)::after {
+    content: "";
+    @apply absolute top-6 -bottom-2 left-6 w-px bg-input;
+  }
+}
 
 @utility grid-cols-access {
   grid-template-columns: minmax(0, 1fr) 10rem 15rem;

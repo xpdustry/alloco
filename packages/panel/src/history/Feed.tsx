@@ -291,18 +291,19 @@ const BOX = "relative rounded-lg px-3 py-2";
 function OperationRow({ operation, ...props }: RowProps & { readonly operation: string }) {
   const [open, setOpen] = useState(false);
   return (
-    <Collapsible.Root
-      open={open}
-      onOpenChange={setOpen}
-      className={cn(
-        "group/row relative rounded-lg ring-1 transition-colors has-[[data-row]:focus-visible]:ring-3 has-[[data-row]:focus-visible]:ring-ring/35",
-        // Opaque, so the timeline running under it stops at its edges.
-        open
-          ? "bg-popover ring-border"
-          : "ring-transparent hover:bg-muted/50 has-[[data-row]:focus-visible]:bg-muted/50",
-      )}
-    >
-      <div className={BOX}>
+    <Collapsible.Root open={open} onOpenChange={setOpen}>
+      <div
+        className={cn(
+          BOX,
+          "group/row transition-colors hover:bg-muted/50 has-[[data-row]:focus-visible]:bg-muted/50 has-[[data-row]:focus-visible]:ring-3 has-[[data-row]:focus-visible]:ring-ring/35",
+        )}
+      >
+        {open ? (
+          <span
+            aria-hidden
+            className="absolute top-9 bottom-0 left-6.5 hidden w-px bg-input group-last/entry:block"
+          />
+        ) : null}
         <Line {...props} cue={open ? "open" : "closed"} />
         <Collapsible.Trigger
           data-row
@@ -311,8 +312,8 @@ function OperationRow({ operation, ...props }: RowProps & { readonly operation: 
         />
       </div>
       <Collapsible.Panel className="collapsible-panel">
-        <div className="border-t border-border/70 px-3 py-3 @sm:pl-13">
-          <OperationDetail operation={operation} />
+        <div className="pr-3 pb-1 pl-6.5">
+          <OperationDetail operation={operation} timeline />
         </div>
       </Collapsible.Panel>
     </Collapsible.Root>
@@ -402,7 +403,7 @@ export function Feed({
                 <li key={entry.id} className="group/entry relative">
                   <span
                     aria-hidden
-                    className="absolute top-9 -bottom-2 left-6.5 w-px bg-border group-last/entry:hidden"
+                    className="absolute top-9 -bottom-2 left-6.5 w-px bg-input group-last/entry:hidden"
                   />
                   <Row entry={entry} units={units} here={here} expand={expand} />
                 </li>
