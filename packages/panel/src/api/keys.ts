@@ -42,6 +42,7 @@ export const keys = {
   me: roots.me,
   sessions: [...roots.me, "sessions"],
   tokens: [...roots.me, "tokens"],
+  link: (kind: string, code: string) => ["link", kind, code],
   orgs: roots.orgs,
   org: (org: string) => [...roots.orgs, org],
   orgUsage: (org: string) => [...roots.orgUsage, org],

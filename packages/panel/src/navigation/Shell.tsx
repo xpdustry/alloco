@@ -12,7 +12,7 @@ import {
 } from "react";
 
 import { AlertsBell } from "../alerts/AlertsBell.tsx";
-import { orgQuery, orgsQuery } from "../api/catalog.ts";
+import { linkQuery, orgQuery, orgsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { useAwaitedStream, useLiveness } from "../api/events.ts";
 import { refused } from "../api/problem.ts";
@@ -45,10 +45,11 @@ import { Tooltip } from "../ui/Tooltip.tsx";
 import { usePlaceCrumbs, type Crumb } from "./crumbs.ts";
 import { orgOr, rememberOrg, useLastOrg } from "./lastOrg.ts";
 import { Link } from "./Link.tsx";
+import { expandLink, shortLink, type ShortLink } from "./links.ts";
 import { holdsOnNode, MeContext } from "./me.ts";
 import { setPalette } from "./palette.ts";
 import { Palette } from "./Palette.tsx";
-import { parseRoute, paths, useRoutePath, type Route } from "./router.ts";
+import { parseRoute, paths, resolvePath, useRoutePath, type Route } from "./router.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { Stream } from "./Stream.tsx";
 
@@ -136,11 +137,9 @@ function NotFound({ org }: { readonly org: string | null }) {
       title="Page not found"
       className="py-24"
       action={
-        org === null ? undefined : (
-          <Link to={`/o/${org}`} className="text-sm underline">
-            Go home
-          </Link>
-        )
+        <Link to={org === null ? "/" : paths.home(org)} className="text-sm underline">
+          Go home
+        </Link>
       }
     >
       The page you're looking for doesn't exist or you don't have access to it.
@@ -368,8 +367,27 @@ function SkipLink() {
 
 const sidebarOpenAtLoad = () => !document.cookie.split("; ").includes("sidebar_state=false");
 
+function ResolveLink({ path, link }: { readonly path: string; readonly link: ShortLink }) {
+  const query = useQuery({ ...linkQuery(link.kind, link.code), refetchInterval: whileFailing });
+  const expanded = query.data === undefined ? null : expandLink(link, query.data);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- records the resolved path in the current browser history entry.
+  useEffect(() => {
+    if (expanded !== null) resolvePath(path, expanded);
+  }, [path, expanded]);
+  return (
+    <Loaded query={query} className="m-6" gone={<NotFound org={null} />}>
+      {() => LOADING_SCREEN}
+    </Loaded>
+  );
+}
+
 export function Shell({ me }: { readonly me: Schemas["Me"] }) {
   const path = useRoutePath();
+  const link = shortLink(path);
+  return link === null ? <Panel me={me} path={path} /> : <ResolveLink path={path} link={link} />;
+}
+
+function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string }) {
   const shownPath = useDeferredValue(path);
   const route = parseRoute(path);
   const shown = parseRoute(shownPath);

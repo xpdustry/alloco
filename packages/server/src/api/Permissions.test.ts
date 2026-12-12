@@ -359,6 +359,10 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "catalog.getRecipeRevision": RECIPE_READ,
   "catalog.updateRecipe": { ...RECIPE_WRITE, request: body({ ...RECIPE, revision: 1 }) },
   "catalog.deleteRecipe": RECIPE_WRITE,
+  "catalog.resolveLink": {
+    ...SERVER_READ,
+    params: (ids) => ({ kind: "unit", code: ids.unitId.slice(-10) }),
+  },
   // Hidden reads as missing: whoever may not list the parent gets 404, never 403.
   "catalog.getResourceParent": {
     ...SERVER_READ,
@@ -584,7 +588,7 @@ const routeOf = (endpoint: Endpoint, call: Call, ids: Ids) => {
 const namedBy = (endpoint: Endpoint, call: Call, ids: Ids) =>
   `${routeOf(endpoint, call, ids)} ${Formatter.format(call.request?.(ids).json)}`;
 
-const mask = (ids: Ids, text: string) =>
+const mask = (ids: Readonly<Record<string, string>>, text: string) =>
   Arr.reduce(Rec.toEntries(ids), text, (masked, [name, id]) =>
     Str.replaceAll(id, `<${name}>`)(masked),
   );
@@ -612,10 +616,13 @@ const oracle = Effect.fn("Permissions.oracle")(function* <C extends Call>(
         });
         const answer = yield* answerText(sent.json);
         const named = yield* encodeJson(request.json ?? null).pipe(Effect.orDie);
+        // A short link names only the code. A full ID in its refusal would disclose the target.
+        const given =
+          endpoint.key === "catalog.resolveLink" ? { code: ids.unitId.slice(-10) } : ids;
         return {
           key: endpoint.key,
-          asked: mask(ids, `${endpoint.method} ${route} ${named}`),
-          answer: mask(ids, `${sent.status} ${answer}`),
+          asked: mask(given, `${endpoint.method} ${route} ${named}`),
+          answer: mask(given, `${sent.status} ${answer}`),
           status: sent.status,
         };
       }),
@@ -868,6 +875,52 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
       [...Object.keys(CASES), "events.stream", "console.connect"].toSorted(),
     );
   });
+
+  it.effect("resolves panel links within a single-server invitation", () =>
+    TestLifecycle.world(({ org }) =>
+      Effect.gen(function* () {
+        const { send } = yield* harness;
+        const admin = yield* signIn(send);
+        const { project, first, second } = yield* seed(send, admin, org);
+        yield* inviteBob(send, admin, Access.unitScope(first.id));
+        const cookie = yield* signIn(send, "bob");
+        for (const [kind, id] of [
+          ["org", org],
+          ["project", project.id],
+          ["unit", first.id],
+        ] as const) {
+          const link = yield* send(`/v1/links/${kind}/${id.slice(-10)}`, { cookie });
+          assert.deepStrictEqual(link.json, { id, organisationId: org }, kind);
+        }
+        yield* answersProblem(send(`/v1/links/unit/${second.id.slice(-10)}`, { cookie }), 404);
+        yield* answersProblem(send("/v1/links/unit/short", { cookie }), 400);
+      }),
+    ),
+  );
+
+  it.effect("never reassigns a deleted organisation's link, even when a live ID matches", () =>
+    TestLifecycle.world(({ org }) =>
+      Effect.gen(function* () {
+        const { send } = yield* harness;
+        const cookie = yield* signIn(send);
+        const code = org.slice(-10);
+        const old = `org_1111111111111111${code}`;
+        yield* (yield* CommitCoordinator).commit(
+          SqlClient.SqlClient.use((sql) =>
+            Effect.as(
+              sql`INSERT INTO organisation (id, name, created_at, updated_at, deleted_at)
+                  VALUES (${old}, 'retired', 1, 1, 2),
+                         ('org_1111111111111111zzzzzzzzzz', 'gone', 1, 1, 2)`,
+              { result: undefined },
+            ),
+          ),
+        );
+        yield* answersProblem(send(`/v1/links/org/${code}`, { cookie }), 404);
+        yield* answersProblem(send("/v1/links/org/zzzzzzzzzz", { cookie }), 404);
+        yield* answers(send(`/v1/orgs/${org}`, { cookie }), 200);
+      }),
+    ),
+  );
 
   it.effect("names the parent of every kind of child ID to who may list it", () =>
     TestLifecycle.world(({ admin, org }) =>

@@ -8625,6 +8625,129 @@
         }
       }
     },
+    "/v1/links/{kind}/{code}": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "catalog.resolveLink",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/LinkKind"
+            },
+            "required": true
+          },
+          {
+            "name": "code",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/LinkCode"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resource and owning organisation for a panel link. The code is the last ten characters of the ID. Missing, ambiguous and inaccessible links all return 404.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkTarget"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/resources/{resourceId}/parent": {
       "get": {
         "tags": [
@@ -29514,6 +29637,45 @@
       "PortRangeId": {
         "type": "string",
         "pattern": "^rng_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "LinkTarget": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrgId"
+              },
+              {
+                "$ref": "#/components/schemas/ProjectId"
+              },
+              {
+                "$ref": "#/components/schemas/UnitId"
+              }
+            ]
+          },
+          "organisationId": {
+            "$ref": "#/components/schemas/OrgId"
+          }
+        },
+        "required": [
+          "id",
+          "organisationId"
+        ],
+        "additionalProperties": false,
+        "description": "The resource and owning organisation for a panel link. The code is the last ten characters of the ID. Missing, ambiguous and inaccessible links all return 404."
+      },
+      "LinkCode": {
+        "type": "string",
+        "pattern": "^[0-9a-hjkmnp-tv-z]{10}$"
+      },
+      "LinkKind": {
+        "type": "string",
+        "enum": [
+          "org",
+          "project",
+          "unit"
+        ]
       },
       "RecipeId": {
         "type": "string",

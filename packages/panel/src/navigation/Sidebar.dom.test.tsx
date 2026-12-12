@@ -196,7 +196,7 @@ describe("Sidebar (7C)", () => {
     const fish = sidebar.item("fish");
     if (fish === undefined) throw new Error("fish is not listed");
     await press(fish);
-    expect(globalThis.location.pathname).toBe(`/o/${OTHER}`);
+    expect(globalThis.location.pathname).toBe("/o/5dxksj99sw");
     await sidebar.unmount();
   });
 

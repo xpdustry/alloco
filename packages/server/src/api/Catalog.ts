@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { Authorizer } from "#access/Authorizer.ts";
+import { resolveLink } from "#catalog/Links.ts";
 import { NodeHealth } from "#catalog/NodeHealth.ts";
 import { NodeIdentity } from "#catalog/NodeIdentity.ts";
 import { parentOf } from "#catalog/Parents.ts";
@@ -224,6 +225,13 @@ export const layer = HttpApiBuilder.group(
       )
       .handle("deleteRecipe", ({ params }) =>
         asCaller((principal) => problems(recipes.delete(principal, params.recipeId))),
+      )
+      .handle("resolveLink", ({ params }) =>
+        asCaller((principal) =>
+          problems(
+            authorizer.read(principal, (viewer) => resolveLink(viewer, params.kind, params.code)),
+          ).pipe(Effect.map(({ value }) => value)),
+        ),
       )
       .handle("getResourceParent", ({ params }) =>
         asCaller((principal) =>

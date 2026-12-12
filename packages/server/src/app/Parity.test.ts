@@ -30,6 +30,7 @@ const SETUP = not("First-run and sign-up flows belong to the panel.");
 const NODE = not("No tool yet: node administration stays in the CLI and panel.");
 const HOUSEKEEPING = not("No tool yet: renaming and deleting these stays in the CLI and panel.");
 const SETTINGS = not("No tool yet: set in the CLI or panel.");
+const PANEL_LINK = not("Panel navigation resolves short links. Agents already have full IDs.");
 
 const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Coverage }>> = {
   "alerts.listAlerts": { cli: "alert list", mcp: "alloco_alerts_list" },
@@ -129,6 +130,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "catalog.getRecipeRevision": { cli: "recipe yaml", mcp: "alloco_recipe_get" },
   "catalog.updateRecipe": { cli: "recipe update", mcp: NODE },
   "catalog.deleteRecipe": { cli: "recipe delete", mcp: NODE },
+  "catalog.resolveLink": { cli: PANEL_LINK, mcp: PANEL_LINK },
   "catalog.getResourceParent": {
     cli: "port edit",
     mcp: not("Tools take the parent's ID, which the read tools give."),

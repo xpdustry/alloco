@@ -7,6 +7,13 @@ import { api, dropListed, read, send, useAction, type Schemas } from "./client.t
 import { keys, roots } from "./keys.ts";
 import type { Based, SeenRevision } from "./seen.ts";
 
+export const linkQuery = (kind: Schemas["LinkKind"], code: string) =>
+  queryOptions({
+    queryKey: keys.link(kind, code),
+    queryFn: ({ signal }) =>
+      read(api.GET("/v1/links/{kind}/{code}", { params: { path: { kind, code } }, signal })),
+  });
+
 export const orgsQuery = queryOptions({
   queryKey: keys.orgs,
   queryFn: ({ signal }) => read(api.GET("/v1/orgs", { signal })),

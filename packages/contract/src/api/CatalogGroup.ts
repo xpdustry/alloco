@@ -179,6 +179,11 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
       success: removed,
       error: Refusals,
     }),
+    HttpApiEndpoint.get("resolveLink", "/links/:kind/:code", {
+      params: { kind: Resources.LinkKind, code: Resources.LinkCode },
+      success: Resources.LinkTarget,
+      error: Refusals,
+    }),
     HttpApiEndpoint.get("getResourceParent", "/resources/:resourceId/parent", {
       params: { resourceId: Resources.ChildId },
       success: Resources.ResourceParent,
