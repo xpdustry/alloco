@@ -30875,6 +30875,10 @@
       "UnitRuntime": {
         "type": "object",
         "properties": {
+          "console": {
+            "type": "boolean",
+            "description": "Whether the running container was started with standard input open. Independent of pending edits and permission to send commands. Omitted when unknown."
+          },
           "cause": {
             "anyOf": [
               {

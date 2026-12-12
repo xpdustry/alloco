@@ -355,6 +355,13 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           const already = yield* power("start");
           assert.strictEqual(already.runId, ran.unit.runtime.runId);
 
+          yield* editProcess(send, cookie, first.id, { console: false });
+          const staged = yield* send(`/v1/units/${first.id}`, { cookie }).pipe(
+            Effect.flatMap((sent) => decodeSnapshot(sent.json)),
+          );
+          assert.isFalse(staged.unit.config?.process?.console);
+          assert.isTrue(staged.unit.runtime.console);
+
           const restarted = yield* power("restart");
           yield* TestLifecycle.started(first.id);
           const again = yield* send(`/v1/units/${first.id}`, { cookie }).pipe(
@@ -362,6 +369,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           );
           assert.notStrictEqual(again.unit.runtime.runId, ran.unit.runtime.runId);
           assert.strictEqual(restarted.runId, again.unit.runtime.runId);
+          assert.isFalse(again.unit.runtime.console);
           const stopped = yield* power("stop");
           assert.notProperty(stopped, "runId");
           assert.isNotNull(again.unit.runtime.startedAt);
@@ -411,6 +419,9 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           const { send } = yield* harness;
           const cookie = yield* signIn(send);
           const { project, first } = yield* seed(send, cookie, org);
+          yield* TestLifecycle.desire(first.id);
+          yield* send(`/v1/units/${first.id}/actions/start`, { method: "POST", cookie });
+          yield* TestLifecycle.started(first.id);
           const other = yield* send(`/v1/orgs/${org}/projects`, {
             method: "POST",
             cookie,
@@ -438,6 +449,8 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           const units = yield* send(`/v1/projects/${project.id}/units`, { cookie: bob }).pipe(
             Effect.flatMap((sent) => decodeList(sent.json)),
           );
+          assert.isNull(units.units[0]?.config);
+          assert.isTrue(units.units[0]?.runtime.console);
           assert.deepStrictEqual(
             Arr.map(units.units, (unit) => unit.id),
             [first.id],
