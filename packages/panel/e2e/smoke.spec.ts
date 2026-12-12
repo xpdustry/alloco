@@ -1117,6 +1117,35 @@ test("asks before an upload replaces a file that appeared after the folder was l
   await node.remove(`/data/${name}`);
 });
 
+test(
+  "keeps the empty label inside a long folder row",
+  { tag: "@mobile" },
+  async ({ page, request, isMobile }) => {
+    const node = await other(request);
+    const folder = `uploaded-assets-${crypto.randomUUID()}`;
+    const path = `/data/${folder}`;
+    await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path });
+    try {
+      await page.setViewportSize({ width: isMobile ? 320 : 1024, height: 844 });
+      await page.goto(
+        `/o/${node.org}/servers/${node.paper}/files?path=${encodeURIComponent(path)}`,
+      );
+      if (isMobile) await page.getByRole("button", { name: "Show file tree" }).click();
+      const row = page.getByRole("treeitem", { name: `${folder}, empty`, exact: true });
+      const label = row.getByText("empty", { exact: true });
+      await expect(label).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const margin = await label.evaluate((element) => {
+        const bounds = element.closest('[role="treeitem"]')?.getBoundingClientRect();
+        return (bounds?.right ?? 0) - element.getBoundingClientRect().right;
+      });
+      expect(margin).toBeGreaterThan(0);
+    } finally {
+      await node.remove(path);
+    }
+  },
+);
+
 test("keeps a batch upload in its original folder after navigation", async ({ page, request }) => {
   const node = await other(request);
   const folder = `batch-${Date.now()}`;
