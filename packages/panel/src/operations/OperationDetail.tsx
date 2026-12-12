@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { operationLogQuery, operationQuery, useRecoverOperation } from "../api/operations.ts";
+import { problemText } from "../api/problem.ts";
 import { stripAnsi } from "../console/ansi.ts";
 import { AnsiText } from "../console/ConsoleLine.tsx";
 import { LogArea, LogLine, LogToggles, useLogLook } from "../console/LogView.tsx";
@@ -147,19 +148,26 @@ interface BodyProps {
   readonly timeline: boolean;
 }
 
-function StepRow({ operation, step, timeline }: BodyProps & { readonly step: Step }) {
-  const [open, setOpen] = useState(false);
-  const expanded = step.hasLogs === true && open;
-  const issue = step.state === "failed" || step.state === "needs_attention";
-  const label = stepLabel(step.tag);
+const hasIssue = (step: Step) => step.state === "failed" || step.state === "needs_attention";
+
+function StepLogButton({
+  step,
+  expanded,
+  onToggle,
+}: {
+  readonly step: Step;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+}) {
+  const issue = hasIssue(step);
   const action = expanded ? "Hide log" : "View log";
-  const log = step.hasLogs ? (
+  return (
     <Tooltip content={issue ? null : action}>
       <Button
         type="button"
         variant="ghost"
         size={issue ? "xs" : "icon-sm"}
-        aria-label={`${action} for ${label}`}
+        aria-label={`${action} for ${stepLabel(step.tag)}`}
         aria-expanded={expanded}
         className={cn(
           "text-muted-foreground aria-expanded:bg-muted aria-expanded:text-foreground",
@@ -167,12 +175,25 @@ function StepRow({ operation, step, timeline }: BodyProps & { readonly step: Ste
             ? "-my-0.5 h-6 px-1.5 text-foreground pointer-coarse:h-8"
             : "-my-1 pointer-coarse:-my-1.5 pointer-coarse:size-8",
         )}
-        onClick={() => setOpen(!open)}
+        onClick={onToggle}
       >
         <FileText aria-hidden />
         {issue ? action : null}
       </Button>
     </Tooltip>
+  );
+}
+
+function StepRow({
+  operation,
+  step,
+  timeline,
+  error,
+}: BodyProps & { readonly step: Step; readonly error: string | null }) {
+  const [open, setOpen] = useState(false);
+  const issue = hasIssue(step);
+  const log = step.hasLogs ? (
+    <StepLogButton step={step} expanded={open} onToggle={() => setOpen(!open)} />
   ) : null;
   return (
     <li
@@ -186,7 +207,7 @@ function StepRow({ operation, step, timeline }: BodyProps & { readonly step: Ste
         <StatusDot tone={STEP_TONES[step.state]} className="mt-1.5" />
         <div className="min-w-0 flex-1 wrap-anywhere">
           <p className="leading-5">
-            {label}
+            {stepLabel(step.tag)}
             {step.attempts > 1 ? (
               <span className="ml-2 text-xs text-muted-foreground">(attempt {step.attempts})</span>
             ) : null}
@@ -205,23 +226,22 @@ function StepRow({ operation, step, timeline }: BodyProps & { readonly step: Ste
         {issue ? null : log}
         {timeline ? <StepDuration step={step} /> : null}
       </div>
-      {expanded ? <StepLog operation={operation.id} step={step} /> : null}
+      {error !== null ? (
+        <p
+          role="alert"
+          className={cn(
+            "mt-1 max-w-prose text-xs leading-4.5 wrap-anywhere",
+            timeline ? "ml-4" : "ml-5",
+            step.state === "needs_attention"
+              ? "text-warning-foreground"
+              : "text-destructive-foreground",
+          )}
+        >
+          {problemText(error)}
+        </p>
+      ) : null}
+      {step.hasLogs && open ? <StepLog operation={operation.id} step={step} /> : null}
     </li>
-  );
-}
-
-function Steps({ operation, timeline }: BodyProps) {
-  return (
-    <ol aria-label="Operation steps">
-      {operation.steps.map((step) => (
-        <StepRow
-          key={`${operation.id}:${step.index}:${step.attempts}`}
-          operation={operation}
-          step={step}
-          timeline={timeline}
-        />
-      ))}
-    </ol>
   );
 }
 
@@ -360,14 +380,28 @@ function StepLog({ operation, step }: { readonly operation: string; readonly ste
 }
 
 function OperationBody({ operation, timeline }: BodyProps) {
+  // Cleanup can leave a failed step behind while the operation itself needs attention.
+  const issues = operation.steps.filter(hasIssue);
+  const source =
+    issues.length === 1 && issues[0]?.state === operation.state ? issues[0] : undefined;
   return (
     <div className={cn("flex flex-col", !timeline && "gap-3")}>
-      {operation.error !== null ? (
+      {operation.error !== null && source === undefined ? (
         <div className={timeline ? "border-l border-input pb-1.5 pl-5" : undefined}>
           <ProblemBanner error={operation.error} />
         </div>
       ) : null}
-      <Steps operation={operation} timeline={timeline} />
+      <ol aria-label="Operation steps">
+        {operation.steps.map((step) => (
+          <StepRow
+            key={`${operation.id}:${step.index}:${step.attempts}`}
+            operation={operation}
+            step={step}
+            timeline={timeline}
+            error={step === source ? operation.error : null}
+          />
+        ))}
+      </ol>
       {operation.state === "needs_attention" ? (
         <div className={timeline ? "my-2 ml-5" : undefined}>
           <RecoveryActions operation={operation.id} />

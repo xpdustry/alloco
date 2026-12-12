@@ -106,6 +106,7 @@ describe("OperationDetail", () => {
     const view = await mount(
       operationOf({
         state: "failed",
+        error: "No space left on the volume",
         steps: [
           resolved,
           {
@@ -136,6 +137,10 @@ describe("OperationDetail", () => {
     expect(rows[0]?.querySelector("button")?.textContent).toBe("1 s");
     expect(rows[1]?.textContent).toContain("attempt 2");
     expect(rows[1]?.textContent).toContain("Failed");
+    expect(view.host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(rows[1]?.querySelector('[role="alert"]')?.textContent).toBe(
+      "No space left on the volume",
+    );
     expect(rows[1]?.querySelector("button")?.textContent).toBe("8 ms");
     expect(rows[2]?.textContent).toContain("Cancelled");
     expect(rows[2]?.querySelector("button")).toBeNull();
@@ -187,7 +192,8 @@ describe("OperationDetail", () => {
         },
       ],
     );
-    expect(view.host.textContent).toContain("Image pull failed");
+    const message = view.host.querySelector('li [role="alert"]');
+    expect(message?.textContent).toBe("Image pull failed");
     expect(view.logButton()?.textContent).toContain("View log");
     expect(view.logReads).not.toHaveBeenCalled();
     await act(async () => view.logButton()?.click());
@@ -195,6 +201,45 @@ describe("OperationDetail", () => {
       await vi.waitFor(() => expect(view.host.textContent).toContain("registry timeout"));
     });
     expect(view.host.textContent).toContain("Timed out");
+    expect(view.host.querySelector('li [role="alert"]')).toBe(message);
+    await view.unmount();
+  });
+
+  it("explains a single step needing attention and keeps recovery actions available", async () => {
+    const view = await mount(
+      operationOf({
+        state: "needs_attention",
+        error: "Could not finish the install",
+        steps: [{ ...resolved, state: "needs_attention", finishedAt: null }],
+      }),
+      [],
+      true,
+    );
+    expect(view.host.querySelector('li [role="alert"]')?.textContent).toBe(
+      "Could not finish the install",
+    );
+    expect(view.host.textContent).toContain("Retry");
+    expect(view.host.textContent).toContain("Abandon");
+    await view.unmount();
+  });
+
+  it.each([
+    ["no failed step", "failed", ["done"]],
+    ["two failed steps", "failed", ["failed", "failed"]],
+    ["cleanup after a step failure", "needs_attention", ["failed", "cancelled"]],
+  ] as const)("keeps the operation banner for %s", async (_, state, states) => {
+    const view = await mount(
+      operationOf({
+        state,
+        error: "Operation interrupted",
+        steps: states.map((stepState, index) => ({ ...resolved, index, state: stepState })),
+      }),
+      [],
+      true,
+    );
+    expect(view.host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    expect(view.host.querySelector('[role="alert"]')?.textContent).toBe("Operation interrupted");
+    expect(view.host.querySelector('li [role="alert"]')).toBeNull();
     await view.unmount();
   });
 
