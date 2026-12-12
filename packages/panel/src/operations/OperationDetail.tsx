@@ -1,21 +1,24 @@
 import { useQuery } from "@tanstack/react-query";
+import { FileText } from "lucide-react";
 import { useState } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { operationLogQuery, operationQuery, useRecoverOperation } from "../api/operations.ts";
+import { stripAnsi } from "../console/ansi.ts";
 import { AnsiText } from "../console/ConsoleLine.tsx";
-import { LogArea, LogLine, LogToggles, useLogLook, type LogLook } from "../console/LogView.tsx";
+import { LogArea, LogLine, LogToggles, useLogLook } from "../console/LogView.tsx";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { Icon } from "../ui/Icons.tsx";
+import { CopyButton } from "../ui/CopyButton.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
 import { stepLabel } from "./words.ts";
 
 type Operation = Schemas["Operation"];
@@ -144,29 +147,51 @@ interface BodyProps {
   readonly timeline: boolean;
 }
 
-function Steps({ operation, timeline }: BodyProps) {
+function StepRow({ operation, step, timeline }: BodyProps & { readonly step: Step }) {
+  const [open, setOpen] = useState(false);
+  const expanded = step.hasLogs === true && open;
+  const issue = step.state === "failed" || step.state === "needs_attention";
+  const label = stepLabel(step.tag);
+  const action = expanded ? "Hide log" : "View log";
+  const log = step.hasLogs ? (
+    <Tooltip content={issue ? null : action}>
+      <Button
+        type="button"
+        variant="ghost"
+        size={issue ? "xs" : "icon-sm"}
+        aria-label={`${action} for ${label}`}
+        aria-expanded={expanded}
+        className={cn(
+          "text-muted-foreground aria-expanded:bg-muted aria-expanded:text-foreground",
+          issue
+            ? "-my-0.5 h-6 px-1.5 text-foreground pointer-coarse:h-8"
+            : "-my-1 pointer-coarse:-my-1.5 pointer-coarse:size-8",
+        )}
+        onClick={() => setOpen(!open)}
+      >
+        <FileText aria-hidden />
+        {issue ? action : null}
+      </Button>
+    </Tooltip>
+  ) : null;
   return (
-    <ol aria-label="Operation steps" className={timeline ? "max-w-lg" : undefined}>
-      {operation.steps.map((step) => (
-        <li
-          key={step.index}
-          className={cn(
-            "flex items-start",
-            timeline
-              ? "activity-branch gap-2 text-xs text-foreground/90 @sm:text-sm"
-              : "gap-3 pb-3 pl-1 text-sm last:pb-0",
-          )}
-        >
-          <StatusDot tone={STEP_TONES[step.state]} className="mt-1.5" />
-          <div className="min-w-0 flex-1 wrap-anywhere">
-            <p className="leading-5">
-              {stepLabel(step.tag)}
-              {step.attempts > 1 ? (
-                <span className="ml-2 text-xs text-muted-foreground">
-                  (attempt {step.attempts})
-                </span>
-              ) : null}
-            </p>
+    <li
+      className={
+        timeline
+          ? "activity-branch text-xs text-foreground/90 @sm:text-sm"
+          : "pb-3 pl-1 text-sm last:pb-0"
+      }
+    >
+      <div className={cn("flex items-start", timeline ? "max-w-lg gap-2" : "gap-3")}>
+        <StatusDot tone={STEP_TONES[step.state]} className="mt-1.5" />
+        <div className="min-w-0 flex-1 wrap-anywhere">
+          <p className="leading-5">
+            {label}
+            {step.attempts > 1 ? (
+              <span className="ml-2 text-xs text-muted-foreground">(attempt {step.attempts})</span>
+            ) : null}
+          </p>
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
             {timeline ? (
               <StepStatus step={step} />
             ) : (
@@ -174,9 +199,27 @@ function Steps({ operation, timeline }: BodyProps) {
                 <StepTiming step={step} />
               </p>
             )}
+            {issue ? log : null}
           </div>
-          {timeline ? <StepDuration step={step} /> : null}
-        </li>
+        </div>
+        {issue ? null : log}
+        {timeline ? <StepDuration step={step} /> : null}
+      </div>
+      {expanded ? <StepLog operation={operation.id} step={step} /> : null}
+    </li>
+  );
+}
+
+function Steps({ operation, timeline }: BodyProps) {
+  return (
+    <ol aria-label="Operation steps">
+      {operation.steps.map((step) => (
+        <StepRow
+          key={`${operation.id}:${step.index}:${step.attempts}`}
+          operation={operation}
+          step={step}
+          timeline={timeline}
+        />
       ))}
     </ol>
   );
@@ -263,89 +306,55 @@ const outcomeOf = (entry: Schemas["OperationOutput"]) =>
     ? { text: "Timed out", className: "text-warning-foreground" }
     : { text: `Exit code ${entry.exitCode ?? "?"}`, className: "text-muted-foreground" };
 
-function LogEntry({
-  entry,
-  look,
-}: {
-  readonly entry: Schemas["OperationOutput"];
-  readonly look: LogLook;
-}) {
+function LogEntry({ entry }: { readonly entry: Schemas["OperationOutput"] }) {
+  const look = useLogLook();
   const outcome = outcomeOf(entry);
   return (
-    <div className="overflow-hidden rounded-md border border-border">
-      <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-3 py-1.5 text-xs">
-        <span className="min-w-0 font-medium wrap-anywhere">
-          {stepLabel(entry.tag)}
-          <span className="ml-2 font-mono text-muted-foreground">
-            {entry.step}:{entry.attempts}
-          </span>
-        </span>
-        <span className={cn("shrink-0", outcome.className)}>{outcome.text}</span>
+    <>
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className={outcome.className}>{outcome.text}</span>
+        <div className="flex items-center gap-1">
+          <CopyButton text={stripAnsi(entry.output)} what="Log" />
+          <LogToggles look={look} stamps={false} />
+        </div>
       </div>
-      <LogArea wrap={look.wrap} label="Step output" className="max-h-72 bg-background">
-        {entry.output === "" ? (
-          <p className="text-muted-foreground">(no output)</p>
-        ) : (
-          entry.output.split("\n").map((line, index) => (
+      <LogArea
+        wrap={look.wrap}
+        label={`Log for ${stepLabel(entry.tag)}`}
+        className="max-h-72 overflow-hidden rounded-md bg-background"
+      >
+        {entry.output
+          .trimEnd()
+          .split("\n")
+          .map((line, index) => (
             // oxlint-disable-next-line react/no-array-index-key -- lines are positional within one finished output.
             <LogLine key={index} wrap={look.wrap} stamps={false}>
               <AnsiText text={line} />
             </LogLine>
-          ))
-        )}
+          ))}
       </LogArea>
-    </div>
+    </>
   );
 }
 
-function LogEntries({
-  entries,
-  look,
-}: {
-  readonly entries: ReadonlyArray<Schemas["OperationOutput"]>;
-  readonly look: LogLook;
-}) {
-  if (entries.length === 0) {
-    return <p className="text-xs text-muted-foreground">No step output yet</p>;
-  }
+function StepLog({ operation, step }: { readonly operation: string; readonly step: Step }) {
+  const log = useQuery(operationLogQuery(operation));
   return (
-    <div className="flex flex-col gap-3">
-      {entries.map((entry) => (
-        <LogEntry key={`${entry.step}:${entry.attempts}`} entry={entry} look={look} />
-      ))}
-    </div>
-  );
-}
-
-function LogToggle({ operation, timeline }: BodyProps) {
-  const [chosen, setOpen] = useState<boolean | null>(null);
-  const open = chosen ?? (operation.state === "failed" || operation.state === "needs_attention");
-  const log = useQuery({ ...operationLogQuery(operation.id), enabled: open });
-  const look = useLogLook();
-  return (
-    <div className={cn("flex flex-col gap-2", timeline && "ml-5 max-w-3xl")}>
-      <div className="flex items-center justify-between gap-2">
-        <Button
-          size="sm"
-          variant="ghost"
-          className={
-            timeline ? "-ml-3.5 gap-1.5 text-muted-foreground pointer-coarse:h-10" : undefined
-          }
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        >
-          {timeline ? <Icon name="terminal" className="size-3.5" /> : null}
-          {open ? "Hide output" : "Show output"}
-        </Button>
-        {open ? (
-          <div className="flex items-center gap-1">
-            <LogToggles look={look} stamps={false} />
-          </div>
-        ) : null}
-      </div>
-      {open ? (
-        <Loaded query={log}>{({ entries }) => <LogEntries entries={entries} look={look} />}</Loaded>
-      ) : null}
+    <div className="mt-1 mb-2 ml-4 flex max-w-3xl flex-col gap-1">
+      <Loaded query={log}>
+        {({ entries }) => {
+          const entry = entries.find(
+            (item) => item.step === step.index && item.attempts === step.attempts,
+          );
+          return entry === undefined ? (
+            <p className="text-xs text-muted-foreground">
+              Log no longer available for this attempt.
+            </p>
+          ) : (
+            <LogEntry entry={entry} />
+          );
+        }}
+      </Loaded>
     </div>
   );
 }
@@ -363,9 +372,6 @@ function OperationBody({ operation, timeline }: BodyProps) {
         <div className={timeline ? "my-2 ml-5" : undefined}>
           <RecoveryActions operation={operation.id} />
         </div>
-      ) : null}
-      {operation.outputCursor !== null ? (
-        <LogToggle operation={operation} timeline={timeline} />
       ) : null}
     </div>
   );
