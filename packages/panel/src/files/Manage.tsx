@@ -5,7 +5,8 @@ import { Card } from "../ui/Card.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { Menu } from "../ui/Menu.tsx";
+import { Menu, type MenuEntry } from "../ui/Menu.tsx";
+import { FilePath } from "./FilePath.tsx";
 import { AddPatchDialog } from "./KeyPatches.tsx";
 import { AddFile } from "./ManagedFiles.tsx";
 import { keysTargetOf, type ManagePrompt } from "./workspace.ts";
@@ -36,32 +37,39 @@ export function ManageMenu({
   readonly config: Capability;
   readonly onAsk: (asking: ManagePrompt) => void;
 }) {
-  const refused = { disabled: !config.allowed, reason: config.reason };
-  const here = folder === null ? "" : " here";
   return (
     <Menu
       label={folder === null ? "Add managed file or keys" : "Manage in this folder"}
       icon={folder === null ? "plus" : "more"}
       align="end"
-      entries={[
-        {
-          key: "file",
-          label: `New managed file${here}`,
-          icon: "filePen",
-          onSelect: () => onAsk({ kind: "file", folder }),
-          ...refused,
-        },
-        {
-          key: "keys",
-          label: `Manage keys in a file${here}`,
-          icon: "key",
-          onSelect: () => onAsk({ kind: "keys", target: keysTargetOf(folder), fixed: false }),
-          ...refused,
-        },
-      ]}
+      entries={managedEntries(folder, config, onAsk)}
     />
   );
 }
+
+export const managedEntries = (
+  folder: string | null,
+  config: Capability,
+  onAsk: (asking: ManagePrompt) => void,
+): ReadonlyArray<MenuEntry> => {
+  const refused = { disabled: !config.allowed, reason: config.reason, group: "managed" };
+  return [
+    {
+      key: "file",
+      label: "New managed file…",
+      icon: "filePen",
+      onSelect: () => onAsk({ kind: "file", folder }),
+      ...refused,
+    },
+    {
+      key: "keys",
+      label: "Manage keys in a file…",
+      icon: "key",
+      onSelect: () => onAsk({ kind: "keys", target: keysTargetOf(folder), fixed: false }),
+      ...refused,
+    },
+  ];
+};
 
 const emptyOf = (readable: boolean, browsable: boolean) => {
   if (!readable) return "You do not have permission to view mounted volumes.";
@@ -127,15 +135,14 @@ export function OffVolume({
 }) {
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex min-h-12 shrink-0 items-center gap-2 border-b py-1.5 pr-2 pl-3">
+      <div className="flex min-h-11 shrink-0 items-center gap-1 border-b px-2">
         {back}
-        <span className="min-w-0 flex-1 truncate font-mono text-xs">{path}</span>
+        <FilePath path={path} />
         <ManageMenu folder={path} config={config} onAsk={onAsk} />
       </div>
       {browsable ? (
         <EmptyState icon="folder" title="Not on a volume">
-          Only files managed by alloco appear here. To inspect files from the container image,
-          browse the image section in the tree.
+          Only files managed by alloco appear here.
         </EmptyState>
       ) : (
         <EmptyState icon="lock" title="Managed files only">

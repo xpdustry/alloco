@@ -59,6 +59,7 @@ export const progressOf = (sent: number, size: number) =>
   `${Math.round((sent / Math.max(size, 1)) * 100)}%`;
 
 interface EntryHandlers {
+  readonly copyPath: () => void;
   readonly download: () => void;
   readonly extract: () => void;
   readonly compress: () => void;
@@ -85,6 +86,7 @@ export const entryActions = (
       icon: "download",
       onSelect: on.download,
     }),
+    { key: "copy", label: "Copy path", icon: "copy", onSelect: on.copyPath },
     ...only(file && Archives.isArchive(entry.name), {
       key: "extract",
       label: extracting ? "Extracting…" : "Extract here",

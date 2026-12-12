@@ -291,7 +291,7 @@ export const useUpdateManagedFile = (unit: string) =>
     },
   );
 
-export const useDeleteManagedFile = (unit: string) =>
+export const useDeleteManagedFile = (unit: string, leave: () => void) =>
   useAction(
     ({ fileId, revision }: { readonly fileId: string; readonly revision: SeenRevision }) =>
       send(
@@ -299,7 +299,12 @@ export const useDeleteManagedFile = (unit: string) =>
           params: { path: { unitId: unit, fileId }, query: { revision: String(revision) } },
         }),
       ),
-    { success: "Managed file removed", invalidates: () => [keys.managedFiles(unit), roots.units] },
+    {
+      leave,
+      inline: true,
+      success: "Managed file removed",
+      invalidates: () => [keys.managedFiles(unit), roots.units],
+    },
   );
 
 export const keyPatchesQuery = (unit: string) =>

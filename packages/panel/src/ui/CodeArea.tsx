@@ -42,6 +42,7 @@ export function CodeArea({
   text,
   readOnly,
   filename,
+  templated = false,
   className,
   onChange,
 }: {
@@ -51,6 +52,7 @@ export function CodeArea({
   readonly text: string;
   readonly readOnly: boolean;
   readonly filename?: string | undefined;
+  readonly templated?: boolean;
   readonly className?: string;
   readonly onChange: (text: string) => void;
 }) {
@@ -63,13 +65,13 @@ export function CodeArea({
     >
       <Suspense fallback={<Loading text={text} />}>
         <CodeMirrorEditor
-          key={filename}
           id={id}
           describedBy={describedBy}
           label={label}
           text={text}
           readOnly={readOnly}
           filename={filename}
+          templated={templated}
           onChange={onChange}
         />
       </Suspense>

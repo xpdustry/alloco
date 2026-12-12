@@ -9,8 +9,9 @@ import { Icon } from "../ui/Icons.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { Browser } from "./Browser.tsx";
 import { FileEditor } from "./FileEditor.tsx";
+import { FilePath } from "./FilePath.tsx";
 import { KeysAside, ManagedInspector, PinButton } from "./Inspectors.tsx";
-import { ManageMenu, OffVolume } from "./Manage.tsx";
+import { managedEntries, OffVolume } from "./Manage.tsx";
 import type { Notable } from "./notable.ts";
 import { rootOf, untouched, type ManagePrompt, type SelectedEntry } from "./workspace.ts";
 
@@ -29,9 +30,9 @@ function Unreadable({
 }) {
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-col">
-      <div className="flex min-h-12 shrink-0 items-center gap-2 border-b pr-2 pl-3">
+      <div className="flex min-h-11 shrink-0 items-center gap-1 border-b px-2">
         {back}
-        <span className="min-w-0 flex-1 truncate font-mono text-xs">{path}</span>
+        <FilePath path={path} />
         {pin}
         <Button size="icon-sm" variant="ghost" aria-label="Close file" onClick={onClose}>
           <Icon name="close" />
@@ -182,7 +183,7 @@ export function FolderPane({
       dotted={dotted}
       kept={kept}
       onDotted={onDotted}
-      actions={<ManageMenu folder={path} config={start} onAsk={onAsk} />}
+      managed={managedEntries(path, start, onAsk)}
       onNavigate={(next) => onShow({ path: next, folder: true, size: 0 })}
       onOpenFile={(next, size, hidden) => onShow({ path: next, folder: false, size, hidden })}
     />
@@ -193,8 +194,7 @@ export function FilePane({
   unit,
   shown,
   browsable,
-  onVolume,
-  shared,
+  volume,
   notable,
   read,
   config,
@@ -208,9 +208,8 @@ export function FilePane({
   readonly unit: string;
   readonly shown: SelectedEntry;
   readonly browsable: boolean;
-  readonly onVolume: boolean;
-  /** Whether the file's volume is shared between servers, which can all read it. */
-  readonly shared: boolean;
+  /** null off-volume, undefined while the volume's settings are unavailable. */
+  readonly volume: Schemas["Volume"] | null | undefined;
   readonly notable: Notable | undefined;
   readonly read: boolean;
   readonly config: Capability;
@@ -246,10 +245,11 @@ export function FilePane({
     />
   ) : (
     <ManagedInspector
+      key={managed.id}
+      onClose={onClose}
       unit={unit}
       file={managed}
-      onVolume={onVolume}
-      shared={shared}
+      volume={volume}
       write={config}
       actions={pin}
       back={back}

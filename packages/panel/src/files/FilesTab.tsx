@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
@@ -45,8 +45,6 @@ import {
 
 type ManagedFile = Schemas["ManagedFile"];
 type KeyPatch = Schemas["KeyPatch"];
-
-const onPhone = () => globalThis.matchMedia("(max-width: 47.99rem)").matches;
 
 const LOADING = { state: "loading" } as const;
 
@@ -120,8 +118,7 @@ function VolumePane({
   const write = useCapability({ action: "files.write", targets: { unit: unit.id } });
   const volumes = useQuery(volumesQuery(unit.projectId)).data?.volumes;
   const root = rootOf(mounts, shown.path);
-  const volume = mounts.find((mount) => mount.target === root)?.volumeId;
-  const shared = volumes?.some((each) => each.id === volume && each.shareGroupGid !== null);
+  const volumeId = mounts.find((mount) => mount.target === root)?.volumeId;
   return shown.folder ? (
     <FolderPane
       unit={unit.id}
@@ -142,8 +139,7 @@ function VolumePane({
       unit={unit.id}
       shown={shown}
       browsable={browsable}
-      onVolume={root !== null}
-      shared={shared === true}
+      volume={root === null ? null : volumes?.find((each) => each.id === volumeId)}
       notable={notable.notables.get(shown.path)}
       read={notable.kept.state === "read"}
       config={config}
@@ -210,8 +206,9 @@ const useWorkspaceNavigation = ({
   const linked = linkedEntryOf(mounts, link, knownListed, extra);
   const [shown, setShown] = useState<SelectedEntry>(linked);
   const [open, setOpen] = useState<ReadonlySet<string>>(() => openedFor(new Set(), roots, linked));
+  const paneRef = useRef<HTMLDivElement>(null);
   const [paned, setPaned] = useState(
-    () => linkedOf(mounts, link.path, extra) !== null || linkedFile !== null,
+    () => mounts.length === 1 || linkedOf(mounts, link.path, extra) !== null || linkedFile !== null,
   );
   // Back and Forward, or a reloaded `?file=` link whose parent listing just arrived, update `shown`.
   const [followed, setFollowed] = useState({
@@ -242,6 +239,7 @@ const useWorkspaceNavigation = ({
     shown,
     open,
     setOpen,
+    paneRef,
     paned,
     setPaned,
     show: (next: SelectedEntry) =>
@@ -256,7 +254,7 @@ const useWorkspaceNavigation = ({
           openedByPick(open, roots, {
             path: row.path,
             unfold,
-            refocus: onPhone() && row.path === shown.path,
+            refocus: paneRef.current?.offsetWidth === 0 && row.path === shown.path,
           }),
         );
       }),
@@ -318,18 +316,19 @@ function Workspace({
   return (
     <Card
       className={cn(
-        "grid min-h-128 overflow-hidden md:h-files md:grid-rows-1",
-        tree.shown ? "md:grid-cols-files" : "md:grid-cols-1",
+        "grid min-h-0 overflow-hidden md:h-files md:min-h-96 md:grid-rows-1",
+        tree.shown ? "@xl/files:grid-cols-files" : "grid-cols-1",
       )}
     >
       <div
         className={cn(
-          "flex min-w-0 flex-col md:min-h-0 md:border-r",
-          nav.paned && "max-md:hidden",
-          !tree.shown && "md:hidden",
+          "flex min-h-80 min-w-0 flex-col md:min-h-0 @xl/files:border-r",
+          nav.paned && "@max-xl/files:hidden",
+          !tree.shown && "@xl/files:hidden",
         )}
       >
         <TreeHead
+          onReturn={() => nav.setPaned(true)}
           needle={needle}
           filters={
             <Filters
@@ -358,7 +357,10 @@ function Workspace({
           onShowDotted={() => setDotted(true)}
         />
       </div>
-      <div className={cn("flex min-w-0 flex-col md:min-h-0", !nav.paned && "max-md:hidden")}>
+      <div
+        ref={nav.paneRef}
+        className={cn("flex min-w-0 flex-col md:min-h-0", !nav.paned && "@max-xl/files:hidden")}
+      >
         <VolumePane {...pane} />
       </div>
     </Card>
@@ -460,7 +462,7 @@ export function FilesTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const [asking, setAsking] = useState<ManagePrompt>(null);
   const link: FileLink = { path: useSearchParam("path"), file: useSearchParam("file") };
   return (
-    <div className="flex flex-col gap-3">
+    <div className="@container/files flex min-w-0 flex-col gap-3">
       <Unread kept={notable.kept} />
       {roots.state === "failed" ? (
         <ProblemBanner

@@ -19,6 +19,7 @@ import { volumeUsageQuery } from "../api/storage.ts";
 import { cn } from "../ui/cn.ts";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
+import { EntryName } from "./FilePath.tsx";
 import { EntryGlyph } from "./Glyph.tsx";
 import type { Shape } from "./glyphs.ts";
 import type { Notable } from "./notable.ts";
@@ -69,7 +70,8 @@ const UsageReadable = createContext(false);
 
 function VolumeLabel({ mount }: { readonly mount: Mount }) {
   const readable = useContext(UsageReadable);
-  const usage = useQuery({ ...volumeUsageQuery(mount.volumeId), enabled: readable }).data?.usage;
+  const query = useQuery({ ...volumeUsageQuery(mount.volumeId), enabled: readable });
+  const usage = readable && !query.isError ? query.data?.usage : undefined;
   const unmeasured = usage?.unmeasured !== undefined;
   const part = usage === undefined ? 0 : unmeasured ? 1 : usage.bytesUsed / usage.capBytes;
   return (
@@ -78,10 +80,8 @@ function VolumeLabel({ mount }: { readonly mount: Mount }) {
         render={<span className="flex min-w-0 shrink items-center gap-1.5 text-muted-foreground" />}
       >
         {mount.readOnly ? <Lock aria-hidden className="size-3 shrink-0" /> : null}
-        <span className="min-w-0 truncate font-mono text-2xs max-sm:hidden">
-          {mount.volumeName}
-        </span>
-        <Ring part={part} />
+        <span className="min-w-0 truncate font-mono text-2xs">{mount.volumeName}</span>
+        {usage === undefined || unmeasured ? null : <Ring part={part} />}
       </TooltipTrigger>
       <TooltipContent className="flex flex-col items-start">
         <span>
@@ -184,7 +184,7 @@ function RowName({ row, open }: { readonly row: Row; readonly open: boolean }) {
   return (
     <>
       <EntryGlyph shape={shapeOf(row)} name={row.name} open={open} />
-      <span className="truncate">{row.root === null ? row.name : row.path}</span>
+      <EntryName name={row.root === null ? row.name : row.path} file={!row.folder} />
     </>
   );
 }
@@ -308,9 +308,9 @@ function TreeRow({
       onBlur={intent.cancel}
       style={{ paddingLeft: `${(row.level - 1) * 0.875 + 0.5}rem` }}
       className={cn(
-        "group/row relative flex h-8 cursor-pointer items-center gap-1.5 pr-3 text-sm focus-ring-inset hover:bg-muted/50",
+        "group/row relative mx-1 flex h-8 cursor-pointer items-center gap-1.5 rounded-md pr-2 text-sm focus-ring-inset hover:bg-muted/50 max-md:h-10",
         selected &&
-          "bg-muted font-medium before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-foreground",
+          "bg-muted font-medium before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-brand hover:bg-muted",
       )}
     >
       <Chevron folder={row.folder} open={open} busy={busy} onToggle={onToggle} />

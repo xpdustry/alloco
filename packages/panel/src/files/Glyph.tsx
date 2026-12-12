@@ -21,8 +21,8 @@ import { glyphOf, type Glyph, type Shape } from "./glyphs.ts";
 
 const LOOKS: Readonly<Record<Glyph, { readonly icon: LucideIcon; readonly tone: string }>> = {
   root: { icon: HardDrive, tone: "text-muted-foreground" },
-  folder: { icon: Folder, tone: "text-muted-foreground" },
-  folderOpen: { icon: FolderOpen, tone: "text-muted-foreground" },
+  folder: { icon: Folder, tone: "fill-brand/15 text-chart-1" },
+  folderOpen: { icon: FolderOpen, tone: "fill-brand/15 text-chart-1" },
   link: { icon: FileSymlink, tone: "text-muted-foreground" },
   config: { icon: FileBraces, tone: "text-chart-1/80" },
   code: { icon: FileCode, tone: "text-chart-2/80" },

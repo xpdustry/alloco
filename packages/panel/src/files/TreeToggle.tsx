@@ -1,4 +1,4 @@
-import { ChevronLeft, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { FolderTree, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "../ui/shadcn/button.tsx";
@@ -46,11 +46,11 @@ export function TreeToggle({
       <Button
         variant="ghost"
         size="icon-sm"
-        className="md:hidden"
-        aria-label="Back to file tree"
+        className="@xl/files:hidden"
+        aria-label="Show file tree"
         onClick={onBack}
       >
-        <ChevronLeft />
+        <FolderTree />
       </Button>
       <Tooltip>
         <TooltipTrigger
@@ -58,7 +58,7 @@ export function TreeToggle({
             <Button
               variant="ghost"
               size="icon-sm"
-              className="max-md:hidden"
+              className="@max-xl/files:hidden"
               aria-label={label}
               onClick={onToggle}
             />

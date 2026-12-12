@@ -20,9 +20,9 @@ import { keys } from "../api/keys.ts";
 import { isNotFound, isStale, ProblemError } from "../api/problem.ts";
 import { guarded, useLeaveGuard } from "../navigation/router.ts";
 import { Button } from "../ui/Button.tsx";
-import { CodeArea, isSaveShortcut } from "../ui/CodeArea.tsx";
-import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { isSaveShortcut } from "../ui/CodeArea.tsx";
 import { copy } from "../ui/CopyButton.tsx";
+import { DataSize } from "../ui/DataSize.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -31,37 +31,14 @@ import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { holdPower, usePowerLock } from "../units/PowerControls.tsx";
 import { SaveAsDialog } from "./BrowserDialogs.tsx";
+import { DiscardDialog } from "./DiscardDialog.tsx";
 import { downloadAs, nameOf } from "./download.ts";
+import { FileCode } from "./FileCode.tsx";
+import { FilePath } from "./FilePath.tsx";
 import { TextDiff } from "./TextDiff.tsx";
 import { parentOf } from "./workspace.ts";
 
 const EDITABLE_BYTES = 2 * Bytes.MiB;
-
-function DiscardDialog({
-  path,
-  onKeep,
-  onDiscard,
-}: {
-  readonly path: string;
-  readonly onKeep: () => void;
-  readonly onDiscard: () => void;
-}) {
-  return (
-    <ConfirmDialog
-      title="Discard unsaved changes?"
-      confirmLabel="Discard changes"
-      cancelLabel="Keep editing"
-      pending={false}
-      onConfirm={onDiscard}
-      onClose={onKeep}
-    >
-      <p>
-        Your changes to <span className="font-mono text-foreground">{path}</span> have not been
-        saved.
-      </p>
-    </ConfirmDialog>
-  );
-}
 
 export interface Snapshot {
   readonly file: TextFile;
@@ -126,7 +103,7 @@ function Notice({
   return (
     <div
       role="status"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+      className="m-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
     >
       <span className="min-w-0 flex-1 basis-60">{children}</span>
       <div className="flex flex-wrap gap-1">{actions}</div>
@@ -282,9 +259,17 @@ function EditorActions({
 }) {
   const saving = savingOf(action);
   return (
-    <div className="flex flex-wrap items-center justify-end gap-2">
+    <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-end gap-1.5 border-t px-2 py-2">
       {dirty ? (
-        <span className="mr-auto text-xs text-warning-foreground">Unsaved changes</span>
+        <span
+          role="status"
+          className="mr-auto flex items-center gap-1.5 pl-1 text-xs text-warning-foreground"
+        >
+          <span aria-hidden className="size-1.5 rounded-full bg-current" />
+          <span>
+            Unsaved<span className="@max-sm:sr-only"> changes</span>
+          </span>
+        </span>
       ) : null}
       <GatedButton
         gate={canRestart}
@@ -300,6 +285,7 @@ function EditorActions({
         gate={canWrite}
         size="sm"
         variant="default"
+        aria-keyshortcuts={mode === "save" ? "Control+s Meta+s" : undefined}
         disabled={!dirty || saving.busy}
         loading={saving.save}
         onClick={onSave}
@@ -498,10 +484,14 @@ function Editor({
   const { gone, unshown, view, mode } = editorStateOf(latest, read, draft, recheck);
   const leave = useLeaveGuard(view.dirty);
   const setDraft = onDraft;
+  const changeText = (next: string) =>
+    setDraft((current) =>
+      read === null ? editDraft(latest, current, next) : { base: latest, text: next },
+    );
   const { action, save, error } = useSave({ unit, path, latest, gone, unshown, view, setDraft });
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col gap-2 p-3"
+      className="@container flex min-h-0 flex-1 flex-col [&>[role=alert]]:m-2"
       onKeyDown={(event) => {
         if (!isSaveShortcut(event)) return;
         event.preventDefault();
@@ -522,18 +512,7 @@ function Editor({
         onDownload={() => downloadAs(unit, path, nameOf(path))}
         onReload={() => setDraft(() => null)}
       />
-      <CodeArea
-        label={`Contents of ${path}`}
-        filename={path}
-        className="md:h-auto md:flex-1 md:resize-none"
-        text={view.text}
-        readOnly={!canWrite.allowed}
-        onChange={(next) =>
-          setDraft((current) =>
-            read === null ? editDraft(latest, current, next) : { base: latest, text: next },
-          )
-        }
-      />
+      <FileCode path={path} text={view.text} onChange={canWrite.allowed ? changeText : undefined} />
       {isDiskFull(error) ? (
         <ProblemBanner
           error={error}
@@ -622,10 +601,12 @@ export function FileEditor({
   const kept = loaded === undefined ? null : keptOf(loaded, draft);
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex min-h-12 shrink-0 items-center gap-2 border-b pr-2 pl-3">
+      <div className="@container flex min-h-11 shrink-0 items-center gap-1 border-b px-2">
         {back}
-        <span className="min-w-0 flex-1 truncate font-mono text-xs">{path}</span>
-        <span className="text-xs text-muted-foreground tabular-nums">{Bytes.format(size)}</span>
+        <FilePath path={path} />
+        <span className="mr-2 hidden text-xs text-muted-foreground @sm:inline-flex">
+          <DataSize bytes={size} />
+        </span>
         {actions}
         <Button
           size="icon-sm"

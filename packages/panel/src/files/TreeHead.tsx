@@ -1,8 +1,8 @@
-import { Eye, EyeOff, FilePen, KeyRound, ListChevronsDownUp, Pin, Search } from "lucide-react";
+import { ChevronLeft, Eye, EyeOff, FilePen, KeyRound, ListChevronsDownUp, Pin } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { countsOf, FILTERS, type Filter, type Notable } from "./notable.ts";
 
@@ -35,7 +35,7 @@ export function Filters({
                 variant={filter === each ? "secondary" : "ghost"}
                 aria-pressed={filter === each}
                 aria-label={`Show only ${FILTER_LOOKS[each].label} (${counts[each]})`}
-                className="font-mono tabular-nums"
+                className="px-1 font-mono tabular-nums"
                 onClick={() => onFilter(filter === each ? "all" : each)}
               />
             }
@@ -60,6 +60,7 @@ export function TreeHead({
   onNeedle,
   onDotted,
   onFold,
+  onReturn,
 }: {
   readonly needle: string;
   readonly filters: ReactNode;
@@ -68,24 +69,32 @@ export function TreeHead({
   readonly onNeedle: (needle: string) => void;
   readonly onDotted: (dotted: boolean) => void;
   readonly onFold: () => void;
+  readonly onReturn: () => void;
 }) {
   return (
     <>
-      <div className="flex h-12 items-center gap-1 border-b px-2">
-        <InputGroup className="h-8 border-transparent dark:bg-transparent">
-          <InputGroupAddon>
-            <Search />
-          </InputGroupAddon>
-          <InputGroupInput
-            value={needle}
-            onChange={(event) => onNeedle(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") onNeedle("");
-            }}
-            placeholder="Find a file"
-            aria-label="Find a file in open folders"
-          />
-        </InputGroup>
+      <div className="flex h-11 shrink-0 items-center gap-1.5 border-b px-2">
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          className="@xl/files:hidden"
+          aria-label="Return to current file or folder"
+          onClick={onReturn}
+        >
+          <ChevronLeft />
+        </Button>
+        <QuickFilter
+          label="Find a file in open folders"
+          placeholder="Find a file"
+          className="h-7 min-w-0 flex-1"
+          value={needle}
+          onChange={onNeedle}
+        />
+        {actions}
+      </div>
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b pr-2 pl-3 text-xs text-muted-foreground">
+        <span className="truncate font-medium">Explorer</span>
+        {filters}
         <Tooltip>
           <TooltipTrigger
             render={
@@ -117,11 +126,6 @@ export function TreeHead({
           </TooltipTrigger>
           <TooltipContent>Collapse all folders</TooltipContent>
         </Tooltip>
-        {actions}
-      </div>
-      <div className="flex h-9 items-center gap-2 border-b px-4 text-xs">
-        <span className="font-mono font-medium">/</span>
-        {filters}
       </div>
     </>
   );
