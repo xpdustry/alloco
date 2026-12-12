@@ -132,7 +132,10 @@ interface Shape {
   readonly list: (
     principal: Principal,
     unit: Ids.UnitId,
-  ) => Effect.Effect<Seen<ReadonlyArray<Domain>>, ReadFailure<Forbidden | NotFound>>;
+  ) => Effect.Effect<
+    Seen<ReadonlyArray<Domain>> & { readonly routedPortIds: ReadonlyArray<Ids.PortId> },
+    ReadFailure<Forbidden | NotFound>
+  >;
   /**
    * Claims a hostname on an HTTP port in `waiting_for_dns` state and queues an immediate DNS
    * verification check; a hostname the organisation's approved domains cover is verified and
@@ -1115,13 +1118,17 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     );
 
   const list: Shape["list"] = (principal, unit) =>
-    authorizer.read(principal, (viewer) =>
-      Effect.gen(function* () {
-        yield* viewer.require("network.read", { scope: Access.unitScope(unit) });
-        yield* fetchUnit(unit);
-        return yield* selectDomains({ unit });
-      }),
-    );
+    authorizer
+      .read(principal, (viewer) =>
+        Effect.gen(function* () {
+          yield* viewer.require("network.read", { scope: Access.unitScope(unit) });
+          yield* fetchUnit(unit);
+          const value = yield* selectDomains({ unit });
+          const routedPortIds = yield* DomainRoutes.routedPortIds(unit);
+          return { value, routedPortIds };
+        }),
+      )
+      .pipe(Effect.map(({ cursor, value }) => ({ cursor, ...value })));
 
   const checkHttpClaim = Effect.fn("Domains.checkHttpClaim")(function* (
     located: { readonly organisationId: Ids.OrgId; readonly projectId: Ids.ProjectId },

@@ -27126,6 +27126,13 @@
             "items": {
               "$ref": "#/components/schemas/Domain"
             }
+          },
+          "routedPortIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortId"
+            },
+            "description": "Ports of this unit targeted by HTTP path routes, including routes on domains owned by other units. Older nodes omit this field."
           }
         },
         "required": [

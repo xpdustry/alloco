@@ -407,6 +407,12 @@ export type DomainUpdate = typeof DomainUpdate.Type;
 export const DomainList = Schema.Struct({
   cursor: Cursor,
   domains: Schema.Array(Domain),
+  routedPortIds: Schema.optionalKey(
+    Schema.Array(Ids.PortId).annotate({
+      description:
+        "Ports of this unit targeted by HTTP path routes, including routes on domains owned by other units. Older nodes omit this field.",
+    }),
+  ),
 }).annotate({ identifier: "DomainList" });
 
 export const GatewayError = Schema.Struct({

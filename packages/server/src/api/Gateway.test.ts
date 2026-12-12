@@ -209,6 +209,12 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
               redirect: null,
               routes: [{ path: "/api/*", portId: api.id, unitId: second.id, stripPrefix: true }],
             });
+            const targetDomains = send(`/v1/units/${second.id}/domains`, { cookie }).pipe(
+              Effect.flatMap((sent) => as(Gateway.DomainList)(sent.json)),
+            );
+            const target = yield* targetDomains;
+            assert.deepStrictEqual(target.domains, []);
+            assert.deepStrictEqual(target.routedPortIds, [api.id]);
 
             const edit = (json: unknown) =>
               send(`${base}/${routed.id}`, { method: "PATCH", cookie, json });
@@ -280,6 +286,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
               Effect.flatMap((sent) => decodeDomain(sent.json)),
             );
             assert.deepInclude(redirected, { redirect, routes: [] });
+            assert.deepStrictEqual((yield* targetDomains).routedPortIds, []);
             const canonical = yield* edit({
               redirect: { ...redirect, to: "HTTPS://WWW.Example.com:443" },
             }).pipe(Effect.flatMap((sent) => decodeDomain(sent.json)));

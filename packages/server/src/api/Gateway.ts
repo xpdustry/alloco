@@ -129,7 +129,11 @@ export const layer = HttpApiBuilder.group(
       .handle("listDomains", ({ params }) =>
         asCaller((principal) =>
           problems(domains.list(principal, params.unitId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, domains: value })),
+            Effect.map(({ cursor, value, routedPortIds }) => ({
+              cursor,
+              domains: value,
+              routedPortIds,
+            })),
             concealed(params.unitId),
           ),
         ),
