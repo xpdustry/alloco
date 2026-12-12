@@ -6,11 +6,11 @@ import { useCheckDomain, useSkipVerification } from "../api/network.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { CopyableValue } from "../ui/CopyButton.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
-import { Tooltip } from "../ui/Tooltip.tsx";
 import { DnsRecordList } from "./DnsRecordList.tsx";
 import {
   calloutsOf,
@@ -22,18 +22,10 @@ import {
 
 type HttpDomain = Schemas["HttpDomain"];
 
-function Clipped({ text, mono = true }: { readonly text: string; readonly mono?: boolean }) {
-  return (
-    <Tooltip content={text} className="max-w-full min-w-0">
-      <span className={mono ? "truncate font-mono" : "truncate"}>{text}</span>
-    </Tooltip>
-  );
-}
-
 function Records({ rows }: { readonly rows: ReadonlyArray<DiagnosticRow> }) {
   return (
-    <table className="w-full table-fixed text-xs">
-      <thead className="text-left text-muted-foreground">
+    <table className="w-full table-fixed text-xs @max-xl:block @max-xl:[&>tbody]:block">
+      <thead className="text-left text-muted-foreground @max-xl:sr-only">
         <tr>
           <th scope="col" className="w-14 py-1 font-normal">
             Type
@@ -54,18 +46,24 @@ function Records({ rows }: { readonly rows: ReadonlyArray<DiagnosticRow> }) {
       </thead>
       <tbody>
         {rows.map((row) => (
-          <tr key={row.key} className="border-t border-border/60">
+          <tr
+            key={row.key}
+            className="border-t border-border/60 @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:py-1 @max-xl:[&>td]:py-0.5"
+          >
             <td className="py-1.5 font-mono text-muted-foreground">{row.type}</td>
-            <td className="py-1.5 pr-2">
-              <Clipped text={row.name} />
+            <td className="py-1.5 pr-2 wrap-anywhere @max-xl:col-span-2 @max-xl:pr-0">
+              <span className="mr-2 text-muted-foreground @xl:hidden">Name</span>
+              <CopyableValue what="DNS name" text={row.name} />
             </td>
-            <td className="py-1.5 pr-2">
-              <Clipped text={row.expected} />
+            <td className="py-1.5 pr-2 wrap-anywhere @max-xl:col-span-2 @max-xl:pr-0">
+              <span className="mr-2 text-muted-foreground @xl:hidden">Expected</span>
+              <span className="font-mono">{row.expected}</span>
             </td>
-            <td className="py-1.5 pr-2">
-              <Clipped text={row.found} />
+            <td className="py-1.5 pr-2 wrap-anywhere @max-xl:col-span-2 @max-xl:pr-0">
+              <span className="mr-2 text-muted-foreground @xl:hidden">Found</span>
+              <span className="font-mono">{row.found}</span>
             </td>
-            <td className="py-1.5 text-right">
+            <td className="py-1.5 text-right @max-xl:col-start-2 @max-xl:row-start-1">
               <Badge tone={row.result.tone}>{row.result.label}</Badge>
             </td>
           </tr>
@@ -139,7 +137,6 @@ export function DomainDiagnostics({
   readonly write: Capability;
 }) {
   const verified = domain.verification.verifiedAt !== null;
-  const [open, setOpen] = useState(!verified);
   const check = useCheckDomain(unit);
   const last = domain.lastCheck;
   const callouts = last === null ? [] : calloutsOf(last);
@@ -165,11 +162,6 @@ export function DomainDiagnostics({
           </span>
         )}
         <span className="ml-auto flex gap-1">
-          {last === null ? null : (
-            <Button size="xs" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
-              {open ? "Hide records" : "Show records"}
-            </Button>
-          )}
           <GatedButton
             gate={write}
             size="xs"
@@ -187,13 +179,13 @@ export function DomainDiagnostics({
           {callout}
         </p>
       ))}
-      {open && last !== null ? (
+      {last !== null ? (
         <>
           <p className="text-xs break-words text-muted-foreground">{last.summary}</p>
-          <Records rows={diagnosticsOf(last)} />
+          {last.checks.length > 0 ? <Records rows={diagnosticsOf(last)} /> : null}
         </>
       ) : null}
-      {open && !verified && !manual ? <TxtRecord domain={domain} /> : null}
+      {!verified && !manual ? <TxtRecord domain={domain} /> : null}
       <ProblemBanner error={check.error} />
       {!verified && org !== undefined ? (
         <SkipVerification unit={unit} org={org} domain={domain} />

@@ -1,0 +1,254 @@
+import { ArrowRight, CornerUpRight } from "lucide-react";
+import { useState } from "react";
+
+import type { Capability } from "../api/capabilities.ts";
+import type { Schemas } from "../api/client.ts";
+import { useReleaseDomain } from "../api/network.ts";
+import { Badge } from "../ui/Badge.tsx";
+import { Button } from "../ui/Button.tsx";
+import { cn } from "../ui/cn.ts";
+import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { CopyableValue } from "../ui/CopyButton.tsx";
+import { Td, Tr } from "../ui/DataTable.tsx";
+import { Icon } from "../ui/Icons.tsx";
+import { Menu, type MenuEntry } from "../ui/Menu.tsx";
+import { AddressLine } from "./Addresses.tsx";
+import { DomainDetails } from "./DomainDetails.tsx";
+import {
+  directAddress,
+  domainNotice,
+  factsOf,
+  portsForDomain,
+  type DomainFacts,
+} from "./domains.ts";
+
+type Domain = Schemas["Domain"];
+type Port = Schemas["UnitPort"];
+
+interface RowProps {
+  readonly unit: Schemas["Unit"];
+  readonly org: string | undefined;
+  readonly domain: Domain;
+  readonly ports: ReadonlyArray<Port> | undefined;
+  readonly write: Capability;
+  readonly editable: boolean;
+  readonly onEdit: () => void;
+  readonly onReleased: () => void;
+}
+
+function DomainActions({ unit, domain, write, editable, onEdit, onReleased }: RowProps) {
+  const [confirm, setConfirm] = useState(false);
+  const release = useReleaseDomain(unit.id);
+  const gate = { disabled: !write.allowed, reason: write.reason };
+  const entries: Array<MenuEntry> = [];
+  if (editable)
+    entries.push({ key: "edit", label: "Edit domain…", icon: "edit", onSelect: onEdit, ...gate });
+  entries.push({
+    key: "release",
+    label: "Release domain…",
+    icon: "trash",
+    danger: true,
+    onSelect: () => setConfirm(true),
+    ...gate,
+  });
+  return (
+    <>
+      <Menu label={`Actions for ${domain.hostname}`} entries={entries} align="end" />
+      {confirm ? (
+        <ConfirmDialog
+          title={`Release ${domain.hostname}?`}
+          confirmLabel="Release domain"
+          pending={release.isPending}
+          error={release.error}
+          onClose={() => setConfirm(false)}
+          onConfirm={() => release.mutate(domain.id, { onSuccess: onReleased })}
+        >
+          {domain.kind === "direct" || domain.provisionDns
+            ? "Alloco will remove the DNS records it manages for this domain. The server and its ports will stay in place."
+            : "This server will stop serving the domain. You’ll need to remove its records at your DNS provider."}
+        </ConfirmDialog>
+      ) : null}
+    </>
+  );
+}
+
+function Destination({ unit, domain, ports }: Pick<RowProps, "unit" | "domain" | "ports">) {
+  if (domain.kind === "http" && domain.redirect !== null) {
+    return (
+      <div className="flex items-center gap-2">
+        <CornerUpRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <Badge tone="outline">{domain.redirect.status}</Badge>
+        <CopyableValue what="Redirect URL" text={domain.redirect.to} truncate />
+      </div>
+    );
+  }
+  const targets =
+    domain.kind === "direct"
+      ? portsForDomain(domain, ports ?? [])
+      : ports?.filter((port) => port.id === domain.portId);
+  if (!targets?.length) return <span className="text-muted-foreground">Port unavailable</span>;
+  const destinations = new Map(targets.map((port) => [port.containerPort, port]));
+  const paths = domain.kind === "http" ? domain.routes.length : 0;
+  return (
+    <div className="flex flex-col gap-1">
+      {[...destinations.values()].map((port) => (
+        <div key={port.id} className="flex items-center gap-2">
+          <ArrowRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <AddressLine address={{ kind: "inside", text: `${unit.name}:${port.containerPort}` }} />
+          {destinations.size > 1 ? (
+            <span className="text-muted-foreground">{port.protocol.toUpperCase()}</span>
+          ) : null}
+          {paths > 0 ? (
+            <span className="shrink-0 text-muted-foreground">
+              +{paths} {paths === 1 ? "path" : "paths"}
+            </span>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function DomainStatus({
+  facts,
+  waiting,
+}: {
+  readonly facts: DomainFacts;
+  readonly waiting: boolean;
+}) {
+  return (
+    <>
+      <Td>
+        {typeof facts.certificate === "string" ? (
+          <span>{facts.certificate}</span>
+        ) : (
+          <Badge tone={facts.certificate.tone}>
+            <Icon name="lock" className="size-3" />
+            {waiting ? null : <span className="@4xl:sr-only">TLS </span>}
+            {facts.certificate.label}
+          </Badge>
+        )}
+      </Td>
+      <Td>
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <span
+            className={cn(
+              "inline-flex items-center gap-1.5",
+              facts.records?.tone === "danger" && "text-destructive-foreground",
+              facts.records?.tone === "warning" && "text-warning",
+            )}
+          >
+            {facts.records ? (
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 rounded-full bg-current",
+                  facts.records.tone === "success" && "bg-success",
+                )}
+              />
+            ) : null}
+            <span>
+              {facts.records === null ? (
+                <>
+                  Manual<span className="@4xl:sr-only"> DNS</span>
+                </>
+              ) : (
+                <>
+                  <span className="@4xl:sr-only">DNS </span>
+                  {facts.records.label}
+                </>
+              )}
+            </span>
+          </span>
+          {facts.proxied ? <span className="text-muted-foreground">Proxied</span> : null}
+        </div>
+      </Td>
+      <Td className="text-muted-foreground">{facts.access}</Td>
+    </>
+  );
+}
+
+const noticeColor = (facts: DomainFacts) => {
+  const failed =
+    facts.records?.tone === "danger" ||
+    (typeof facts.certificate !== "string" && facts.certificate.tone === "danger");
+  return failed ? "text-destructive-foreground" : "text-warning";
+};
+
+export function DomainRow(props: RowProps) {
+  const { unit, domain, ports, org, write } = props;
+  const [open, setOpen] = useState(false);
+  const facts = factsOf(domain, ports ?? []);
+  const notice = domainNotice(domain, facts);
+  const hostPort =
+    domain.kind === "direct" ? ports?.find((port) => port.id === domain.portId)?.hostPort : null;
+  const details = open || notice !== null;
+  return (
+    <>
+      <Tr
+        className={cn(
+          "relative @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-2 @max-4xl:px-3 @max-4xl:py-3 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0",
+          details && "border-b-0",
+        )}
+      >
+        <Td className="h-11 @max-4xl:min-w-0 @max-xl:w-full @xl:@max-4xl:w-2/5">
+          <AddressLine
+            className="@max-xl:me-16"
+            address={
+              hostPort === null || hostPort === undefined
+                ? { kind: "domain", text: domain.hostname }
+                : { kind: "port", text: directAddress(domain.hostname, hostPort) }
+            }
+          />
+        </Td>
+        <Td className="py-1 @max-4xl:min-w-0 @max-4xl:py-0 @max-xl:w-full @xl:@max-4xl:w-1/2">
+          <div className="@xl:@max-4xl:me-6">
+            <Destination unit={unit} domain={domain} ports={ports} />
+          </div>
+        </Td>
+        <DomainStatus
+          facts={facts}
+          waiting={domain.kind === "http" && domain.acmeState === "waiting_for_dns"}
+        />
+        <Td className="@max-4xl:absolute @max-4xl:top-1.5 @max-4xl:right-2">
+          <div className="flex justify-end">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-expanded={open}
+              aria-label={`Details for ${domain.hostname}`}
+              onClick={() => setOpen(!open)}
+            >
+              <Icon name="chevronDown" className={cn(open && "rotate-180")} />
+            </Button>
+            <DomainActions {...props} />
+          </div>
+        </Td>
+      </Tr>
+      {details ? (
+        <Tr className="hover:bg-transparent @max-4xl:block">
+          <Td colSpan={6} className="h-auto pb-2 @max-4xl:block">
+            {notice === null ? null : (
+              <button
+                type="button"
+                className={cn(
+                  "flex min-h-6 w-full items-start gap-1.5 rounded-sm text-left focus-ring hover:underline",
+                  noticeColor(facts),
+                  open && "mb-2",
+                )}
+                aria-expanded={open}
+                onClick={() => setOpen(!open)}
+              >
+                <Icon name="alert" className="mt-0.5 size-3.5 shrink-0" />
+                <span className={open ? "wrap-anywhere" : "line-clamp-1"}>{notice}</span>
+              </button>
+            )}
+            {open ? (
+              <DomainDetails unit={unit} org={org} domain={domain} facts={facts} write={write} />
+            ) : null}
+          </Td>
+        </Tr>
+      ) : null}
+    </>
+  );
+}

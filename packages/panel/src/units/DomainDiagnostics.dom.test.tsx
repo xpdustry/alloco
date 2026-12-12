@@ -156,16 +156,16 @@ describe("DomainDiagnostics", () => {
     await admin.unmount();
   });
 
-  it("folds the records away once the domain is verified", async () => {
+  it("shows checks without asking for another TXT record once verified", async () => {
     const view = await mount(false, {
       ...domain,
       verification: { ...domain.verification, verifiedAt: "2026-12-09T10:05:00Z", method: "txt" },
-      lastCheck:
-        domain.lastCheck === null ? null : { ...domain.lastCheck, warnings: [], checks: [] },
+      lastCheck: domain.lastCheck === null ? null : { ...domain.lastCheck, warnings: [] },
     });
     expect(view.host.textContent).toContain("Verified");
     expect(view.host.textContent).toContain("TXT record");
-    expect(view.host.querySelector("table")).toBeNull();
+    expect(view.host.querySelector("table")).not.toBeNull();
+    expect(view.host.textContent).not.toContain("TXT record to add");
     expect(view.button("Skip verification…")).toBeUndefined();
     await view.unmount();
   });

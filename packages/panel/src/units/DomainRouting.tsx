@@ -29,10 +29,14 @@ const PATH_MARK = { "data-route-path": "" } as const;
  * HTTP ports of the project's servers a path may go to, besides the domain's own port (which
  * already answers every other path), plus those the domain routes to that are no longer listed.
  */
-const useTargets = (unit: Unit, domain: HttpDomain) => {
+export const useRouteTargets = (unit: Unit, domain: HttpDomain, scope: "project" | "linked") => {
   const units = useQuery(unitsQuery(unit.projectId));
   // oxlint-disable-next-line alloco/no-empty-query-fallback -- until the project's servers load, only the routes the domain holds are offered.
-  const listed = units.data?.units ?? [];
+  const all = units.data?.units ?? [];
+  const listed =
+    scope === "project"
+      ? all
+      : all.filter((each) => domain.routes.some((route) => route.unitId === each.id));
   const ports = useQueries({
     queries: listed.map((each) => ({ ...portsQuery(each.id), retry: false })),
     combine: (results) => ({
@@ -187,7 +191,7 @@ function PathRoutes({
   readonly problem: { readonly pointer: string; readonly detail: string } | null;
   readonly onChange: (draft: RoutingDraft) => void;
 }) {
-  const { targets, loading } = useTargets(unit, domain);
+  const { targets, loading } = useRouteTargets(unit, domain, "project");
   const focus = useRowFocus();
   const listProblem = problem?.pointer === "/routes" ? problem.detail : null;
   const full = draft.routes.length >= DomainRouting.MAX_ROUTES;
