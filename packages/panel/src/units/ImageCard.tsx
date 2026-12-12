@@ -14,49 +14,43 @@ import { RebuildButton } from "../projects/RebuildButton.tsx";
 import { announce } from "../ui/Announcer.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
-import { CopyButton } from "../ui/CopyButton.tsx";
+import { Card, CardBody } from "../ui/Card.tsx";
+import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { Tooltip } from "../ui/Tooltip.tsx";
 import { RecipeRunDialog } from "./Maintenance.tsx";
 
 type Unit = Schemas["Unit"];
 type Process = Schemas["UnitProcess"];
 type Build = Schemas["Build"];
 
-const shortDigest = (digest: string) => {
+export const shortDigest = (digest: string, prefix = 12) => {
   const at = digest.lastIndexOf("@");
   const bare = at === -1 ? digest : digest.slice(at + 1);
   const [algorithm, hash = bare] = bare.split(":");
-  return hash.length > 16 ? `${algorithm}:${hash.slice(0, 12)}…${hash.slice(-4)}` : bare;
+  return hash.length > prefix + 4
+    ? `${algorithm}:${hash.slice(0, prefix)}…${hash.slice(-4)}`
+    : bare;
 };
 
 function Row({ label, children }: { readonly label: string; readonly children: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
+    <div className="flex min-w-0 flex-col gap-0.5 @max-sm/image:flex-row @max-sm/image:items-center @max-sm/image:gap-2">
+      <dt className="text-xs text-muted-foreground @max-sm/image:w-19 @max-sm/image:shrink-0">
+        {label}
+      </dt>
       <dd className="flex min-w-0 items-center gap-1 text-sm">{children}</dd>
     </div>
   );
 }
 
-function Mono({ text, shown = text }: { readonly text: string; readonly shown?: string }) {
-  return (
-    <Tooltip content={text} className="min-w-0">
-      <span className="truncate font-mono text-xs">{shown}</span>
-    </Tooltip>
-  );
-}
-
 /** A pinned image digest as its short bare hash, with the full digest on hover and copy. */
-export function PinnedDigest({ digest }: { readonly digest: string }) {
+function PinnedDigest({ digest }: { readonly digest: string }) {
   return (
     <Row label="Pinned digest">
-      <Mono text={digest} shown={shortDigest(digest)} />
-      <CopyButton text={digest} what="Image digest" />
+      <CopyableValue text={digest} shown={shortDigest(digest)} what="Image digest" truncate />
     </Row>
   );
 }
@@ -85,7 +79,12 @@ function Update({ unit }: { readonly unit: Unit }) {
   const [asking, setAsking] = useState(false);
   return (
     <>
-      <GatedButton gate={gate} size="sm" onClick={() => setAsking(true)}>
+      <GatedButton
+        gate={gate}
+        size="sm"
+        className="max-sm:h-11 max-sm:w-full max-sm:px-1 pointer-coarse:h-11"
+        onClick={() => setAsking(true)}
+      >
         <Icon name="refresh" />
         Update
       </GatedButton>
@@ -184,7 +183,13 @@ function Redeploy({ unit }: { readonly unit: Unit }) {
   const [asking, setAsking] = useState(false);
   return (
     <>
-      <GatedButton gate={gate} size="sm" variant="outline" onClick={() => setAsking(true)}>
+      <GatedButton
+        gate={gate}
+        size="sm"
+        variant="outline"
+        className="max-sm:h-11 max-sm:w-full max-sm:px-1 pointer-coarse:h-11"
+        onClick={() => setAsking(true)}
+      >
         <Icon name="refresh" />
         Redeploy
       </GatedButton>
@@ -193,41 +198,31 @@ function Redeploy({ unit }: { readonly unit: Unit }) {
   );
 }
 
-function ImageAction({
-  org,
-  unit,
-  build,
-}: {
-  readonly org: string;
-  readonly unit: Unit;
-  readonly build: Build | undefined;
-}) {
-  if (unit.kind === "game") return <Update unit={unit} />;
-  if (build !== undefined) return <RebuildButton org={org} build={build} linked />;
-  return (
-    <span className="flex flex-wrap items-center gap-2">
-      {unit.config?.process?.buildId == null ? <Redeploy unit={unit} /> : null}
-      <Button
-        size="sm"
-        variant="ghost"
-        nativeButton={false}
-        render={<Link to={paths.server(org, unit.id, "settings")} />}
-      >
-        Change image
-      </Button>
-    </span>
-  );
+export function ImageAction({ unit }: { readonly unit: Unit }) {
+  const process = unit.config?.process;
+  if (process == null) return null;
+  if (unit.kind === "game" && unit.recipeId !== null) return <Update unit={unit} />;
+  return process.buildId === null ? <Redeploy unit={unit} /> : null;
 }
 
 function BuildRows({ build }: { readonly build: Build }) {
   return (
     <>
       <Row label="Source">
-        <Mono text={`${build.repository}@${build.ref}`} />
+        <CopyableValue
+          text={`${build.repository}@${build.ref}`}
+          what="Repository and ref"
+          truncate
+        />
       </Row>
       {build.commit === null ? null : (
         <Row label="Commit">
-          <Mono text={build.commit} shown={build.commit.slice(0, 7)} />
+          <CopyableValue
+            text={build.commit}
+            shown={build.commit.slice(0, 7)}
+            what="Commit"
+            truncate
+          />
         </Row>
       )}
       {Object.keys(build.args).length === 0 ? null : (
@@ -258,26 +253,32 @@ function Image({
   const build = useBuild(unit, process);
   const staged = unit.config?.pendingRestartReasons.includes("image") === true;
   return (
-    <Card>
-      <CardHeader
-        stack
-        title={
-          <>
-            Image
-            {staged ? (
-              <Badge tone="info" className="whitespace-nowrap">
-                New image staged
-              </Badge>
-            ) : null}
-          </>
-        }
-        actions={<ImageAction org={org} unit={unit} build={build} />}
-      />
-      <CardBody>
-        <dl className="grid gap-4 sm:grid-cols-2">
+    <Card className="min-w-0">
+      <div className="flex min-h-11 flex-wrap items-center justify-between gap-1 border-b px-3 py-1">
+        <h2 className="flex items-center gap-2 text-sm font-medium">
+          Image
+          {staged ? (
+            <Badge tone="info" className="whitespace-nowrap">
+              New image staged
+            </Badge>
+          ) : null}
+        </h2>
+        {unit.kind === "game" && unit.recipeId !== null ? null : build !== undefined ? (
+          <RebuildButton org={org} build={build} linked />
+        ) : (
+          <Link
+            to={paths.server(org, unit.id, "settings")}
+            className="flex min-h-8 items-center rounded-sm text-xs font-medium text-muted-foreground focus-ring hover:text-foreground"
+          >
+            Change image
+          </Link>
+        )}
+      </div>
+      <CardBody className="@container/image px-3 py-2">
+        <dl className="grid gap-x-3 gap-y-1 @sm/image:grid-cols-2 @sm/image:gap-y-2">
           {build === undefined ? (
             <Row label="Source">
-              <Mono text={process.image} />
+              <CopyableValue text={process.image} what="Image" truncate />
             </Row>
           ) : (
             <BuildRows build={build} />

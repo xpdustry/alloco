@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   choicesFor,
+  orderOptions,
   outsideChoices,
   outsideLabel,
   outsideOrder,
@@ -57,6 +58,17 @@ describe("start order", () => {
     expect(toggled(["db", "cache"], "db")).toEqual(["cache"]);
     expect(sameOrder(["db", "cache"], ["cache", "db"])).toBe(true);
     expect(sameOrder(["db"], ["db", "cache"])).toBe(false);
+  });
+
+  it("pins the original picks and keeps missing or unshared selections removable", () => {
+    const basis = server("lobby", ["db", "auth"]);
+    const options = (selected: string[]) =>
+      orderOptions(servers, basis, selected, new Set(["auth"]), new Map([["auth", "Auth"]]));
+    const initial = options(["db", "auth"]);
+    expect(initial.slice(0, 2).map((each) => each.name)).toEqual(["db", "Auth"]);
+    expect(options(["auth", "cache"])).toEqual(initial);
+    expect(options(["gone"]).at(-1)).toMatchObject({ id: "gone", loops: false });
+    expect(initial.find((each) => each.id === "proxy")?.loops).toBe(true);
   });
 
   it("keeps a server outside the organisation's list in the editor, so it can be unchecked", () => {

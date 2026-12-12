@@ -5,32 +5,29 @@ import { useState } from "react";
 import { useCapability } from "../api/capabilities.ts";
 import { unitQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
-import { answered, dataOf, failureOf, type RemoteData } from "../api/remote.ts";
+import { answered, failureOf } from "../api/remote.ts";
 import { orgSharesQuery } from "../api/shares.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { useOrgUnits } from "../projects/orgUnits.ts";
 import { sharedServers } from "../shares/shares.ts";
 import { Badge } from "../ui/Badge.tsx";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
-import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { StartOrderDialog } from "./ChangeDialogs.tsx";
-import { outsideChoices, outsideLabel, startsBefore, type OrderedServer } from "./startOrder.ts";
+import { EditSetting, Setting, SettingsCard } from "./Setting.tsx";
+import { outsideOrder, outsideLabel, startsBefore, type OrderedServer } from "./startOrder.ts";
 
 type Unit = Schemas["Unit"];
 
-const useOrgServers = (org: string): RemoteData<ReadonlyArray<OrderedServer>> => {
+const useOrgServers = (org: string) => {
   const { projectsRead, rows } = useOrgUnits(org);
   const failure = failureOf([projectsRead, ...rows.map((row) => row.read)]);
-  if (failure !== null) return { state: "failed", ...failure };
-  if (!answered(projectsRead) || rows.some((row) => row.units === undefined)) {
-    return { state: "loading" };
-  }
   return {
-    state: "loaded",
-    data: rows.flatMap((row) =>
+    failure,
+    loading:
+      failure === null && (!answered(projectsRead) || rows.some((row) => row.units === undefined)),
+    servers: rows.flatMap((row) =>
       (row.units ?? []).map((unit) => ({
         id: unit.id,
         name: unit.name,
@@ -65,32 +62,38 @@ function ServerLinks({
   servers,
   outsideNames,
   shared,
-  empty,
+  label,
 }: {
   readonly org: string;
   readonly ids: ReadonlyArray<string>;
   readonly servers: ReadonlyMap<string, OrderedServer>;
   readonly outsideNames: ReadonlyMap<string, string>;
   readonly shared: ReadonlySet<string>;
-  readonly empty: string;
+  readonly label: string;
 }) {
-  if (ids.length === 0) return <p className="text-sm text-muted-foreground">{empty}</p>;
+  if (ids.length === 0) return <span className="text-muted-foreground">None</span>;
   return (
-    <ul className="flex flex-wrap gap-1.5">
+    <ul aria-label={label} className="flex max-h-32 min-w-0 flex-wrap gap-1 overflow-y-auto">
       {ids.map((id) => {
         const server = servers.get(id);
         return (
-          <li key={id}>
+          <li key={id} className="flex max-w-full min-w-0">
             {server === undefined ? (
-              <Badge tone="outline">{outsideLabel(id, outsideNames.get(id), shared.has(id))}</Badge>
+              <Badge
+                tone="outline"
+                size="sm"
+                className="h-auto max-w-full py-0.5 wrap-anywhere whitespace-normal"
+              >
+                {outsideLabel(id, outsideNames.get(id), shared.has(id))}
+              </Badge>
             ) : (
               <Link
                 to={paths.server(org, id, "settings")}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border px-2 py-0.5 text-sm hover:bg-muted"
+                className="inline-flex min-h-6 min-w-0 items-center gap-1.5 rounded-md border px-1.5 text-xs focus-ring-inset hover:bg-muted"
               >
-                <Icon name="server" className="size-3.5 text-muted-foreground" />
-                {server.name}
-                <span className="text-xs text-muted-foreground">{server.project}</span>
+                <Icon name="server" className="size-3 shrink-0 text-muted-foreground" />
+                <span className="truncate">{server.name}</span>
+                <span className="truncate text-2xs text-muted-foreground">{server.project}</span>
               </Link>
             )}
           </li>
@@ -102,81 +105,60 @@ function ServerLinks({
 
 export function StartOrderCard({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   const update = useCapability({ action: "unit.update", targets: { unit: unit.id } });
-  const serversRead = useOrgServers(org);
-  const servers = dataOf(serversRead);
-  const [editing, setEditing] = useState(false);
-  const byId = new Map((servers ?? []).map((server) => [server.id, server]));
-  const before = startsBefore(servers ?? [], unit.id).map((server) => server.id);
+  const { servers, failure, loading } = useOrgServers(org);
+  const [editing, setEditing] = useState<ReadonlyArray<OrderedServer> | null>(null);
+  const byId = new Map(servers.map((server) => [server.id, server]));
+  const before = startsBefore(servers, unit.id).map((server) => server.id);
   const sharedNames = useSharedServers(org);
   const shared = new Set(sharedNames.keys());
-  const outside = servers === undefined ? [] : outsideChoices(servers, unit, [...shared]);
-  const readNames = useOutsideNames(outside.filter((id) => !shared.has(id)));
+  const unknown = outsideOrder(servers, unit).filter((id) => !shared.has(id));
+  const readNames = useOutsideNames(loading || failure !== null ? [] : unknown);
   const outsideNames = new Map([...readNames, ...sharedNames]);
+  const links = { org, servers: byId, outsideNames, shared };
   return (
-    <Card>
-      <CardHeader
-        title={
-          <>
-            <ListOrdered aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-            Start order
-          </>
-        }
-        description="This server waits for its startup dependencies to be running before starting."
-        actions={
-          <GatedButton
-            gate={update}
-            size="sm"
-            disabled={servers === undefined}
-            onClick={() => setEditing(true)}
-          >
-            <Icon name="edit" />
-            Edit start order…
-          </GatedButton>
-        }
-      />
-      {serversRead.state === "failed" ? (
+    <SettingsCard
+      title="Start order"
+      icon={ListOrdered}
+      actions={
+        <EditSetting
+          label="Edit start order"
+          gate={update}
+          disabled={loading || failure !== null}
+          onClick={() => setEditing(servers)}
+        />
+      }
+    >
+      {failure !== null ? (
         <ProblemBanner
-          className="mx-4 mt-4"
-          title="Could not load the organisation's servers"
-          hint="Retry to edit the start order."
-          error={serversRead.error}
-          onRetry={serversRead.retry}
+          className="m-3"
+          title="Could not load the organisation’s servers"
+          error={failure.error}
+          onRetry={failure.retry}
         />
       ) : null}
-      <CardBody className="grid gap-4 sm:grid-cols-2">
-        <section aria-label="Starts after" className="flex flex-col gap-2">
-          <h4 className="text-xs font-medium text-muted-foreground">Starts after</h4>
-          <ServerLinks
-            org={org}
-            ids={unit.startsAfter}
-            servers={byId}
-            outsideNames={outsideNames}
-            shared={shared}
-            empty="Does not wait for any other servers"
-          />
-        </section>
-        <section aria-label="Starts before" className="flex flex-col gap-2">
-          <h4 className="text-xs font-medium text-muted-foreground">Starts before</h4>
-          <ServerLinks
-            org={org}
-            ids={before}
-            servers={byId}
-            outsideNames={outsideNames}
-            shared={shared}
-            empty="No other servers wait for this one"
-          />
-        </section>
-      </CardBody>
-      {editing && servers !== undefined ? (
+      <dl className="px-3 py-1" aria-busy={loading}>
+        <Setting label="Wait for">
+          {loading && unknown.length > 0 ? (
+            "Loading…"
+          ) : (
+            <ServerLinks {...links} label="Wait for" ids={unit.startsAfter} />
+          )}
+        </Setting>
+        {failure !== null ? null : (
+          <Setting label="Starts before">
+            {loading ? "Loading…" : <ServerLinks {...links} label="Starts before" ids={before} />}
+          </Setting>
+        )}
+      </dl>
+      {editing !== null ? (
         <StartOrderDialog
           unit={unit}
-          servers={servers}
-          outside={outside}
+          servers={loading || failure !== null ? editing : servers}
           shared={shared}
           outsideNames={outsideNames}
-          onClose={() => setEditing(false)}
+          onClose={() => setEditing(null)}
         />
       ) : null}
-    </Card>
+    </SettingsCard>
   );
 }

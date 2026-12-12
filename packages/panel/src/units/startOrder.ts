@@ -66,6 +66,31 @@ export const outsideChoices = (
 export const outsideLabel = (id: string, name: string | undefined, shared = false) =>
   name ?? (shared ? `Shared server (${id})` : `Shared or unavailable server (${id})`);
 
+/** Keep the initial picks first without moving a row under the pointer on every toggle.
+ * A server removed from the live list must stay available to uncheck. */
+export const orderOptions = (
+  servers: ReadonlyArray<OrderedServer>,
+  basis: Pick<OrderedServer, "id" | "startsAfter">,
+  selected: ReadonlyArray<string>,
+  shared: ReadonlySet<string>,
+  outsideNames: ReadonlyMap<string, string>,
+) => {
+  const pinned = new Set(basis.startsAfter);
+  const local = choicesFor(servers, basis.id).map(({ server, loops }) => ({
+    id: server.id,
+    name: server.name,
+    project: server.project,
+    loops,
+  }));
+  const remote = outsideChoices(servers, basis, [...shared, ...selected]).map((id) => ({
+    id,
+    name: outsideLabel(id, outsideNames.get(id), shared.has(id)),
+    project: shared.has(id) ? "Shared with this organisation" : "",
+    loops: false,
+  }));
+  return [...local, ...remote].sort((a, b) => Number(pinned.has(b.id)) - Number(pinned.has(a.id)));
+};
+
 export const toggled = (selected: ReadonlyArray<string>, id: string): ReadonlyArray<string> =>
   selected.includes(id) ? selected.filter((each) => each !== id) : [...selected, id];
 
