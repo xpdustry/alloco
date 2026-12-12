@@ -1,42 +1,55 @@
 import { useQuery } from "@tanstack/react-query";
-import { useLayoutEffect, useRef } from "react";
+import { useState, type ReactNode } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { runLogsQuery } from "../api/console.ts";
+import { answered, remoteOf } from "../api/remote.ts";
 import { ConsoleLineRow } from "../console/ConsoleLine.tsx";
-import { LogArea, LogToggles, useLogLook, type LogLook } from "../console/LogView.tsx";
-import { CopyButton } from "../ui/CopyButton.tsx";
+import { useLogSearch, useLogViewport, type LogSearch } from "../console/LogFind.tsx";
+import { LogTools } from "../console/LogTools.tsx";
+import { LogArea, useLogLook, type LogLook } from "../console/LogView.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { Loaded } from "../ui/Loaded.tsx";
+import { Remote } from "../ui/Loaded.tsx";
 import {
   Sheet,
   SheetContent,
   SheetDescription,
-  SheetFooter,
   SheetHeader,
   SheetTitle,
 } from "../ui/shadcn/sheet.tsx";
 import { Time } from "../ui/Time.tsx";
-import { logsNotice, logsText, type RunDescription } from "./runs.ts";
+import { logsNotice, type RunDescription } from "./runs.ts";
 
 type RunLogs = Schemas["RunLogs"];
 
-function LogLines({ lines, look }: { readonly lines: RunLogs["lines"]; readonly look: LogLook }) {
-  const viewportRef = useRef<HTMLDivElement>(null);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- opens the log scrolled to its last line, where a crash explains itself.
-  useLayoutEffect(() => {
-    const box = viewportRef.current;
-    if (box !== null && lines.length > 0) box.scrollTop = box.scrollHeight;
-  }, [lines]);
+function LogLines({
+  lines,
+  look,
+  search,
+}: {
+  readonly search: LogSearch;
+  readonly lines: RunLogs["lines"];
+  readonly look: LogLook;
+}) {
+  const [follow, setFollow] = useState(true);
+  const { viewportRef, onScroll } = useLogViewport(follow, setFollow, search);
   return (
     <LogArea
       wrap={look.wrap}
       label="Run output"
       viewportRef={viewportRef}
-      className="flex-1 overflow-hidden rounded-md border border-border bg-background"
+      onScroll={onScroll}
+      className="flex-1 overflow-hidden bg-background"
     >
       {lines.map((line) => (
-        <ConsoleLineRow key={line.seq} line={line} wrap={look.wrap} stamps={look.stamps} />
+        <ConsoleLineRow
+          key={line.seq}
+          line={line}
+          matches={search.byLine.get(line.seq)}
+          current={search.current?.seq === line.seq ? search.current.from : undefined}
+          wrap={look.wrap}
+          stamps={look.stamps}
+        />
       ))}
     </LogArea>
   );
@@ -45,9 +58,16 @@ function LogLines({ lines, look }: { readonly lines: RunLogs["lines"]; readonly 
 const cutNotice = (shown: number) =>
   `Showing the last ${shown} ${shown === 1 ? "line" : "lines"}. Earlier output was truncated or pruned.`;
 
-function Logs({ logs }: { readonly logs: RunLogs }) {
+function Logs({
+  logs,
+  look,
+  search,
+}: {
+  readonly logs: RunLogs;
+  readonly look: LogLook;
+  readonly search: LogSearch;
+}) {
   const notice = logsNotice(logs);
-  const look = useLogLook();
   if (notice?.kind === "aged_out") {
     return (
       <EmptyState icon="history" title="Logs no longer available">
@@ -60,33 +80,39 @@ function Logs({ logs }: { readonly logs: RunLogs }) {
   }
   return (
     <>
-      <div className="flex min-h-8 items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">
-          {notice?.kind === "cut" ? cutNotice(notice.shown) : null}
-        </p>
-        <div className="flex shrink-0 items-center gap-1">
-          <LogToggles look={look} />
-        </div>
-      </div>
-      <LogLines lines={logs.lines} look={look} />
+      {notice?.kind === "cut" ? (
+        <p className="px-3 py-1 text-xs text-muted-foreground">{cutNotice(notice.shown)}</p>
+      ) : null}
+      <LogLines lines={logs.lines} look={look} search={search} />
     </>
   );
 }
 
-function LogsBody({ unit, run }: { readonly unit: string; readonly run: string }) {
+export function SavedLogs({
+  unit,
+  run,
+  children,
+  detail,
+}: {
+  readonly unit: string;
+  readonly run: string;
+  readonly children: ReactNode;
+  readonly detail?: ReactNode;
+}) {
   const logs = useQuery(runLogsQuery(unit, run));
+  const read = remoteOf(logs, (data) => data);
+  const lines = answered(read) ? read.data.lines : [];
+  const look = useLogLook();
+  const search = useLogSearch(lines);
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col gap-2 p-4">
-        <Loaded query={logs}>{(data) => <Logs logs={data} />}</Loaded>
-      </div>
-      <SheetFooter className="flex-row flex-wrap justify-end border-t">
-        {logs.data === undefined || logs.data.lines.length === 0 ? null : (
-          <CopyButton text={logsText(logs.data.lines)} what="Logs">
-            Copy logs
-          </CopyButton>
-        )}
-      </SheetFooter>
+      <LogTools look={look} search={search} lines={lines}>
+        {children}
+      </LogTools>
+      {detail}
+      <Remote data={read} retrying={logs.isFetching} className="m-4">
+        {(data) => <Logs logs={data} look={look} search={search} />}
+      </Remote>
     </>
   );
 }
@@ -130,7 +156,11 @@ export function RunLogsSheet({
             )}
           </SheetDescription>
         </SheetHeader>
-        {open ? <LogsBody unit={unit} run={run.id} /> : null}
+        {open ? (
+          <SavedLogs unit={unit} run={run.id}>
+            <span className="px-1 text-sm font-medium">Output</span>
+          </SavedLogs>
+        ) : null}
       </SheetContent>
     </Sheet>
   );

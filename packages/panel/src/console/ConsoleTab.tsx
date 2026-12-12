@@ -1,44 +1,34 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ChevronDown, CornerDownLeft, Eraser, Maximize2, Pin, SquareTerminal } from "lucide-react";
-import {
-  useEffect,
-  useEffectEvent,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+import { Check, ChevronDown, CornerDownLeft, Maximize2, Pin, SquareTerminal } from "lucide-react";
+import { useEffect, useId, useState, type KeyboardEvent } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import { unitRunsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { rowsOf, useConsole, type ConsoleStatus, type Hole } from "../api/console.ts";
 import { Link } from "../navigation/Link.tsx";
-import { paths, useSearchParam } from "../navigation/router.ts";
+import { navigate, paths, useRoutePath, useSearchParam } from "../navigation/router.ts";
+import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { Badge } from "../ui/reui/badge.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
-import { formatRelative, useNow } from "../ui/Time.tsx";
-import { RunLogsSheet, type RunSummary } from "../units/RunLogsSheet.tsx";
+import { Clock, dayHeading, Time, useNow } from "../ui/Time.tsx";
+import { SavedLogs, type RunSummary } from "../units/RunLogsSheet.tsx";
 import { describeRun, linkedRunOf, type RunDescription, type RunLink } from "../units/runs.ts";
 import { isActive } from "../units/UnitState.tsx";
 import { ConsoleLineRow, HoleRow, RunMarkRow } from "./ConsoleLine.tsx";
+import { useLogSearch, useLogViewport, type LogSearch } from "./LogFind.tsx";
+import { LogTools } from "./LogTools.tsx";
 import {
-  atBottom,
-  FollowToggle,
   interactive,
   LogArea,
   LogToggles,
@@ -68,7 +58,7 @@ const useRuns = (unit: string) => {
   const pages = query.data?.pages;
   return {
     runs: reads.allowed && pages !== undefined ? pages.flatMap((page) => page.runs) : NO_RUNS,
-    loaded: reads.state !== "checking" && (!reads.allowed || !query.isPending),
+    loaded: reads.allowed && query.isSuccess,
     hasMore:
       reads.allowed &&
       query.hasNextPage &&
@@ -87,38 +77,52 @@ const pastOf = (runs: ReadonlyArray<Schemas["UnitRun"]>): ReadonlyArray<PastRun>
     .filter((past) => past.run.exitedAt !== null)
     .slice(0, PAST_RUNS);
 
-function PastRunsMenu({
+function RunPicker({
   runs,
+  saved,
   onOpen,
 }: {
   readonly runs: ReadonlyArray<PastRun>;
+  readonly saved: string | undefined;
   readonly onOpen: (past: PastRun) => void;
 }) {
   const now = useNow();
+  if (!runs.length) return null;
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button size="sm" variant="ghost" />}>
-        <Icon name="history" />
+      <DropdownMenuTrigger
+        render={
+          <Button
+            size="sm"
+            variant="ghost"
+            className="shrink-0 gap-1 px-1.5 @xs/log:gap-2 @xs/log:px-2 pointer-coarse:h-10"
+          />
+        }
+      >
+        <Icon name="history" className="hidden @xs/log:block" />
         Past runs
         <ChevronDown className="opacity-60" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-auto min-w-56">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>Past run logs</DropdownMenuLabel>
+      <DropdownMenuContent align="start" className="w-auto max-w-72 min-w-56">
+        <DropdownMenuGroup aria-label="Past runs">
           {runs.map((past) => (
             <DropdownMenuItem
               key={past.run.id}
+              className="gap-2 pointer-coarse:min-h-11"
+              aria-current={past.run.id === saved ? "true" : undefined}
               disabled={!past.run.hasLogs}
               onClick={() => onOpen(past)}
             >
-              <Icon name="terminal" />
+              <StatusDot tone={past.view.tone === "danger" ? "danger" : "idle"} />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate">{past.view.label}</span>
-                <span className="text-xs text-muted-foreground">
-                  Started {formatRelative(past.run.startedAt, now)}
-                  {past.run.hasLogs ? "" : ", no saved logs"}
+                <span className="flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground">
+                  <span>{dayHeading(past.run.startedAt, now)?.label}</span>
+                  <Clock at={past.run.startedAt} precision="seconds" />
+                  {past.run.hasLogs ? null : <span>No saved logs</span>}
                 </span>
               </span>
+              {past.run.id === saved ? <Check /> : null}
             </DropdownMenuItem>
           ))}
         </DropdownMenuGroup>
@@ -146,23 +150,11 @@ const STATUSES: { readonly [K in keyof StatusOf]: (status: StatusOf[K]) => Statu
   closed: (status) => ({ tone: "danger", label: CLOSED[status.reason] }),
 };
 
-const BADGE: Readonly<
-  Record<
-    DotTone,
-    "success-light" | "info-light" | "warning-light" | "destructive-light" | "outline"
-  >
-> = {
-  ok: "success-light",
-  busy: "info-light",
-  warn: "warning-light",
-  danger: "destructive-light",
-  idle: "outline",
-};
-
 const statusAs = <K extends keyof StatusOf>(kind: K, status: StatusOf[K]) => STATUSES[kind](status);
 
 function Output({
   compact = false,
+  search,
   lines,
   holes,
   connecting,
@@ -174,6 +166,7 @@ function Output({
   stamps,
 }: {
   readonly compact?: boolean;
+  readonly search?: LogSearch;
   readonly lines: ReadonlyArray<Line>;
   readonly holes: ReadonlyArray<Hole>;
   readonly runs: ReadonlyArray<Schemas["UnitRun"]>;
@@ -184,39 +177,18 @@ function Output({
   readonly onFollow: (follow: boolean) => void;
   readonly lastRun: { readonly latest: boolean; readonly onOpen: () => void } | null;
 }) {
-  const viewportRef = useRef<HTMLDivElement>(null);
-  const pinnedAt = useRef<number | null>(null);
-  const pin = useEffectEvent(() => {
-    const box = viewportRef.current;
-    if (box === null) return;
-    box.scrollTop = box.scrollHeight;
-    // Delayed scroll events from moving to the last line must not turn off follow.
-    pinnedAt.current = box.scrollTop;
-  });
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keep the last line in view when output arrives or rewraps.
-  useLayoutEffect(() => {
-    if (follow && lines.length + holes.length > 0) pin();
-  });
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- rotation or resizing can reflow old output without adding a line.
-  useEffect(() => {
-    if (!follow) return;
-    globalThis.addEventListener("resize", pin);
-    return () => globalThis.removeEventListener("resize", pin);
-  }, [follow]);
+  const { viewportRef, onScroll, searching } = useLogViewport(follow, onFollow, search);
   return (
     <LogArea
       compact={compact}
       wrap={wrap}
       label="Console output"
       viewportRef={viewportRef}
-      onScroll={(event) => {
-        const box = event.currentTarget;
-        if (follow && box.scrollTop === pinnedAt.current) return;
-        const bottom = atBottom(box);
-        if (bottom !== follow) onFollow(bottom);
-      }}
-      onLatest={follow || lines.length + holes.length === 0 ? null : () => onFollow(true)}
-      className={compact ? "h-44 bg-background/50 sm:h-60" : "h-console bg-background"}
+      onScroll={onScroll}
+      onLatest={
+        searching || follow || lines.length + holes.length === 0 ? null : () => onFollow(true)
+      }
+      className={compact ? "h-44 bg-background/50 sm:h-60" : "flex-1 bg-background"}
     >
       {lines.length + holes.length === 0 && !connecting ? (
         <div className="flex flex-col items-start gap-2">
@@ -231,7 +203,14 @@ function Output({
       ) : null}
       {withRunMarks(rowsOf(lines, holes), runs).map((row) =>
         row.kind === "line" ? (
-          <ConsoleLineRow key={row.line.seq} line={row.line} wrap={wrap} stamps={stamps} />
+          <ConsoleLineRow
+            key={row.line.seq}
+            line={row.line}
+            matches={search?.byLine.get(row.line.seq)}
+            current={search?.current?.seq === row.line.seq ? search.current.from : undefined}
+            wrap={wrap}
+            stamps={stamps}
+          />
         ) : row.kind === "hole" ? (
           <HoleRow key={`hole-${row.hole.from}`} hole={row.hole} />
         ) : (
@@ -299,7 +278,7 @@ function CommandBar({
       onSubmit={(event) => {
         event.preventDefault();
         const line = command.trim();
-        if (line === "" || !send(line)) return;
+        if (disabled || line === "" || !send(line)) return;
         onSent();
         setSent([...sent.slice(-49), line]);
         setRecall(null);
@@ -342,85 +321,6 @@ function CommandBar({
   );
 }
 
-function Header({
-  view,
-  notice,
-  pastRuns,
-  toggles,
-  follow,
-  onFollow,
-  onClear,
-}: {
-  readonly view: StatusView | null;
-  readonly notice: string | null;
-  readonly pastRuns: ReactNode;
-  readonly toggles: ReactNode;
-  readonly follow: boolean;
-  readonly onFollow: (follow: boolean) => void;
-  readonly onClear: () => void;
-}) {
-  return (
-    <div className="flex flex-col border-b border-border sm:min-h-13 sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:py-2 sm:pr-2 sm:pl-4">
-      <div className="flex min-h-11 items-center justify-between gap-2 px-3 py-2 sm:min-h-0 sm:px-0 sm:py-0">
-        <span className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
-          <h2 className="font-medium">Console</h2>
-          {view === null ? null : (
-            <Badge variant={BADGE[view.tone]} className="gap-1">
-              <StatusDot tone={view.tone} className="size-1.5" />
-              {view.label}
-            </Badge>
-          )}
-          {notice === null ? null : (
-            <span className="text-xs text-warning-foreground">{notice}</span>
-          )}
-        </span>
-        {pastRuns === null ? null : <div className="shrink-0 sm:hidden">{pastRuns}</div>}
-      </div>
-      <div className="flex items-center justify-between gap-2 border-t border-border/60 px-2 py-1.5 sm:justify-end sm:border-t-0 sm:p-0">
-        <div className="flex items-center gap-1">
-          {pastRuns === null ? null : (
-            <>
-              <div className="hidden sm:block">{pastRuns}</div>
-              <span aria-hidden className="mx-0.5 hidden h-4 w-px bg-border sm:block" />
-            </>
-          )}
-          {toggles}
-        </div>
-        <div className="flex items-center gap-1">
-          <FollowToggle follow={follow} onFollow={onFollow} />
-          <Button size="sm" variant="ghost" onClick={onClear}>
-            <Eraser aria-hidden />
-            Clear
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function PastRunSheet({
-  unit,
-  opened,
-  onClose,
-}: {
-  readonly unit: string;
-  readonly opened: Opened;
-  readonly onClose: () => void;
-}) {
-  if (opened === null) return null;
-  return (
-    <RunLogsSheet
-      unit={unit}
-      run={opened.run}
-      view={opened.view}
-      open={opened.open}
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    />
-  );
-}
-
 function Announcements({
   lines,
   asked,
@@ -454,62 +354,74 @@ function Announcements({
   );
 }
 
-const viewOf = (status: ConsoleStatus, running: boolean): StatusView | null =>
-  status.kind === "live" && !running
-    ? { tone: "idle", label: "Connected (server stopped)" }
-    : statusAs(status.kind, status);
+const viewOf = (status: ConsoleStatus, running: boolean): StatusView => {
+  switch (status.kind) {
+    case "connecting":
+      return { tone: "busy", label: "Connecting" };
+    case "retrying":
+      return { tone: "warn", label: "Retrying" };
+    case "closed":
+      return { tone: "danger", label: "Offline" };
+    case "live":
+      return running ? { tone: "ok", label: "Live" } : { tone: "idle", label: "Latest" };
+  }
+};
 
-type Opened = {
+interface Opened {
   readonly run: RunSummary;
   readonly view: RunDescription;
-  readonly open: boolean;
-} | null;
+}
 
-const useRunLogs = (history: ReturnType<typeof useRuns>, quiet: boolean) => {
+const useRunLogs = (history: ReturnType<typeof useRuns>) => {
   const { runs, loaded, hasMore, fetchingMore, fetchMore } = history;
-  const described = describedOf(runs);
-  const past = pastOf(runs);
-  const [opened, setOpened] = useState<Opened>(null);
-  // An Activity line about a crash links here naming its run: open that run's logs once they load.
+  const path = useRoutePath();
   const link: RunLink = { run: useSearchParam("run"), crashed: useSearchParam("crashed") };
-  const asked = link.run ?? link.crashed;
-  const [followed, setFollowed] = useState<string | null>(null);
   const linked = linkedRunOf(runs, link);
-  const found = described.find((each) => each.run.id === linked?.id);
   const searchingOlder =
-    asked !== followed && link.crashed !== null && found === undefined && loaded && hasMore;
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- advances TanStack Query pagination to locate an older crashed run named by `?crashed=`.
+    link.run === null && link.crashed !== null && linked === undefined && loaded && hasMore;
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- page through older runs to resolve Activity links by crash time.
   useEffect(() => {
     if (searchingOlder && !fetchingMore) void fetchMore();
   }, [searchingOlder, fetchingMore, fetchMore]);
-  if (asked !== followed) {
-    if (asked === null) {
-      setFollowed(null);
-      setOpened(null);
-    } else if (found !== undefined) {
-      setFollowed(asked);
-      setOpened({ run: found.run, view: found.view, open: true });
-    } else if (loaded && link.run !== null) {
-      // Older runs beyond the newest page still resolve directly against the run-logs endpoint.
-      setFollowed(asked);
-      setOpened({
-        run: { id: link.run },
-        view: { label: "Past run", detail: null, tone: "neutral" },
-        open: true,
-      });
-    } else if (loaded && !hasMore) {
-      setFollowed(asked);
-    }
-  }
-  const offered = quiet ? past.find((each) => each.run.hasLogs) : undefined;
+  const found = describedOf(runs).find((each) => each.run.id === linked?.id);
+  // Runs outside the latest page still have a direct log endpoint.
+  const opened: Opened | null =
+    found ??
+    (link.run === null
+      ? null
+      : {
+          run: { id: link.run },
+          view: { label: "Past run", detail: null, tone: "neutral" },
+        });
   return {
-    past,
+    past: pastOf(runs),
     opened,
-    open: (target: PastRun) => setOpened({ run: target.run, view: target.view, open: true }),
-    close: () => setOpened(opened === null ? null : { ...opened, open: false }),
-    offered,
+    open: (target: PastRun) =>
+      navigate(`${path}?run=${encodeURIComponent(target.run.id)}`, { replace: true }),
+    close: () => navigate(path, { replace: true }),
+    missing: link.crashed !== null && opened === null && loaded && !searchingOlder,
   };
 };
+
+function RunDetail({ opened }: { readonly opened: Opened }) {
+  const { run, view } = opened;
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2 text-xs text-muted-foreground">
+      <Badge tone={view.tone}>{view.label}</Badge>
+      {view.detail}
+      {run.startedAt === undefined ? null : (
+        <span>
+          Started <Time at={run.startedAt} />
+        </span>
+      )}
+      {run.exitedAt == null ? null : (
+        <span>
+          Ended <Time at={run.exitedAt} />
+        </span>
+      )}
+    </div>
+  );
+}
 
 interface Cleared {
   readonly stream: number;
@@ -568,7 +480,7 @@ export function ConsolePreview({
           <Link
             to={paths.server(org, unit.id, "console")}
             className="grid size-7 place-items-center rounded-lg focus-ring hover:bg-muted"
-            aria-label="Open full console"
+            aria-label={canType ? "Open full console" : "Open full logs"}
           >
             <Maximize2 className="size-4" />
           </Link>
@@ -614,6 +526,12 @@ export function ConsolePreview({
   );
 }
 
+const consoleNotice = (status: ConsoleStatus, notice: string | null, missing: boolean) => {
+  if (status.kind === "closed") return CLOSED[status.reason];
+  if (notice !== null) return notice;
+  return missing ? "No saved logs found for that crash." : null;
+};
+
 export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const { lines, holes, stream, status, notice, send } = useConsole(unit.id);
   const [follow, setFollow] = useState(true);
@@ -624,54 +542,94 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const shownHoles = afterCleared(holes, (hole) => hole.to, stream, cleared);
   const connecting = status.kind === "connecting";
   const history = useRuns(unit.id);
-  const logs = useRunLogs(history, !running && shown.length === 0 && !connecting);
-  const offered = logs.offered;
+  const logs = useRunLogs(history);
+  const offered = running ? undefined : logs.past.find((each) => each.run.hasLogs);
   const look = useLogLook();
+  const search = useLogSearch(logs.opened === null ? shown : []);
+  const [pinned, togglePin] = useConsolePin(unit);
+  const view = viewOf(status, running);
+  const picker = <RunPicker runs={logs.past} saved={logs.opened?.run.id} onOpen={logs.open} />;
+  const message = consoleNotice(status, notice, logs.missing);
+  const followLive = () => {
+    search.change(null);
+    setFollow(true);
+    logs.close();
+  };
   return (
-    <Card className="overflow-hidden">
-      <Header
-        view={viewOf(status, running)}
-        notice={notice}
-        pastRuns={
-          logs.past.length === 0 ? null : <PastRunsMenu runs={logs.past} onOpen={logs.open} />
-        }
-        toggles={
-          <>
-            <LogToggles look={look} />
-            <PinToggle unit={unit} />
-          </>
-        }
-        follow={follow}
-        onFollow={setFollow}
-        onClear={() => {
-          const last = lines.at(-1)?.seq ?? holes.at(-1)?.to;
-          setCleared(last === undefined ? null : { stream, seq: last });
-        }}
-      />
-      <Output
-        lines={shown}
-        holes={shownHoles}
-        connecting={connecting}
-        follow={follow}
-        onFollow={setFollow}
-        runs={history.runs}
-        wrap={look.wrap}
-        stamps={look.stamps}
-        lastRun={
-          offered === undefined
-            ? null
-            : { latest: offered === logs.past[0], onOpen: () => logs.open(offered) }
-        }
-      />
-      <CommandBar
-        unit={unit.id}
-        live={status.kind === "live"}
-        running={running}
-        send={send}
-        onSent={() => setAsked(lines.at(-1)?.seq ?? -1)}
-      />
-      <Announcements lines={lines} asked={asked} status={status} />
-      <PastRunSheet unit={unit.id} opened={logs.opened} onClose={logs.close} />
+    // Use part of Page’s tab gap and bottom padding for the log, retaining a small gutter.
+    <Card className="-mt-2 -mb-7 h-0 min-h-72 grow overflow-hidden">
+      {logs.opened !== null ? (
+        <SavedLogs
+          key={logs.opened.run.id}
+          unit={unit.id}
+          run={logs.opened.run.id}
+          detail={<RunDetail opened={logs.opened} />}
+        >
+          <Button size="sm" variant="outline" className="pointer-coarse:h-10" onClick={followLive}>
+            <Icon name="chevronLeft" /> {running ? "Live" : "Latest"}
+          </Button>
+          {picker}
+        </SavedLogs>
+      ) : (
+        <>
+          <LogTools
+            look={look}
+            lines={shown}
+            search={search}
+            live={{
+              follow,
+              onFollow: setFollow,
+              pinned,
+              togglePin,
+              onClear: () => {
+                const last = lines.at(-1)?.seq ?? holes.at(-1)?.to;
+                setCleared(last === undefined ? null : { stream, seq: last });
+                search.change(null);
+                setFollow(true);
+              },
+            }}
+          >
+            <span className="inline-flex min-w-0 items-center gap-1.5 pl-1 text-xs font-medium @xs/log:pr-2 @xs/log:text-sm">
+              <StatusDot tone={view.tone} /> <span className="truncate">{view.label}</span>
+            </span>
+            {picker}
+          </LogTools>
+          {message === null ? null : (
+            <p role="status" className="px-3 py-1 text-xs wrap-anywhere text-warning-foreground">
+              {message}
+            </p>
+          )}
+          <Output
+            key={stream}
+            search={search}
+            lines={shown}
+            holes={shownHoles}
+            connecting={connecting}
+            follow={follow}
+            onFollow={setFollow}
+            runs={history.runs}
+            wrap={look.wrap}
+            stamps={look.stamps}
+            lastRun={
+              offered === undefined
+                ? null
+                : { latest: offered === logs.past[0], onOpen: () => logs.open(offered) }
+            }
+          />
+          <Announcements lines={lines} asked={asked} status={status} />
+        </>
+      )}
+      {interactive(unit) ? (
+        <div hidden={logs.opened !== null} className="shrink-0">
+          <CommandBar
+            unit={unit.id}
+            live={status.kind === "live"}
+            running={running}
+            send={send}
+            onSent={() => setAsked(lines.at(-1)?.seq ?? -1)}
+          />
+        </div>
+      ) : null}
     </Card>
   );
 }

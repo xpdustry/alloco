@@ -565,7 +565,8 @@ test(
     await expect(page.getByRole("region", { name: "Usage" })).toBeVisible();
     await expect(output).toBeHidden();
     await tab(page, "Console");
-    await page.getByRole("button", { name: "Pin to overview" }).click();
+    await page.getByRole("button", { name: "Log options" }).click();
+    await page.getByRole("menuitem", { name: "Pin to overview" }).click();
     await tab(page, "Overview");
     await expect(output).toBeVisible();
     await page.getByRole("link", { name: "Open full console" }).click();
@@ -613,6 +614,156 @@ test("opens the console and sends it a command", { tag: "@mobile" }, async ({ pa
   await command.fill("say hello from the smoke");
   await command.press("Enter");
   await expect(command).toHaveValue("");
+});
+
+test(
+  "finds live output and visits a saved run without sending the draft",
+  { tag: "@mobile" },
+  async ({ page }) => {
+    const id = "run_01j0qp00000000000000000000";
+    const at = "2026-10-12T10:15:10Z";
+    await page.route("**/v1/units/*/runs?*", async (route) => {
+      const response = await route.fetch();
+      const data: components["schemas"]["UnitRunList"] = await response.json();
+      data.runs.push({
+        id,
+        startedAt: "2026-10-12T10:11:10Z",
+        exitedAt: at,
+        cause: "oom",
+        exitCode: 137,
+        hasLogs: true,
+      });
+      await route.fulfill({ response, json: data });
+    });
+    await page.route(`**/v1/units/*/runs/${id}/logs`, async (route) => {
+      const logs: components["schemas"]["RunLogs"] = {
+        lines: [{ seq: 1, stream: "stderr", at, text: "Out of \u001b[31mmemory\u001b[0m" }],
+        available: true,
+        truncated: false,
+      };
+      await route.fulfill({ json: logs });
+    });
+    await openHome(page);
+    await openPaper(page);
+    await tab(page, "Console");
+    const command = page.getByRole("textbox", { name: "Command", exact: true });
+    await expect(command).toBeEnabled({ timeout: 20_000 });
+    const word = `pear-${Date.now()}`;
+    const sent = `say ${word} ${word}`;
+    await command.fill(sent);
+    await command.press("Enter");
+    const live = page.getByRole("log", { name: "Console output" });
+    await expect(live).toContainText(sent);
+    await command.fill("say /later");
+    const trigger = page.getByRole("button", { name: "Find in logs" });
+    await command.press("ControlOrMeta+f");
+    const find = page.getByRole("textbox", { name: "Find in logs" });
+    await find.fill(word.toUpperCase());
+    await expect(live.locator("mark")).toHaveCount(2);
+    await expect(live.locator("mark").last()).toHaveAttribute("aria-current", "true");
+    await find.press("Shift+Enter");
+    await expect(live.locator("mark").first()).toHaveAttribute("aria-current", "true");
+    await find.press("Escape");
+    await expect(trigger).toBeFocused();
+    await page.getByRole("button", { name: "Past runs" }).click();
+    await page
+      .getByRole("menuitem", { name: /Ran out of memory/u })
+      .last()
+      .click();
+    await expect(page).toHaveURL(new RegExp(`[?]run=${id}$`, "u"));
+    await expect(command).toBeHidden();
+    const saved = page.getByRole("log", { name: "Run output" });
+    await expect(saved).toContainText("Out of memory");
+    await trigger.click();
+    await find.fill("of memory");
+    await expect(saved.locator("mark[data-active]")).toHaveCount(2);
+    await expect(saved.locator("mark[aria-current]")).toHaveCount(1);
+    await page.getByRole("button", { name: "Close search" }).click();
+    await page.getByRole("button", { name: "Live", exact: true }).click();
+    await expect(page).toHaveURL(/\/console$/u);
+    await expect(command).toHaveValue("say /later");
+    await expect(live).not.toContainText("/later");
+
+    // Activity opens the same logs in a sheet. The first Escape belongs to Find.
+    await tab(page, "Activity");
+    await page.getByRole("button", { name: "Runs", exact: true }).click();
+    await page
+      .getByRole("list", { name: "Run history" })
+      .getByRole("listitem")
+      .filter({ hasText: "Ran out of memory" })
+      .last()
+      .getByRole("button", { name: "Logs" })
+      .click();
+    await expect(saved).toContainText("Out of memory");
+    await trigger.click();
+    await find.fill("memory");
+    await find.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(saved).toBeVisible();
+    await trigger.press("Escape");
+    await expect(saved).toBeHidden();
+  },
+);
+
+test(
+  "keeps a found line visible and reports command errors on an old crash link",
+  { tag: "@mobile" },
+  async ({ page }) => {
+    await openHome(page);
+    await openPaper(page);
+    await tab(page, "Console");
+    await page.routeWebSocket(/\/v1\/units\/[^/]+\/console(?:\?|$)/u, (socket) => {
+      for (let seq = 1; seq <= 90; seq++) {
+        socket.send(
+          JSON.stringify({
+            type: "line",
+            seq,
+            at: "2026-10-12T10:15:10Z",
+            stream: "stdout",
+            text: seq === 18 ? "Checkpoint saved" : `Wave ${seq}`,
+          }),
+        );
+      }
+      socket.send(JSON.stringify({ type: "ready", latestSeq: 90 }));
+      socket.onMessage(() =>
+        socket.send(
+          JSON.stringify({
+            type: "error",
+            code: "not_attached",
+            message: "Console input is unavailable.",
+          }),
+        ),
+      );
+    });
+    await page.goto(`${page.url()}?crashed=2000-01-01T00:00:00Z`);
+    await expect(page.getByText("No saved logs found for that crash.")).toBeVisible();
+    const output = page.getByRole("log", { name: "Console output" });
+    const result = output.getByText("Checkpoint saved");
+    await expect(output.getByText("Wave 90", { exact: true })).toBeInViewport();
+    await output.press("/");
+    const find = page.getByRole("textbox", { name: "Find in logs" });
+    await find.fill("Checkpoint");
+    await expect(output.locator("mark[aria-current]")).toBeInViewport();
+    await page.getByRole("button", { name: "Next match" }).press("Escape");
+    const latest = page.getByRole("button", { name: "Jump to latest" });
+    await expect(latest).toBeVisible();
+    await expect(result).toBeInViewport();
+    await latest.click();
+    await expect(result).not.toBeInViewport();
+    const command = page.getByRole("textbox", { name: "Command", exact: true });
+    await command.fill("status");
+    await command.press("Enter");
+    await expect(page.getByText("Console input is unavailable.")).toBeVisible();
+  },
+);
+
+test("shows logs without an input for a service", { tag: "@mobile" }, async ({ page }) => {
+  await openHome(page);
+  await page.getByRole("link", { name: "survival", exact: true }).first().click();
+  await page.getByRole("link", { name: "map", exact: true }).first().click();
+  await tab(page, "Logs");
+  await expect(page.getByRole("log")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Command", exact: true })).toHaveCount(0);
 });
 
 test("opens a file, edits it and saves it", { tag: "@mobile" }, async ({ page }) => {

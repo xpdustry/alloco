@@ -67,7 +67,7 @@ const useFlag = (key: string, fallback: boolean) => {
 };
 
 export const interactive = (unit: Schemas["Unit"]) =>
-  unit.config?.process?.console ?? unit.kind === "game";
+  unit.runtime.console ?? unit.config?.process?.console ?? unit.kind === "game";
 
 export const useConsolePin = (unit: Schemas["Unit"]) =>
   useFlag(`alloco:console:overview:${unit.id}`, interactive(unit));
@@ -103,6 +103,7 @@ export function ViewToggle({
         render={
           <Button
             size="icon-sm"
+            className="pointer-coarse:size-10"
             variant={pressed ? "secondary" : "ghost"}
             aria-label={label}
             aria-pressed={pressed}
@@ -205,14 +206,19 @@ export function LogArea({
         className="min-h-0 flex-1"
         viewportClassName={cn(
           "font-mono text-xs leading-relaxed outline-none",
-          compact ? "px-3 sm:px-4" : "px-4 py-3",
+          compact ? "px-3 sm:px-4" : "px-2.5 py-3 sm:px-4",
         )}
       >
         {children}
       </ScrollArea>
       {onLatest === null || onLatest === undefined ? null : (
         <div className="flex shrink-0 justify-center border-t border-border/60 py-1">
-          <Button size="xs" variant="secondary" className="rounded-full" onClick={onLatest}>
+          <Button
+            size="xs"
+            variant="secondary"
+            className="rounded-full pointer-coarse:h-10 pointer-coarse:px-3"
+            onClick={onLatest}
+          >
             <Icon name="arrowDown" />
             Jump to latest
           </Button>
@@ -237,7 +243,7 @@ export function LogLine({
   readonly children: ReactNode;
 }) {
   return (
-    <div className="flex min-h-lh gap-3">
+    <div className="flex min-h-lh gap-2 sm:gap-3">
       {stamps && at !== undefined ? (
         <Clock at={at} precision="seconds" className="shrink-0 text-muted-foreground select-none" />
       ) : null}

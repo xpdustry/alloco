@@ -100,7 +100,7 @@ export const linkedRunOf = <Run extends Pick<UnitRun, "id" | "cause" | "exitedAt
   );
 };
 
-export const logsText = (lines: RunLogs["lines"]): string =>
+export const logsText = (lines: ReadonlyArray<Schemas["ConsoleLine"]>): string =>
   lines.map((line) => stripAnsi(line.stream === "stdin" ? `> ${line.text}` : line.text)).join("\n");
 
 export type LogsNotice =

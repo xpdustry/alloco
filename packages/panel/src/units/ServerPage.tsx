@@ -14,6 +14,7 @@ import type { Schemas } from "../api/client.ts";
 import { deleted } from "../api/gone.ts";
 import { ServerBackups } from "../backups/ServerBackups.tsx";
 import { ConsoleTab } from "../console/ConsoleTab.tsx";
+import { interactive } from "../console/LogView.tsx";
 import { FilesTab } from "../files/FilesTab.tsx";
 import { HistoryList } from "../history/HistoryList.tsx";
 import { Gone } from "../navigation/Gone.tsx";
@@ -325,7 +326,7 @@ function ServerView({
   const tab =
     asked === "volumes" && !shown(gates.volumes) && shown(gates.backups) ? "backups" : asked;
   const items: ReadonlyArray<TabItem<ServerTab>> = SERVER_TABS.filter((id) => shown(gates[id])).map(
-    (id) => ({ id, label: LABELS[id] }),
+    (id) => ({ id, label: id === "console" && !interactive(unit) ? "Logs" : LABELS[id] }),
   );
   return (
     <Page
