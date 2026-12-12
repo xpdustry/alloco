@@ -1,0 +1,159 @@
+import { Folder, Layers2, Server } from "lucide-react";
+
+import type { Schemas } from "../api/client.ts";
+import type { VariableOwner } from "../api/variables.ts";
+import { cn } from "../ui/cn.ts";
+import { CopyableValue } from "../ui/CopyButton.tsx";
+import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
+import { Menu, type MenuEntry } from "../ui/Menu.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
+import { SecretValue } from "./SecretValue.tsx";
+import type { Pending } from "./VariableDialogs.tsx";
+
+export interface VariableRow {
+  readonly variable: Schemas["Variable"];
+  readonly source: "Server" | "Project" | "Override";
+  readonly owner: VariableOwner;
+}
+
+function ValueCell({ row }: { readonly row: VariableRow }) {
+  const { variable, owner } = row;
+  if (variable.kind === "secret") {
+    return (
+      <SecretValue key={`${variable.id}:${variable.revision}`} owner={owner} variable={variable} />
+    );
+  }
+  if (!variable.value) return <span className="text-xs text-muted-foreground italic">Empty</span>;
+  return <CopyableValue text={variable.value} what={`${variable.key} value`} truncate />;
+}
+
+const SOURCES = {
+  Project: { glyph: Folder, hint: "Inherited from the project." },
+  Server: { glyph: Server, hint: "Defined on this server." },
+  Override: {
+    glyph: Layers2,
+    hint: "This server uses its own value instead of the project value.",
+  },
+};
+
+function Source({ source }: { readonly source: VariableRow["source"] }) {
+  const { glyph: Glyph, hint } = SOURCES[source];
+  return (
+    <Tooltip
+      content={hint}
+      className={cn(
+        "items-center gap-1.5 text-xs text-muted-foreground",
+        source === "Override" && "text-primary",
+      )}
+    >
+      <Glyph aria-hidden className="size-3.5" />
+      {source}
+    </Tooltip>
+  );
+}
+
+type Act = (pending: Pending) => void;
+
+function RowActions({
+  row,
+  inherited,
+  onAct,
+}: {
+  readonly row: VariableRow;
+  readonly inherited: boolean;
+  readonly onAct: Act;
+}) {
+  const { variable, source } = row;
+  const override = source === "Override";
+  const entries: ReadonlyArray<MenuEntry> = inherited
+    ? [
+        {
+          key: "override",
+          label: "Override…",
+          icon: "plus",
+          onSelect: () => onAct({ kind: "override", variable }),
+        },
+      ]
+    : [
+        {
+          key: "edit",
+          label: variable.kind === "secret" ? "Replace…" : "Edit…",
+          icon: "edit",
+          onSelect: () => onAct({ kind: "edit", variable }),
+        },
+        {
+          key: "remove",
+          label: override ? "Use project value…" : "Remove…",
+          icon: override ? "folder" : "trash",
+          danger: !override,
+          onSelect: () => onAct({ kind: "remove", variable, override }),
+        },
+      ];
+  return <Menu label={`Actions for ${variable.key}`} align="end" entries={entries} />;
+}
+
+const SORTS = {
+  Name: (row: VariableRow) => row.variable.key,
+  Source: (row: VariableRow) => row.source,
+};
+
+export function VariableTable({
+  rows,
+  showSource,
+  canEdit,
+  onAct,
+}: {
+  readonly rows: ReadonlyArray<VariableRow>;
+  readonly showSource: boolean;
+  readonly canEdit: boolean;
+  readonly onAct: Act;
+}) {
+  return (
+    <SortedTable
+      className="table-fixed text-xs @max-xl:block @max-xl:[&>tbody]:block @max-xl:[&>thead]:hidden"
+      columns={[
+        { label: "Name", className: "w-52 @2xl:w-3/10" },
+        "Value",
+        ...(showSource ? [{ label: "Source", className: "w-32" }] : []),
+        ...(canEdit ? [{ label: "Actions", hidden: true, className: "w-14" }] : []),
+      ]}
+      rows={rows}
+      sortBy={SORTS}
+    >
+      {(row) => (
+        <Tr
+          key={`${row.owner.id}:${row.variable.key}`}
+          className="relative @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-1 @max-xl:px-3 @max-xl:py-2 @max-xl:[&>td]:h-auto @max-xl:[&>td]:px-0"
+        >
+          <Td className="@max-xl:col-span-2 @max-xl:min-w-0">
+            <div className={cn(canEdit && "@max-xl:me-8")}>
+              <CopyableValue text={row.variable.key} what={`${row.variable.key} name`} truncate />
+            </div>
+          </Td>
+          <Td
+            className={cn(
+              "@max-xl:col-start-1 @max-xl:row-start-2 @max-xl:min-w-0",
+              !showSource && "@max-xl:col-span-2",
+            )}
+          >
+            <ValueCell row={row} />
+          </Td>
+          {showSource ? (
+            <Td className="@max-xl:col-start-2 @max-xl:row-start-2">
+              <Source source={row.source} />
+            </Td>
+          ) : null}
+          {canEdit ? (
+            <Td className="text-right @max-xl:absolute @max-xl:top-1.5 @max-xl:right-2">
+              <RowActions
+                row={row}
+                inherited={showSource && row.source === "Project"}
+                onAct={onAct}
+              />
+            </Td>
+          ) : null}
+        </Tr>
+      )}
+    </SortedTable>
+  );
+}
