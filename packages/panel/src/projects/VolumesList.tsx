@@ -1,10 +1,9 @@
-import { Bytes } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
-import { HardDrive } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
+import { dataOf, remoteOf, type QueryResult } from "../api/remote.ts";
 import { useBackUpVolume, volumeUsageQuery } from "../api/storage.ts";
 import { useManagedFilesSetting } from "../backups/ManagedFilesSetting.tsx";
 import { PolicyPicker } from "../backups/PolicyPicker.tsx";
@@ -13,33 +12,19 @@ import { Link } from "../navigation/Link.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { allOf } from "../org/gates.ts";
 import { Badge } from "../ui/Badge.tsx";
+import { CopyableValue } from "../ui/CopyButton.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { Icon } from "../ui/Icons.tsx";
+import { Remote } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
-import { Meter } from "../ui/Meter.tsx";
-import { mountedOf } from "./mounts.ts";
+import { QuickFilter } from "../ui/QuickFilter.tsx";
+import { volumeRows } from "./mounts.ts";
+import { VolumeMount } from "./VolumeMount.tsx";
+import { VolumeUsage } from "./VolumeUsage.tsx";
 
 type Volume = Schemas["Volume"];
 type Unit = Schemas["Unit"];
 type UnitMount = Schemas["UnitMount"];
-
-function VolumeUsage({ volume }: { readonly volume: Volume }) {
-  const usage = useQuery(volumeUsageQuery(volume.id));
-  const used = usage.data?.usage.bytesUsed;
-  const unmeasured = usage.data?.usage.unmeasured !== undefined;
-  return (
-    <div className="flex w-32 flex-col items-end gap-1.5 md:w-40">
-      <span className="text-sm tabular-nums">
-        {unmeasured ? "Can't measure" : used === undefined ? "…" : Bytes.format(used)}
-        <span className="text-muted-foreground"> of {Bytes.format(volume.capBytes)}</span>
-      </span>
-      <Meter
-        value={unmeasured ? volume.capBytes : (used ?? 0)}
-        max={volume.capBytes}
-        label={`Disk used by ${volume.name}`}
-      />
-    </div>
-  );
-}
 
 interface RowProps {
   readonly volume: Volume;
@@ -202,34 +187,38 @@ function VolumeActions({
   );
 }
 
-function VolumeRow({ org, ...props }: RowProps & { readonly org: string }) {
-  const { volume, server, mount } = props;
+function VolumeRow({
+  org,
+  mounter,
+  ...props
+}: RowProps & {
+  readonly org: string;
+  readonly mounter: Schemas["VolumeMounter"] | undefined;
+}) {
+  const { volume, server } = props;
+  const usage = useQuery(volumeUsageQuery(volume.id));
   return (
-    <li className="grid grid-cols-volume-phone items-center gap-x-3 gap-y-2 px-4 py-2.5 md:grid-cols-volume">
-      <div className="flex min-w-0 items-center gap-3">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground [&_svg]:size-4">
-          <HardDrive aria-hidden />
-        </span>
-        <div className="min-w-0">
-          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="font-mono text-sm tracking-tight wrap-anywhere">{volume.name}</span>
-            {mount?.readOnly === true ? <Badge tone="outline">Read-only</Badge> : null}
-            {volume.includeManagedFiles ? (
-              <Badge tone="warning">Managed files in backups</Badge>
-            ) : null}
-          </span>
-          <div className="font-mono text-xs wrap-anywhere text-muted-foreground">
-            {mount === undefined ? mountedOf(volume, server?.id) : `Mounted at ${mount.target}`}
-          </div>
+    <li className="grid grid-cols-volume-phone items-center gap-x-3 px-3 py-2 text-xs transition-colors hover:bg-accent/30 @2xl:min-h-14 @2xl:grid-cols-volume @2xl:py-1.5 @4xl:gap-x-5">
+      <div className="min-w-0">
+        <div className="flex min-w-0 items-center gap-2">
+          <Icon name="disk" className="size-3.5 text-muted-foreground @2xl:hidden" />
+          <CopyableValue what="Volume name" text={volume.name} truncate />
         </div>
+        {volume.includeManagedFiles ? (
+          <span className="block text-2xs text-warning-foreground">Managed files in backups</span>
+        ) : null}
       </div>
-      <div className="col-span-2 flex min-w-0 flex-wrap items-center justify-between gap-3 pl-11 md:col-span-1 md:contents">
-        <div className="flex md:justify-end">
-          <VolumeUsage volume={volume} />
-        </div>
+      <div className="min-w-0 @max-2xl:col-span-2">
+        <VolumeMount org={org} volume={volume} mount={mounter} showServer={server === undefined} />
+      </div>
+      <div className="min-w-0 @max-2xl:col-span-2 @max-2xl:mt-2">
+        <VolumeUsage volume={volume} query={usage} />
+      </div>
+      <div className="flex min-w-0 items-center gap-3 @max-2xl:col-span-2 @max-2xl:mt-2">
+        <span className="shrink-0 text-muted-foreground @2xl:hidden">Backup policy</span>
         <PolicyPicker org={org} volume={volume} />
       </div>
-      <div className="col-start-2 row-start-1 flex justify-end md:col-start-auto md:row-start-auto">
+      <div className="flex justify-end @max-2xl:col-start-2 @max-2xl:row-start-1">
         <VolumeActions org={org} {...props} />
       </div>
     </li>
@@ -247,7 +236,7 @@ function ServerEmpty({
 }) {
   return (
     <EmptyState
-      icon="archive"
+      icon="disk"
       title="No volumes mounted"
       action={
         <div className="flex flex-wrap items-center justify-center gap-3">
@@ -265,11 +254,11 @@ function ServerEmpty({
 
 export function VolumesList({
   org,
-  list,
+  query,
   server,
   unitUpdate,
-  mounts,
   headerAction,
+  notice,
   onResize,
   onToggleReadOnly,
   onUnmount,
@@ -277,48 +266,101 @@ export function VolumesList({
   onDelete,
 }: {
   readonly org: string;
-  readonly list: ReadonlyArray<Volume>;
+  readonly query: QueryResult<Schemas["VolumeList"]> & { readonly isFetching: boolean };
   readonly server: Unit | undefined;
   readonly unitUpdate: Capability;
-  readonly mounts: ReadonlyMap<string, UnitMount>;
   readonly headerAction: ReactNode;
+  readonly notice?: string | null;
   readonly onResize: (volume: Volume) => void;
   readonly onToggleReadOnly?: (volume: Volume, mount: UnitMount) => void;
   readonly onUnmount?: (volume: Volume, mount: UnitMount) => void;
   readonly onMove?: (volume: Volume, mount: UnitMount) => void;
   readonly onDelete?: (volume: Volume) => void;
 }) {
-  if (list.length === 0) {
-    return server === undefined ? (
-      <EmptyState icon="archive" title="No volumes yet" action={headerAction}>
-        Volumes persist server data across container replacements.
-      </EmptyState>
-    ) : (
-      <ServerEmpty org={org} server={server} mountButton={headerAction} />
-    );
-  }
-  const on =
-    (act: ((volume: Volume, mount: UnitMount) => void) | undefined, volume: Volume) => () => {
-      const mount = mounts.get(volume.id);
-      if (mount !== undefined) act?.(volume, mount);
-    };
+  const [search, setSearch] = useState("");
+  const result = remoteOf(query, ({ volumes }) =>
+    volumeRows(
+      volumes,
+      server === undefined ? undefined : { id: server.id, mounts: server.config?.mounts ?? [] },
+      search,
+    ),
+  );
+  const shown = dataOf(result);
   return (
-    <ul className="divide-y divide-border/60" aria-label="Volumes">
-      {list.map((volume) => (
-        <VolumeRow
-          key={volume.id}
-          org={org}
-          volume={volume}
-          server={server}
-          unitUpdate={unitUpdate}
-          mount={mounts.get(volume.id)}
-          onResize={() => onResize(volume)}
-          onToggleReadOnly={on(onToggleReadOnly, volume)}
-          onUnmount={on(onUnmount, volume)}
-          onMove={on(onMove, volume)}
-          onDelete={() => onDelete?.(volume)}
-        />
-      ))}
-    </ul>
+    <>
+      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2">
+        <h2 className="flex min-h-7 min-w-0 flex-1 items-center gap-2 text-sm font-medium">
+          Volumes
+          {shown !== undefined && shown.count > 0 ? (
+            <Badge size="sm" className="tabular-nums" aria-live="polite">
+              {shown.rows.length === shown.count
+                ? shown.count
+                : `${shown.rows.length} of ${shown.count}`}
+            </Badge>
+          ) : null}
+        </h2>
+        {(shown !== undefined && shown.count >= 5) || search !== "" ? (
+          <QuickFilter
+            label="Search volumes"
+            placeholder={server === undefined ? "Name, server or path" : "Name or path"}
+            className="h-7 min-w-0 @max-xl:order-last @max-xl:basis-full @xl:w-56"
+            value={search}
+            onChange={setSearch}
+          />
+        ) : null}
+        {shown?.count === 0 ? null : headerAction}
+      </div>
+      {notice ? <p className="border-b px-3 py-2 text-xs text-muted-foreground">{notice}</p> : null}
+      <Remote data={result} className="m-4" retrying={query.isFetching}>
+        {({ count, rows }) =>
+          count === 0 ? (
+            server === undefined ? (
+              <EmptyState icon="disk" title="No volumes yet" action={headerAction}>
+                Create a volume to keep files across deployments.
+              </EmptyState>
+            ) : (
+              <ServerEmpty org={org} server={server} mountButton={headerAction} />
+            )
+          ) : rows.length === 0 ? (
+            <p role="status" className="px-3 py-6 text-center text-sm text-muted-foreground">
+              No matching volumes
+            </p>
+          ) : (
+            <>
+              <div className="hidden grid-cols-volume gap-x-3 border-b px-3 py-2 text-xs text-muted-foreground @2xl:grid @4xl:gap-x-5">
+                <span>Name</span>
+                <span>{server === undefined ? "Mounted on" : "Mount path"}</span>
+                <span>Disk usage</span>
+                <span>Backup policy</span>
+              </div>
+              <ul className="divide-y divide-border/60" aria-label="Volumes">
+                {rows.map(({ volume, mounter, mount }) => (
+                  <VolumeRow
+                    key={volume.id}
+                    org={org}
+                    volume={volume}
+                    mounter={mounter}
+                    server={server}
+                    unitUpdate={unitUpdate}
+                    mount={mount}
+                    onResize={() => onResize(volume)}
+                    onToggleReadOnly={() => {
+                      if (mount !== undefined) onToggleReadOnly?.(volume, mount);
+                    }}
+                    onUnmount={() => {
+                      if (mount !== undefined) onUnmount?.(volume, mount);
+                    }}
+                    onMove={() => {
+                      if (mount !== undefined) onMove?.(volume, mount);
+                    }}
+                    onDelete={() => onDelete?.(volume)}
+                  />
+                ))}
+              </ul>
+            </>
+          )
+        }
+      </Remote>
+    </>
   );
 }

@@ -5,17 +5,10 @@ import { type Capability, deniedBecause, useCapability } from "../api/capabiliti
 import type { Schemas } from "../api/client.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { allOf } from "../org/gates.ts";
-import { Card, CardHeader } from "../ui/Card.tsx";
+import { Card } from "../ui/Card.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { Loaded } from "../ui/Loaded.tsx";
-import {
-  filterForServer,
-  mountableVolumes,
-  mountGateOf,
-  stuckOf,
-  volumesGateOf,
-} from "./mounts.ts";
+import { mountableVolumes, mountGateOf, stuckOf, volumesGateOf } from "./mounts.ts";
 import { firstVolumeName } from "./newServerDraft.ts";
 import {
   DeleteVolume,
@@ -34,7 +27,6 @@ type Volume = Schemas["Volume"];
 type Unit = Schemas["Unit"];
 
 const NO_UNIT_GATE: Capability = deniedBecause("Open a server to change its mounts.");
-const NO_MOUNTS: ReadonlyMap<string, Schemas["UnitMount"]> = new Map();
 
 function ProjectVolumes({ org, project }: { readonly org: string; readonly project: string }) {
   const query = useQuery(volumesQuery(project));
@@ -49,26 +41,16 @@ function ProjectVolumes({ org, project }: { readonly org: string; readonly proje
     </GatedButton>
   );
   return (
-    <Card>
-      <CardHeader
-        title="Volumes"
-        count={query.data?.volumes.length}
-        actions={query.data?.volumes.length === 0 ? undefined : action}
+    <Card className="@container min-w-0">
+      <VolumesList
+        org={org}
+        query={query}
+        server={undefined}
+        unitUpdate={NO_UNIT_GATE}
+        headerAction={action}
+        onResize={setResizing}
+        onDelete={setDeleting}
       />
-      <Loaded query={query} className="m-4">
-        {({ volumes: list }) => (
-          <VolumesList
-            org={org}
-            list={list}
-            server={undefined}
-            unitUpdate={NO_UNIT_GATE}
-            mounts={NO_MOUNTS}
-            headerAction={action}
-            onResize={setResizing}
-            onDelete={setDeleting}
-          />
-        )}
-      </Loaded>
       {creating ? (
         <NewVolume org={org} project={project} onClose={() => setCreating(false)} />
       ) : null}
@@ -197,8 +179,6 @@ function ServerVolumes({
   const query = useQuery(volumesQuery(project));
   const createGate = useCapability({ action: "volume.create", targets: { project } });
   const currentMounts = server.config?.mounts ?? [];
-  const rows = new Map(currentMounts.map((mount) => [mount.volumeId, mount]));
-  const filtered = { ...query, data: filterForServer(query.data, server.id) };
   const { mountGate, addGate, stuck } = useMountGates(server, project, query);
   const [dialog, setDialog] = useState<MountDialogState>("closed");
   const [created, setCreated] = useState<Volume | null>(null);
@@ -212,38 +192,34 @@ function ServerVolumes({
     setCreated(null);
     setDraft(EMPTY_MOUNT_DRAFT);
   };
+  const openMount = () => {
+    // Pin the suggested volume once. Live project updates can reorder the options.
+    const [first] = mountableVolumes(allVolumes, project, currentMounts);
+    setDraft({ ...EMPTY_MOUNT_DRAFT, volumeId: first?.id ?? "" });
+    setDialog("mount");
+  };
   const action = (
-    <GatedButton gate={addGate} size="sm" onClick={() => setDialog("mount")}>
+    <GatedButton gate={addGate} size="sm" onClick={openMount}>
       <Icon name="plus" />
       Mount volume
     </GatedButton>
   );
   return (
-    <Card>
-      <CardHeader
-        title="Volumes"
-        count={filtered.data?.volumes.length}
-        description={stuck}
-        actions={filtered.data?.volumes.length === 0 ? undefined : action}
+    <Card className="@container min-w-0">
+      <VolumesList
+        org={org}
+        query={query}
+        server={server}
+        notice={stuck}
+        unitUpdate={mountGate}
+        headerAction={action}
+        onResize={setResizing}
+        onToggleReadOnly={(volume, mount) =>
+          setChanging({ volume, change: { kind: "readOnly", readOnly: !mount.readOnly } })
+        }
+        onUnmount={(volume) => setChanging({ volume, change: { kind: "unmount" } })}
+        onMove={(volume, mount) => setMoving({ volume, mount })}
       />
-      <Loaded query={filtered} className="m-4">
-        {({ volumes: list }) => (
-          <VolumesList
-            org={org}
-            list={list}
-            server={server}
-            unitUpdate={mountGate}
-            mounts={rows}
-            headerAction={action}
-            onResize={setResizing}
-            onToggleReadOnly={(volume, mount) =>
-              setChanging({ volume, change: { kind: "readOnly", readOnly: !mount.readOnly } })
-            }
-            onUnmount={(volume) => setChanging({ volume, change: { kind: "unmount" } })}
-            onMove={(volume, mount) => setMoving({ volume, mount })}
-          />
-        )}
-      </Loaded>
       <ServerVolumeDialogs
         org={org}
         project={project}

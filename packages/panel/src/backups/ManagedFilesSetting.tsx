@@ -19,7 +19,7 @@ function IncludeDialog({
   readonly volume: Volume;
   readonly onClose: () => void;
 }) {
-  const include = useIncludeManagedFiles();
+  const include = useIncludeManagedFiles("inline");
   const { base, revision } = usePinned(volume);
   return (
     <ConfirmDialog
@@ -58,7 +58,7 @@ export const useManagedFilesSetting = (
     action: "config.write",
     targets: { scope: `project:${volume.projectId}` },
   });
-  const exclude = useIncludeManagedFiles();
+  const exclude = useIncludeManagedFiles("toast");
   // Follows the live volume directly; this toggle never pins a local draft.
   const shown = useEdit(volume, includesOf);
   const [confirming, setConfirming] = useState(false);

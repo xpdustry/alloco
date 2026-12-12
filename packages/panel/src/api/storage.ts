@@ -101,7 +101,7 @@ export const useSetBackupPolicy = () =>
     { success: "Backup policy saved", invalidates: () => [roots.volumes] },
   );
 
-export const useIncludeManagedFiles = () =>
+export const useIncludeManagedFiles = (feedback: "inline" | "toast") =>
   useAction(
     ({
       volume,
@@ -120,7 +120,12 @@ export const useIncludeManagedFiles = () =>
           body: { backupPolicyId: policy, includeManagedFiles: include, revision },
         }),
       ),
-    { inline: true, success: "Backup settings saved", invalidates: () => [roots.volumes] },
+    {
+      inline: feedback === "inline",
+      detail: true,
+      success: "Backup settings saved",
+      invalidates: () => [roots.volumes],
+    },
   );
 
 export const policiesQuery = (org: string) =>

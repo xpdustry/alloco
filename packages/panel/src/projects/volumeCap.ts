@@ -9,10 +9,14 @@ export const bytesOf = (gib: string) => {
 
 export const capOf = (bytes: number) => String(Number((bytes / Bytes.GiB).toFixed(12)));
 
-export const capProblem = (capBytes: number | null, used: number | undefined) => {
+export const capProblem = (capBytes: number | null, used: number | undefined, entries?: number) => {
   if (capBytes === null) return "Disk limit must be greater than zero.";
   if (used !== undefined && capBytes < used) {
     return `This volume currently uses ${Bytes.format(used)}. The limit cannot be set lower.`;
+  }
+  const maximum = Bytes.inodeCapOf(capBytes);
+  if (entries !== undefined && entries > maximum) {
+    return `This volume has ${entries.toLocaleString("en")} files and directories. The new limit allows ${maximum.toLocaleString("en")}.`;
   }
   return null;
 };

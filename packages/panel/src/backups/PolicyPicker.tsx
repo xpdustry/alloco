@@ -21,7 +21,7 @@ const optionsOf = (
       ? []
       : [{ value: current, label: policies.state === "failed" ? "Current policy" : "Loading…" }];
   return [
-    { value: "", label: "No scheduled backups" },
+    { value: "", label: "No schedule" },
     ...(known === undefined
       ? kept
       : known.map((policy) => ({ value: policy.id, label: policy.name }))),
@@ -43,10 +43,10 @@ export function PolicyPicker({
   const options = optionsOf(policies, shown.value);
   const unread = policies.state === "failed" ? "Could not load the backup policies." : null;
   return (
-    <Tooltip content={unread ?? denialOf(gate)} className="w-full min-w-0 sm:w-auto">
+    <Tooltip content={unread ?? denialOf(gate)} className="w-full min-w-0">
       <Select
         aria-label={`Backup policy for ${volume.name}`}
-        className="w-full min-w-0 sm:w-56 sm:shrink-0"
+        className="h-7 text-xs md:text-xs"
         value={shown.value ?? ""}
         disabled={!gate.allowed || save.isPending || dataOf(policies) === undefined}
         options={options}

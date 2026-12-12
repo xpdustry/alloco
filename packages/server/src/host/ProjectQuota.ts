@@ -1,16 +1,11 @@
+import { Bytes } from "@alloco/contract/pure";
 import * as Effect from "effect/Effect";
 
 import { QuotaError, QuotaUnavailable } from "./Errors.ts";
 import * as Native from "./Native.ts";
 import type { HostShape } from "./Results.ts";
 
-/** Default ext4 bytes-per-inode ratio: a quota's inode cap follows its byte cap. */
-const BYTES_PER_INODE = 16 * 1024;
-const MIN_INODES = 1024;
-
-/** The inode cap for a `capBytes` byte cap, so zero-byte files cannot exhaust the filesystem's inodes. */
-export const inodeCapOf = (capBytes: number) =>
-  Math.max(MIN_INODES, Math.floor(capBytes / BYTES_PER_INODE));
+export const inodeCapOf = Bytes.inodeCapOf;
 
 /** The lowest project id from `first` that `taken`, in ascending order, leaves free. */
 export const lowestFree = (taken: Iterable<number>, first: number) => {

@@ -8,6 +8,7 @@ import {
   readOnlyEdit,
   targetProblem,
   unmountEdit,
+  volumeRows,
   withMountTarget,
   withoutMount,
 } from "./mounts.ts";
@@ -107,5 +108,43 @@ describe("mount edits", () => {
         { volumeId: "vol_b", target: "/logs", readOnly: true },
       ],
     });
+  });
+});
+
+describe("volume rows", () => {
+  const paper = { unitId: "a", unitName: "paper", target: "/data", readOnly: false };
+  const lobby = { unitId: "b", unitName: "lobby", target: "/srv/maps", readOnly: true };
+  const shared = { ...volume("shared", "world"), mounters: [paper, lobby] };
+  const list = [shared, volume("unused", "old-world")];
+
+  it("finds unused volumes by name and brings the matching mount forward on shared volumes", () => {
+    expect(volumeRows(list, undefined, "WORLD").rows.map(({ volume }) => volume.id)).toEqual([
+      "shared",
+      "unused",
+    ]);
+    for (const search of [" LOBBY ", "/srv"]) {
+      const result = volumeRows(list, undefined, search);
+      expect(result.count).toBe(2);
+      expect(result.rows.map(({ mounter }) => mounter)).toEqual([lobby]);
+    }
+    expect(volumeRows(list, undefined, "").rows[0]?.mounter).toEqual(paper);
+  });
+
+  it("only searches this server's mounts and reflects pending path and access changes", () => {
+    const changed = mount("shared", "/new", true);
+    const server = { id: "a", mounts: [changed] };
+    const updated = { ...paper, target: changed.target, readOnly: true };
+    expect(volumeRows(list, server, "/new")).toEqual({
+      count: 1,
+      rows: [{ volume: shared, mounter: updated, mount: changed }],
+    });
+    for (const search of ["/data", "/srv", "lobby", "old-world"]) {
+      expect(volumeRows(list, server, search)).toEqual({ count: 1, rows: [] });
+    }
+  });
+
+  it("can show a mount from the project without offering edits until the server configuration agrees", () => {
+    const { rows } = volumeRows(list, { id: "b", mounts: [] }, "");
+    expect(rows).toEqual([{ volume: shared, mounter: lobby, mount: undefined }]);
   });
 });
