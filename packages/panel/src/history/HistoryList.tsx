@@ -1,22 +1,23 @@
 import { HistoryVerbs } from "@alloco/contract/pure";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ChevronRight, ListFilter, X } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { ArrowLeft, ChevronRight, History, ListFilter, Workflow } from "lucide-react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { historyQuery } from "../api/operations.ts";
 import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { Select } from "../ui/Field.tsx";
+import { Checkbox, Select } from "../ui/Field.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { LoadMore } from "../ui/LoadMore.tsx";
 import type { Option, Options } from "../ui/options.ts";
-import { Pills } from "../ui/Pills.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Feed, type UnitNames } from "./Feed.tsx";
 import { summarize } from "./timeline.ts";
+
+type ExtraLabel = "Runs" | "Operations";
 
 interface HistoryProps {
   readonly scope: string;
@@ -24,17 +25,11 @@ interface HistoryProps {
   readonly projects?: ReadonlyArray<Pick<Schemas["Project"], "id" | "name">>;
   readonly here?: string;
   readonly extra?: {
-    readonly label: "Runs" | "Operations";
+    readonly label: ExtraLabel;
     readonly content: ReactNode;
     readonly notice?: ReactNode;
   };
 }
-
-type View = "summary" | "all" | "extra";
-const views = [
-  { value: "summary", label: "Summary" },
-  { value: "all", label: "All events" },
-] as const;
 
 const labels: Readonly<Record<HistoryVerbs.Category, string>> = {
   servers: "Server lifecycle",
@@ -74,8 +69,9 @@ interface Filters {
   readonly project: string;
   readonly server: string;
   readonly category: string;
+  readonly group: boolean;
 }
-const initial: Filters = { project: "", server: "", category: "" };
+const initial: Filters = { project: "", server: "", category: "", group: true };
 
 function Selectors({
   scope,
@@ -93,6 +89,7 @@ function Selectors({
       {projects === undefined ? null : (
         <Select
           aria-label="Project"
+          className="pointer-coarse:h-10"
           options={[
             { value: "", label: "All projects" },
             ...projects.map(({ id, name }) => ({ value: id, label: name })),
@@ -105,6 +102,7 @@ function Selectors({
       {projects !== undefined || scope.startsWith("project:") ? (
         <Select
           aria-label="Server"
+          className="pointer-coarse:h-10"
           options={serverOptions(units, project)}
           value={server}
           placeholder="Unknown server"
@@ -117,6 +115,7 @@ function Selectors({
       ) : null}
       <Select
         aria-label="Event type"
+        className="pointer-coarse:h-10"
         options={[
           { value: "", label: "All types" },
           ...categoriesFor(targetOf(scope, filters)).map((value) => ({
@@ -143,12 +142,10 @@ function Events({
   here,
   filters,
   search,
-  summary,
   clear,
 }: HistoryProps & {
   readonly filters: Filters;
   readonly search: string;
-  readonly summary: boolean;
   readonly clear: () => void;
 }) {
   const target = targetOf(scope, filters);
@@ -182,7 +179,7 @@ function Events({
           return (
             <div className="p-3 @sm:p-4">
               <Feed
-                entries={summary ? summarize(entries) : entries}
+                entries={filters.group ? summarize(entries) : entries}
                 units={units}
                 expand
                 {...(here === undefined ? {} : { here })}
@@ -213,153 +210,188 @@ const useActivitySearch = () => {
   return { input, search, pending: query !== search, changeSearch };
 };
 
-type Layout = "node" | "org" | "project" | "server";
-
-const layoutOf = ({ scope, projects, here }: HistoryProps): Layout => {
-  if (scope === "node") return "node";
-  if (projects !== undefined) return "org";
-  return here === undefined ? "project" : "server";
-};
-
-function FilterToggle({
-  org,
+function FilterButton({
   count,
+  extra,
   open,
   onToggle,
+  controls,
 }: {
-  readonly org: boolean;
   readonly count: number;
+  readonly extra: ExtraLabel | undefined;
   readonly open: boolean;
   readonly onToggle: () => void;
+  readonly controls: string;
 }) {
   return (
     <Button
-      size="sm"
       variant="outline"
-      className={cn(
-        "ml-auto h-8 gap-1.5",
-        org ? "@4xl:hidden" : "@3xl:hidden",
-        !org && "@max-xl:order-2 @max-xl:shrink-0",
-      )}
       aria-label={count === 0 ? "Filters" : `Filters (${count})`}
       aria-expanded={open}
+      aria-controls={open ? controls : undefined}
+      className="pointer-coarse:h-10"
       onClick={onToggle}
     >
       <ListFilter aria-hidden />
-      <span className={cn(!org && "@max-sm:sr-only")}>Filters</span>
-      {count === 0 ? null : <span className="text-muted-foreground">{count}</span>}
+      <span
+        className={cn(
+          extra === "Operations" && "@max-sm:sr-only",
+          extra === "Runs" && "@max-xs:sr-only",
+        )}
+      >
+        Filters
+      </span>
+      {count === 0 ? null : (
+        <span className="text-xs text-muted-foreground tabular-nums">{count}</span>
+      )}
     </Button>
   );
 }
 
-function EventFilters({
+function ActivityToolbar({
   source,
   filters,
   setFilters,
-  input,
-  changeSearch,
+  search,
+  showExtra,
+  onExtra,
 }: {
   readonly source: HistoryProps;
   readonly filters: Filters;
   readonly setFilters: (next: Filters) => void;
-  readonly input: string;
-  readonly changeSearch: (next: string) => void;
+  readonly search: ReturnType<typeof useActivitySearch>;
+  readonly showExtra: boolean;
+  readonly onExtra: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const layout = layoutOf(source);
-  const org = layout === "org";
-  const single = layout === "server" || layout === "node";
-  const count = Object.values(filters).filter((value) => value !== "").length;
+  const controls = useId();
+  const { extra, scope } = source;
+  const count = [filters.project, filters.server, filters.category, !filters.group].filter(
+    Boolean,
+  ).length;
   return (
-    <>
-      <QuickFilter
-        label="Search activity"
-        placeholder={single ? "Search" : "Search activity"}
-        className={cn(
-          "min-w-0 flex-1",
-          org && "@max-xl:order-2 @max-xl:basis-full",
-          layout === "project" && "@max-xl:order-2",
+    <div className="grid gap-3 border-b p-3 @sm:px-4">
+      <div className="flex items-center gap-2">
+        {showExtra ? null : (
+          <>
+            <QuickFilter
+              label="Search activity"
+              placeholder={source.projects === undefined ? "Search" : "Search activity"}
+              className="min-w-0 flex-1 pointer-coarse:h-10"
+              value={search.input}
+              onChange={search.changeSearch}
+            />
+            {scope === "node" ? (
+              <div className="w-30 @sm:w-40">
+                <Selectors {...source} filters={filters} onChange={setFilters} />
+              </div>
+            ) : (
+              <FilterButton
+                count={count}
+                extra={extra?.label}
+                open={open}
+                onToggle={() => setOpen(!open)}
+                controls={controls}
+              />
+            )}
+          </>
         )}
-        value={input}
-        onChange={changeSearch}
-      />
-      {single ? null : (
-        <FilterToggle org={org} count={count} open={open} onToggle={() => setOpen(!open)} />
-      )}
-      <div
-        className={cn(
-          "flex min-w-0 items-center gap-2",
-          single ? "w-30 @sm:w-40" : "order-3 w-full",
-          !single && !open && "hidden",
-          org && "@4xl:flex @4xl:w-116",
-          layout === "project" && "@3xl:flex @3xl:w-80",
-        )}
-      >
-        <div
-          className={cn(
-            "grid min-w-0 flex-1 gap-2 @sm:auto-cols-fr @sm:grid-flow-col",
-            !single && "@max-sm:grid-cols-1",
-          )}
-        >
-          <Selectors {...source} filters={filters} onChange={setFilters} />
-        </div>
-        {single || count === 0 ? null : (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Reset filters"
-            onClick={() => setFilters(initial)}
-          >
-            <X />
-          </Button>
+        {extra === undefined ? null : (
+          <ExtraButton label={extra.label} active={showExtra} onClick={onExtra} />
         )}
       </div>
+      {scope === "node" || !open || showExtra ? null : (
+        <div
+          id={controls}
+          className="flex flex-col gap-2 @2xl:flex-row @2xl:items-center @2xl:gap-4"
+        >
+          <div
+            className={cn(
+              "grid min-w-0 grid-cols-1 gap-2 @sm:auto-cols-fr @sm:grid-flow-col @sm:grid-cols-none @2xl:flex-1",
+              source.here !== undefined && "@2xl:max-w-52",
+            )}
+          >
+            <Selectors {...source} filters={filters} onChange={setFilters} />
+          </div>
+          <div className="flex min-h-8 items-center justify-between gap-2">
+            <Checkbox
+              label="Group related events"
+              checked={filters.group}
+              className="py-1.5"
+              onCheckedChange={(group) => setFilters({ ...filters, group })}
+            />
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="Reset filters"
+              disabled={count === 0}
+              onClick={() => setFilters(initial)}
+            >
+              Reset
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ExtraButton({
+  label,
+  active,
+  onClick,
+}: {
+  readonly label: ExtraLabel;
+  readonly active: boolean;
+  readonly onClick: () => void;
+}) {
+  const Glyph = label === "Runs" ? History : Workflow;
+  return (
+    <>
+      <Button
+        variant="outline"
+        aria-label={active ? "Back to activity" : label}
+        className="pointer-coarse:h-10"
+        onClick={onClick}
+      >
+        {active ? (
+          <>
+            <ArrowLeft aria-hidden />
+            Activity
+          </>
+        ) : (
+          <>
+            <Glyph aria-hidden />
+            <span className="@max-xs:hidden">{label}</span>
+            <span className="@xs:hidden">{label === "Runs" ? "Runs" : "Ops"}</span>
+          </>
+        )}
+      </Button>
+      {active ? <h2 className="ml-1 text-sm font-medium">{label}</h2> : null}
     </>
   );
 }
 
 function Activity(props: HistoryProps) {
   const { extra } = props;
-  const [view, setView] = useState<View>("summary");
+  const [showExtra, setShowExtra] = useState(false);
   const [filters, setFilters] = useState(initial);
-  const layout = layoutOf(props);
-  const { input, search, pending, changeSearch } = useActivitySearch();
+  const query = useActivitySearch();
   const clear = () => {
     setFilters(initial);
-    changeSearch("");
+    query.changeSearch("");
   };
   return (
     <Card className="@container">
-      <div className="flex flex-wrap items-center gap-2 border-b p-3 @sm:px-4">
-        {layout === "node" ? null : (
-          <div
-            className={cn(
-              "flex",
-              layout === "server" && "@max-2xl:basis-full",
-              layout === "project" && "@max-xl:basis-full",
-            )}
-          >
-            <Pills<View>
-              label="Activity view"
-              value={view}
-              choices={
-                extra === undefined ? views : [...views, { value: "extra", label: extra.label }]
-              }
-              onChange={setView}
-            />
-          </div>
-        )}
-        {view === "extra" ? null : (
-          <EventFilters
-            source={props}
-            filters={filters}
-            setFilters={setFilters}
-            input={input}
-            changeSearch={changeSearch}
-          />
-        )}
-      </div>
-      {view === "extra" ? (
+      <ActivityToolbar
+        source={props}
+        filters={filters}
+        setFilters={setFilters}
+        search={query}
+        showExtra={showExtra}
+        onExtra={() => setShowExtra(!showExtra)}
+      />
+      {showExtra ? (
         extra?.content
       ) : (
         <>
@@ -367,20 +399,17 @@ function Activity(props: HistoryProps) {
             <button
               type="button"
               className="flex items-center gap-2 border-b px-4 py-2 text-left text-xs focus-ring hover:bg-accent/40"
-              onClick={() => setView("extra")}
+              onClick={() => setShowExtra(true)}
             >
               {extra.notice}
               <ChevronRight aria-hidden className="ml-auto size-4 text-muted-foreground" />
             </button>
           )}
-          <div aria-busy={pending} className={cn(pending && "pointer-events-none opacity-50")}>
-            <Events
-              {...props}
-              filters={filters}
-              search={search}
-              summary={view === "summary"}
-              clear={clear}
-            />
+          <div
+            aria-busy={query.pending}
+            className={cn(query.pending && "pointer-events-none opacity-50")}
+          >
+            <Events {...props} filters={filters} search={query.search} clear={clear} />
           </div>
         </>
       )}

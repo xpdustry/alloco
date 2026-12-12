@@ -1122,9 +1122,18 @@ test(
     await openHome(page);
     await page.goto(`/o/${node.org}/history`);
     const main = page.getByRole("main");
-    const filters = main.getByRole("button", { name: "Filters", exact: true });
-    await expect(main.getByRole("button", { name: "Summary", pressed: true })).toBeVisible();
-    if (await filters.isVisible()) await filters.click();
+    const filters = main.getByRole("button", { name: /^Filters/u });
+    const grouping = main.getByRole("checkbox", { name: "Group related events" });
+    const search = main.getByRole("textbox", { name: "Search activity" });
+    await expect(filters).toHaveAttribute("aria-expanded", "false");
+    await expect(main.getByRole("button", { name: /^(Summary|All events)$/u })).toHaveCount(0);
+    const searchBox = main.locator('[data-slot="input-group"]').filter({
+      has: page.getByRole("textbox", { name: "Search activity" }),
+    });
+    const bounds = await filters.boundingBox();
+    expect(await searchBox.boundingBox()).toMatchObject({ y: bounds?.y, height: bounds?.height });
+    await filters.click();
+    await expect(grouping).toBeChecked();
     const choose = async (label: string, option: string) => {
       await main.getByRole("combobox", { name: label, exact: true }).click();
       await page.getByRole("option", { name: option, exact: true }).click();
@@ -1132,7 +1141,6 @@ test(
     await choose("Project", "survival");
     await choose("Server", "paper");
     await choose("Event type", "Server lifecycle");
-    const search = main.getByRole("textbox", { name: "Search activity" });
     const match = page.waitForResponse((response) => {
       const url = new URL(response.url());
       return (
@@ -1145,10 +1153,18 @@ test(
     await search.fill("paper");
     expect((await match).ok()).toBe(true);
     await expect(main.locator("ol li").first()).toContainText("paper");
-    await main.getByRole("button", { name: "All events" }).click();
+    await grouping.click();
+    await expect(grouping).not.toBeChecked();
+    await filters.click();
+    await expect(grouping).toBeHidden();
+    await expect(filters).toHaveAccessibleName("Filters (4)");
     await expect(search).toHaveValue("paper");
+    await filters.click();
+    await expect(grouping).not.toBeChecked();
     await search.fill("no-such-event-in-this-history");
     await main.getByRole("button", { name: "Clear filters" }).click();
+    await expect(grouping).toBeChecked();
+    await expect(filters).toHaveAccessibleName("Filters");
     await expect(search).toHaveValue("");
     await expect(main.getByRole("combobox", { name: "Project", exact: true })).toContainText(
       "All projects",
@@ -1157,11 +1173,28 @@ test(
       "All servers",
     );
     await page.goto(`/o/${node.org}/servers/${node.paper}/history`);
+    await filters.click();
+    await grouping.click();
+    await filters.click();
     await main.getByRole("button", { name: "Runs", exact: true }).click();
     await expect(
       main.getByRole("list", { name: "Run history" }).or(main.getByText("No runs yet")),
     ).toBeVisible();
-    await main.getByRole("button", { name: "Summary" }).click();
+    await main.getByRole("button", { name: "Back to activity" }).click();
+    await expect(search).toBeVisible();
+    await expect(filters).toHaveAccessibleName("Filters (1)");
+    await filters.click();
+    await expect(grouping).not.toBeChecked();
+    await main.getByRole("button", { name: "Reset filters" }).click();
+    await expect(grouping).toBeChecked();
+    await page.goto(`/o/${node.org}/projects/${node.project}/history`);
+    const operations = main.getByRole("button", { name: "Operations", exact: true });
+    await operations.press("Enter");
+    const back = main.getByRole("button", { name: "Back to activity" });
+    await expect(back).toBeFocused();
+    await expect(main.getByRole("combobox", { name: "Operation status" })).toBeVisible();
+    await back.press("Enter");
+    await expect(operations).toBeFocused();
     await expect(search).toBeVisible();
   },
 );
