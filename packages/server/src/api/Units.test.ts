@@ -362,6 +362,22 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           assert.isFalse(staged.unit.config?.process?.console);
           assert.isTrue(staged.unit.runtime.console);
 
+          // Readiness and shutdown change the observed state while stdin stays open.
+          const commits = yield* CommitCoordinator;
+          for (const state of ["starting", "stopping", "running"]) {
+            yield* commits.commit(
+              Effect.as(
+                SqlClient.SqlClient.use(
+                  (sql) => sql`UPDATE unit SET observed_state = ${state} WHERE id = ${first.id}`,
+                ),
+                { result: undefined },
+              ),
+            );
+            const snapshot = yield* send(`/v1/units/${first.id}`, { cookie }).pipe(
+              Effect.flatMap((sent) => decodeSnapshot(sent.json)),
+            );
+            assert.isTrue(snapshot.unit.runtime.console);
+          }
           const restarted = yield* power("restart");
           yield* TestLifecycle.started(first.id);
           const again = yield* send(`/v1/units/${first.id}`, { cookie }).pipe(

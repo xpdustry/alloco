@@ -287,7 +287,8 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
       r.started_at AS run_started_at, r.ready_at AS run_ready_at,
       r.ready_probe_json AS run_ready_probe, u.observed_at, u.observed_unconfirmed, s.spec_json, s.image_digest, s.recipe_revision_id,
       u.applied_config,
-      CASE WHEN u.observed_state = 'running' AND u.observed_unconfirmed = 0 AND applied.id IS NOT NULL
+      CASE WHEN ${sql.in("u.observed_state", [...CONTAINED])}
+        AND u.observed_unconfirmed = 0 AND applied.id IS NOT NULL
         THEN coalesce(json_extract(applied.spec_json, '$.console'), 0) END AS applied_console,
       c.id AS setup_id, c.state AS setup_state, c.error AS setup_error,
       coalesce(c.finished_at, c.created_at) AS setup_at, u.revision, u.created_at
