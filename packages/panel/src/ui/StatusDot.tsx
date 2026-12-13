@@ -17,6 +17,12 @@ const dot = cva("inline-block size-2 shrink-0 rounded-full", {
 
 export type DotTone = NonNullable<VariantProps<typeof dot>["tone"]>;
 
+/** Highlight the whole card or row when a status needs attention. */
+export const STATUS_HIGHLIGHT: Partial<Record<DotTone, string>> = {
+  danger: "bg-destructive/8 hover:bg-destructive/12",
+  warn: "bg-warning/6 hover:bg-warning/10",
+};
+
 export function StatusDot({
   tone,
   label,

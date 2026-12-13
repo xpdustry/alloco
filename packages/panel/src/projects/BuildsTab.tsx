@@ -24,6 +24,7 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
+import { STATUS_HIGHLIGHT } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -44,15 +45,15 @@ type Build = Schemas["Build"];
 
 const MARKS = {
   running: [LoaderCircle, "bg-info/10 text-info-foreground motion-safe:[&>svg]:animate-spin"],
-  needs_attention: [TriangleAlert, "bg-warning/10 text-warning-foreground"],
-  failed: [CircleX, "bg-destructive/10 text-destructive"],
+  needs_attention: [TriangleAlert, "bg-warning/10 text-warning-foreground", STATUS_HIGHLIGHT.warn],
+  failed: [CircleX, "bg-destructive/10 text-destructive", STATUS_HIGHLIGHT.danger],
   cancelled: [Ban, "bg-muted text-muted-foreground"],
   succeeded: [CircleCheck, "bg-success/10 text-success-foreground"],
 } as const;
 
 function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () => void }) {
   const state = BUILD_STATES[build.state];
-  const [Glyph, color] = MARKS[build.state];
+  const [Glyph, color, highlight] = MARKS[build.state];
   const path = dockerfileLabel(build);
   const attention = build.state === "needs_attention";
   const issue = (build.state === "failed" || attention) && build.error;
@@ -63,7 +64,12 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
       : undefined;
   const pruned = build.state === "succeeded" && !build.imageAvailable;
   return (
-    <li className="group relative grid grid-cols-build items-center gap-x-2 px-3 py-2 text-xs text-muted-foreground transition-colors hover:bg-accent/40 has-focus-visible:bg-accent/40 @md:gap-x-3 @md:px-4 @2xl:grid-cols-build-medium @4xl:grid-cols-build-wide">
+    <li
+      className={cn(
+        "group relative grid grid-cols-build items-center gap-x-2 px-3 py-2 text-xs text-muted-foreground transition-colors @md:gap-x-3 @md:px-4 @2xl:grid-cols-build-medium @4xl:grid-cols-build-wide",
+        highlight ?? "hover:bg-accent/40 has-focus-visible:bg-accent/40",
+      )}
+    >
       <button
         type="button"
         className="row-start-1 w-fit cursor-pointer outline-none after:absolute after:inset-0 after:rounded-sm focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset @max-4xl:row-span-2"
