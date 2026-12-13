@@ -170,7 +170,7 @@ function MountRow({
 }) {
   const refused = mount.mode === "create" && createGate.state === "denied";
   return (
-    <li className="flex flex-col gap-3 rounded-lg border p-3">
+    <li className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-center justify-between gap-2 pointer-coarse:[&_button]:min-h-9">
         <Pills<MountMode>
           label="Volume source"
@@ -251,7 +251,7 @@ function Storage({
   const mayCreate = createGate.state !== "denied";
   const focus = useRowFocus();
   return (
-    <section className="flex flex-col gap-3">
+    <section className="flex min-w-0 flex-col gap-4 border-t pt-4 @4xl/form:border-t-0 @4xl/form:border-l @4xl/form:pt-0 @4xl/form:pl-6">
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-medium">Volumes</h3>
@@ -281,7 +281,7 @@ function Storage({
         />
       ) : null}
       {mounts.length === 0 ? null : (
-        <ul ref={focus.list} aria-label="Mounts" className="flex flex-col gap-3">
+        <ul ref={focus.list} aria-label="Mounts" className="divide-y">
           {mounts.map((mount, index) => (
             <MountRow
               // oxlint-disable-next-line react/no-array-index-key -- rows have no identity but their place
@@ -329,9 +329,9 @@ export function ResourcesStep({
   readonly change: (next: (draft: Draft) => Draft) => void;
 }) {
   return (
-    <div className="grid items-start gap-5 @4xl/form:grid-cols-2 @4xl/form:gap-7">
+    <div className="grid gap-5 @4xl/form:grid-cols-2 @4xl/form:gap-6">
       <section className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium">Limits</h3>
+        <h3 className="flex min-h-7 items-center text-sm font-medium">Limits</h3>
         <LimitSliders
           usage={usage}
           draft={draft}

@@ -126,12 +126,12 @@ function Ports({
       ) : null}
       {children}
       {list.length === 0 ? null : (
-        <ul ref={focus.list} aria-label="Ports" className="flex flex-col gap-3">
+        <ul ref={focus.list} aria-label="Ports" className="divide-y">
           {list.map((port, index) => (
             <li
               // oxlint-disable-next-line react/no-array-index-key -- rows have no identity but their place
               key={index}
-              className="min-w-0 rounded-lg border p-2.5 @md/form:p-3"
+              className="min-w-0 py-3 first:pt-0 last:pb-0"
             >
               <PortFields
                 value={port}
@@ -166,7 +166,7 @@ function VariableLine({
 }) {
   const label = row.key.trim() === "" ? "variable" : row.key.trim();
   return (
-    <li className="flex min-w-0 flex-col gap-2 @max-xl/form:rounded-lg @max-xl/form:border @max-xl/form:p-2.5 @xl/form:flex-row @xl/form:items-center">
+    <li className="grid min-w-0 grid-cols-label-value items-center gap-x-3 gap-y-1 @max-xl/form:py-2 @max-xl/form:first:pt-0 @max-xl/form:last:pb-0 @xl/form:flex @xl/form:gap-2">
       <Input
         aria-label="Name"
         className="min-w-0 font-mono @xl/form:w-52 @xl/form:flex-none"
@@ -176,7 +176,7 @@ function VariableLine({
         value={row.key}
         onChange={(event) => onChange({ ...row, key: event.target.value })}
       />
-      <div className="min-w-0 @xl/form:flex-1 pointer-coarse:[&_button]:size-9">
+      <div className="col-start-1 row-start-2 min-w-0 @xl/form:flex-1 pointer-coarse:[&_button]:size-9">
         {row.secret ? (
           <PasswordInput
             aria-label={`Value of ${label}`}
@@ -195,13 +195,13 @@ function VariableLine({
           />
         )}
       </div>
-      <div className="flex items-center gap-1 @xl/form:w-40 @xl/form:shrink-0">
-        <Checkbox
-          className="mr-auto items-center pointer-coarse:min-h-9 [&_button]:mt-0"
-          label="Secret"
-          checked={row.secret}
-          onCheckedChange={(secret) => onChange({ ...row, secret })}
-        />
+      <Checkbox
+        className="col-start-2 row-start-1 items-center justify-self-center pointer-coarse:min-h-9 [&_button]:mt-0"
+        label="Secret"
+        checked={row.secret}
+        onCheckedChange={(secret) => onChange({ ...row, secret })}
+      />
+      <div className="flex w-20 shrink-0 items-center justify-end gap-1">
         {row.secret ? (
           <Tooltip content="Generate a random value">
             <Button
@@ -260,7 +260,11 @@ function Variables({
         These values override project variables.
       </p>
       {rows.length === 0 ? null : (
-        <ul ref={focus.list} aria-label="Environment variables" className="flex flex-col gap-2">
+        <ul
+          ref={focus.list}
+          aria-label="Environment variables"
+          className="flex flex-col @max-xl/form:divide-y @xl/form:gap-2"
+        >
           {rows.map((row, index) => (
             <VariableLine
               key={keys[index]}

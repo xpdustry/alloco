@@ -25,11 +25,11 @@ import type { Draft } from "./newServerDraft.ts";
 type Tone = "game" | AppPreset["tone"] | "build";
 
 const TILES: Readonly<Record<Tone, { readonly icon: ReactNode; readonly className: string }>> = {
-  game: { icon: <Gamepad2 />, className: "bg-tone-game/12 text-tone-game" },
-  database: { icon: <Database />, className: "bg-tone-database/12 text-tone-database" },
-  web: { icon: <Globe />, className: "bg-tone-web/12 text-tone-web" },
-  service: { icon: <Layers />, className: "bg-tone-service/12 text-tone-service" },
-  build: { icon: <GitBranch />, className: "bg-muted text-muted-foreground" },
+  game: { icon: <Gamepad2 />, className: "text-tone-game" },
+  database: { icon: <Database />, className: "text-tone-database" },
+  web: { icon: <Globe />, className: "text-tone-web" },
+  service: { icon: <Layers />, className: "text-tone-service" },
+  build: { icon: <GitBranch />, className: "text-muted-foreground" },
 };
 
 function Choice({
@@ -63,8 +63,8 @@ function Choice({
     >
       <label
         className={cn(
-          "relative flex w-full min-w-0 items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors has-focus-visible:ring-2 has-focus-visible:ring-ring",
-          picked ? "border-brand/60 bg-brand/5" : "hover:bg-muted/50",
+          "relative flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors has-focus-visible:ring-2 has-focus-visible:ring-ring pointer-coarse:min-h-11",
+          picked ? "bg-brand/10" : "hover:bg-muted/60",
           disabled && "cursor-not-allowed opacity-60 hover:bg-transparent",
         )}
       >
@@ -78,7 +78,7 @@ function Choice({
         />
         <span
           className={cn(
-            "flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-4",
+            "flex size-5 shrink-0 items-center justify-center [&_svg]:size-4.5",
             tile.className,
           )}
         >
@@ -92,7 +92,7 @@ function Choice({
           <span
             className={cn(
               "block truncate font-mono text-xs text-muted-foreground",
-              compact && "@[19rem]/form:@max-sm/form:sr-only",
+              compact && "@[17rem]/form:@max-sm/form:sr-only",
             )}
           >
             {detail}
@@ -116,17 +116,18 @@ function Group({
   readonly children: ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-2.5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+    <section className="flex flex-col gap-2">
+      <div className="flex items-center gap-3">
         <h3 className="text-sm font-medium">{title}</h3>
+        <span aria-hidden className="h-px flex-1 bg-border" />
         {hint === undefined ? null : <span className="text-xs text-muted-foreground">{hint}</span>}
       </div>
       <div
         role="group"
         aria-label={title}
         className={cn(
-          "grid gap-2 @sm/form:grid-cols-2 @3xl/form:grid-cols-3",
-          compact && "@[19rem]/form:@max-sm/form:grid-cols-2",
+          "-mx-2 grid gap-x-3 gap-y-0.5 @sm/form:grid-cols-2 @3xl/form:grid-cols-3",
+          compact && "@[17rem]/form:@max-sm/form:grid-cols-2",
         )}
       >
         {children}

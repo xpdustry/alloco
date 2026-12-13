@@ -188,7 +188,7 @@ export function PortFields({
             min="1"
             max={MAX_PORT}
             placeholder="8080"
-            className="w-24 font-mono @max-xl/form:w-20 @max-[19rem]/form:w-19"
+            className="w-24 font-mono @max-xl/form:w-20"
             aria-describedby={containerProblem === null ? undefined : `${id}-error`}
             aria-invalid={containerProblem !== null || undefined}
             value={value.container}
@@ -215,7 +215,7 @@ export function PortFields({
           <Button
             size="icon-sm"
             variant="ghost"
-            className="ml-auto text-muted-foreground hover:text-destructive @max-sm/form:col-start-3 @max-sm/form:row-start-1 @max-[19rem]/form:-mx-1 pointer-coarse:size-9"
+            className="ml-auto text-muted-foreground hover:text-destructive @max-sm/form:col-start-3 @max-sm/form:row-start-1 pointer-coarse:size-9"
             aria-label={
               portOf(value.container) === null ? "Remove port" : `Remove port ${value.container}`
             }
