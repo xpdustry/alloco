@@ -302,7 +302,7 @@ const showUpdate = Render.answer(System.SystemUpdateStatus, (status) =>
       ? [
           [
             "recovery",
-            "needed: previous update was interrupted; run `alloco update run` on the host (without --manifest) to finish or roll back",
+            "interrupted. Run `alloco update status` in the node container for the host command to resume or roll back.",
           ] as const,
         ]
       : []),

@@ -15,6 +15,7 @@ import { Host } from "#host/Host.ts";
 import * as Preflight from "#store/Preflight.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
+import * as ResumeCommand from "./ResumeCommand.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
@@ -22,14 +23,15 @@ const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 /**
  * Returns a boot refusal reason when an update is in progress and this container's ticket does not
  * match the active stage (`running` allows only the candidate, `rolling_back` allows none,
- * `awaiting_previous` allows only the previous node).
+ * `awaiting_previous` allows only the previous node). `resume` is the command that finishes it.
  */
 export const refusal = (
   record: UpdateRecord.UpdateRecord | undefined,
   ticket: string | undefined,
+  resume = "alloco update resume",
 ): string | undefined => {
   if (record === undefined || UpdateRecord.isFinal(record.stage)) return undefined;
-  const finish = "Finish it with `alloco update run`.";
+  const finish = `Finish it on the host: \`${resume}\``;
   switch (record.stage) {
     case "rolling_back":
       return `update ${record.updateId} is rolling back and restoring the store. ${finish}`;
@@ -99,7 +101,10 @@ export const layer = ({ dataDir, updateId, systemBackupsDir }: Options) =>
       yield* fs.makeDirectory(dataDir, { recursive: true, mode: PRIVATE_DIRECTORY });
       yield* host.acquireStoreLock(`${dataDir}/store.lock`);
       const record = yield* UpdateRecord.read(dataDir);
-      const reason = refusal(Option.getOrUndefined(record), updateId);
+      const resume = Option.isSome(record)
+        ? yield* ResumeCommand.of(dataDir, record.value)
+        : undefined;
+      const reason = refusal(Option.getOrUndefined(record), updateId, resume);
       if (reason !== undefined) return yield* BootRefused.make({ reason });
     }),
   );

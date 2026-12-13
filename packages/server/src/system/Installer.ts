@@ -184,7 +184,7 @@ const checkNoUpdate = Effect.fn("Installer.checkNoUpdate")(function* (run: Run, 
   const { stage } = found.value;
   if (!UpdateRecord.isFinal(stage)) {
     return yield* refuse(
-      `Update stage is ${stage} in ${file}. Run \`alloco update run\` to finish it first.`,
+      `Update stage is ${stage} in ${file}. Run \`alloco update resume\` to finish it first.`,
     );
   }
   yield* say(`update record: ${stage}`);

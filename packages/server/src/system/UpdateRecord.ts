@@ -72,6 +72,8 @@ export const UpdateRecord = Schema.Struct({
   /** SHA-256 digests of the pre-update database and settings copies; rollback verifies both before restoring. */
   backup: Schema.NullOr(Schema.Struct({ database: Schema.String, settings: Schema.String })),
   failure: Schema.NullOr(Schema.String),
+  /** Seconds a node has to answer ready, when the run that started the update set it. */
+  deadlineSeconds: Schema.Int.pipe(Schema.optionalKey),
   startedAt: Schema.Int,
   updatedAt: Schema.Int,
 });

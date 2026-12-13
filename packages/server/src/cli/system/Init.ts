@@ -19,10 +19,15 @@ export const liveInit: InitCommand = Effect.flatMap(FileSystem.FileSystem, (fs) 
 export const refuseInsideNode = Effect.fn("Init.refuseInsideNode")(function* (
   init: InitCommand,
   command: string,
+  /** The whole command to run on the host instead, when it is known. */
+  instead?: string,
 ) {
   const argv = yield* init;
   if (!argv.some((arg) => arg.endsWith("app/Boot.mjs") || arg.endsWith("app/Boot.ts"))) return;
   return yield* OfflineFailed.make({
-    detail: `Replacing the node would stop this command. Run \`${command}\` in a separate container with docker run --rm, not docker exec. Use the command printed by install.sh.`,
+    detail:
+      instead === undefined
+        ? `Replacing the node would stop this command. Run \`${command}\` in a separate container with docker run --rm, not docker exec. Use the command printed by install.sh.`
+        : `Replacing the node would stop this command. Run it on the host instead: ${instead}`,
   });
 });

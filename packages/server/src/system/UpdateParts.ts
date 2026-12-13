@@ -55,6 +55,9 @@ export const FAILED_NAME = "alloco-failed";
 /** Container label carrying the update ticket so reruns identify updater-owned containers. */
 export const UPDATE_LABEL = "alloco.update";
 export const DATABASE = "alloco.db";
+export const LAUNCH_FILE = "launch.json";
+/** Where the node and its updater mount the node's data directory. */
+export const DATA_MOUNT = "/data";
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const PROBE_TIMEOUT = Duration.seconds(5);
 const STOPPED_POLLS = 60;
@@ -228,6 +231,23 @@ export const mountsOf = (settings: LaunchSettings) => {
     } else binds.push(bind);
   }
   return { binds, mounts };
+};
+
+const targetOf = (bind: string) => bind.split(":")[1];
+const dirname = (path: string) => path.slice(0, path.lastIndexOf("/")) || "/";
+
+/**
+ * What an updater container mounts from `launch.json`: its `/data` bind and the Docker socket
+ * directory's, with the socket path the node itself uses. Returns why not when either is missing.
+ */
+export const updaterMounts = (settings: LaunchSettings) => {
+  const socket = settings.env["ALLOCO_DOCKER_SOCKET"];
+  if (socket === undefined) return "launch.json names no ALLOCO_DOCKER_SOCKET";
+  const data = settings.binds.find((bind) => targetOf(bind) === DATA_MOUNT);
+  if (data === undefined) return `launch.json binds nothing at ${DATA_MOUNT}`;
+  const docker = settings.binds.find((bind) => targetOf(bind) === dirname(socket));
+  if (docker === undefined) return `launch.json binds nothing at ${dirname(socket)}`;
+  return { socket, data, docker };
 };
 
 export interface NodeImage<Id extends string = ImageId> {

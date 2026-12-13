@@ -175,7 +175,7 @@ describe("UpdatesCard", () => {
     await until(() => shown().includes("The panel reconnects"));
     vi.setSystemTime(Date.now() + 181_000);
     await until(() => shown().includes("more than 3 minutes"));
-    expect(shown()).toContain("alloco update status");
+    expect(shown()).toContain("docker start alloco-updater");
     expect(hasButton("Update to 1.1.0")).toBe(false);
     state.status = {
       ...state.status,
@@ -219,12 +219,34 @@ describe("UpdatesCard", () => {
       },
     });
     const root = await mount();
-    await until(() => shown().includes("interrupted before it finished"));
-    expect(shown()).toContain("alloco update run");
+    await until(() => shown().includes("update was interrupted"));
+    expect(shown()).toContain("docker exec alloco alloco update status");
+    expect(shown()).toContain("alloco update resume");
+    expect(shown()).toContain("Changes made since the update began may be lost");
     expect(shown()).toContain("Scheduled backups are paused");
     expect(shown()).toContain("Interrupted");
     expect(shown()).not.toContain("Updating1.1.0");
     expect(hasButton("Update to 1.1.0")).toBe(false);
+    await act(async () => root.unmount());
+  });
+
+  it("says resuming a rollback only finishes it", async () => {
+    node({
+      status: {
+        ...IDLE,
+        needsRecovery: true,
+        record: {
+          updateId: "u0",
+          stage: "awaiting_previous",
+          targetVersion: RELEASE.version,
+          failure: null,
+          updatedAt: "2026-12-07T11:55:00.000Z",
+        },
+      },
+    });
+    const root = await mount();
+    await until(() => shown().includes("finish restoring the previous release"));
+    expect(shown()).not.toContain("may be lost");
     await act(async () => root.unmount());
   });
 

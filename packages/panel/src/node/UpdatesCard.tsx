@@ -111,15 +111,28 @@ function LastUpdate({ status }: { readonly status: Status }) {
   );
 }
 
-function Recovery() {
+function Recovery({ record }: { readonly record: Status["record"] }) {
   return (
     <Notice tone="warning">
-      <p>The update was interrupted before it finished. Scheduled backups are paused.</p>
+      <p>
+        The update was interrupted. Scheduled backups are paused until it finishes or rolls back.
+      </p>
       <p className="mt-1">
-        On the host, run this command without a manifest to finish the update or roll back.
+        {record?.stage === "running" ? (
+          <>
+            If <span className="font-mono">{record.targetVersion}</span> fails its health check on
+            resume, alloco restores the previous release and database. Changes made since the update
+            began may be lost.
+          </>
+        ) : (
+          "Resume to finish restoring the previous release."
+        )}
+      </p>
+      <p className="mt-1">
+        On the host, run this to get the <code>alloco update resume</code> command for your node.
       </p>
       <CopyableValue
-        text="alloco update run"
+        text="docker exec alloco alloco update status"
         what="Recovery command"
         className="mt-1 font-semibold pointer-coarse:min-h-10"
       />
@@ -127,7 +140,13 @@ function Recovery() {
   );
 }
 
-function Followed({ progress }: { readonly progress: UpdateProgress }) {
+function Followed({
+  progress,
+  status,
+}: {
+  readonly progress: UpdateProgress;
+  readonly status: Status;
+}) {
   switch (progress.kind) {
     case "working":
       return (
@@ -149,7 +168,7 @@ function Followed({ progress }: { readonly progress: UpdateProgress }) {
         </Notice>
       );
     case "interrupted":
-      return <Recovery />;
+      return <Recovery record={status.record} />;
     case "stalled":
       return (
         <Notice tone="danger">
@@ -161,8 +180,16 @@ function Followed({ progress }: { readonly progress: UpdateProgress }) {
     case "timed_out":
       return (
         <Notice tone="warning">
-          The update has taken more than 3 minutes. Check its status on the host.{" "}
-          <CopyableValue text="alloco update status" what="Update status command" />
+          <p>The update has taken more than 3 minutes. Check the updater log on the host.</p>
+          <CopyableValue
+            text="docker logs --tail 50 alloco-updater"
+            what="Updater log command"
+            className="mt-1 font-semibold pointer-coarse:min-h-10"
+          />
+          <p className="mt-1">
+            If the updater stopped before finishing, resume it with{" "}
+            <CopyableValue text="docker start alloco-updater" what="Resume command" />.
+          </p>
         </Notice>
       );
   }
@@ -203,10 +230,11 @@ function UpdateState({
     return (
       <Followed
         progress={progress ?? { kind: "working", label: `Updating to ${started.targetVersion}` }}
+        status={status}
       />
     );
   }
-  if (status.needsRecovery) return <Recovery />;
+  if (status.needsRecovery) return <Recovery record={status.record} />;
   if (status.inProgress) {
     return (
       <Notice tone="info" busy>

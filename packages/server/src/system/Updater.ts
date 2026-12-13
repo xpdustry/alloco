@@ -7,7 +7,7 @@
  * Stages are recorded only after their postcondition is observed (`done` after `/v1/readyz` stays
  * healthy for the settle window; `rolled_back` after the previous node answers ready).
  *
- * | stage               | invariant                                                | `alloco update run` (no target)                                        |
+ * | stage               | invariant                                                | `alloco update resume` (`run` without a target does the same)           |
  * | ------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------- |
  * | none                | no update recorded                                       | refuses: a target starts one                                           |
  * | `running`, no copy  | old node runs or is parked as `alloco-old`; only the     | stops old node, copies store and settings, then continues below        |
@@ -27,6 +27,7 @@ import { FileMode, Ids } from "@alloco/contract";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -37,6 +38,7 @@ import { Logger } from "#observability/Logger.ts";
 import * as Offline from "#store/Offline.ts";
 
 import * as InstallSettings from "./InstallSettings.ts";
+import * as ResumeCommand from "./ResumeCommand.ts";
 import {
   baseUrlOf,
   copyDurably,
@@ -75,7 +77,8 @@ export interface RunOptions {
   /** Target release to start; omit to resume an unfinished update in `update.json`. */
   readonly target?: Target | undefined;
   readonly settingsFile: string;
-  readonly deadlineSeconds: number;
+  /** Defaults to what the unfinished update was started with, then to 60. */
+  readonly deadlineSeconds?: number | undefined;
   /** Duration the candidate must stay ready consecutively before recording `done`. */
   readonly settleSeconds?: number | undefined;
   readonly container: string;
@@ -94,6 +97,7 @@ class UpdateRefused extends Schema.TaggedError<UpdateRefused>()("UpdateRefused",
 const DEFAULT_POLL = Duration.seconds(1);
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const encodeSettings = Schema.encodeEffect(UpdateRecord.LaunchSettingsJson);
+const DEFAULT_DEADLINE_SECONDS = 60;
 const DEFAULT_STOP_SECONDS = 30;
 const DEFAULT_SETTLE_SECONDS = 15;
 
@@ -230,6 +234,7 @@ const begin = Effect.fn("Updater.begin")(function* (options: RunOptions, target:
     settingsFile: options.settingsFile,
     backup: null,
     failure: null,
+    ...(options.deadlineSeconds === undefined ? {} : { deadlineSeconds: options.deadlineSeconds }),
     startedAt: now,
     updatedAt: now,
   };
@@ -291,7 +296,7 @@ const ensureNode = Effect.fn("Updater.ensureNode")(function* (
     if (found.value.labels[UPDATE_LABEL] === ticket) return yield* containers.start(found.value.id);
     return yield* refuse(
       "start",
-      `container name ${run.settings.name} is taken by ${found.value.id}, which this update did not make: remove it (docker rm --force ${found.value.id}) and run the updater again`,
+      `container name ${run.settings.name} is taken by ${found.value.id}, which this update did not make: remove it (docker rm --force ${found.value.id}), then run \`alloco update resume\``,
     );
   }
   const id = yield* containers.create(
@@ -459,7 +464,7 @@ const previousImage = Effect.fn("Updater.previousImage")(function* (record: Reco
   }
   return yield* refuse(
     "previous",
-    `the previous image ${imageId} is gone from this node: load or pull it again (docker pull ${image}), then run the updater again`,
+    `the previous image ${imageId} is gone from this node: load or pull it again (docker pull ${image}), then run \`alloco update resume\``,
   );
 });
 
@@ -477,7 +482,7 @@ const revive = Effect.fn("Updater.revive")(function* (run: Run, record: Record) 
   if (failed !== undefined) {
     return yield* refuse(
       "previous",
-      `The previous release is not ready: ${failed}. Run \`docker logs ${settings.name}\`, then retry the update`,
+      `The previous release is not ready: ${failed}. Run \`docker logs ${settings.name}\`, then \`alloco update resume\``,
     );
   }
   const rolledBack = yield* advance(run, { ...record, stage: "rolled_back" });
@@ -568,7 +573,11 @@ const sameTarget = (record: Record, target: Target) =>
   record.to.gatewayImage === target.gatewayImage &&
   record.to.builderImage === target.builderImage;
 
-const runOf = Effect.fn("Updater.runOf")(function* (options: RunOptions, settingsFile: string) {
+const runOf = Effect.fn("Updater.runOf")(function* (
+  options: RunOptions,
+  settingsFile: string,
+  recordedDeadline?: number,
+) {
   const path = yield* Path.Path;
   // Fall back to the pre-update copy only when launch.json is missing; surface parse errors directly.
   const settings = yield* readSettings(settingsFile).pipe(
@@ -580,7 +589,7 @@ const runOf = Effect.fn("Updater.runOf")(function* (options: RunOptions, setting
   );
   const run: Run = {
     dataDir: options.dataDir,
-    deadlineSeconds: options.deadlineSeconds,
+    deadlineSeconds: options.deadlineSeconds ?? recordedDeadline ?? DEFAULT_DEADLINE_SECONDS,
     settleSeconds: options.settleSeconds ?? DEFAULT_SETTLE_SECONDS,
     timing: {
       pollEvery: options.pollEvery ?? DEFAULT_POLL,
@@ -592,16 +601,37 @@ const runOf = Effect.fn("Updater.runOf")(function* (options: RunOptions, setting
   return run;
 });
 
+/**
+ * Refuses an unfinished update from where its recorded paths do not reach, such as the host for one
+ * started in a container: past this point a missing settings file reads as a failed update, which
+ * would roll a healthy one back and then fail to restore it.
+ */
+const refuseElsewhere = Effect.fn("Updater.refuseElsewhere")(function* (
+  dataDir: string,
+  record: Record,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { settingsFile } = record;
+  if (path.resolve(path.dirname(settingsFile)) === path.resolve(dataDir)) return;
+  if (yield* fs.exists(settingsFile)) return;
+  const resume = yield* ResumeCommand.of(dataDir, record);
+  return yield* UpdateRefused.make({
+    detail: `Update ${record.updateId} cannot find the recorded settings at ${settingsFile}. Nothing changed. Resume with the original mounts: \`${resume}\``,
+  });
+});
+
 export const run = Effect.fn("Updater.run")(function* (options: RunOptions) {
   yield* updaterLock(options.dataDir);
   const found = yield* UpdateRecord.read(options.dataDir);
   if (Option.isSome(found)) {
     const record = found.value;
-    const current = yield* runOf(options, record.settingsFile);
+    if (!UpdateRecord.isFinal(record.stage)) yield* refuseElsewhere(options.dataDir, record);
+    const current = yield* runOf(options, record.settingsFile, record.deadlineSeconds);
     if (!UpdateRecord.isFinal(record.stage)) {
       if (options.target !== undefined && !sameTarget(record, options.target)) {
         return yield* UpdateRefused.make({
-          detail: `Update ${record.updateId} to ${record.to.version} is ${record.stage}. Run the updater without a target to finish it first.`,
+          detail: `Update ${record.updateId} to ${record.to.version} is ${record.stage}. Run \`alloco update resume\` to finish it first.`,
         });
       }
       return yield* forward(current, record);

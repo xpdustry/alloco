@@ -1,5 +1,6 @@
 import { Command, Flag } from "effect/cli";
 import * as Config from "effect/Config";
+import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -9,6 +10,7 @@ import * as SelfContainersLayer from "#engine/SelfContainers.ts";
 import * as Host from "#host/Host.ts";
 import * as Logger from "#observability/Logger.ts";
 import * as Manifest from "#system/Manifest.ts";
+import * as ResumeCommand from "#system/ResumeCommand.ts";
 import * as Updater from "#system/Updater.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
 
@@ -20,15 +22,15 @@ import { fields, type JsonSetting, orDash, print, when } from "./Output.ts";
 const STAGES: Record<UpdateRecord.Stage, { readonly means: string; readonly next: string }> = {
   running: {
     means: "the new version is being put in place and checked; only it may boot",
-    next: "alloco update run: it goes on to done, or rolls back",
+    next: "unless an updater still runs, resume it: the new version stays if it answers ready, else the previous one comes back with its database from before the update",
   },
   rolling_back: {
     means: "the new version is going and the store coming back; nothing may boot",
-    next: "alloco update run: it finishes the rollback",
+    next: "unless an updater still runs, resume it: it finishes the rollback",
   },
   awaiting_previous: {
     means: "the store is back; the previous version has not answered ready yet",
-    next: "fix what `docker logs` of the node shows, then alloco update run",
+    next: "fix what `docker logs` of the node shows, then resume it: it starts the previous version again",
   },
   done: { means: "the new version answered ready for the settle period", next: "nothing" },
   rolled_back: {
@@ -37,7 +39,10 @@ const STAGES: Record<UpdateRecord.Stage, { readonly means: string; readonly next
   },
 };
 
-const describe = (record: UpdateRecord.UpdateRecord | null): ReadonlyArray<string> =>
+const describe = (
+  record: UpdateRecord.UpdateRecord | null,
+  resume?: string,
+): ReadonlyArray<string> =>
   record === null
     ? ["no update recorded"]
     : fields([
@@ -45,6 +50,7 @@ const describe = (record: UpdateRecord.UpdateRecord | null): ReadonlyArray<strin
         ["stage", record.stage],
         ["means", STAGES[record.stage].means],
         ["next", STAGES[record.stage].next],
+        ...(resume === undefined ? [] : [["resume", resume] as const]),
         ["from", `${record.from.image} (${record.from.name}, ${record.from.containerId})`],
         ["to", `${record.to.version} (${record.to.image})`],
         ["digest", record.to.digest],
@@ -53,8 +59,35 @@ const describe = (record: UpdateRecord.UpdateRecord | null): ReadonlyArray<strin
         ["updated", when(record.updatedAt)],
       ]);
 
-const runFlags = {
+const engineFlags = {
   dataDir,
+  socket: valued(
+    "socket",
+    "PATH",
+    "Docker socket path (or ALLOCO_DOCKER_SOCKET; default: /var/run/docker.sock)",
+  ).pipe(
+    Flag.withFallbackConfig(
+      Config.NonEmptyString("ALLOCO_DOCKER_SOCKET").pipe(
+        Config.withDefault("/var/run/docker.sock"),
+      ),
+    ),
+  ),
+};
+
+const deadlineSeconds = (otherwise: string) =>
+  Flag.Int("deadline-seconds").pipe(
+    Flag.withDescription(
+      `Seconds a node has to answer ready, migrations included (default: ${otherwise})`,
+    ),
+    Flag.filter(
+      (seconds) => seconds > 0,
+      () => "Expected a positive integer",
+    ),
+    Flag.optional,
+  );
+
+const runFlags = {
+  ...engineFlags,
   updateId: valued(
     "update-id",
     "ID",
@@ -75,28 +108,15 @@ const runFlags = {
     "PATH",
     "Launch settings path (default: <data-dir>/launch.json)",
   ).pipe(Flag.optional),
-  deadlineSeconds: Flag.Int("deadline-seconds").pipe(
-    Flag.withDescription("Seconds a node has to answer ready, migrations included (default: 60)"),
-    Flag.filter(
-      (seconds) => seconds > 0,
-      () => "Expected a positive integer",
-    ),
-    Flag.withDefault(60),
-  ),
+  deadlineSeconds: deadlineSeconds("60"),
   container: valued("container", "NAME", "Running node container name (default: alloco)").pipe(
     Flag.withDefault("alloco"),
   ),
-  socket: valued(
-    "socket",
-    "PATH",
-    "Docker socket path (or ALLOCO_DOCKER_SOCKET; default: /var/run/docker.sock)",
-  ).pipe(
-    Flag.withFallbackConfig(
-      Config.NonEmptyString("ALLOCO_DOCKER_SOCKET").pipe(
-        Config.withDefault("/var/run/docker.sock"),
-      ),
-    ),
-  ),
+};
+
+const resumeFlags = {
+  ...engineFlags,
+  deadlineSeconds: deadlineSeconds("what the update was started with"),
 };
 
 type RunArgs = Command.Command.Config.Infer<typeof runFlags>;
@@ -153,6 +173,34 @@ export type Platform = (
 const live: Platform = (socketPath) =>
   Layer.mergeAll(Host.layer(), SelfContainersLayer.layer({ socketPath }), Logger.layer);
 
+const report = Effect.fn("UpdateCommand.report")(function* (
+  json: JsonSetting,
+  record: UpdateRecord.UpdateRecord,
+) {
+  yield* print(json, record, (shown) => describe(shown));
+  if (record.stage === "rolled_back") {
+    return yield* OfflineFailed.make({
+      detail: `update ${record.updateId} rolled back: ${record.failure ?? "no reason recorded"}`,
+    });
+  }
+});
+
+/** What resuming `record` is about to do, said before the wait for a node to answer. */
+const resuming = ({ updateId, stage, to, backup, startedAt }: UpdateRecord.UpdateRecord) => {
+  switch (stage) {
+    case "running":
+      return backup === null
+        ? `resuming update ${updateId}: stopping the node, then starting ${to.version}`
+        : `resuming update ${updateId}: checking ${to.version}. If it does not stay ready, the previous version comes back with its database from before the update (${when(startedAt)}), without any change made since`;
+    case "rolling_back":
+    case "awaiting_previous":
+      return `resuming update ${updateId}: bringing the previous version back`;
+    case "done":
+    case "rolled_back":
+      return `update ${updateId} already finished: nothing to resume`;
+  }
+};
+
 const runUpdate = Effect.fn("UpdateCommand.runUpdate")(function* (
   json: JsonSetting,
   args: RunArgs,
@@ -175,15 +223,47 @@ const runUpdate = Effect.fn("UpdateCommand.runUpdate")(function* (
       ? yield* manifestTarget(args.manifest.value)
       : target.value,
     settingsFile: Option.getOrElse(args.settingsFile, () => `${args.dataDir}/launch.json`),
-    deadlineSeconds: args.deadlineSeconds,
+    deadlineSeconds: Option.getOrUndefined(args.deadlineSeconds),
     container: args.container,
   });
-  yield* print(json, record, describe);
-  if (record.stage === "rolled_back") {
+  yield* report(json, record);
+});
+
+const resumeUpdate = Effect.fn("UpdateCommand.resumeUpdate")(function* (
+  json: JsonSetting,
+  args: Command.Command.Config.Infer<typeof resumeFlags>,
+  init: InitCommand,
+) {
+  const found = yield* UpdateRecord.read(args.dataDir);
+  if (Option.isNone(found)) {
     return yield* OfflineFailed.make({
-      detail: `update ${record.updateId} rolled back: ${record.failure ?? "no reason recorded"}`,
+      detail: `Nothing to resume: ${args.dataDir} records no update.`,
     });
   }
+  const left = found.value;
+  const command = yield* ResumeCommand.of(args.dataDir, left);
+  yield* refuseInsideNode(init, "alloco update resume", command);
+  yield* Console.error(resuming(left));
+  const record = yield* Updater.run({
+    dataDir: args.dataDir,
+    settingsFile: left.settingsFile,
+    deadlineSeconds: Option.getOrUndefined(args.deadlineSeconds),
+    container: left.from.name,
+  });
+  yield* report(json, record);
+});
+
+const showStatus = Effect.fn("UpdateCommand.showStatus")(function* (
+  json: JsonSetting,
+  directory: string,
+) {
+  const found = yield* UpdateRecord.read(directory);
+  const record = Option.getOrNull(found);
+  const resume =
+    record === null || UpdateRecord.isFinal(record.stage)
+      ? undefined
+      : yield* ResumeCommand.of(directory, record);
+  yield* print(json, record, (shown) => describe(shown, resume));
 });
 
 export const updateCommand = (
@@ -201,12 +281,21 @@ export const updateCommand = (
         ),
       ).pipe(
         Command.withDescription(
-          "Start or resume a node update (exits 0 done, 1 rolled back or not finished)",
+          "Start a node update (exits 0 done, 1 rolled back or not finished)",
+        ),
+      ),
+      Command.make("resume", resumeFlags, (args) =>
+        resumeUpdate(json, args, init).pipe(
+          // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the engine socket is a flag.
+          Effect.provide(platform(args.socket)),
+        ),
+      ).pipe(
+        Command.withDescription(
+          "Resume an interrupted update where it stopped, to done or rolled back (exits as run does)",
         ),
       ),
       Command.make("status", { dataDir }, (args) =>
-        UpdateRecord.read(args.dataDir).pipe(
-          Effect.flatMap((record) => print(json, Option.getOrNull(record), describe)),
+        showStatus(json, args.dataDir).pipe(
           // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the host is this machine's.
           Effect.provide(Host.layer()),
         ),

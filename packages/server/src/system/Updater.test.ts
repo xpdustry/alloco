@@ -494,6 +494,46 @@ describe("Updater", () => {
     );
   });
 
+  it.effect("resumes with the deadline the update was started with, unless given another", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      node.script.newNode = "down";
+      node.script.dieAfterRecording = (record) => record.backup !== null;
+      yield* crashes(runOnce({ deadlineSeconds: 7 }));
+      node.script.dieAfterRecording = undefined;
+      const left = yield* recordedAt("running");
+      assert.strictEqual(left.deadlineSeconds, 7);
+      const record = yield* finishes(
+        runOnce({ target: undefined, deadlineSeconds: undefined }),
+        "rolled_back",
+      );
+      assert.include(record.failure, "after 7s");
+      yield* restored(record);
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("refuses to resume from where the update's paths do not reach, changing nothing", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      const containers = yield* FakeSelfContainersControl;
+      node.script.dieAfterRecording = (record) => record.backup !== null;
+      yield* crashes(runOnce());
+      node.script.dieAfterRecording = undefined;
+      const left = yield* recordedAt("running");
+      // Started in a container that saw the data directory elsewhere than this run does.
+      const settingsFile = "/elsewhere/data/launch.json";
+      yield* UpdateRecord.write(node.dataDir, { ...left, settingsFile });
+      const before = containers.calls();
+      yield* stops(runOnce({ target: undefined }), `cannot find the recorded settings at ${settingsFile}`);
+      assert.deepStrictEqual(containers.calls(), before);
+      const kept = yield* recordedAt("running");
+      assert.deepStrictEqual(kept, { ...left, settingsFile });
+      yield* UpdateRecord.write(node.dataDir, left);
+      yield* finishes(runOnce({ target: undefined }), "done");
+      yield* swapped;
+    }).pipe(Effect.provide(world)),
+  );
+
   it.effect("refuses an image that is not the pinned digest, changing nothing", () =>
     Effect.gen(function* () {
       const containers = yield* FakeSelfContainersControl;
