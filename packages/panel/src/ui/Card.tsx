@@ -51,7 +51,7 @@ export function CardHeader({
       )}
     >
       <CardTitle className={cn("text-sm", stacked && "max-sm:col-span-2")}>
-        <h2 className="flex items-center gap-2">
+        <h2 className="flex min-w-0 items-center gap-2 wrap-anywhere">
           {title}
           {count === undefined ? null : (
             <Badge variant="secondary" size="sm" className="tabular-nums">

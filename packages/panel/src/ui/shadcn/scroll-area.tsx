@@ -15,7 +15,7 @@ function ScrollBar({
       data-orientation={orientation}
       orientation={orientation}
       className={cn(
-        "flex touch-none select-none data-horizontal:h-(--scroll-target) data-horizontal:flex-col data-vertical:h-full data-vertical:w-(--scroll-target)",
+        "flex touch-none select-none motion-safe:transition-opacity pointer-coarse:pointer-events-none pointer-coarse:opacity-0 pointer-coarse:data-scrolling:opacity-100 data-horizontal:h-(--scroll-target) data-horizontal:flex-col data-vertical:h-full data-vertical:w-(--scroll-target)",
         className,
       )}
       {...props}

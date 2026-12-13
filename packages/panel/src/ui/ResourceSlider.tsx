@@ -30,13 +30,13 @@ function Fill({ view, uncapped }: { readonly view: SliderView; readonly uncapped
       )}
       <div
         aria-hidden
-        className="absolute inset-y-0 left-0 bg-primary transition-all duration-150"
+        className="absolute inset-y-0 left-0 bg-primary duration-150 motion-safe:transition-all"
         style={{ width: percent(over === null ? at : over.from) }}
       />
       {over === null ? null : (
         <div
           aria-hidden
-          className="absolute inset-y-0 bg-destructive transition-all duration-150"
+          className="absolute inset-y-0 bg-destructive duration-150 motion-safe:transition-all"
           style={{ left: percent(over.from), width: percent(over.to - over.from) }}
         />
       )}
@@ -136,7 +136,7 @@ function Track({
   const at = uncapped ? 1 : view.at;
   const valueText = amount === null ? "Not set" : `${shownAmount(amount)} ${unit}`;
   return (
-    <div className="relative h-5">
+    <div className="relative h-5 pointer-coarse:h-8">
       <Fill view={view} uncapped={uncapped} />
       {stops.map((stop, index) => (
         <span
@@ -164,7 +164,7 @@ function Track({
       <span
         aria-hidden
         className={cn(
-          "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 shadow-sm transition-all duration-150 peer-hover:scale-110 peer-focus-visible:ring-3 peer-focus-visible:ring-ring/35 peer-disabled:opacity-50",
+          "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 shadow-sm duration-150 peer-focus-visible:ring-3 peer-focus-visible:ring-ring/35 peer-disabled:opacity-50 motion-safe:transition-all motion-safe:peer-hover:scale-110",
           thumbTone(view, uncapped),
         )}
         style={{ left: percent(at) }}
@@ -285,7 +285,7 @@ function AmountBox({
         value={value}
         aria-describedby={note === null ? undefined : `${id}-note`}
         aria-invalid={note?.alarm === true || undefined}
-        className="h-7 w-20 min-w-0 text-right font-mono tabular-nums placeholder:font-sans sm:w-24 md:text-xs"
+        className="h-8 w-20 min-w-0 text-right font-mono tabular-nums placeholder:font-sans sm:w-24 md:h-7 md:text-xs pointer-coarse:h-9"
         onChange={(event) => onChange(event.target.value)}
       />
       <span className="w-9 shrink-0 text-xs text-muted-foreground">{unit}</span>

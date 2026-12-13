@@ -10,8 +10,17 @@ export interface TabItem<Id extends string> {
   readonly label: ReactNode;
 }
 
-const scrollIntoReach = (node: HTMLElement | null) =>
-  node?.scrollIntoView({ block: "nearest", inline: "center" });
+const scrollIntoReach = (node: HTMLElement | null) => {
+  const strip = node?.closest<HTMLElement>('[data-slot="tabs-strip"]');
+  if (
+    node !== null &&
+    strip !== null &&
+    strip !== undefined &&
+    strip.scrollWidth > strip.clientWidth + 1
+  ) {
+    node.scrollIntoView({ block: "nearest", inline: "center" });
+  }
+};
 
 const CUE =
   "pointer-events-none absolute top-0 bottom-px z-10 flex w-10 items-center from-background from-60% to-transparent text-muted-foreground";
@@ -39,6 +48,7 @@ export function Tabs<Id extends string>({
     >
       <div
         ref={strip.watch}
+        data-slot="tabs-strip"
         onScroll={strip.onScroll}
         className="no-scrollbar overflow-x-auto overflow-y-hidden rule-below"
       >

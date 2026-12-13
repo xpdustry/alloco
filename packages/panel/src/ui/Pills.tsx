@@ -36,7 +36,7 @@ export function Pills<T extends string>({
           value={choice.value}
           disabled={choice.disabled === true}
           className={cn(
-            "h-6.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground transition-colors",
+            "h-6.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground motion-safe:transition-colors pointer-coarse:min-h-9",
             "focus-ring hover:text-foreground",
             "data-[pressed]:bg-background data-[pressed]:text-foreground data-[pressed]:shadow-sm",
             "data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[disabled]:hover:text-muted-foreground",

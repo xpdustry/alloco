@@ -1,0 +1,271 @@
+/**
+ * Shared Playwright helpers for deterministic visual, layout-stability, and reduced-motion checks
+ * against the local fake node.
+ */
+import {
+  expect,
+  test as base,
+  type BrowserContextOptions,
+  type Locator,
+  type Page,
+} from "@playwright/test";
+
+import { nodeOf } from "./nodes.ts";
+
+const ADMIN = { username: "admin", password: "alloco-fake-admin" };
+
+/** Signed out, `/v1/me` answers `401`, which is not an unexpected failure. */
+const isExpectedProbe = (url: string, status: number) => status === 401 && url.endsWith("/v1/me");
+
+export const test = base.extend<
+  { problems: Array<string> },
+  { session: BrowserContextOptions["storageState"] }
+>({
+  // oxlint-disable-next-line no-empty-pattern -- Playwright requires destructuring for fixture declarations.
+  baseURL: async ({}, use, testInfo) => use(nodeOf(testInfo.parallelIndex).url),
+  session: [
+    async ({ playwright }, use, workerInfo) => {
+      const url = nodeOf(workerInfo.parallelIndex).url;
+      const request = await playwright.request.newContext({ baseURL: url });
+      const answer = await request.post("/v1/auth/login", {
+        data: ADMIN,
+        headers: { origin: url },
+      });
+      expect(answer.ok(), `${answer.status()} ${await answer.text()}`).toBe(true);
+      const state = await request.storageState();
+      await request.dispose();
+      await use(state);
+    },
+    { scope: "worker" },
+  ],
+  storageState: async ({ session }, use) => use(session),
+  reducedMotion: "reduce",
+  problems: [
+    async ({ page }, use) => {
+      const problems: Array<string> = [];
+      page.on("console", (message) => {
+        const url = message.location().url;
+        if (message.type() !== "error" || isExpectedProbe(url, 401)) return;
+        problems.push(`console: ${message.text()} (${url})`);
+      });
+      page.on("pageerror", (error) => problems.push(`page: ${error.message}`));
+      page.on("requestfailed", (request) => {
+        const reason = request.failure()?.errorText ?? "";
+        if (reason.includes("ERR_ABORTED")) return;
+        problems.push(`request: ${request.url()} ${reason}`);
+      });
+      page.on("response", (response) => {
+        if (response.status() >= 400 && !isExpectedProbe(response.url(), response.status())) {
+          problems.push(
+            `response: ${response.status()} ${response.request().method()} ${response.url()}`,
+          );
+        }
+      });
+      await use(problems);
+      expect(problems).toEqual([]);
+    },
+    { auto: true },
+  ],
+});
+
+export interface SeededPlaces {
+  readonly orgId: string;
+  readonly orgName: string;
+  readonly orgPath: string;
+  readonly projectPath: string;
+  readonly serverPath: string;
+}
+
+/** Resolves the seeded organisation, project, and server paths from the worker's fake node. */
+export const seededPlaces = async (page: Page): Promise<SeededPlaces> => {
+  await page.goto("/");
+  await expect(page.locator("main h1").first()).toBeVisible();
+  return page.evaluate(async () => {
+    const read = async <T>(path: string): Promise<T> => {
+      const response = await fetch(path);
+      if (!response.ok) throw new Error(`${response.status} ${path}`);
+      return (await response.json()) as T;
+    };
+    const orgs = await read<{
+      readonly organisations: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+    }>("/v1/orgs");
+    const org = orgs.organisations[0];
+    if (org === undefined) throw new Error("No seeded organisation found");
+    const projects = await read<{
+      readonly projects: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+    }>(`/v1/orgs/${org.id}/projects`);
+    const project = projects.projects[0];
+    if (project === undefined) throw new Error("No seeded project found");
+    const units = await read<{
+      readonly units: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+    }>(`/v1/projects/${project.id}/units`);
+    const unit = units.units[0];
+    if (unit === undefined) throw new Error("No seeded unit found");
+    return {
+      orgId: org.id,
+      orgName: org.name,
+      orgPath: `/o/${org.id}`,
+      projectPath: `/o/${org.id}/projects/${project.id}`,
+      serverPath: `/o/${org.id}/servers/${unit.id}`,
+    };
+  });
+};
+
+export const isCompactViewport = (page: Page) => (page.viewportSize()?.width ?? 1440) < 768;
+
+/** Waits for web fonts, pending spinners, and two layout frames so measurements are deterministic. */
+export const waitUntilSettled = async (page: Page) => {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  await expect(page.locator('main [data-slot="spinner"]')).toHaveCount(0, { timeout: 15_000 });
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+};
+
+interface LayoutReport {
+  readonly documentOverflow: number;
+  readonly viewportOverflow: number;
+  readonly frameHeightDelta: number;
+  readonly clipped: ReadonlyArray<{
+    readonly tag: string;
+    readonly text: string;
+    readonly overflow: number;
+  }>;
+}
+
+/** Measures overflow, shell framing, and unexpected clipping inside `<main>`. */
+const measureLayout = async (page: Page): Promise<LayoutReport> =>
+  page.evaluate(() => {
+    const viewport = document.querySelector<HTMLElement>('main [data-slot="scroll-area-viewport"]');
+    const wrapper = document.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]');
+    const clipped: Array<{
+      readonly tag: string;
+      readonly text: string;
+      readonly overflow: number;
+    }> = [];
+    const candidates = document.querySelectorAll<HTMLElement>(
+      'main [data-slot="card"], main h1, main h2, main [role="tab"], main nav button span',
+    );
+    for (const element of candidates) {
+      if (element.clientWidth <= 0 || element.clientHeight <= 0) continue;
+      const style = getComputedStyle(element);
+      if (
+        element.classList.contains("truncate") ||
+        style.textOverflow === "ellipsis" ||
+        style.overflowX === "auto" ||
+        style.overflowX === "scroll" ||
+        element.closest('[data-slot="tabs-strip"], [data-table-frame]') !== null
+      ) {
+        continue;
+      }
+      const overflow = element.scrollWidth - element.clientWidth;
+      if (overflow > 2) {
+        clipped.push({
+          tag: element.tagName,
+          text: (element.textContent ?? "").trim().slice(0, 40),
+          overflow,
+        });
+      }
+    }
+    return {
+      documentOverflow: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+      viewportOverflow:
+        viewport === null ? 0 : Math.max(0, viewport.scrollWidth - viewport.clientWidth),
+      frameHeightDelta:
+        wrapper === null
+          ? 0
+          : Math.abs(Math.round(wrapper.getBoundingClientRect().height) - window.innerHeight),
+      clipped: clipped.slice(0, 6),
+    };
+  });
+
+export const assertCleanLayout = async (page: Page, label: string) => {
+  const report = await measureLayout(page);
+  expect(report.documentOverflow, `${label}: document horizontal overflow`).toBeLessThanOrEqual(1);
+  expect(
+    report.viewportOverflow,
+    `${label}: main viewport horizontal overflow`,
+  ).toBeLessThanOrEqual(1);
+  expect(report.frameHeightDelta, `${label}: shell fills viewport frame`).toBeLessThanOrEqual(2);
+  expect(report.clipped, `${label}: unexpected element clipping`).toEqual([]);
+};
+
+/** Checks desktop elevated card surfaces vs portrait continuous flat surfaces and idle touch scrollbars. */
+export const assertSurfaceConsistency = async (page: Page, label: string) => {
+  const surface = await page.evaluate(() => {
+    const mobile = window.matchMedia("(max-width: 767px)").matches;
+    const coarse = window.matchMedia("(pointer: coarse)").matches;
+    const inset = document.querySelector<HTMLElement>('[data-slot="sidebar-inset"]');
+    const insetBg = inset === null ? "" : getComputedStyle(inset).backgroundColor;
+    const pageRoot = document.querySelector<HTMLElement>("[data-panel-page]");
+    const cards =
+      pageRoot === null
+        ? []
+        : [...pageRoot.querySelectorAll<HTMLElement>('[data-slot="card"]')].filter(
+            (card) => card.offsetParent !== null && card.getBoundingClientRect().height > 0,
+          );
+    const mismatchedCards = cards
+      .filter((card) => {
+        const style = getComputedStyle(card);
+        if (mobile) return style.borderRadius !== "0px" || style.backgroundColor !== insetBg;
+        return style.borderRadius === "0px" || style.backgroundColor === insetBg;
+      })
+      .map((card) => ({
+        radius: getComputedStyle(card).borderRadius,
+        bg: getComputedStyle(card).backgroundColor,
+        expectedBg: insetBg,
+      }));
+    const headers =
+      pageRoot === null
+        ? []
+        : [...pageRoot.querySelectorAll<HTMLElement>("thead th")].filter(
+            (cell) => cell.offsetParent !== null && cell.getBoundingClientRect().height > 0,
+          );
+    const mismatchedTableHeaders = mobile
+      ? headers
+          .filter((cell) => getComputedStyle(cell).backgroundColor !== insetBg)
+          .map((cell) => ({
+            text: (cell.textContent ?? "").trim(),
+            bg: getComputedStyle(cell).backgroundColor,
+            expectedBg: insetBg,
+          }))
+      : [];
+    const visibleIdleTouchScrollbars = coarse
+      ? [...document.querySelectorAll<HTMLElement>('[data-slot="scroll-area-scrollbar"]')]
+          .filter((bar) => !bar.hasAttribute("data-scrolling"))
+          .map((bar) => Number.parseFloat(getComputedStyle(bar).opacity))
+          .filter((opacity) => opacity > 0.01)
+      : [];
+    return { mismatchedCards, mismatchedTableHeaders, visibleIdleTouchScrollbars };
+  });
+  expect(surface.mismatchedCards, `${label}: card surface style`).toEqual([]);
+  expect(surface.mismatchedTableHeaders, `${label}: mobile sticky table header surface`).toEqual(
+    [],
+  );
+  expect(surface.visibleIdleTouchScrollbars, `${label}: idle touch scrollbar opacity`).toEqual([]);
+};
+
+export const boxOf = async (locator: Locator) => {
+  const box = await locator.boundingBox();
+  expect(box, "expected element to have a visible bounding box").not.toBeNull();
+  return box!;
+};
+
+/** Simulates a mobile soft keyboard shrinking `window.visualViewport.height`, or restores it when `null`. */
+export const setSimulatedKeyboardHeight = async (page: Page, height: number | null) => {
+  await page.evaluate((nextHeight) => {
+    const view = window.visualViewport;
+    if (view === null) return;
+    if (nextHeight === null) {
+      Reflect.deleteProperty(view, "height");
+    } else {
+      Object.defineProperty(view, "height", { value: nextHeight, configurable: true });
+    }
+    view.dispatchEvent(new Event("resize"));
+  }, height);
+};

@@ -101,7 +101,9 @@ export function CodeFindBar({
             hint="Ctrl+H"
             onClick={() => onAction("toggleReplace")}
           >
-            <ChevronRight className={cn("transition-transform", replacing && "rotate-90")} />
+            <ChevronRight
+              className={cn("motion-safe:transition-transform", replacing && "rotate-90")}
+            />
           </BarButton>
         )}
         <div className="relative min-w-0 flex-1">

@@ -69,7 +69,7 @@ function Notices() {
                 <Icon name={ICONS[tone]} />
               </span>
               <div className="min-w-0 flex-1 py-0.5">
-                <Toast.Title className="text-sm leading-5 font-medium">
+                <Toast.Title className="text-sm leading-5 font-medium wrap-anywhere">
                   {item.title}
                   {count > 1 ? (
                     <span className="ml-1.5 rounded-sm bg-muted px-1 py-px align-middle font-mono text-2xs text-muted-foreground tabular-nums">
@@ -77,12 +77,12 @@ function Notices() {
                     </span>
                   ) : null}
                 </Toast.Title>
-                <Toast.Description className="mt-0.5 text-xs break-words whitespace-pre-line text-muted-foreground" />
+                <Toast.Description className="mt-0.5 text-xs wrap-anywhere whitespace-pre-line text-muted-foreground" />
                 <Toast.Action className="mt-1.5 rounded-sm text-xs font-medium text-foreground underline-offset-4 focus-ring hover:underline" />
               </div>
               <Toast.Close
                 aria-label="Dismiss"
-                className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground focus-ring transition-colors hover:bg-accent hover:text-foreground [&_svg]:size-3.5"
+                className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground focus-ring hover:bg-accent hover:text-foreground motion-safe:transition-colors pointer-coarse:size-9 [&_svg]:size-3.5"
               >
                 <Icon name="close" />
               </Toast.Close>

@@ -129,12 +129,12 @@ function Recovery({ record }: { readonly record: Status["record"] }) {
         )}
       </p>
       <p className="mt-1">
-        On the host, run this to get the <code>alloco update resume</code> command for your node.
+        Run this on the host for the full <code>alloco update resume</code> command.
       </p>
       <CopyableValue
         text="docker exec alloco alloco update status"
         what="Recovery command"
-        className="mt-1 font-semibold pointer-coarse:min-h-10"
+        className="mt-1 font-semibold pointer-coarse:min-h-10 [&>span]:break-normal"
       />
     </Notice>
   );
@@ -184,7 +184,7 @@ function Followed({
           <CopyableValue
             text="docker logs --tail 50 alloco-updater"
             what="Updater log command"
-            className="mt-1 font-semibold pointer-coarse:min-h-10"
+            className="mt-1 font-semibold pointer-coarse:min-h-10 [&>span]:break-normal"
           />
           <p className="mt-1">
             If the updater stopped before finishing, resume it with{" "}

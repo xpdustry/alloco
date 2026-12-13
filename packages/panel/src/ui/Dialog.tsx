@@ -49,7 +49,7 @@ function Drawer({ title, description, children, footer, dismissible }: DialogPro
       className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
     >
       <SheetHeader className="border-b pr-12">
-        <SheetTitle className="break-words">{title}</SheetTitle>
+        <SheetTitle className="wrap-anywhere">{title}</SheetTitle>
         {description === undefined ? null : (
           <SheetDescription className="wrap-anywhere">{description}</SheetDescription>
         )}
@@ -74,7 +74,7 @@ function Modal({ title, description, children, footer, dismissible, side }: Dial
       className={`flex max-h-11/12 flex-col max-md:phone-dialog ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
     >
       <DialogHeader className="pr-8">
-        <DialogTitle className="leading-snug break-words">{title}</DialogTitle>
+        <DialogTitle className="leading-snug wrap-anywhere">{title}</DialogTitle>
         {description === undefined ? null : (
           <DialogDescription className="wrap-anywhere">{description}</DialogDescription>
         )}

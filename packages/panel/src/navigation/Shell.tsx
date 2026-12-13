@@ -107,7 +107,7 @@ const ServerPage = lazy(() =>
 );
 
 const LOADING_SCREEN = (
-  <div className="grid place-items-center py-24">
+  <div className="grid flex-1 place-items-center py-24">
     <Spinner className="text-muted-foreground" />
   </div>
 );
@@ -229,7 +229,7 @@ const screenKey = (route: Route) =>
 const PENDING_LINE = (
   <div
     aria-hidden
-    className="pointer-events-none absolute inset-x-0 -bottom-px h-0.5 animate-in bg-primary/70 delay-150 duration-300 fill-mode-both fade-in motion-reduce:duration-0"
+    className="pointer-events-none absolute inset-x-0 -bottom-px z-30 h-0.5 animate-in bg-primary/70 delay-150 duration-300 fill-mode-both fade-in motion-reduce:duration-0"
   />
 );
 

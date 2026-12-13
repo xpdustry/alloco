@@ -72,12 +72,12 @@ export function QuickFilter({
           <Kbd>/</Kbd>
         </InputGroupAddon>
       ) : (
-        <InputGroupAddon align="inline-end">
+        <InputGroupAddon align="inline-end" className="py-0 pr-0.5">
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="pointer-coarse:size-10"
+            className="pointer-coarse:size-9"
             aria-label="Clear filter"
             onClick={() => {
               onChange("");
