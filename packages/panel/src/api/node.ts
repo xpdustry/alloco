@@ -10,6 +10,12 @@ export const nodeIdentityQuery = queryOptions({
   staleTime: 5 * 60_000,
 });
 
+export const nodeStatusQuery = queryOptions({
+  queryKey: keys.nodeStatus,
+  queryFn: ({ signal }) => read(api.GET("/v1/node/status", { signal })),
+  refetchInterval: 30_000,
+});
+
 export const nodeHealthQuery = queryOptions({
   queryKey: keys.nodeHealth,
   queryFn: ({ signal }) => read(api.GET("/v1/node/health", { signal })),
@@ -21,6 +27,7 @@ export const useRecheckHealth = () => {
   const client = useQueryClient();
   return useAction(() => read(api.POST("/v1/node/health/recheck")), {
     success: "Health checks updated",
+    invalidates: () => [keys.nodeStatus],
     after: (report) => {
       if ("checks" in report) {
         client.setQueryData(keys.nodeHealth, (old) =>

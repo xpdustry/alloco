@@ -32,7 +32,7 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 /** A node answering the update routes from `state`, which a test moves along. */
-const node = (state: { status: Status }) => {
+const node = (state: { status: Status; offline?: boolean }) => {
   const calls: Array<string> = [];
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
@@ -42,6 +42,7 @@ const node = (state: { status: Status }) => {
       const allow = { status: "allow", reason: null, missing: [], extendUrl: null };
       return json({ cursor: "c1", decisions: body.checks.map(() => allow) });
     }
+    if (state.offline && request.method === "GET") throw new Error("Offline");
     if (path === "/v1/readyz") {
       return json({ status: "ready", version: "1.0.0", buildId: "b", checks: [], observedAt: "" });
     }
@@ -155,6 +156,40 @@ describe("UpdatesCard", () => {
     await act(async () => root.unmount());
   });
 
+  it("keeps timeout guidance over a stale idle status until the node returns", async () => {
+    const state: { status: Status; offline: boolean } = {
+      status: { ...IDLE, available: RELEASE },
+      offline: false,
+    };
+    node(state);
+    const root = await mount();
+    await until(() => hasButton("Update to 1.1.0"));
+    await act(async () => button("Update to 1.1.0").click());
+    await until(() => shown().includes("Update alloco to 1.1.0?"));
+    state.offline = true;
+    await act(async () =>
+      [...document.querySelectorAll("button")]
+        .findLast((each) => each.textContent?.trim() === "Update to 1.1.0")
+        ?.click(),
+    );
+    await until(() => shown().includes("The panel reconnects"));
+    vi.setSystemTime(Date.now() + 181_000);
+    await until(() => shown().includes("more than 3 minutes"));
+    expect(shown()).toContain("alloco update status");
+    expect(hasButton("Update to 1.1.0")).toBe(false);
+    state.status = {
+      ...state.status,
+      inProgress: false,
+      version: RELEASE.version,
+      available: null,
+      record: state.status.record && { ...state.status.record, stage: "done" },
+    };
+    state.offline = false;
+    await until(() => !shown().includes("more than 3 minutes"), 330);
+    expect(shown()).toContain("Updated");
+    await act(async () => root.unmount());
+  });
+
   it("says why a node cannot update itself, and offers no update", async () => {
     const reason =
       "This node was not installed with install.sh (no launch.json), so it cannot update itself.";
@@ -186,6 +221,9 @@ describe("UpdatesCard", () => {
     const root = await mount();
     await until(() => shown().includes("interrupted before it finished"));
     expect(shown()).toContain("alloco update run");
+    expect(shown()).toContain("Scheduled backups are paused");
+    expect(shown()).toContain("Interrupted");
+    expect(shown()).not.toContain("Updating1.1.0");
     expect(hasButton("Update to 1.1.0")).toBe(false);
     await act(async () => root.unmount());
   });

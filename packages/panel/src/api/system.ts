@@ -43,6 +43,16 @@ export const useDeleteSystemBackup = () =>
 
 type UpdateStatus = Schemas["SystemUpdateStatus"];
 
+/** The checked release, when it is newer than this node and this node can install it. */
+export const offeredRelease = (status: UpdateStatus) =>
+  status.supported &&
+  !status.inProgress &&
+  !status.needsRecovery &&
+  status.available !== null &&
+  !status.available.upToDate
+    ? status.available
+    : null;
+
 /** Polled every 2 seconds while an update is under way, so a reloaded page follows it too. */
 export const systemUpdateQuery = queryOptions({
   queryKey: keys.systemUpdate,
@@ -68,13 +78,19 @@ export interface StartedUpdate {
   readonly at: number;
 }
 
-export const useStartSystemUpdate = () =>
-  useAction(
+export const useStartSystemUpdate = () => {
+  const client = useQueryClient();
+  return useAction(
     (allocoImage: string) => read(api.POST("/v1/system/update", { body: { allocoImage } })),
     {
       inline: true,
+      // Start following immediately. The node may already be replacing itself.
+      after: () => {
+        void client.invalidateQueries({ queryKey: keys.systemUpdate });
+      },
     },
   );
+};
 
 /** One look at the node mid-update: who answers `/v1/readyz`, and what it says of the update. */
 export interface UpdateProbe {

@@ -14,8 +14,10 @@ import {
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { MIN_PASSWORD } from "../auth/setup.ts";
 import { useHoldsOnNode } from "../navigation/me.ts";
-import { NODE_BUILT_IN_ROLES, NODE_HOME, roleNameOf, roleSummaryOf } from "../org/grid.ts";
+import { NODE_BUILT_IN_ROLES, NODE_HOME, roleNameOf, roleOf, roleSummaryOf } from "../org/grid.ts";
 import { InviteDialog, InvitesCard } from "../org/Invites.tsx";
+import { PersonLabel } from "../org/MemberRow.tsx";
+import { RoleDetails, RoleIcon } from "../org/RoleAccess.tsx";
 import { roleOptions } from "../org/RoleFields.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -28,6 +30,9 @@ import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { QuickFilter } from "../ui/QuickFilter.tsx";
+import { Popover, PopoverTrigger, PopoverContent, PopoverTitle } from "../ui/shadcn/popover.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Time } from "../ui/Time.tsx";
 
 type Person = Schemas["Person"];
@@ -111,7 +116,7 @@ function CreatePersonDialog({ onClose }: { readonly onClose: () => void }) {
       open
       onClose={onClose}
       title="Add person"
-      description="Creates an account with this username and password. They can join organisations via invite links, and you can give them a node role once added. To let someone pick their own password, invite them instead."
+      description="Set an initial password for this account, or send an invite so they can choose their own."
       dismissible={!create.isPending}
       footer={
         <DialogFooter
@@ -328,11 +333,43 @@ const PEOPLE_SORTS = {
 
 function PersonName({ person, me }: { readonly person: Person; readonly me: string }) {
   return (
-    <span className="flex items-center gap-1.5 whitespace-nowrap">
-      <span className="font-medium">{person.username}</span>
-      {person.id === me ? <Badge tone="outline">You</Badge> : null}
+    <span className="flex flex-wrap items-center gap-1.5">
+      <PersonLabel person={person} me={me} />
       {person.disabled ? <Badge tone="danger">Disabled</Badge> : null}
     </span>
+  );
+}
+
+function NodeRole({
+  person,
+  roles,
+}: {
+  readonly person: Person;
+  readonly roles: ReadonlyArray<Schemas["Role"]> | undefined;
+}) {
+  const grant = person.nodeMembership;
+  if (!grant) return <span className="text-muted-foreground">No node role</span>;
+  const role = roleOf(roles, grant.roleId);
+  if (!role) return <span>Custom role</span>;
+  return (
+    <Popover>
+      <PopoverTrigger className="inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-lg border border-border/60 bg-muted/35 px-2 py-1 text-left text-xs focus-ring hover:bg-muted pointer-coarse:min-h-10">
+        <RoleIcon id={grant.roleId} className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 wrap-anywhere">
+          <span className="sr-only">View </span>
+          {role.name}
+          <span className="sr-only"> permissions</span>
+        </span>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-80 max-w-(--available-width)">
+        <PopoverTitle className="border-b px-3 py-2 wrap-anywhere">
+          {role.name} permissions
+        </PopoverTitle>
+        <div className="min-h-0 overflow-y-auto px-3">
+          <RoleDetails levels={role.levels} scope="node" />
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -414,7 +451,14 @@ function RowActions({
       />
     );
   }
-  return <Menu label={`Actions for ${person.username}`} align="end" entries={entries} />;
+  return (
+    <Menu
+      label={`Actions for ${person.username}`}
+      align="end"
+      className="pointer-coarse:size-10"
+      entries={entries}
+    />
+  );
 }
 
 function PeopleTable({
@@ -433,52 +477,80 @@ function PeopleTable({
   readonly onAsk: (person: Person, asking: Asking) => void;
 }) {
   const roles = useNodeRoles();
+  const mobile = useIsMobile();
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const visible = people.filter((person) => {
+    const role =
+      person.nodeMembership === null
+        ? "No node role"
+        : roleNameOf(roles, person.nodeMembership.roleId);
+    return [person.username, role, person.disabled ? "disabled" : "active"].some((value) =>
+      value.toLowerCase().includes(needle),
+    );
+  });
   return (
-    <SortedTable
-      columns={[
-        "Person",
-        "Node role",
-        { label: "Added", wide: true },
-        { label: "Sessions", end: true },
-        { label: "Actions", hidden: true },
-      ]}
-      rows={people}
-      className="max-sm:mb-2"
-      sortBy={PEOPLE_SORTS}
-    >
-      {(person) => (
-        <Tr key={person.id}>
-          <Td>
-            <PersonName person={person} me={me} />
-          </Td>
-          <Td className="text-xs whitespace-nowrap">
-            {person.nodeMembership === null ? (
-              <span className="text-muted-foreground">None</span>
-            ) : (
-              <Badge tone="info">{roleNameOf(roles, person.nodeMembership.roleId)}</Badge>
-            )}
-          </Td>
-          <Td className="text-xs whitespace-nowrap text-muted-foreground max-sm:hidden">
-            <Time at={person.createdAt} />
-          </Td>
-          <Td className="text-right text-xs text-muted-foreground tabular-nums">
-            {person.activeSessionCount}
-          </Td>
-          <Td className="text-right">
-            <RowActions
-              person={person}
-              busy={saving === person.id}
-              entries={entriesOf(
-                person,
-                powers,
-                (change) => onUpdate(person, change),
-                (asking) => onAsk(person, asking),
+    <>
+      {people.length > 5 || query !== "" ? (
+        <div className="border-b px-4 py-2">
+          <QuickFilter
+            label="Filter by name, role or status"
+            className="w-full max-w-sm pointer-coarse:h-10"
+            value={query}
+            onChange={setQuery}
+          />
+        </div>
+      ) : null}
+      <SortedTable
+        columns={[
+          "Person",
+          { label: "Node role", className: "max-md:hidden" },
+          { label: "Added", className: "max-lg:hidden" },
+          { label: "Sessions", end: true },
+          { label: "Actions", hidden: true },
+        ]}
+        rows={visible}
+        className="max-md:[&_td]:px-2 max-md:[&_td:first-child]:pl-4 max-md:[&_th]:px-2 max-md:[&_th:first-child]:pl-4"
+        sortBy={PEOPLE_SORTS}
+      >
+        {(person) => (
+          <Tr key={person.id}>
+            <Td className="py-2">
+              <PersonName person={person} me={me} />
+              {mobile && (
+                <div className="mt-1 text-xs min-[390px]:pl-9">
+                  <NodeRole person={person} roles={roles} />
+                </div>
               )}
-            />
-          </Td>
-        </Tr>
-      )}
-    </SortedTable>
+            </Td>
+            <Td className="text-xs max-md:hidden">
+              {!mobile && <NodeRole person={person} roles={roles} />}
+            </Td>
+            <Td className="text-xs whitespace-nowrap text-muted-foreground max-lg:hidden">
+              <Time at={person.createdAt} />
+            </Td>
+            <Td className="text-right text-xs text-muted-foreground tabular-nums">
+              {person.activeSessionCount}
+            </Td>
+            <Td className="text-right">
+              <RowActions
+                person={person}
+                busy={saving === person.id}
+                entries={entriesOf(
+                  person,
+                  powers,
+                  (change) => onUpdate(person, change),
+                  (asking) => onAsk(person, asking),
+                )}
+              />
+            </Td>
+          </Tr>
+        )}
+      </SortedTable>
+      {visible.length === 0 ? (
+        <p className="p-4 text-sm text-muted-foreground">No matching people.</p>
+      ) : null}
+    </>
   );
 }
 
@@ -502,20 +574,25 @@ function PeopleCard({ me }: { readonly me: string }) {
     <Card>
       <CardHeader
         title="People"
-        description="All accounts on this node, ordered by creation date."
-        stack
+        count={people.data?.people.length}
+        stack={false}
+        className="pointer-coarse:[&_button]:h-10"
         actions={
           powers.manage ? (
             <>
               {powers.entrust ? (
                 <Button size="sm" onClick={() => open(() => setInviting(true))}>
                   <Icon name="link" />
-                  Invite person
+                  <span>
+                    Invite<span className="max-sm:sr-only"> person</span>
+                  </span>
                 </Button>
               ) : null}
               <Button size="sm" variant="default" onClick={() => open(() => setAdding(true))}>
                 <Icon name="plus" />
-                Add person
+                <span>
+                  Add<span className="max-sm:sr-only"> person</span>
+                </span>
               </Button>
             </>
           ) : undefined

@@ -129,7 +129,7 @@ function BuildForm({ settings }: { readonly settings: Schemas["RevisedBuildSetti
   return (
     <SettingsForm
       title="Builds"
-      description="What each Git build gets, one build at a time."
+      description="Resource limits per Git build."
       onSubmit={() => {
         if (typeof body !== "string") {
           save.mutate({ ...body, revision: edit.revision }, { onSuccess: edit.restart });
@@ -159,7 +159,7 @@ function BuildForm({ settings }: { readonly settings: Schemas["RevisedBuildSetti
 }
 
 const START_HINTS: Partial<Record<keyof StartDraft, string>> = {
-  maxConcurrentStarts: "After a reboot or a crash. Starts someone asks for never wait.",
+  maxConcurrentStarts: "Manual starts skip the queue.",
   readyTimeoutSeconds: "Unless a server's own readiness check says otherwise.",
 };
 
@@ -171,7 +171,7 @@ function StartForm({ settings }: { readonly settings: Schemas["RevisedStartSetti
   return (
     <SettingsForm
       title="Starts"
-      description="How alloco paces the starts it makes on its own."
+      description="Automatic starts after a reboot or crash."
       onSubmit={() => {
         if (typeof body !== "string") {
           save.mutate({ ...body, revision: edit.revision }, { onSuccess: edit.restart });
@@ -203,11 +203,14 @@ function StartForm({ settings }: { readonly settings: Schemas["RevisedStartSetti
 /** Node-wide build resources and start pacing, side by side only once each track is wide enough to keep its stop labels apart. */
 export function RunSettings() {
   const builds = useQuery(buildSettingsQuery);
-  const starts = useQuery(startSettingsQuery);
+  const gate = useCapability({ action: "node.settings.update", targets: {} });
+  const starts = useQuery({ ...startSettingsQuery, enabled: gate.allowed });
   return (
-    <div className="grid gap-6 xl:grid-cols-2">
+    <div className="grid gap-2 md:gap-6 xl:grid-cols-2">
       <Loaded query={builds}>{(settings) => <BuildForm settings={settings} />}</Loaded>
-      <Loaded query={starts}>{(settings) => <StartForm settings={settings} />}</Loaded>
+      {gate.allowed ? (
+        <Loaded query={starts}>{(settings) => <StartForm settings={settings} />}</Loaded>
+      ) : null}
     </div>
   );
 }

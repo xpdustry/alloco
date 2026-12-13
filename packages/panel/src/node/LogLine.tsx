@@ -133,7 +133,7 @@ function Detail({ entry, wrap }: { readonly entry: Entry; readonly wrap: boolean
       {annotations.length === 0 ? null : (
         <dl className="grid grid-cols-1 gap-y-1 font-mono text-xs">
           {annotations.map(([key, value]) => (
-            <div key={key} className="flex flex-col sm:flex-row sm:gap-4">
+            <div key={key} className="flex flex-col wrap-anywhere sm:flex-row sm:gap-4">
               <dt className="shrink-0 text-muted-foreground sm:w-32 sm:truncate">{key}</dt>
               <dd className="min-w-0 wrap-anywhere text-foreground/85">{value}</dd>
             </div>
@@ -204,7 +204,7 @@ function Aside({
   return (
     <span
       className={cn(
-        "min-w-0 font-mono text-2xs text-muted-foreground sm:flex-1",
+        "min-w-0 font-mono text-2xs text-muted-foreground max-md:line-clamp-2 sm:flex-1",
         className,
         !onPhones && "max-sm:hidden",
       )}
@@ -283,7 +283,7 @@ export function LogLine({
         open && "bg-muted/30",
       )}
     >
-      <Collapsible.Trigger className="flex w-full cursor-pointer items-baseline gap-2 py-1.5 pr-2.5 pl-3 text-left focus-ring-inset hover:bg-muted/50 focus-visible:bg-muted/50 sm:gap-3 sm:pr-3">
+      <Collapsible.Trigger className="flex w-full cursor-pointer items-baseline gap-2 py-1.5 pr-2.5 pl-3 text-left focus-ring-inset hover:bg-muted/50 focus-visible:bg-muted/50 sm:gap-3 sm:pr-3 pointer-coarse:min-h-11">
         <span className="w-13 shrink-0 font-mono text-2xs text-muted-foreground">
           {entry.timestamp === null ? "–" : <Clock at={entry.timestamp} precision="seconds" />}
         </span>

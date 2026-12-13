@@ -78,6 +78,7 @@ export const keys = {
   integrations: (org: string) => [...roots.integrations, org],
   nodeIdentity: [...roots.node, "identity"],
   nodeHealth: [...roots.node, "health"],
+  nodeStatus: [...roots.node, "status"],
   gateway: [...roots.node, "gateway"],
   domainSettings: [...roots.node, "gateway", "domains"],
   orgDomainVerification: (org: string) => [...roots.domains, "org", org],

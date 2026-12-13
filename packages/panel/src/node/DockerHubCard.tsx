@@ -167,7 +167,7 @@ function Account({
     <Card>
       <CardHeader
         title="Docker Hub"
-        description="The node's own Docker Hub account, for docker.io pulls no organisation's registry integration covers, so anonymous pull limits do not stall the node."
+        description="Used for docker.io pulls when the organisation has no matching registry."
         actions={
           <>
             {set ? (
@@ -188,11 +188,9 @@ function Account({
         }
       />
       <CardBody>
-        <dl className="grid gap-4 sm:grid-cols-2">
+        <dl className="grid grid-cols-2 gap-3">
           <Detail label="Username" mono={set}>
-            {credential.username ?? (
-              <span className="text-muted-foreground">Not set: pulls are anonymous</span>
-            )}
+            {credential.username ?? <span className="text-muted-foreground">Anonymous pulls</span>}
           </Detail>
           {set ? (
             <Detail label="Access token">

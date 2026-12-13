@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react";
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import {
+  offeredRelease,
   type StartedUpdate,
   systemUpdateQuery,
   type UpdateProgress,
@@ -15,6 +16,7 @@ import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { CopyableValue } from "../ui/CopyButton.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -33,16 +35,6 @@ const STAGES: Readonly<
   done: { label: "Updated", tone: "success" },
   rolled_back: { label: "Rolled back", tone: "danger" },
 };
-
-/** The checked release, when it is newer than this node and this node can install it. */
-const offered = (status: Status) =>
-  status.supported &&
-  !status.inProgress &&
-  !status.needsRecovery &&
-  status.available !== null &&
-  !status.available.upToDate
-    ? status.available
-    : null;
 
 type NoticeTone = "muted" | "info" | "success" | "warning" | "danger";
 
@@ -102,19 +94,36 @@ function LatestRelease({ status }: { readonly status: Status }) {
   );
 }
 
-function LastUpdate({ record }: { readonly record: Schemas["SystemUpdateRecord"] | null }) {
+function LastUpdate({ status }: { readonly status: Status }) {
+  const { record } = status;
   if (record === null) return <span className="text-muted-foreground">None yet</span>;
-  const stage = STAGES[record.stage];
+  const stage = status.needsRecovery
+    ? ({ tone: "warning", label: "Interrupted" } as const)
+    : STAGES[record.stage];
   return (
     <span className="flex flex-wrap items-center gap-1.5">
       <Badge tone={stage.tone}>{stage.label}</Badge>
-      <span>
-        to <span className="font-mono">{record.targetVersion}</span>
-      </span>
+      <span className="font-mono">{record.targetVersion}</span>
       <span className="text-xs text-muted-foreground">
         <Time at={record.updatedAt} />
       </span>
     </span>
+  );
+}
+
+function Recovery() {
+  return (
+    <Notice tone="warning">
+      <p>The update was interrupted before it finished. Scheduled backups are paused.</p>
+      <p className="mt-1">
+        On the host, run this command without a manifest to finish the update or roll back.
+      </p>
+      <CopyableValue
+        text="alloco update run"
+        what="Recovery command"
+        className="mt-1 font-semibold pointer-coarse:min-h-10"
+      />
+    </Notice>
   );
 }
 
@@ -135,34 +144,43 @@ function Followed({ progress }: { readonly progress: UpdateProgress }) {
     case "rolled_back":
       return (
         <Notice tone="danger">
-          The update rolled back: the previous release is running again.
+          The update rolled back. The previous release is running again.
           {progress.failure === null ? null : <p className="mt-1">{progress.failure}</p>}
         </Notice>
       );
     case "interrupted":
-      return (
-        <Notice tone="warning">
-          The update was interrupted before it finished. Run{" "}
-          <code className="font-mono">alloco update run</code> on the host (without{" "}
-          <code className="font-mono">--manifest</code>) to finish or roll it back.
-        </Notice>
-      );
+      return <Recovery />;
     case "stalled":
       return (
         <Notice tone="danger">
           The updater stopped before it began. Read why with{" "}
-          <code className="font-mono">docker logs alloco-updater</code> on the host.
+          <CopyableValue text="docker logs alloco-updater" what="Updater log command" /> on the
+          host.
         </Notice>
       );
     case "timed_out":
       return (
         <Notice tone="warning">
-          alloco has not settled after 3 minutes. Run{" "}
-          <code className="font-mono">alloco update status</code> on the host for what is next.
+          The update has taken more than 3 minutes. Check its status on the host.{" "}
+          <CopyableValue text="alloco update status" what="Update status command" />
         </Notice>
       );
   }
 }
+
+// An idle status can predate our POST if the node went away before the first poll.
+const unresolvedTimeout = (
+  started: StartedUpdate | null,
+  progress: UpdateProgress | undefined,
+  status: Status | undefined,
+) => {
+  if (started === null || progress?.kind !== "timed_out" || status?.needsRecovery) return false;
+  const record = status?.record;
+  return (
+    record?.updateId !== started.updateId ||
+    (record.stage !== "done" && record.stage !== "rolled_back")
+  );
+};
 
 function UpdateState({
   status,
@@ -173,22 +191,22 @@ function UpdateState({
   readonly started: StartedUpdate | null;
   readonly progress: UpdateProgress | undefined;
 }) {
-  if (started !== null) {
+  if (
+    started !== null &&
+    (progress === undefined ||
+      progress.kind === "working" ||
+      (progress.kind === "stalled" && !status.inProgress && !status.needsRecovery) ||
+      unresolvedTimeout(started, progress, status) ||
+      (status.record?.updateId === started.updateId &&
+        (progress.kind === "done" || progress.kind === "rolled_back")))
+  ) {
     return (
       <Followed
         progress={progress ?? { kind: "working", label: `Updating to ${started.targetVersion}` }}
       />
     );
   }
-  if (status.needsRecovery) {
-    return (
-      <Notice tone="warning">
-        The previous update was interrupted before it finished. Run{" "}
-        <code className="font-mono">alloco update run</code> on the host (without{" "}
-        <code className="font-mono">--manifest</code>) to finish or roll it back.
-      </Notice>
-    );
-  }
+  if (status.needsRecovery) return <Recovery />;
   if (status.inProgress) {
     return (
       <Notice tone="info" busy>
@@ -199,7 +217,7 @@ function UpdateState({
   if (status.record?.stage === "rolled_back" && status.record.failure !== null) {
     return (
       <Notice tone="danger">
-        The last update rolled back: <span>{status.record.failure}</span>
+        The previous release is running again. <span>{status.record.failure}</span>
       </Notice>
     );
   }
@@ -223,7 +241,7 @@ function Body({
           {status.unsupportedReason}
         </Notice>
       )}
-      <dl className="grid gap-4 sm:grid-cols-3">
+      <dl className="grid grid-cols-2 gap-3 lg:grid-cols-3 max-lg:[&>div:last-child]:col-span-2">
         <Detail label="Running version" mono>
           {status.version}
         </Detail>
@@ -231,7 +249,7 @@ function Body({
           <LatestRelease status={status} />
         </Detail>
         <Detail label="Last update">
-          <LastUpdate record={status.record} />
+          <LastUpdate status={status} />
         </Detail>
       </dl>
       <UpdateState status={status} started={started} progress={progress} />
@@ -248,15 +266,18 @@ export function UpdatesCard() {
   const [started, setStarted] = useState<StartedUpdate | null>(null);
   const progress = useUpdateProgress(started);
   const settled = progress.data !== undefined && progress.data.kind !== "working";
-  const following = (started !== null && !settled) || update.data?.inProgress === true;
-  const release = update.data === undefined ? null : offered(update.data);
+  const following =
+    (started !== null && !settled) ||
+    update.data?.inProgress === true ||
+    unresolvedTimeout(started, progress.data, update.data);
+  const release = update.data === undefined ? null : offeredRelease(update.data);
   const running = update.data === undefined ? null : update.data.version;
   return (
     <Card>
       <CardHeader
         title="Updates"
-        description="New alloco releases from GitHub. Updating restarts the node, and it rolls back on its own if the new release fails."
-        stack
+        stack={release !== null && !following}
+        className="pointer-coarse:[&_button]:h-10"
         actions={
           <>
             <GatedButton
@@ -267,7 +288,13 @@ export function UpdatesCard() {
               onClick={() => check.mutate()}
             >
               <Icon name="refresh" />
-              Check for updates
+              {release && !following ? (
+                <span>
+                  Check<span className="max-lg:sr-only"> for updates</span>
+                </span>
+              ) : (
+                "Check for updates"
+              )}
             </GatedButton>
             {release === null || following ? null : (
               <GatedButton
@@ -321,7 +348,7 @@ export function UpdatesCard() {
         >
           <p>
             alloco {running} stops and {confirming.version} takes its place. The panel and API are
-            unreachable for about 15 to 60 seconds; servers keep running.
+            unreachable for about 15 to 60 seconds. Servers keep running.
           </p>
           <p>
             If {confirming.version} does not stay ready, the node goes back to {running} on its own,

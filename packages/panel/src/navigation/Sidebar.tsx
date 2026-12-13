@@ -1,17 +1,18 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   Activity,
+  ArrowUpCircle,
   Building2,
   Check,
   ChevronsUpDown,
   Globe,
-  History,
-  House,
+  Server,
+  Layers,
   KeyRound,
   LogOut,
   Pin,
   Plus,
-  ScrollText,
+  BookOpen,
   Settings,
   Share2,
   ShieldCheck,
@@ -29,6 +30,7 @@ import { useLiveness, type Liveness } from "../api/events.ts";
 import { nodeIdentityQuery } from "../api/node.ts";
 import { answered, type RemoteData, remoteOf } from "../api/remote.ts";
 import { orgSharesQuery } from "../api/shares.ts";
+import { offeredRelease, systemUpdateQuery } from "../api/system.ts";
 import { NewOrgDialog } from "../org/NewOrgDialog.tsx";
 import { ORG_TAB_LABELS, useOrgTabGates, visibleTabs } from "../org/tabs.ts";
 import { pinnedFirst, togglePin, usePins } from "../pins/pins.ts";
@@ -440,7 +442,7 @@ function ContextCard({ me, org }: { readonly me: Schemas["Me"]; readonly org: st
               <>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => go(node ? paths.node() : paths.node("people"))}>
-                  <Activity />
+                  <Server />
                   Node
                 </DropdownMenuItem>
               </>
@@ -488,6 +490,31 @@ function NavScroll({ children }: { readonly children: ReactNode }) {
   );
 }
 
+/** Reads the last check made by the node. Opening the sidebar never starts an update or a check. */
+function UpdateLink() {
+  const close = useClose();
+  const status = useQuery({ ...systemUpdateQuery, staleTime: 60_000, refetchInterval: 300_000 });
+  if (!status.data || status.isError) return null;
+  const release = offeredRelease(status.data);
+  if (!release) return null;
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <SidebarMenuButton
+          tooltip={`Update to ${release.version}`}
+          render={<Link to={paths.node("system")} onClick={close} />}
+        >
+          <ArrowUpCircle className="text-brand" />
+          <span className="truncate">Update available</span>
+          <span className="ml-auto truncate font-mono text-2xs text-muted-foreground">
+            {release.version}
+          </span>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  );
+}
+
 export function Sidebar({
   me,
   org,
@@ -513,7 +540,7 @@ export function Sidebar({
               {org === null ? null : (
                 <NavItem
                   to={paths.home(org)}
-                  icon={House}
+                  icon={Layers}
                   label="Home"
                   active={route.page === "home" || route.page === "root"}
                 />
@@ -521,14 +548,14 @@ export function Sidebar({
               {org === null ? null : (
                 <NavItem
                   to={paths.history(org)}
-                  icon={History}
+                  icon={Activity}
                   label="Activity"
                   active={route.page === "history"}
                 />
               )}
               <NavItem
                 to={paths.recipes}
-                icon={ScrollText}
+                icon={BookOpen}
                 label="Recipes"
                 active={route.page === "recipes" || route.page === "recipe"}
               />
@@ -539,6 +566,7 @@ export function Sidebar({
         {org === null ? null : <OrgNav org={org} route={route} />}
       </NavScroll>
       <SidebarFooter>
+        {holdsOnNode(me, "node", "full") ? <UpdateLink /> : null}
         <ContextCard me={me} org={org} />
       </SidebarFooter>
     </Frame>

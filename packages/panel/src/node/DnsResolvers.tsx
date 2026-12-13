@@ -47,12 +47,12 @@ function ResolversForm({ settings }: { readonly settings: Schemas["DomainSetting
       >
         <CardHeader
           title="Domain DNS checks"
-          description="Every hostname is checked against public DNS before it routes. To let an organisation skip the TXT record, approve its domains in its settings."
+          description="Approve domains in organisation settings to skip TXT verification."
         />
         <CardBody className="flex flex-col gap-4">
           <Field
             label="Fallback DNS resolvers"
-            hint="Asked when a zone's own nameservers cannot be. One to four IP addresses."
+            hint="Enter one to four IP addresses to use when the zone’s nameservers are unreachable."
             error={edit.value.resolvers === "" ? null : problem}
             className="max-w-md"
           >

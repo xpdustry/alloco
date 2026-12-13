@@ -65,6 +65,13 @@ const answer = async (
       ],
     });
   }
+  if (path === "/v1/system/update")
+    return json({
+      supported: true,
+      inProgress: false,
+      needsRecovery: false,
+      available: { version: "1.2.3", upToDate: false },
+    });
   if (path === "/v1/node") return json({ cursor: "c1", node: { name: "xn4", addresses: [] } });
   if (path === "/v1/healthz") return json({ status: "ok", version: "0.9.0", buildId: "b1" });
   if (path.endsWith("/projects")) return json({ cursor: "c1", projects });
@@ -205,6 +212,17 @@ describe("Sidebar (7C)", () => {
     await sidebar.open();
     await until(() => expect(sidebar.items()).toContain("New organisation"));
     await sidebar.unmount();
+  });
+
+  it("links node admins to a checked release without offering it to viewers", async () => {
+    const admin = await mount(meWith({ node: "full" }));
+    await until(() =>
+      expect(admin.host.querySelector('a[href="/node/system"]')?.textContent).toContain("1.2.3"),
+    );
+    await admin.unmount();
+    const viewer = await mount(meWith({ node: "read" }));
+    expect(viewer.host.querySelector('a[href="/node/system"]')).toBeNull();
+    await viewer.unmount();
   });
 
   it("opens the node's health for whoever reads the node", async () => {

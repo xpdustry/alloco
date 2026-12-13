@@ -91,7 +91,7 @@ function LevelToggle({
         aria-pressed={!disabled && pressed}
         aria-label={count === undefined ? look.name : `${look.name}: ${count}`}
         className={cn(
-          "inline-flex size-7 items-center justify-center rounded-md border focus-ring transition-colors select-none focus-visible:border-ring",
+          "inline-flex size-7 items-center justify-center rounded-md border focus-ring transition-colors select-none focus-visible:border-ring pointer-coarse:size-10",
           disabled
             ? "cursor-not-allowed border-border/50 text-muted-foreground/30"
             : pressed
@@ -122,7 +122,7 @@ function LevelToggles({
     !(levels.length === 1 && levels[0] === level);
   const available = LOG_LEVELS.filter((level) => !isDisabled(level));
   return (
-    <div role="group" aria-label="Levels" className="flex shrink-0 gap-1">
+    <div role="group" aria-label="Levels" className="flex shrink-0 gap-1 max-md:mr-auto">
       {LOG_LEVELS.map((level) => {
         const disabled = isDisabled(level);
         return (
@@ -166,7 +166,7 @@ function SearchField({
   return (
     <form
       role="search"
-      className="relative flex min-w-0 flex-1 items-center sm:max-w-sm"
+      className="relative flex min-w-0 flex-1 items-center max-md:basis-full md:max-w-sm"
       onSubmit={(event) => {
         event.preventDefault();
         onRun();
@@ -181,7 +181,7 @@ function SearchField({
         enterKeyHint="search"
         aria-label="Search the log"
         placeholder="Search…"
-        className={cn("h-7 pl-8 text-xs md:text-xs", !empty && "pr-7")}
+        className={cn("h-7 pl-8 text-xs max-md:h-10 max-md:text-base", !empty && "pr-10")}
         value={draft}
         onChange={(event) => onType(event.target.value)}
         onKeyDown={(event) => {
@@ -192,7 +192,7 @@ function SearchField({
         <button
           type="button"
           aria-label="Clear search"
-          className="absolute top-1/2 right-0.5 grid size-6 -translate-y-1/2 place-items-center rounded-md text-muted-foreground focus-ring hover:bg-accent hover:text-foreground"
+          className="absolute top-1/2 right-0.5 grid size-6 -translate-y-1/2 place-items-center rounded-md text-muted-foreground focus-ring hover:bg-accent hover:text-foreground pointer-coarse:size-10"
           onClick={onClear}
         >
           <Icon name="close" className="size-3.5" />
@@ -296,7 +296,7 @@ function Lines({
         {groupLogDays(entries, now).map((group) => (
           <div key={group.key} className="relative">
             {group.heading === null ? null : (
-              <div className="sticky top-11 z-5 flex h-7.5 items-center gap-2 border-b border-l-2 border-b-border border-l-muted-foreground/50 bg-secondary/90 pr-3 pl-2.5 text-2xs backdrop-blur-xs">
+              <div className="sticky top-11 z-5 flex h-7.5 items-center gap-2 border-b border-l-2 border-b-border border-l-muted-foreground/50 bg-secondary/90 pr-3 pl-2.5 text-2xs backdrop-blur-xs max-md:top-25">
                 <Icon name="calendar" className="size-3.5 text-muted-foreground" />
                 <span className="font-semibold text-foreground">{group.heading.label}</span>
                 <span className="text-muted-foreground">{group.heading.date}</span>
@@ -351,22 +351,23 @@ export function LogsTab() {
     <Card>
       <div
         ref={top}
-        className="sticky top-0 z-10 flex h-11 min-w-0 items-center gap-1.5 border-b bg-card px-2 sm:gap-2 sm:px-2.5"
+        className="sticky top-0 z-10 flex h-11 min-w-0 items-center gap-2 border-b bg-card px-2.5 max-md:h-25 max-md:flex-wrap max-md:gap-y-1 max-md:px-4 max-md:py-1.5"
       >
-        <LevelToggles levels={levels} counts={logs.data?.pages[0]?.counts} onChange={setLevels} />
         <SearchField
           draft={search.draft}
           onType={search.type}
           onRun={search.run}
           onClear={search.clear}
         />
-        <span className="hidden flex-1 sm:block" />
+        <span className="hidden flex-1 md:block" />
+        <LevelToggles levels={levels} counts={logs.data?.pages[0]?.counts} onChange={setLevels} />
         <LogToggles look={look} stamps={false} />
         <Tooltip content="Refresh">
           <Button
             size="icon-sm"
             variant="ghost"
             aria-label="Refresh"
+            className="pointer-coarse:size-10"
             aria-busy={refreshing}
             onClick={() => {
               top.current?.scrollIntoView({ block: "nearest" });
