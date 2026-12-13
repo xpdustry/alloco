@@ -626,9 +626,15 @@ export const run = Effect.fn("Updater.run")(function* (options: RunOptions) {
   const found = yield* UpdateRecord.read(options.dataDir);
   if (Option.isSome(found)) {
     const record = found.value;
-    if (!UpdateRecord.isFinal(record.stage)) yield* refuseElsewhere(options.dataDir, record);
-    const current = yield* runOf(options, record.settingsFile, record.deadlineSeconds);
-    if (!UpdateRecord.isFinal(record.stage)) {
+    const finished = UpdateRecord.isFinal(record.stage);
+    if (!finished) yield* refuseElsewhere(options.dataDir, record);
+    // A prior update may have run inside a container with a different data mount.
+    const current = yield* runOf(
+      options,
+      finished ? options.settingsFile : record.settingsFile,
+      record.deadlineSeconds,
+    );
+    if (!finished) {
       if (options.target !== undefined && !sameTarget(record, options.target)) {
         return yield* UpdateRefused.make({
           detail: `Update ${record.updateId} to ${record.to.version} is ${record.stage}. Run \`alloco update resume\` to finish it first.`,

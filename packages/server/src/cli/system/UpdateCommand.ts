@@ -246,7 +246,7 @@ const resumeUpdate = Effect.fn("UpdateCommand.resumeUpdate")(function* (
   yield* Console.error(resuming(left));
   const record = yield* Updater.run({
     dataDir: args.dataDir,
-    settingsFile: left.settingsFile,
+    settingsFile: `${args.dataDir}/launch.json`,
     deadlineSeconds: Option.getOrUndefined(args.deadlineSeconds),
     container: left.from.name,
   });

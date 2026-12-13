@@ -524,7 +524,10 @@ describe("Updater", () => {
       const settingsFile = "/elsewhere/data/launch.json";
       yield* UpdateRecord.write(node.dataDir, { ...left, settingsFile });
       const before = containers.calls();
-      yield* stops(runOnce({ target: undefined }), `cannot find the recorded settings at ${settingsFile}`);
+      yield* stops(
+        runOnce({ target: undefined }),
+        `cannot find the recorded settings at ${settingsFile}`,
+      );
       assert.deepStrictEqual(containers.calls(), before);
       const kept = yield* recordedAt("running");
       assert.deepStrictEqual(kept, { ...left, settingsFile });
@@ -562,6 +565,19 @@ describe("Updater", () => {
       assert.notInclude(String(exit), UpdateRecord.SETTINGS_COPY);
       assert.notInclude(String(exit), "NotFound");
       yield* untouched;
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("cleans up a completed update even if the updater saw the data mount elsewhere", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      const done = yield* finishes(runOnce(), "done");
+      yield* UpdateRecord.write(node.dataDir, {
+        ...done,
+        settingsFile: "/elsewhere/data/launch.json",
+      });
+      yield* finishes(runOnce({ target: undefined }), "done");
+      yield* swapped;
     }).pipe(Effect.provide(world)),
   );
 
