@@ -17,22 +17,25 @@ import { isRunning, KindTile, unitView } from "../units/UnitState.tsx";
 
 type Unit = Schemas["Unit"];
 
-const percent = (part: number) => `${Math.round(part * 100)}%`;
+function UsagePercent({ part }: { readonly part: number | undefined }) {
+  const tone = part === undefined ? undefined : usageValueTone(part);
+  return (
+    <span className={cn("font-mono", tone, tone && "font-bold")}>
+      {part === undefined ? "–" : `${Math.round(part * 100)}%`}
+    </span>
+  );
+}
 
 function MobileMetrics({ name, live }: { readonly name: string; readonly live: Live }) {
   return (
     <div className="-mx-4 mt-1 grid min-h-5 grid-cols-3 items-center text-xs tabular-nums">
       <span className="flex items-center gap-1.5 pl-4">
         <span className="text-muted-foreground">CPU</span>
-        <span className={cn("font-mono", live.cpu !== undefined && usageValueTone(live.cpu))}>
-          {live.cpu === undefined ? "–" : percent(live.cpu)}
-        </span>
+        <UsagePercent part={live.cpu} />
       </span>
       <span className="flex items-center gap-1.5 pl-2">
         <span className="text-muted-foreground">Memory</span>
-        <span className={cn("font-mono", live.memory !== undefined && usageValueTone(live.memory))}>
-          {live.memory === undefined ? "–" : percent(live.memory)}
-        </span>
+        <UsagePercent part={live.memory} />
       </span>
       <div className="flex justify-end pr-4">
         <NetworkRate name={name} rate={live.rate}>

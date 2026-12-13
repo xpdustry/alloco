@@ -9,6 +9,7 @@ import { applyEvent } from "../api/events.ts";
 import { keys } from "../api/keys.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { Fleet } from "../projects/Fleet.tsx";
+import { MobileServerList } from "../projects/MobileServerList.tsx";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { primaryAddress, type Address } from "./Addresses.tsx";
 import { STALE_MS } from "./freshness.ts";
@@ -147,6 +148,25 @@ describe("ServerCard", () => {
     const redirect = { ...domain, text: "old.example.com", redirects: true };
     expect(primaryAddress([failed, pending, redirect, domain])).toBe(domain);
     expect(primaryAddress([pending])).toBe(pending);
+  });
+
+  it("emphasises high CPU and memory independently in compact rows until usage drops", async () => {
+    const unit = server("unt_pressure");
+    feed(unit.id, 0, { cpuCores: 1.5, memoryBytes: 1.9 * Bytes.GiB });
+    const host = await mount(<MobileServerList org={ORG} units={[unit]} />);
+    const warning = host.querySelector(".text-warning-foreground");
+    const critical = host.querySelector(".text-destructive-foreground");
+    expect(warning?.textContent).toBe("75%");
+    expect(critical?.textContent).toBe("95%");
+    expect(warning?.classList.contains("font-bold")).toBe(true);
+    expect(critical?.classList.contains("font-bold")).toBe(true);
+
+    await act(async () => feed(unit.id, 2, { cpuCores: 0.4, memoryBytes: Bytes.GiB }));
+    expect(host.textContent).toContain("20%");
+    expect(host.textContent).toContain("50%");
+    expect(
+      host.querySelector(".text-warning-foreground, .text-destructive-foreground, .font-bold"),
+    ).toBeNull();
   });
 
   it("keeps a sorted fleet in place as readings change, then expires stalled readings", async () => {
