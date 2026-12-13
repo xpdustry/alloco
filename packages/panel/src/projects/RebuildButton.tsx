@@ -18,11 +18,13 @@ export function RebuildButton({
   org,
   build,
   linked = false,
+  onStarted,
   ...props
 }: Omit<ComponentProps<typeof GatedButton>, "gate" | "onClick" | "loading"> & {
   readonly org: string;
   readonly build: Schemas["Build"];
   readonly linked?: boolean;
+  readonly onStarted?: (id: string) => void;
 }) {
   const project = build.projectId;
   const gate = useCapability({ action: "build.create", targets: { project } });
@@ -40,7 +42,8 @@ export function RebuildButton({
         loading={create.isPending}
         onClick={() =>
           create.mutate(rebuildOf(build), {
-            onSuccess: () =>
+            onSuccess: (accepted) => {
+              if (accepted) onStarted?.(accepted.buildId);
               toast(
                 "success",
                 "Rebuild started",
@@ -51,7 +54,8 @@ export function RebuildButton({
                       onClick: () => navigate(paths.project(org, project, "builds")),
                     }
                   : undefined,
-              ),
+              );
+            },
           })
         }
       >

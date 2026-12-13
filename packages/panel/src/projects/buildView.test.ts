@@ -7,9 +7,11 @@ import {
   buildFormProblems,
   changeArg,
   EMPTY_BUILD,
+  failureReason,
   filledArgs,
   isBuildable,
   removeArg,
+  sourceName,
   type ArgDraft,
 } from "./buildView.ts";
 
@@ -119,5 +121,26 @@ describe("a new build's form", () => {
         NPM_TOKEN: { value: null, secret: true },
       }),
     ).toBe("2 (1 secret)");
+  });
+});
+
+describe("build history", () => {
+  it("keeps the host visible outside GitHub", () => {
+    expect(sourceName("https://github.com/acme/web.git/")).toBe("acme/web");
+    expect(sourceName("https://git.example.com/acme/web.git")).toBe("git.example.com/acme/web");
+  });
+
+  it("prefers an actionable BuildKit error over the generic heading", () => {
+    expect(
+      failureReason("The build failed.\n#11 \u001b[31mERROR: missing file\u001b[0m\nfooter"),
+    ).toBe("missing file");
+    expect(failureReason("The build failed.\n#11 1.423 ERROR: missing file")).toBe("missing file");
+    expect(
+      failureReason(
+        "https://git.example.com/repo at dev could not be fetched.\nfatal: missing ref",
+      ),
+    ).toBe("fatal: missing ref");
+    expect(failureReason("The build failed.\nno clear error")).toBe("The build failed.");
+    expect(failureReason("Disk full.\r\nERROR: interrupted")).toBe("Disk full.");
   });
 });

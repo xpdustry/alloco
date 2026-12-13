@@ -1,5 +1,6 @@
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { toast } from "../ui/Toaster.tsx";
 import { api, read, send, useAction, type Schemas } from "./client.ts";
 import { roots } from "./keys.ts";
 
@@ -126,9 +127,10 @@ export const useCreateBuild = (
 export const useCancelBuild = (project: string) =>
   useAction(
     (build: string) =>
-      send(api.POST("/v1/builds/{buildId}/cancel", { params: { path: { buildId: build } } })),
+      read(api.POST("/v1/builds/{buildId}/cancel", { params: { path: { buildId: build } } })),
     {
-      success: "Build cancelled",
+      after: (result) =>
+        toast("info", isActive(result.state) ? "Cancellation requested" : "Build already finished"),
       invalidates: (build) => [buildsKey(project), buildLogKey(build)],
     },
   );

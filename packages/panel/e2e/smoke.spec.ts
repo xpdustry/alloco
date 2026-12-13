@@ -2980,6 +2980,117 @@ test("keeps the next build argument's secret masked, and focus in the list, as r
   await expect(add).toBeFocused();
 });
 
+test(
+  "opens the new build log and searches its output",
+  { tag: "@mobile" },
+  async ({ page, request }) => {
+    const node = await other(request);
+    const repo = `acme/log-${Date.now().toString(36)}`;
+    await page.route("**/v1/builds/*/log*", (route) =>
+      route.fulfill({
+        json: {
+          entries: [
+            { seq: 1, text: "Resolve base image" },
+            { seq: 2, text: "Base \u001b[33mimage\u001b[0m loaded" },
+          ],
+          next: 2,
+          epoch: "test",
+          reset: false,
+          done: true,
+        },
+      }),
+    );
+    await openHome(page);
+    await page.goto(`/o/${node.org}/projects/${node.project}/builds`);
+    await page.getByRole("button", { name: "New build", exact: true }).click();
+    const form = page.getByRole("dialog", { name: "New build" });
+    await form.getByLabel(/^(?:public )?repository$/iu).fill(`https://github.com/${repo}`);
+    await form.getByRole("button", { name: "Start build" }).click();
+    const sheet = page.getByRole("dialog", { name: repo });
+    const output = sheet.getByRole("log", { name: "Build output" });
+    await expect(output).toContainText("Base image loaded");
+    await expect(sheet.and(page.locator(":focus-within"))).toHaveCount(1);
+    await sheet.getByRole("button", { name: "Find in logs" }).click();
+    await sheet.getByRole("textbox", { name: "Find in logs" }).fill("base image");
+    await expect(sheet.getByRole("search")).toContainText("2 / 2");
+    await expect(output.locator("mark[aria-current]")).toHaveCount(1);
+    await sheet.getByRole("button", { name: "Previous match" }).click();
+    await expect(sheet.getByRole("search")).toContainText("1 / 2");
+    await page.keyboard.press("Escape");
+    await expect(output).toBeVisible();
+    await expect(sheet.getByRole("search")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "New build", exact: true })).toBeFocused();
+    await expect(
+      page.getByRole("button", { name: new RegExp(`View log for .*${repo}`, "u") }),
+    ).toBeVisible();
+  },
+);
+
+test(
+  "keeps a build running until cancellation is confirmed",
+  { tag: "@mobile" },
+  async ({ page, request }) => {
+    const node = await other(request);
+    const id = "bld_01j0qp00000000000000000001";
+    const build: components["schemas"]["Build"] = {
+      id,
+      projectId: node.project,
+      repository: "https://github.com/acme/demo",
+      ref: "main",
+      context: ".",
+      dockerfile: "Dockerfile",
+      args: {},
+      commit: null,
+      integrationId: null,
+      imageId: null,
+      imageBytes: null,
+      imageAvailable: false,
+      state: "running",
+      error: null,
+      operationId: "op_01j0qp00000000000000000001",
+      actor: "system",
+      createdAt: new Date().toISOString(),
+      finishedAt: null,
+    };
+    let requests = 0;
+    await page.route(`**/v1/projects/${node.project}/builds`, (route) =>
+      route.fulfill({ json: { cursor: "1:1", builds: [build] } }),
+    );
+    await page.route(`**/v1/builds/${id}/log*`, (route) =>
+      route.fulfill({
+        json: {
+          entries: route.request().url().includes("after=") ? [] : [{ seq: 41, text: "Building…" }],
+          next: 41,
+          epoch: "test",
+          reset: false,
+          done: false,
+        },
+      }),
+    );
+    await page.route(`**/v1/builds/${id}/cancel`, (route) => {
+      requests++;
+      return route.fulfill({ json: build });
+    });
+    await openHome(page);
+    await page.goto(`/o/${node.org}/projects/${node.project}/builds`);
+    await page.getByRole("button", { name: /View log for .*acme\/demo/u }).click();
+    const sheet = page.getByRole("dialog", { name: /acme\/demo/u });
+    await expect(sheet.getByText(/Showing the latest/u)).toBeVisible();
+    const cancel = sheet.getByRole("button", { name: "Cancel build" });
+    await cancel.click();
+    const confirm = page.getByRole("alertdialog");
+    await confirm.getByRole("button", { name: "Keep build" }).click();
+    await expect(confirm).toHaveCount(0);
+    expect(requests).toBe(0);
+    await cancel.click();
+    await confirm.getByRole("button", { name: "Cancel build" }).click();
+    await expect(sheet.getByRole("button", { name: "Cancelling…" })).toBeDisabled();
+    expect(requests).toBe(1);
+  },
+);
+
 test("says why a rebuild was refused", async ({ page, request, refusals }) => {
   const node = await other(request);
   const builds = `/v1/projects/${node.project}/builds`;
@@ -3008,8 +3119,19 @@ test("says why a rebuild was refused", async ({ page, request, refusals }) => {
   );
   await openHome(page);
   await page.goto(`/o/${node.org}/projects/${node.project}/builds`);
-  const row = page.getByRole("row").filter({ hasText: "acme/rebuild" }).first();
-  await row.getByRole("button", { name: "Rebuild", exact: true }).click();
+  await page
+    .getByRole("button", { name: /View log for .*acme\/rebuild/u })
+    .first()
+    .click();
+  const sheet = page.getByRole("dialog", { name: /acme\/rebuild/u });
+  await sheet.getByText("Build details").click();
+  await expect(sheet.getByText("TOKEN")).toBeVisible();
+  await expect(sheet).not.toContainText("s3cret");
+  const rebuilding = page.waitForRequest(
+    (req) => req.method() === "POST" && pathOf(req.url()) === builds,
+  );
+  await sheet.getByRole("button", { name: "Rebuild", exact: true }).click();
+  expect((await rebuilding).postDataJSON()).toMatchObject({ argsFrom: made.buildId });
   await expect(
     page.getByRole("region", { name: "Notifications" }).getByText("The repository moved."),
   ).toBeVisible();

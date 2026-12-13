@@ -177,7 +177,7 @@ function ProjectView({
   );
   const panes: Readonly<Record<ProjectTab, () => ReactNode>> = {
     servers: withUnits((each) => <Servers org={org} project={project} units={each} />),
-    builds: () => <BuildsTab org={org} project={project.id} />,
+    builds: () => <BuildsTab key={project.id} org={org} project={project.id} />,
     volumes: () => <Volumes org={org} project={project.id} />,
     variables: () => (
       <VariablesPanel key={project.id} owner={{ kind: "project", id: project.id }} />

@@ -397,6 +397,19 @@
     transparent
   );
 }
+/* Builds stack the Git ref under the repository until both fit side by side. */
+@utility grid-cols-build-details {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+@utility grid-cols-build {
+  grid-template-columns: 1.75rem minmax(0, 1fr) auto 1rem;
+}
+@utility grid-cols-build-medium {
+  grid-template-columns: 1.75rem minmax(0, 1fr) 6.5rem 5.5rem 5.5rem 1rem;
+}
+@utility grid-cols-build-wide {
+  grid-template-columns: 1.75rem minmax(0, 1.25fr) minmax(0, 1fr) 6.5rem 5.5rem 5.5rem 1rem;
+}
 /* Shared tracks for volume names, mounts, disk usage, backup policies and actions. */
 @utility grid-cols-volume {
   grid-template-columns:

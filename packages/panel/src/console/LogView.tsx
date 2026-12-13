@@ -1,6 +1,6 @@
 /**
  * What every console-like view shares: the wrap and timestamp toggles (remembered per browser),
- * the follow toggle, the scroll area and the monospace line.
+ * the scroll area and the monospace line.
  */
 import { Clock as ClockIcon } from "lucide-react";
 import { useSyncExternalStore, type ReactNode, type RefObject, type UIEventHandler } from "react";
@@ -137,30 +137,6 @@ export function LogToggles({
         </ViewToggle>
       ) : null}
     </>
-  );
-}
-
-/** Same size either way: both labels share one grid cell, so pressing it moves nothing. */
-export function FollowToggle({
-  follow,
-  onFollow,
-}: {
-  readonly follow: boolean;
-  readonly onFollow: (follow: boolean) => void;
-}) {
-  return (
-    <Button
-      size="sm"
-      variant={follow ? "secondary" : "ghost"}
-      aria-pressed={follow}
-      onClick={() => onFollow(!follow)}
-    >
-      <Icon name="arrowDown" />
-      <span className="grid text-left">
-        <span className={cn("col-start-1 row-start-1", !follow && "invisible")}>Following</span>
-        <span className={cn("col-start-1 row-start-1", follow && "invisible")}>Follow</span>
-      </span>
-    </Button>
   );
 }
 

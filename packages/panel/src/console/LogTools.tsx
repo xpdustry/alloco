@@ -22,6 +22,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
 import { useDisplayed } from "../ui/useDisplayed.ts";
 import { LogFind, type LogSearch } from "./LogFind.tsx";
 import { logsText, type LogEntry } from "./logSearch.ts";
@@ -51,6 +52,23 @@ function Options({
   readonly lines: ReadonlyArray<LogEntry>;
   readonly live: ConsoleControls | undefined;
 }) {
+  const copyLogs = () => void copy(logsText(lines), "Logs", () => {});
+  if (!compact && live === undefined) {
+    return (
+      <Tooltip content="Copy logs">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="pointer-coarse:size-10"
+          aria-label="Copy logs"
+          disabled={lines.length === 0}
+          onClick={copyLogs}
+        >
+          <Copy />
+        </Button>
+      </Tooltip>
+    );
+  }
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -103,10 +121,7 @@ function Options({
           </DropdownMenuItem>
         )}
         {compact || live !== undefined ? <DropdownMenuSeparator /> : null}
-        <DropdownMenuItem
-          disabled={lines.length === 0}
-          onClick={() => void copy(logsText(lines), "Logs", () => {})}
-        >
+        <DropdownMenuItem disabled={lines.length === 0} onClick={copyLogs}>
           <Copy /> Copy logs
         </DropdownMenuItem>
         {live === undefined ? null : (
