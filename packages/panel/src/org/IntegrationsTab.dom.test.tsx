@@ -87,13 +87,7 @@ describe("IntegrationsTab", () => {
       expect(tab.provider(name)?.getAttribute("aria-description")).toBe("Not connected");
       expect(tab.provider(name)?.textContent).toBe(name);
     }
-    await tab.unmount();
-  });
-
-  it("keeps planned providers inert", async () => {
-    const tab = await mount();
-    expect(tab.host.textContent).toContain("OIDC sign-in");
-    expect(tab.provider("OIDC sign-in")).toBeNull();
+    expect(tab.host.textContent).not.toContain("Planned");
     await tab.unmount();
   });
 

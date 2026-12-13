@@ -43,10 +43,6 @@ export const PROVIDERS: ReadonlyArray<Provider> = [
   },
 ];
 
-export const PLANNED: ReadonlyArray<{ readonly name: string; readonly purpose: string }> = [
-  { name: "OIDC sign-in", purpose: "External identity providers." },
-];
-
 export interface ProviderState {
   readonly connected: number;
   readonly label: string;

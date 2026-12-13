@@ -12,7 +12,6 @@ import {
 import { ProblemError } from "../api/problem.ts";
 import { useEdit } from "../api/seen.ts";
 import { PasswordInput } from "../auth/PasswordInput.tsx";
-import { Badge } from "../ui/Badge.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { cn } from "../ui/cn.ts";
@@ -42,7 +41,7 @@ import {
   MAX_USERNAME,
   updateOf,
 } from "./integrationDraft.ts";
-import { PLANNED, type Provider, PROVIDERS, providerState } from "./providers.ts";
+import { type Provider, PROVIDERS, providerState } from "./providers.ts";
 
 type Integration = Schemas["Integration"];
 
@@ -545,15 +544,6 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
               gate={gate}
               onConnect={() => setAsking({ kind: "create", provider: provider.kind })}
             />
-          ))}
-          {PLANNED.map(({ name, purpose }) => (
-            <Tooltip key={name} content={purpose} className="col-span-2">
-              <span className="inline-flex items-center gap-2 text-xs text-muted-foreground @2xl:px-2">
-                <Icon name="key" />
-                {name}
-                <Badge tone="outline">Planned</Badge>
-              </span>
-            </Tooltip>
           ))}
         </div>
       </section>
