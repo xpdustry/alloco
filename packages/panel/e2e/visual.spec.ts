@@ -187,6 +187,8 @@ test("keeps what was typed when the organisation is confirmed late @mobile", asy
   });
   // A page in the organisation remembers it, so "/" opens it before the list has answered.
   await page.goto(places.orgPath);
+  await waitUntilSettled(page);
+  await expect(page.getByRole("heading", { name: places.orgName, level: 1 })).toBeVisible();
   await page.goto("/");
   const filter = page.getByRole("textbox", { name: "Filter projects and servers" });
   await filter.fill("pap");
