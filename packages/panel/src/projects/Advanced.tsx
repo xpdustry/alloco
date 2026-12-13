@@ -25,13 +25,13 @@ export function Advanced({
       onOpenChange={setOpen}
       className={cn("flex flex-col gap-3", className)}
     >
-      <Collapsible.Trigger className="group flex w-fit items-center gap-2 rounded-md text-left text-xs text-muted-foreground focus-ring hover:text-foreground">
+      <Collapsible.Trigger className="group flex w-fit max-w-full items-center gap-2 rounded-md text-left text-xs text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-10">
         <Icon
           name="chevronRight"
-          className="size-3.5 transition-transform group-data-[panel-open]:rotate-90"
+          className="size-3.5 shrink-0 transition-transform group-data-[panel-open]:rotate-90"
         />
         <span className="font-medium">Advanced</span>
-        <span className="font-mono text-muted-foreground">{summary}</span>
+        <span className="min-w-0 truncate font-mono text-muted-foreground">{summary}</span>
       </Collapsible.Trigger>
       <Collapsible.Panel className="grid gap-4 sm:grid-cols-3">{children}</Collapsible.Panel>
     </Collapsible.Root>
