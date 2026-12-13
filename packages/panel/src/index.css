@@ -289,8 +289,10 @@
 @utility focus-ring-inset {
   @apply outline-none focus-visible:ring-3 focus-visible:ring-ring/35 focus-visible:ring-inset;
 }
-/* Keep the icon's space reserved. Touch and hybrid devices need a visible hint. */
+/* Keep the icon's space reserved. Touch and hybrid devices need a visible hint. Some phones select
+   text on a single tap to look it up: a tap here copies instead. */
 @utility copy-value {
+  @apply pointer-coarse:select-none;
   @apply cursor-copy focus-ring hover:bg-muted focus-visible:bg-muted motion-safe:transition-colors;
 
   @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {

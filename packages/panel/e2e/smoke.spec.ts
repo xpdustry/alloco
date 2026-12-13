@@ -313,6 +313,8 @@ test(
     if (testInfo.project.use.hasTouch) {
       await expect(icon).toHaveCSS("opacity", "1");
       await address.tap();
+      // A phone's own tap-to-look-up would select it. No engine here does that: check the cause.
+      await expect(address.locator("span").first()).toHaveCSS("user-select", "none");
     } else {
       await page.mouse.move(0, 0);
       await expect(icon).toHaveCSS("opacity", "0");

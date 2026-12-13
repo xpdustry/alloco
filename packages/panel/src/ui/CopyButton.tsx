@@ -167,7 +167,13 @@ export function CopyableValue({
   readonly truncate?: boolean;
   readonly className?: string;
 }) {
-  const { copied, onClick } = useCopy(text, what);
+  const value = useRef<HTMLSpanElement>(null);
+  // A press copies, so it selects nothing unless that fails and leaves copying to the person.
+  const { copied, onClick } = useCopy(text, what, () => {
+    if (value.current === null) return;
+    value.current.style.setProperty("-webkit-user-select", "text");
+    window.getSelection()?.selectAllChildren(value.current);
+  });
   const valueId = useId();
   return (
     <Tooltip
@@ -187,6 +193,7 @@ export function CopyableValue({
         )}
       >
         <span
+          ref={value}
           id={valueId}
           onCopy={
             shown === text
@@ -196,7 +203,10 @@ export function CopyableValue({
                   event.clipboardData.setData("text/plain", text);
                 }
           }
-          className={truncate ? "min-w-0 truncate select-all" : "min-w-0 break-all select-all"}
+          className={cn(
+            "min-w-0 select-text pointer-coarse:select-none",
+            truncate ? "truncate" : "break-all",
+          )}
         >
           {shown}
         </span>

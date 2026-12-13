@@ -107,3 +107,27 @@ it("keeps a one-time value selectable when the clipboard is unavailable", async 
     await act(async () => root.unmount());
   }
 });
+
+it("selects a copied value only when the clipboard is unavailable", async () => {
+  const select = vi.spyOn(Selection.prototype, "selectAllChildren");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const press = () => act(async () => host.querySelector("button")?.click());
+  try {
+    await act(async () =>
+      root.render(
+        <TooltipProvider>
+          <CopyableValue text="paper:25565" what="Address" />
+        </TooltipProvider>,
+      ),
+    );
+    vi.stubGlobal("navigator", { clipboard: { writeText: async () => undefined } });
+    await press();
+    expect(select).not.toHaveBeenCalled();
+    vi.stubGlobal("navigator", {});
+    await press();
+    expect(select).toHaveBeenCalledExactlyOnceWith(host.querySelector("button > span"));
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
