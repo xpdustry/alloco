@@ -57,7 +57,7 @@ function ExpiryField({
   readonly onExpiry: (expiry: Expiry) => void;
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-1.5 pointer-coarse:[&_button]:h-9">
       <span className="text-xs text-muted-foreground">Expires</span>
       <Pills label="Expires" value={expiry} choices={EXPIRIES} onChange={onExpiry} />
       {expiry === "never" ? (
@@ -103,7 +103,8 @@ function TokenBasics({
           <Input
             id={id}
             value={name}
-            placeholder="claude-sandbox"
+            placeholder="laptop"
+            className="pointer-coarse:h-10"
             autoComplete="off"
             disabled={pending}
             onChange={(event) => onName(event.target.value)}
@@ -119,12 +120,44 @@ function TokenBasics({
   );
 }
 
-/** `Config write, Data read`: what a scope holds, or a nudge when it holds nothing yet. */
+/** Show what Node read permits before an owner chooses it, never expand grants by default. */
+function NodeReadHint({
+  tokenId,
+  pending,
+  onAdd,
+}: {
+  readonly tokenId: string | null;
+  readonly pending: boolean;
+  readonly onAdd: () => void;
+}) {
+  const gate = useCapability(
+    checkOf(tokenId, [{ scope: NODE_SCOPE, category: "node", level: "read" }]),
+  );
+  return (
+    <div className="flex items-center gap-2 md:flex-col md:items-start md:border-t md:pt-3">
+      <p className="text-xs text-pretty text-muted-foreground">
+        Node read adds health, logs, activity and builds.
+      </p>
+      <Button
+        size="sm"
+        className="pointer-coarse:h-10"
+        disabled={pending || !gate.allowed}
+        onClick={onAdd}
+      >
+        <Icon name="plus" />
+        Add Node read
+      </Button>
+    </div>
+  );
+}
+
 const reachText = (draft: ScopeDraft) => {
   const held = grantedOn(draft);
-  return held.length === 0
-    ? "No permissions yet"
-    : held.map((category) => levelText({ category, level: draft.levels[category] })).join(", ");
+  if (held.length === 0) return "No permissions yet";
+  const first = held[0];
+  return first !== undefined && held.length === 1
+    ? levelText({ category: first, level: draft.levels[first] })
+    : `${held.length} permissions`;
 };
 
 function ScopeRow({
@@ -154,7 +187,7 @@ function ScopeRow({
         <button
           type="button"
           aria-pressed={selected}
-          className="flex w-full min-w-0 flex-col items-start gap-0.5 rounded-md py-1.5 pr-8 pl-2.5 text-left focus-ring"
+          className="flex w-full min-w-0 flex-col items-start gap-0.5 rounded-md py-1.5 pr-8 pl-2.5 text-left focus-ring pointer-coarse:pr-13"
           onClick={onPick}
         >
           <span className="w-full truncate text-sm font-medium">{label}</span>
@@ -173,7 +206,7 @@ function ScopeRow({
         size="icon-xs"
         aria-label={`Remove ${label}`}
         disabled={pending}
-        className="absolute top-1.5 right-1.5 text-muted-foreground"
+        className="absolute top-1.5 right-1.5 text-muted-foreground pointer-coarse:size-10"
         onClick={onRemove}
       >
         <Icon name="close" />
@@ -275,7 +308,7 @@ function ScopeList({
       )}
       <Select
         aria-label="Add scope"
-        className="w-full"
+        className="w-full pointer-coarse:h-10"
         placeholder={free ? "Add a scope…" : "Every scope is added"}
         disabled={pending || !free}
         value=""
@@ -315,7 +348,7 @@ function RoleFill({
   return (
     <Select
       aria-label="Fill from role"
-      className="h-7 w-44 shrink-0"
+      className="h-7 w-40 shrink-0 max-sm:w-full pointer-coarse:h-10"
       placeholder="Fill from role…"
       value={matched}
       options={choices}
@@ -352,7 +385,7 @@ function ScopePane({
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-xs text-muted-foreground">
+        <span className="min-w-0 text-xs wrap-anywhere text-muted-foreground">
           Permissions on <span className="font-medium text-foreground">{label}</span>
         </span>
         <RoleFill
@@ -448,15 +481,15 @@ function TokenFooter({
   return (
     <>
       <div className="mr-auto flex min-w-0 flex-col gap-0.5 text-xs">
-        <span className="flex items-center gap-1.5 text-muted-foreground">
+        <span className="hidden items-center gap-1.5 text-muted-foreground sm:flex">
           <Icon name="shield" className="size-3.5 shrink-0" />
           Bounded by your own access.
         </span>
-        <span role="status" className={cn("truncate pl-5", TONES[status.tone])}>
+        <span role="status" className={cn("wrap-anywhere sm:pl-5", TONES[status.tone])}>
           {status.text}
         </span>
       </div>
-      <div className="ml-auto flex items-center gap-2">
+      <div className="ml-auto flex items-center gap-2 max-sm:w-full max-sm:[&_button]:flex-1 pointer-coarse:[&_button]:h-10">
         <Button variant="ghost" disabled={pending} onClick={onClose}>
           Cancel
         </Button>
@@ -512,6 +545,11 @@ function TokenForm({
   const whole = useCapability(formCheckOf(tokenId, grants, regranted));
   const expiresAt = token === null ? expiresAtOf(expiry, now) : null;
   const status = statusOf({ token, name: name.trim(), grants, regranted, whole });
+  const node = drafts.find((draft) => draft.scope === NODE_SCOPE);
+  const offerNode =
+    useMe().node.node !== "none" &&
+    (node === undefined || node.levels.node === "none") &&
+    !kept.some((grant) => grant.scope === NODE_SCOPE);
   const current = drafts.find((draft) => draft.scope === picked) ?? drafts[0];
   return (
     <Dialog
@@ -530,7 +568,7 @@ function TokenForm({
         />
       }
     >
-      <div className="grid grid-cols-1 gap-4 pb-2">
+      <div className="grid grid-cols-1 gap-3 pb-2 md:gap-4">
         <TokenBasics
           token={token}
           name={name}
@@ -540,7 +578,7 @@ function TokenForm({
           onExpiry={setExpiry}
         />
         <div className="flex flex-col gap-4 md:flex-row md:items-start">
-          <div className="flex min-w-0 flex-col gap-3 md:w-60 md:shrink-0">
+          <div className="flex min-w-0 flex-col gap-2 md:w-60 md:shrink-0 md:gap-3">
             <ScopeList
               directory={directory}
               drafts={drafts}
@@ -559,6 +597,25 @@ function TokenForm({
               pending={pending}
               onRemove={(index) => setKept((was) => was.filter((_, at) => at !== index))}
             />
+            {offerNode ? (
+              <NodeReadHint
+                tokenId={tokenId}
+                pending={pending}
+                onAdd={() => {
+                  const next = withScopeLevel(
+                    node ?? { scope: NODE_SCOPE, levels: NO_LEVELS },
+                    "node",
+                    "read",
+                  );
+                  setDrafts(
+                    node === undefined
+                      ? [...drafts, next]
+                      : drafts.map((draft) => (draft === node ? next : draft)),
+                  );
+                  setPicked(NODE_SCOPE);
+                }}
+              />
+            ) : null}
           </div>
           <ScopePane
             directory={directory}

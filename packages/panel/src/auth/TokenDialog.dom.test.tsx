@@ -258,6 +258,23 @@ describe("New token", () => {
     await act(async () => dialog.root.unmount());
   });
 
+  it("keeps node health opt-in and adds just Node read without replacing other grants", async () => {
+    const dialog = await open({ node: NODE_VIEWER });
+    await dialog.named("laptop");
+    await until(() => expect(dialog.button("Add Node read")?.disabled).toBe(false));
+    expect(document.body.textContent).toContain(
+      "Node read adds health, logs, activity and builds.",
+    );
+    await act(async () => dialog.button("Add Node read")?.click());
+    expect(dialog.cell("Node", "Read")?.getAttribute("aria-checked")).toBe("true");
+    expect(dialog.cell("Power", "None")?.getAttribute("aria-checked")).toBe("true");
+    expect(dialog.button("Add Node read")).toBeUndefined();
+    const minted = await dialog.create();
+    expect(minted?.["grants"]).toHaveLength(7);
+    expect(minted?.["grants"]).toContainEqual({ scope: "node", category: "node", level: "read" });
+    await act(async () => dialog.root.unmount());
+  });
+
   it("starts on the node as Node Viewer without an organisation", async () => {
     const dialog = await open({ org: null, node: NODE_VIEWER });
     await until(() => expect(dialog.roleLabel()).toBe("Node Viewer"));

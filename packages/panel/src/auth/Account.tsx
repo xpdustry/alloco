@@ -1,45 +1,51 @@
 import type { Schemas } from "../api/client.ts";
-import { categoriesOf, LEVEL_LABELS, NODE_HOME } from "../org/grid.ts";
-import { Badge } from "../ui/Badge.tsx";
-import { Card, CardBody, Detail } from "../ui/Card.tsx";
+import { NODE_HOME } from "../org/grid.ts";
+import { RoleDetails } from "../org/RoleAccess.tsx";
 import { CopyableId } from "../ui/CopyButton.tsx";
+import { Icon } from "../ui/Icons.tsx";
 import { Page } from "../ui/Page.tsx";
+import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
+import { Button } from "../ui/shadcn/button.tsx";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { Sessions } from "./Sessions.tsx";
 import { Tokens } from "./Tokens.tsx";
 
-/** What the person holds on the whole node, category by category. */
-function NodeLevels({ levels }: { readonly levels: Schemas["Levels"] }) {
-  const held = categoriesOf(NODE_HOME).filter((category) => levels[category.id] !== "none");
-  if (held.length === 0) return <span className="text-muted-foreground">None</span>;
+function NodeAccess({ levels }: { readonly levels: Schemas["Levels"] }) {
   return (
-    <span className="flex flex-wrap gap-1">
-      {held.map((category) => (
-        <Badge key={category.id} tone="outline">
-          {category.label} {LEVEL_LABELS[levels[category.id]].toLowerCase()}
-        </Badge>
-      ))}
-    </span>
+    <Popover>
+      <PopoverTrigger
+        render={<Button variant="outline" aria-label="Node access" className="max-md:h-10" />}
+      >
+        <Icon name="shield" />
+        <span>
+          <span className="max-md:hidden">Node </span>Access
+        </span>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="overflow-y-auto px-3 py-1">
+        <PopoverTitle className="border-b py-2">Node-wide permissions</PopoverTitle>
+        <RoleDetails scope={NODE_HOME} levels={levels} />
+      </PopoverContent>
+    </Popover>
   );
 }
 
 export function Account({ me, org }: { readonly me: Schemas["Me"]; readonly org: string | null }) {
   return (
-    <Page title="Account" description="Manage your active sessions and agent tokens.">
-      <Card>
-        <CardBody>
-          <dl className="grid gap-4 sm:grid-cols-3">
-            <Detail label="Username">{me.person.username}</Detail>
-            <Detail label="Person ID">
-              <CopyableId id={me.person.id} what="Person ID" />
-            </Detail>
-            <Detail label="On the whole node">
-              <NodeLevels levels={me.node} />
-            </Detail>
-          </dl>
-        </CardBody>
-      </Card>
-      <Sessions />
+    <Page
+      headerClassName="flex-row items-center justify-between"
+      title={me.person.username}
+      icon={
+        <Avatar aria-hidden size="lg">
+          <AvatarFallback className="text-base font-semibold">
+            {me.person.username.charAt(0).toUpperCase()}
+          </AvatarFallback>
+        </Avatar>
+      }
+      description={<CopyableId id={me.person.id} what="Person ID" />}
+      actions={<NodeAccess levels={me.node} />}
+    >
       <Tokens org={org} />
+      <Sessions />
     </Page>
   );
 }

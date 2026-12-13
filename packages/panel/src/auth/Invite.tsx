@@ -35,7 +35,7 @@ const placeOf = (invite: Schemas["InvitePreview"]) => {
 
 function Preview({ invite }: { readonly invite: Schemas["InvitePreview"] }) {
   return (
-    <div className="mb-4 rounded-lg border border-border bg-background/40 px-4 py-3 text-sm">
+    <div className="mb-4 border-b pb-4 text-sm wrap-anywhere">
       <p>
         Join <span className="font-medium">{invite.organisationName ?? "this node"}</span> as{" "}
         <span className="font-medium">{invite.roleName}</span>.
@@ -109,6 +109,9 @@ function SignUpForm({ code }: { readonly code: string }) {
           <Input
             id={id}
             autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
+            autoCorrect="off"
             required
             aria-describedby={describedBy}
             aria-invalid={shown(errors.username) !== null || undefined}
@@ -149,7 +152,7 @@ function SignUpForm({ code }: { readonly code: string }) {
         )}
       </Field>
       <ProblemBanner error={signUp.error} />
-      <Button type="submit" variant="default" size="lg" loading={signUp.isPending}>
+      <Button type="submit" variant="brand" size="lg" loading={signUp.isPending}>
         Create account and join
       </Button>
     </form>
@@ -182,9 +185,12 @@ export function AcceptInvite() {
   const [code] = useState(codeOf);
   const accept = useAcceptInvite();
   return (
-    <div className="mx-auto w-full max-w-lg px-4 py-16">
-      <Card className="p-6">
-        <ScreenHeading standalone className="mb-4 text-lg">
+    <div className="mx-auto w-full max-w-lg md:py-16">
+      <Card className="p-4 max-md:mobile-section sm:p-6">
+        <ScreenHeading
+          standalone
+          className="-mx-4 -mt-4 mb-4 flex min-h-20 items-center border-b lake-header px-4 text-xl sm:-mx-6 sm:-mt-6 sm:px-6"
+        >
           You're invited
         </ScreenHeading>
         <WithInvite code={code}>
@@ -193,7 +199,8 @@ export function AcceptInvite() {
           </p>
           <ProblemBanner className="mb-3" error={accept.error} />
           <Button
-            variant="default"
+            variant="brand"
+            className="self-end pointer-coarse:h-11"
             loading={accept.isPending}
             onClick={() => accept.mutate(code, { onSuccess: (made) => void landed(made) })}
           >

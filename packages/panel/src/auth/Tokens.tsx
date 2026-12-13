@@ -8,12 +8,20 @@ import { paths } from "../navigation/router.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
+import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { Time, useNow } from "../ui/Time.tsx";
+import { Button as MenuButton } from "../ui/shadcn/button.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+} from "../ui/shadcn/dropdown-menu.tsx";
+import { formatRelative, useNow } from "../ui/Time.tsx";
 import { GrantChips } from "./GrantChips.tsx";
 import { EditTokenDialog, MintTokenDialog } from "./TokenDialog.tsx";
 import { type GrantDirectory, useGrantDirectory } from "./useGrantDirectory.ts";
@@ -35,8 +43,7 @@ export function RevokeDialog({
       onClose={onClose}
       onConfirm={() => revoke.mutate(token.id, { onSuccess: onClose })}
     >
-      Any client using this token will lose access immediately. Revoked tokens cannot be restored,
-      so you will need to create a new one.
+      Clients using this token will lose access immediately. You can’t undo this.
     </ConfirmDialog>
   );
 }
@@ -68,33 +75,85 @@ function TokenRow({
   readonly onRevoke: () => void;
 }) {
   const now = useNow();
+  const live = isLive(token, now);
   return (
-    <Tr>
-      <Td className="max-w-48 truncate font-medium">
-        <Link to={paths.token(token.id)} className="hover:underline">
-          {token.name}
+    <Tr
+      className={cn(
+        "relative @max-2xl:grid @max-2xl:grid-cols-label-value @max-2xl:gap-y-1 @max-2xl:px-4 @max-2xl:py-2.5 @max-2xl:[&>td]:h-auto @max-2xl:[&>td]:px-0",
+        !live && "text-muted-foreground",
+      )}
+    >
+      <Td className="min-w-0 pl-4 font-medium">
+        <Link
+          to={paths.token(token.id)}
+          className="flex min-w-0 items-center gap-2 outline-none after:absolute after:inset-0 after:z-1 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+        >
+          <Icon name="key" className="size-3.5 text-muted-foreground" />
+          <span className="truncate">{token.name}</span>
         </Link>
       </Td>
-      <Td>
+      <Td className="min-w-0 @max-2xl:col-start-1 @max-2xl:row-start-2">
         <GrantChips directory={directory} grants={token.grants} />
       </Td>
-      <Td className="whitespace-nowrap text-muted-foreground">
-        {token.lastUsedAt === null ? "Never used" : <Time at={token.lastUsedAt} />}
-      </Td>
-      <Td className="whitespace-nowrap text-muted-foreground">
-        {token.expiresAt === null ? "Never" : <Time at={token.expiresAt} />}
-      </Td>
-      <Td className="text-right">
-        {isLive(token, now) ? (
-          <span className="inline-flex gap-1.5">
-            <Button size="sm" variant="ghost" onClick={onEdit}>
-              <Icon name="edit" />
-              Edit
-            </Button>
-            <Button size="sm" variant="destructive" onClick={onRevoke}>
-              Revoke
-            </Button>
+      <Td className="text-xs text-muted-foreground tabular-nums @max-2xl:col-span-2 @max-2xl:row-start-3">
+        {token.lastUsedAt === null ? (
+          "Never used"
+        ) : (
+          <>
+            <span className="@2xl:sr-only">Used </span>
+            <time dateTime={token.lastUsedAt}>{formatRelative(token.lastUsedAt, now)}</time>
+          </>
+        )}
+        {live ? (
+          <span className="ml-3 whitespace-nowrap @2xl:hidden">
+            {token.expiresAt === null ? (
+              "Never expires"
+            ) : (
+              <>
+                Expires{" "}
+                <time dateTime={token.expiresAt}>{formatRelative(token.expiresAt, now)}</time>
+              </>
+            )}
           </span>
+        ) : null}
+      </Td>
+      <Td className="text-xs whitespace-nowrap text-muted-foreground @max-2xl:hidden">
+        {token.expiresAt === null ? (
+          "Never"
+        ) : (
+          <time dateTime={token.expiresAt}>{formatRelative(token.expiresAt, now)}</time>
+        )}
+      </Td>
+      <Td className="pr-4 text-right @max-2xl:col-start-2 @max-2xl:row-span-2 @max-2xl:row-start-1 @max-2xl:pl-2">
+        {live ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <MenuButton
+                  variant="ghost"
+                  size="icon-sm"
+                  className="relative z-2 pointer-coarse:size-10"
+                  aria-label={`Actions for ${token.name}`}
+                />
+              }
+            >
+              <Icon name="more" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem className="pointer-coarse:min-h-11" onClick={onEdit}>
+                <Icon name="edit" />
+                Edit
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="pointer-coarse:min-h-11"
+                variant="destructive"
+                onClick={onRevoke}
+              >
+                <Icon name="trash" />
+                Revoke…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         ) : (
           <TokenState token={token} />
         )}
@@ -111,13 +170,18 @@ export function Tokens({ org }: { readonly org: string | null }) {
   const [revoking, setRevoking] = useState<Schemas["AgentToken"] | null>(null);
   return (
     <>
-      <Card>
+      <Card className="@container">
         <CardHeader
           title="Agent tokens"
-          description="For the CLI, MCP, and scripts. A token can never exceed your own permissions."
+          count={tokens.data?.tokens.length}
           actions={
             directory.places.length === 0 && directory.failure === null ? undefined : (
-              <Button size="sm" variant="default" onClick={() => setMinting(true)}>
+              <Button
+                size="sm"
+                variant="brand"
+                className="pointer-coarse:h-10"
+                onClick={() => setMinting(true)}
+              >
                 <Icon name="plus" />
                 New token
               </Button>
@@ -128,17 +192,20 @@ export function Tokens({ org }: { readonly org: string | null }) {
           {({ tokens: list }) =>
             list.length === 0 ? (
               <EmptyState icon="key" title="No agent tokens yet">
-                Create a token to let an agent or script access your servers with scoped
-                permissions.
+                Choose what the CLI, MCP or a script can access.
               </EmptyState>
             ) : (
               <SortedTable
+                className={cn(
+                  "table-fixed @max-2xl:block @max-2xl:[&_tbody]:block @2xl:[&_td]:h-12 @max-2xl:[&_th]:flex-1 @max-2xl:[&_th]:bg-transparent @max-2xl:[&_th_button]:h-10 @max-2xl:[&_thead]:block @max-2xl:[&_thead_tr]:flex",
+                  list.length === 1 && "@max-2xl:[&_thead]:hidden",
+                )}
                 columns={[
-                  "Name",
-                  "Permissions",
-                  "Last used",
-                  "Expires",
-                  { label: "Actions", hidden: true },
+                  { label: "Name", className: "w-1/4 pl-4" },
+                  { label: "Permissions", className: "@max-2xl:hidden" },
+                  { label: "Last used", className: "w-26" },
+                  { label: "Expires", className: "w-26" },
+                  { label: "Actions", hidden: true, className: "w-21 @max-2xl:hidden" },
                 ]}
                 rows={list}
                 sortBy={TOKEN_SORTS}

@@ -8,11 +8,12 @@ import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
 import { navigate, paths, useRoutePath, useRouteSearch } from "../navigation/router.ts";
-import { LEVEL_LABELS } from "../org/grid.ts";
+import { LEVEL_LABELS, permissionDetail } from "../org/grid.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
+import { CopyableId } from "../ui/CopyButton.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -94,7 +95,7 @@ function ChangeRow({
   return (
     <li
       className={cn(
-        "flex items-start gap-3 px-3 py-2.5",
+        "flex items-start gap-3 py-2.5",
         row.kind === "add" && !row.picked && "opacity-60",
       )}
     >
@@ -146,6 +147,11 @@ function ChangeRow({
             </span>
           ) : null}
         </div>
+        {row.kind === "add" ? (
+          <span className="text-xs text-muted-foreground">
+            {permissionDetail(addition.scope, addition.category, addition.level)}
+          </span>
+        ) : null}
         {row.kind === "above" ? (
           <span className="text-xs text-muted-foreground">
             Your account doesn't have this permission.
@@ -219,7 +225,7 @@ function ExtensionCard({
               {picked.length} selected
             </span>
           </div>
-          <ul className="divide-y divide-border rounded-md border border-border">
+          <ul className="divide-y border-y">
             {rows.map((row) => (
               <ChangeRow
                 key={slotOf(row.change.addition)}
@@ -250,7 +256,7 @@ function ExtensionCard({
             <Icon name="shield" className="size-3.5 shrink-0" />
             Bounded by your own access.
           </span>
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex items-center justify-end gap-2 pointer-coarse:[&_button]:h-10">
             <Button variant="ghost" disabled={update.isPending} onClick={done}>
               Cancel
             </Button>
@@ -302,10 +308,10 @@ function TokenCard({
   return (
     <Card>
       <CardHeader
-        title="Token"
+        title="Agent token"
         actions={
           live ? (
-            <span className="inline-flex gap-1.5">
+            <span className="inline-flex gap-1.5 pointer-coarse:[&_button]:h-10">
               <Button size="sm" variant="ghost" onClick={() => setAsking("edit")}>
                 <Icon name="edit" />
                 Edit
@@ -320,7 +326,7 @@ function TokenCard({
         }
       />
       <CardBody className="flex flex-col gap-4">
-        <dl className="grid gap-4 sm:grid-cols-3">
+        <dl className="grid grid-cols-3 gap-2">
           <Detail label="Created">
             <Time at={token.createdAt} />
           </Detail>
@@ -331,7 +337,7 @@ function TokenCard({
             {token.expiresAt === null ? "Never" : <Time at={token.expiresAt} />}
           </Detail>
         </dl>
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-2 border-t pt-4">
           <span className="text-xs text-muted-foreground">Permissions</span>
           <GrantChips directory={directory} grants={token.grants} all />
         </div>
@@ -358,8 +364,13 @@ export function TokenPage({ token: tokenId }: { readonly token: string }) {
   return (
     <Page
       title={token?.name ?? "Agent token"}
+      description={token ? <CopyableId id={token.id} what="Token ID" /> : undefined}
       eyebrow={
-        <Link to={paths.account} className="hover:underline">
+        <Link
+          to={paths.account}
+          className="inline-flex items-center gap-1 hover:underline max-md:min-h-10"
+        >
+          <Icon name="chevronLeft" className="md:hidden" />
           Account
         </Link>
       }
