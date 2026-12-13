@@ -30,6 +30,10 @@ Forward the control plane over SSH and open the setup link printed by the instal
 ssh -L 4180:127.0.0.1:4180 root@<host>
 ```
 
+## CLI
+
+[Install the standalone Linux CLI](install/cli.md) to manage your node from another machine. Run `alloco self-update --check` to check for a newer CLI.
+
 ## Build
 
 Requires Node 26 and pnpm (`packageManager` in `package.json`).

@@ -1,0 +1,149 @@
+/**
+ * The published `alloco` binaries (`app/BuildCli.ts`), as a standalone CLI sees them: the latest
+ * version from the release manifest, then that version's own binary and checksum, so a release
+ * published between the two requests never mixes them.
+ */
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a streamed SHA-256 has no Effect equivalent, and this zone does not reach crypto/.
+import * as NodeCrypto from "node:crypto";
+import * as NodeSea from "node:sea";
+
+import * as ByteSize from "effect/ByteSize";
+import * as Config from "effect/Config";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
+import { HttpClient, HttpClientRequest, HttpIncomingMessage } from "effect/http";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+
+import * as Releases from "#system/Releases.ts";
+
+import { OfflineFailed } from "./Failure.ts";
+
+const RELEASES_URL = "https://github.com/xpdustry/alloco/releases";
+const MAX_REDIRECTS = 5;
+const MAX_CHECKSUM = ByteSize.kibibytes(1);
+const MAX_BINARY_MIB = 512;
+const CHECKSUM_TIMEOUT = Duration.seconds(10);
+
+export interface StandaloneCli {
+  /** The running binary, symlinks resolved. */
+  readonly path: string;
+  /** Its name among a release's assets. */
+  readonly asset: string;
+}
+
+/** The running standalone binary; none when node runs the CLI, as in the image or a checkout. */
+export const Running = Context.Reference<Option.Option<StandaloneCli>>(
+  "alloco/cli/system/CliRelease/Running",
+  {
+    defaultValue: () =>
+      NodeSea.isSea()
+        ? Option.some({
+            path: process.execPath,
+            // oxlint-disable-next-line alloco/no-global-process-runtime -- which binary this is, fixed when it was built.
+            asset: `alloco-${process.platform}-${process.arch}`,
+          })
+        : Option.none(),
+  },
+);
+
+const failed = (detail: string) => OfflineFailed.make({ detail });
+
+/** GitHub's releases, or a mirror laid out like them. */
+const releasesUrl = Config.NonEmptyString("ALLOCO_RELEASES_URL").pipe(
+  Config.withDefault(RELEASES_URL),
+  Config.map((url) => url.replace(/\/+$/u, "")),
+);
+
+export const latestVersion = Effect.gen(function* () {
+  const releases = yield* releasesUrl;
+  const release = yield* Releases.fetchLatest(`${releases}/latest/download/manifest.json`);
+  return release.manifest.version;
+});
+
+/** Opens a release file, following redirects only to places the release feed may be served from. */
+const open = Effect.fn("CliRelease.open")(function* (url: string) {
+  const http = yield* HttpClient.HttpClient;
+  if (!URL.canParse(url)) return yield* failed(`${url} is not a URL`);
+  let at = new URL(url);
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const problem = Releases.urlProblem(at);
+    if (problem !== undefined) return yield* failed(problem);
+    const response = yield* http
+      .execute(HttpClientRequest.get(at.href))
+      .pipe(Effect.mapError(() => failed(`${at.host} does not answer`)));
+    const location = response.headers["location"];
+    if (response.status >= 300 && response.status < 400 && location !== undefined) {
+      if (!URL.canParse(location, at)) return yield* failed(`${at.host} redirects nowhere`);
+      at = new URL(location, at);
+      continue;
+    }
+    if (response.status === 404) return yield* failed(`the release has no ${url}`);
+    if (response.status !== 200) return yield* failed(`${at.host} answered ${response.status}`);
+    return response;
+  }
+  return yield* failed(`${url} redirected more than ${MAX_REDIRECTS} times`);
+});
+
+/** The digest `sha256sum` printed for `asset`, and for no other file. */
+const checksum = Effect.fn("CliRelease.checksum")(
+  function* (url: string, asset: string) {
+    const response = yield* open(url);
+    const text = yield* response.text.pipe(
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, MAX_CHECKSUM),
+      Effect.mapError(() => failed(`cannot read ${url}`)),
+    );
+    const [digest, name, ...rest] = text.trim().split(/\s+\*?/u);
+    if (
+      digest === undefined ||
+      !/^[0-9a-f]{64}$/u.test(digest) ||
+      name !== asset ||
+      rest.length > 0
+    ) {
+      return yield* failed(`${url} is not a SHA-256 checksum of ${asset}`);
+    }
+    return digest;
+  },
+  Effect.scoped,
+  Effect.timeoutOrElse({
+    duration: CHECKSUM_TIMEOUT,
+    orElse: () => Effect.fail(failed("the release's checksum took too long to download")),
+  }),
+);
+
+/** Writes `version`'s `asset` to `file`, and fails unless it is what was published. */
+export const download = Effect.fn("CliRelease.download")(function* (
+  version: string,
+  asset: string,
+  file: FileSystem.File,
+) {
+  const releases = yield* releasesUrl;
+  const url = `${releases}/download/v${version}/${asset}`;
+  const expected = yield* checksum(`${url}.sha256`, asset);
+  const response = yield* open(url);
+  const hash = NodeCrypto.createHash("sha256");
+  let size = 0;
+  yield* response.stream.pipe(
+    Stream.mapError(() => failed(`the download of ${asset} was cut short`)),
+    Stream.runForEach(
+      Effect.fnUntraced(function* (chunk: Uint8Array) {
+        size += chunk.length;
+        if (size > MAX_BINARY_MIB * 1024 * 1024) {
+          return yield* failed(`${asset} is over ${MAX_BINARY_MIB} MiB`);
+        }
+        hash.update(chunk);
+        yield* file
+          .writeAll(chunk)
+          .pipe(Effect.mapError((error) => failed(`cannot save ${asset}: ${error.message}`)));
+      }),
+    ),
+  );
+  const actual = hash.digest("hex");
+  if (actual !== expected) {
+    return yield* failed(
+      `${asset} ${version} does not match its checksum (expected ${expected}, got ${actual})`,
+    );
+  }
+}, Effect.scoped);

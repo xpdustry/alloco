@@ -19,7 +19,9 @@ import * as Offline from "#cli/recipe/Offline.ts";
 import * as RecipeCommand from "#cli/recipe/RecipeCommand.ts";
 import { installCommand } from "#cli/system/InstallCommand.ts";
 import { recoverCommand } from "#cli/system/RecoverCommand.ts";
+import { selfUpdateCommand } from "#cli/system/SelfUpdateCommand.ts";
 import { updateCommand } from "#cli/system/UpdateCommand.ts";
+import * as UpdateNotice from "#cli/system/UpdateNotice.ts";
 import * as McpServer from "#mcp/Server.ts";
 
 const SESSION_FLAG = "unsafe-person-session";
@@ -97,14 +99,22 @@ const recipeTest = RecipeCommand.testCommand((args) =>
 );
 
 export const command = Commands.root(
-  [mcp, installCommand(), updateCommand(Settings.Json), recoverCommand(Settings.Json)],
+  [
+    mcp,
+    installCommand(),
+    updateCommand(Settings.Json),
+    recoverCommand(Settings.Json),
+    selfUpdateCommand(Settings.Json),
+  ],
   [recipeTest],
 );
 
 export const run = (argv: ReadonlyArray<string>) => Exit.run(command, argv);
 
 if (import.meta.main) {
-  const main = run(process.argv.slice(2)).pipe(
+  const argv = process.argv.slice(2);
+  const main = run(argv).pipe(
+    Effect.tap(() => UpdateNotice.after(argv)),
     Effect.provideService(Logger.LogToStderr, true),
     Effect.provide([NodeServices.layer, NodeHttpClient.layerNodeHttp]),
   );
