@@ -23,20 +23,23 @@ const showSignedIn = Render.answer(Access.SignedIn, (signedIn) => [
 const nodeLevels = (levels: Access.Levels) => {
   const held = Arr.filter(Object.entries(levels), ([, level]) => level !== "none");
   return held.length === 0
-    ? "-"
+    ? "none"
     : Arr.join(
         Arr.map(held, ([category, level]) => `${category} ${level}`),
         ", ",
       );
 };
 
-const showMe = Render.answer(Access.Me, (me) =>
-  Render.fields([
+const showMe = Render.answer(Access.Me, (me) => [
+  ...Render.fields([
     ["person", `${me.person.username} (${me.person.id})`],
     ["node", nodeLevels(me.node)],
     ["via", me.tokenId === null ? `session ${Render.orDash(me.sessionId)}` : `token ${me.tokenId}`],
   ]),
-);
+  ...(me.tokenId !== null && me.node.node === "none"
+    ? ["Node health requires Node read. Request it with `alloco token extend-url --add node:read`."]
+    : []),
+]);
 
 const signIn = Effect.fn("Auth.signIn")(function* (
   connection: Credentials.Connection,

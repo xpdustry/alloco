@@ -2,6 +2,7 @@ import { Access, Ids } from "@alloco/contract";
 import { TokenExtension } from "@alloco/contract/pure";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { EXIT } from "./Exit.ts";
@@ -200,12 +201,13 @@ describe("cli/api token grants", () => {
         "--grant",
         `power:write:${UNIT}`,
       ];
-      const minted = yield* alloco(["token", "mint", "--name", "agent", ...flags], fake);
+      const minted = yield* alloco(["token", "mint", "--name", "agent", "--never", ...flags], fake);
       assert.strictEqual(minted.code, EXIT.ok);
       assert.deepStrictEqual(fake.sent[0]?.body, { name: "agent", grants: GRANTS });
       const shown = `project:${PROJECT}=viewer, node:read, power:write:${UNIT}`;
       assert.deepStrictEqual(minted.out, [
         `minted ${TOKEN} (agent): ${shown}`,
+        "Never expires. Revoke this token when you stop using it.",
         "secret (shown once): alloco_secret",
       ]);
 
@@ -215,6 +217,41 @@ describe("cli/api token grants", () => {
 
       const listed = yield* alloco(["token", "list"], fake);
       assert.include(listed.out[1] ?? "", shown);
+    }),
+  );
+
+  it.effect("defaults to 30 days without expanding the grants or annotating JSON", () =>
+    Effect.gen(function* () {
+      const flags = ["token", "mint", "--name", "agent", "--grant", `project:${PROJECT}=viewer`];
+      const grants = GRANTS.slice(0, 1);
+      const now = yield* DateTime.now;
+      const expiresAt = DateTime.formatIso(DateTime.add(now, { days: 30 }));
+      const token = { ...tokenWire(grants), expiresAt };
+      const fake = node(() => ({ status: 201, json: { token, secret: "example" } }));
+      const ran = yield* alloco(flags, fake);
+      assert.strictEqual(ran.code, EXIT.ok);
+      assert.deepStrictEqual(fake.sent[0]?.body, { name: "agent", grants, expiresAt });
+      assert.include(ran.out.join("\n"), "node:read");
+      const json = yield* alloco([...flags, "--expires-at", AT, "--json"], fake);
+      assert.deepStrictEqual(fake.sent[1]?.body, { name: "agent", grants, expiresAt: AT });
+      const printed = yield* parsed(json.out[0]);
+      assert.deepStrictEqual(printed, { token, secret: "example" });
+      const invalid = yield* alloco([...flags, "--expires-at", AT, "--never"], fake);
+      assert.strictEqual(invalid.code, EXIT.invalid);
+      assert.lengthOf(fake.sent, 2);
+    }),
+  );
+
+  it.effect("explains an absent node grant for a token without promising the owner holds it", () =>
+    Effect.gen(function* () {
+      const fake = node(() => me(TOKEN));
+      const ran = yield* alloco(["auth", "whoami"], fake);
+      assert.include(ran.out.join("\n"), "alloco token extend-url --add node:read");
+      const plain = yield* alloco(
+        ["auth", "whoami"],
+        node(() => me(null)),
+      );
+      assert.notInclude(plain.out.join("\n"), "extend-url");
     }),
   );
 
