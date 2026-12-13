@@ -26,7 +26,9 @@ export function Doorway({
         >
           <div className="mb-4">
             <AllocoLogo open />
-            <ScreenHeading className="mt-4 text-lg">{title}</ScreenHeading>
+            <ScreenHeading standalone className="mt-4 text-lg">
+              {title}
+            </ScreenHeading>
           </div>
           {children}
         </Card>

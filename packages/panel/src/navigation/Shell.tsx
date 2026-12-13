@@ -37,7 +37,12 @@ import {
 import { Button } from "../ui/shadcn/button.tsx";
 import { Kbd } from "../ui/shadcn/kbd.tsx";
 import { Separator } from "../ui/shadcn/separator.tsx";
-import { SidebarInset, SidebarProvider, SidebarTrigger } from "../ui/shadcn/sidebar.tsx";
+import {
+  SidebarInset,
+  SidebarProvider,
+  SidebarTrigger,
+  useIsMobile,
+} from "../ui/shadcn/sidebar.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
@@ -50,6 +55,7 @@ import { holdsOnNode, MeContext } from "./me.ts";
 import { setPalette } from "./palette.ts";
 import { Palette } from "./Palette.tsx";
 import { parseRoute, paths, resolvePath, useRoutePath, type Route } from "./router.ts";
+import { MobileNavigation, ServerJump } from "./ServerJump.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { Stream } from "./Stream.tsx";
 
@@ -284,10 +290,29 @@ function TopBar({
   readonly org: string | null;
   readonly pending: boolean;
 }) {
+  const mobile = useIsMobile();
   const place = usePlaceCrumbs(route);
   const orgs = useQuery(orgsQuery);
   const name = orgs.data?.organisations.find((each) => each.id === org)?.name;
   const current = place.at(-1)?.label ?? sectionOf(route.page, route);
+  if (
+    mobile &&
+    org &&
+    (route.page === "home" ||
+      route.page === "root" ||
+      route.page === "project" ||
+      route.page === "server")
+  ) {
+    return (
+      <>
+        <title>{`${current} - alloco`}</title>
+        <div className="absolute inset-x-0 top-0 z-30 mx-auto w-fit">
+          <LiveNotice />
+        </div>
+        {pending ? <div className="relative">{PENDING_LINE}</div> : null}
+      </>
+    );
+  }
   return (
     <header className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur md:rounded-t-xl">
       <title>{`${current} - alloco`}</title>
@@ -390,6 +415,7 @@ export function Shell({ me }: { readonly me: Schemas["Me"] }) {
 }
 
 function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string }) {
+  const mobile = useIsMobile();
   const shownPath = useDeferredValue(path);
   const route = parseRoute(path);
   const shown = parseRoute(shownPath);
@@ -431,26 +457,29 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
         <Stream key="me" scope="me" cursor={me.cursor} />
         {org === null ? null : <OrgStream key={org} org={org} />}
         <Sidebar me={me} org={org} route={route} />
-        <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
-          <TopBar route={route} org={org} pending={pending} />
-          <main id="main" tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
-            <ScrollArea
-              className="flex-1"
-              viewportClassName="*:flex *:flex-col"
-              viewportRef={viewport}
-            >
-              <div
-                ref={screen}
-                inert={leaving}
-                className={cn("flex min-w-0 flex-1 flex-col", leaving && "pointer-events-none")}
+        <ServerJump org={mobile ? shownOrg : null} route={shown} path={shownPath}>
+          <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+            <TopBar route={shown} org={shownOrg} pending={pending} />
+            <main id="main" tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
+              <ScrollArea
+                className="flex-1"
+                viewportClassName="*:flex *:flex-col"
+                viewportRef={viewport}
               >
-                <Suspense fallback={LOADING_SCREEN}>
-                  {screenOf(shown.page, shown, { me, org: shownOrg })}
-                </Suspense>
-              </div>
-            </ScrollArea>
-          </main>
-        </SidebarInset>
+                <div
+                  ref={screen}
+                  inert={leaving}
+                  className={cn("flex min-w-0 flex-1 flex-col", leaving && "pointer-events-none")}
+                >
+                  <Suspense fallback={LOADING_SCREEN}>
+                    {screenOf(shown.page, shown, { me, org: shownOrg })}
+                  </Suspense>
+                </div>
+              </ScrollArea>
+            </main>
+            {mobile && shownOrg !== null ? <MobileNavigation route={shown} org={shownOrg} /> : null}
+          </SidebarInset>
+        </ServerJump>
         <Palette org={org} />
         <Announcer />
       </SidebarProvider>

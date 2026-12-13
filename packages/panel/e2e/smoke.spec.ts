@@ -109,10 +109,24 @@ const openHome = async (page: Page) => {
   await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
 };
 
+const compact = (page: Page) => (page.viewportSize()?.width ?? 1440) < 768;
+
+const openSurvival = async (page: Page) => {
+  const main = page.getByRole("main");
+  const project = main.getByRole("button", { name: /^survival\b/u });
+  if (compact(page)) {
+    await expect(project).toBeVisible();
+    if ((await project.getAttribute("aria-expanded")) !== "true") await project.click();
+    await main.getByRole("link", { name: "Open survival", exact: true }).click();
+  } else {
+    await main.getByRole("link", { name: "survival", exact: true }).click();
+  }
+  await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
+};
+
 /** From the organisation's home to the seeded game server, the way a person clicks there. */
 const openPaper = async (page: Page) => {
-  await page.getByRole("link", { name: "survival" }).first().click();
-  await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
+  await openSurvival(page);
   await page.getByRole("link", { name: /paper/u }).first().click();
   await expect(page.getByRole("heading", { name: "paper" })).toBeVisible();
 };
@@ -124,7 +138,24 @@ const properties = (page: Page) =>
     .or(page.getByRole("button", { name: "server.properties", exact: true }))
     .first();
 
-const tab = (page: Page, name: string) => page.getByRole("tab", { name, exact: true }).click();
+const section = (page: Page, name: string) =>
+  compact(page)
+    ? page
+        .getByRole("navigation", { name: "Server sections" })
+        .getByRole("button", { name, exact: true })
+    : page.getByRole("tab", { name, exact: true });
+
+const tab = async (page: Page, name: string) => {
+  if (compact(page) && !["Overview", "Console", "Logs", "Files"].includes(name)) {
+    await section(page, "More").click();
+    await page
+      .getByRole("list", { name: "More server sections" })
+      .getByRole("button", { name, exact: true })
+      .click();
+    return;
+  }
+  await section(page, name).click();
+};
 
 const signInAt = async (page: Page, path: string) => {
   // Leave the previous screen before clearing cookies so its pending reads can finish or cancel.
@@ -146,7 +177,9 @@ test("filters projects and opens a matching server from Home @mobile", async ({ 
   await openHome(page);
   const main = page.getByRole("main");
   const filter = main.getByRole("textbox", { name: "Filter projects and servers" });
-  const project = main.getByRole("link", { name: "survival", exact: true });
+  const project = main
+    .getByRole("link", { name: "survival", exact: true })
+    .or(main.getByRole("button", { name: /^survival\b/u }));
   await expect(project).toBeVisible();
   await page.keyboard.press("/");
   await expect(filter).toBeFocused();
@@ -155,7 +188,7 @@ test("filters projects and opens a matching server from Home @mobile", async ({ 
   await filter.press("Escape");
   await expect(project).toBeVisible();
   await filter.fill("PAPER");
-  await expect(main.getByRole("link", { name: /^paper, /u })).toBeVisible();
+  await expect(main.getByRole("link", { name: /^paper(?:, | )/u })).toBeVisible();
   await filter.press("Enter");
   await expect(page.getByRole("heading", { name: "paper", level: 1 })).toBeVisible();
 });
@@ -181,9 +214,11 @@ test("switches server views without losing the filter or sort", async ({ page })
   await expect(table.getByRole("link", { name: "map", exact: true })).toHaveCount(0);
   const servers = main.getByRole("region", { name: "Servers" });
   const card = servers.locator('[data-slot="card"]');
+  const list = servers.getByRole("list");
   for (const width of [820, 390]) {
     await page.setViewportSize({ width, height: 900 });
-    await expect(card.getByRole("link", { name: "paper", exact: true })).toBeVisible();
+    const entries = width < 768 ? list : card;
+    await expect(entries.getByRole("link", { name: "paper", exact: true })).toBeVisible();
     await expect(servers.getByRole("group", { name: "Server view" })).toBeHidden();
     await expect(table).toHaveCount(0);
     await expect(sort).toHaveAttribute("aria-pressed", "true");
@@ -193,9 +228,9 @@ test("switches server views without losing the filter or sort", async ({ page })
   await expect(main.getByText(/No servers match/u)).toBeVisible();
   await main.getByRole("button", { name: "Clear filter" }).click();
   await expect(filter).toBeFocused();
-  await expect(card.getByRole("link", { name: "map", exact: true })).toBeVisible();
+  await expect(list.getByRole("link", { name: "map", exact: true })).toBeVisible();
   await page.reload();
-  await expect(card.getByRole("link", { name: "paper", exact: true })).toBeVisible();
+  await expect(list.getByRole("link", { name: "paper", exact: true })).toBeVisible();
   await expect(table).toHaveCount(0);
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(table).toBeVisible();
@@ -215,7 +250,7 @@ test(
   async ({ page }, testInfo) => {
     await openHome(page);
     const main = page.getByRole("main");
-    await main.getByRole("link", { name: "survival", exact: true }).click();
+    await openSurvival(page);
     const address = main.getByRole("button", { name: "Copy paper:25565, private to project" });
     const icon = address.locator('[data-slot="copy-icon"]');
     await expect(address).toBeVisible();
@@ -279,7 +314,7 @@ test("keeps long server statuses on one line inside their column", async ({ page
     await page.setViewportSize({ width, height: 900 });
     await expect(table).toHaveCount(width < 768 ? 0 : 1);
     const fits = await warning.evaluate((badge) => {
-      const cell = badge.closest('td, [data-slot="card"]')?.getBoundingClientRect();
+      const cell = badge.closest('td, [data-slot="card"], li')?.getBoundingClientRect();
       const bounds = badge.getBoundingClientRect();
       const range = document.createRange();
       if (badge.lastChild === null) return false;
@@ -328,7 +363,7 @@ test("keeps power controls on the unit page and traffic details in both views @m
 }) => {
   await openHome(page);
   const main = page.getByRole("main");
-  await main.getByRole("link", { name: "survival", exact: true }).click();
+  await openSurvival(page);
   const servers = main.getByRole("region", { name: "Servers" });
   if (isMobile) await expect(servers.getByRole("group", { name: "Server view" })).toBeHidden();
   for (const view of isMobile ? ["Card"] : ["Card", "Table"]) {
@@ -344,25 +379,39 @@ test("keeps power controls on the unit page and traffic details in both views @m
     await expect(details).toBeHidden();
   }
   await servers.getByRole("link", { name: "paper", exact: true }).click();
-  const actions = main.getByRole("group", { name: "Server actions" });
-  for (const name of ["Update", "Restart", "Stop", "More actions"]) {
-    await expect(actions.getByRole("button", { name, exact: true }).locator("svg")).toBeVisible();
-  }
   if (isMobile) {
-    await page.evaluate(() => document.fonts.ready);
+    const dock = main.getByRole("region", { name: "Server actions" });
+    await expect(main.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 800 });
-      const buttons = await actions.getByRole("button").evaluateAll((buttons) =>
+      await expect(dock).toBeInViewport();
+      const bounds = await dock.getByRole("button").evaluateAll((buttons) =>
         buttons.map((button) => {
           const { top, right, width, height } = button.getBoundingClientRect();
           return { top, right, width, height };
         }),
       );
-      expect(new Set(buttons.map((button) => button.top)).size).toBe(1);
-      for (const button of buttons) {
+      expect(new Set(bounds.map((button) => button.top)).size).toBe(1);
+      for (const button of bounds) {
         expect(button.right).toBeLessThanOrEqual(width);
         expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(44);
       }
+    }
+    await dock.getByRole("button", { name: "Power actions" }).click();
+    const sheet = page.getByRole("dialog");
+    for (const name of ["Update", "Restart", "Stop"]) {
+      await expect(
+        sheet.getByRole("button", { name, exact: true }).locator("svg").first(),
+      ).toBeVisible();
+    }
+    await sheet.getByRole("button", { name: "Restart", exact: true }).click();
+    await expect(sheet.getByText("Restart paper?")).toBeVisible();
+    await sheet.getByRole("button", { name: "Cancel" }).click();
+    await expect(sheet.getByRole("button", { name: "Restart", exact: true })).toBeVisible();
+  } else {
+    const actions = main.getByRole("group", { name: "Server actions" });
+    for (const name of ["Update", "Restart", "Stop", "More actions"]) {
+      await expect(actions.getByRole("button", { name, exact: true }).locator("svg")).toBeVisible();
     }
   }
 });
@@ -389,7 +438,7 @@ test(
     // Switching tabs keeps the same screen: focus stays on the tab, the title on the server.
     await tab(page, "Console");
     await expect(page).toHaveURL(/\/console$/u);
-    await expect(page.getByRole("tab", { name: "Console", exact: true })).toBeFocused();
+    await expect(section(page, "Console")).toBeFocused();
     await expect(page).toHaveTitle("paper - alloco");
   },
 );
@@ -537,11 +586,16 @@ test(
       .getByText(/^(Running|Stopped|Starting|Stopping)$/u)
       .first();
     await expect(state).toHaveText("Running");
+    const power = page.getByRole("button", { name: "Power actions" });
+    if (compact(page)) await power.click();
     await page.getByRole("button", { name: "Stop", exact: true }).click();
+    if (compact(page)) await page.getByRole("button", { name: "Stop server", exact: true }).click();
     await expect(state).toHaveText("Stopped", { timeout: 20_000 });
     await expect(page.getByRole("log", { name: "Console output" })).toHaveCount(0);
+    if (compact(page)) await power.click();
     await page.getByRole("button", { name: "Start", exact: true }).click();
     await expect(state).toHaveText("Running", { timeout: 20_000 });
+    if (compact(page)) await tab(page, "Console");
     await expect(page.getByRole("log", { name: "Console output" })).toBeVisible();
   },
 );
@@ -553,7 +607,20 @@ test(
     await openHome(page);
     await openPaper(page);
     const output = page.getByRole("log", { name: "Console output" });
-    const command = page.getByLabel("Command");
+    const command = page.getByRole("textbox", { name: "Command", exact: true });
+    if (compact(page)) {
+      const preview = page.getByRole("region", { name: "Console", exact: true });
+      await expect(preview).toBeVisible();
+      await expect(command).toHaveCount(0);
+      await preview.getByRole("link", { name: "Open" }).click();
+      await expect(command).toBeEnabled({ timeout: 20_000 });
+      await expect(section(page, "Console")).toHaveAttribute("aria-current", "page");
+      await page.getByRole("button", { name: "Log options" }).click();
+      await page.getByRole("menuitem", { name: "Unpin from overview" }).click();
+      await tab(page, "Overview");
+      await expect(preview).toHaveCount(0);
+      return;
+    }
     await expect(output).toBeVisible();
     await expect(command).toBeEnabled({ timeout: 20_000 });
     await command.fill("say hello from the overview");
@@ -609,7 +676,7 @@ test("opens the console and sends it a command", { tag: "@mobile" }, async ({ pa
   await openHome(page);
   await openPaper(page);
   await tab(page, "Console");
-  const command = page.getByLabel("Command");
+  const command = page.getByRole("textbox", { name: "Command", exact: true });
   await expect(command).toBeEnabled({ timeout: 20_000 });
   await command.fill("say hello from the smoke");
   await command.press("Enter");
@@ -757,9 +824,59 @@ test(
   },
 );
 
+test("jumps between servers on a phone without carrying over the last run @mobile", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openHome(page);
+  await page
+    .getByRole("navigation", { name: "Main", exact: true })
+    .getByRole("button", { name: "Jump" })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "Jump to server" });
+  const find = dialog.getByRole("textbox", { name: "Find a server or project" });
+  await find.fill("nothing-matches");
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", { configurable: true, value: 510 });
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect
+    .poll(() => dialog.evaluate((el) => el.getBoundingClientRect().bottom))
+    .toBeLessThanOrEqual(511);
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Reflect.deleteProperty(viewport, "height");
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(dialog.getByText("No matching servers")).toBeVisible();
+  await find.fill("PAPER");
+  await expect(dialog.getByRole("link", { name: /paper/u })).toBeVisible();
+  await find.press("Enter");
+  await expect(page.getByRole("heading", { name: "paper", level: 1 })).toBeVisible();
+  await tab(page, "Console");
+  await expect(page).toHaveURL(/\/console$/u);
+  const old = `${page.url()}?crashed=2000-01-01T00:00:00Z`;
+  await page.goto(old);
+  await expect(page.getByText("No saved logs found for that crash.")).toBeVisible();
+  await page
+    .getByRole("button", { name: /Switch server/u })
+    .first()
+    .click();
+  await find.fill("survival");
+  await dialog.getByRole("link", { name: /^map /u }).click();
+  await expect(page).toHaveURL(/\/console$/u);
+  await expect(page.getByRole("heading", { name: "map", level: 1 })).toBeVisible();
+  await expect(page.getByRole("log")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Command", exact: true })).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(old);
+  await expect(dialog).toBeHidden();
+});
+
 test("shows logs without an input for a service", { tag: "@mobile" }, async ({ page }) => {
   await openHome(page);
-  await page.getByRole("link", { name: "survival", exact: true }).first().click();
+  await openSurvival(page);
   await page.getByRole("link", { name: "map", exact: true }).first().click();
   await tab(page, "Logs");
   await expect(page.getByRole("log")).toBeVisible();
@@ -1491,6 +1608,28 @@ test("shows a state change that happened between the server's read and its strea
     .getByText(/^(Running|Stopped|Starting|Stopping)$/u)
     .first();
   await expect(state).toHaveText("Running", { timeout: 20_000 });
+});
+
+test("keeps a variable draft when a phone rotates @mobile", async ({ page, request }) => {
+  const node = await other(request);
+  for (const owner of [`servers/${node.paper}`, `projects/${node.project}`]) {
+    const portrait = { width: 390, height: 844 };
+    await page.setViewportSize(portrait);
+    await page.goto(`/o/${node.org}/${owner}/variables`);
+    await page.getByRole("button", { name: "Add variable", exact: true }).click();
+    const value = page
+      .getByRole("dialog", { name: "Add variable" })
+      .getByLabel("Value", { exact: true });
+    await value.fill("keep me");
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(page.locator('[data-slot="sidebar-trigger"]').first()).toBeVisible();
+    await expect(value).toHaveValue("keep me");
+    await page.setViewportSize(portrait);
+    await expect(page.locator('[data-slot="sidebar-trigger"]')).toHaveCount(0);
+    await expect(value).toHaveValue("keep me");
+    await value.clear();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  }
 });
 
 test("saves a variable once however often Save is pressed, never over a change made meanwhile", async ({

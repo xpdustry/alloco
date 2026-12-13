@@ -95,7 +95,13 @@ function Update({ unit }: { readonly unit: Unit }) {
   );
 }
 
-function RedeployDialog({ unit, onClose }: { readonly unit: Unit; readonly onClose: () => void }) {
+export function RedeployDialog({
+  unit,
+  onClose,
+}: {
+  readonly unit: Unit;
+  readonly onClose: () => void;
+}) {
   const redeploy = useRedeploy(unit.id);
   const running = unit.observedState === "running";
   const image = unit.config?.process?.image ?? "its image";
@@ -198,11 +204,18 @@ function Redeploy({ unit }: { readonly unit: Unit }) {
   );
 }
 
-export function ImageAction({ unit }: { readonly unit: Unit }) {
+export const imageActionKind = (unit: Unit): "update" | "redeploy" | null => {
   const process = unit.config?.process;
   if (process == null) return null;
-  if (unit.kind === "game" && unit.recipeId !== null) return <Update unit={unit} />;
-  return process.buildId === null ? <Redeploy unit={unit} /> : null;
+  if (unit.kind === "game" && unit.recipeId !== null) return "update";
+  return process.buildId === null ? "redeploy" : null;
+};
+
+export function ImageAction({ unit }: { readonly unit: Unit }) {
+  const kind = imageActionKind(unit);
+  if (kind === "update") return <Update unit={unit} />;
+  if (kind === "redeploy") return <Redeploy unit={unit} />;
+  return null;
 }
 
 function BuildRows({ build }: { readonly build: Build }) {
@@ -235,72 +248,100 @@ function BuildRows({ build }: { readonly build: Build }) {
 }
 
 /** What the server runs: its pinned image or build, the recipe it comes from, and how to refresh it. */
-export function ImageCard({ org, unit }: { readonly org: string; readonly unit: Unit }) {
+export function ImageCard({
+  org,
+  unit,
+  flat = false,
+}: {
+  readonly org: string;
+  readonly unit: Unit;
+  readonly flat?: boolean;
+}) {
   const process = unit.config?.process ?? null;
   if (process === null) return null;
-  return <Image org={org} unit={unit} process={process} />;
+  return <Image org={org} unit={unit} process={process} flat={flat} />;
 }
 
 function Image({
   org,
   unit,
   process,
+  flat,
 }: {
   readonly org: string;
   readonly unit: Unit;
   readonly process: Process;
+  readonly flat: boolean;
 }) {
   const build = useBuild(unit, process);
   const staged = unit.config?.pendingRestartReasons.includes("image") === true;
+  const header = (
+    <div
+      className={
+        flat
+          ? "flex min-h-11 flex-wrap items-center justify-between gap-1 px-4 pt-2 pb-1"
+          : "flex min-h-11 flex-wrap items-center justify-between gap-1 border-b px-3 py-1"
+      }
+    >
+      <h2 className="flex items-center gap-2 text-sm font-medium">
+        Image
+        {staged ? (
+          <Badge tone="info" className="whitespace-nowrap">
+            New image staged
+          </Badge>
+        ) : null}
+      </h2>
+      {unit.kind === "game" && unit.recipeId !== null ? null : build !== undefined ? (
+        <RebuildButton org={org} build={build} linked />
+      ) : (
+        <Link
+          to={paths.server(org, unit.id, "settings")}
+          className="flex min-h-8 items-center rounded-sm text-xs font-medium text-muted-foreground focus-ring hover:text-foreground"
+        >
+          Change image
+        </Link>
+      )}
+    </div>
+  );
+  const details = (
+    <dl className="grid gap-x-3 gap-y-1 @sm/image:grid-cols-2 @sm/image:gap-y-2">
+      {build === undefined ? (
+        <Row label="Source">
+          <CopyableValue text={process.image} what="Image" truncate />
+        </Row>
+      ) : (
+        <BuildRows build={build} />
+      )}
+      <PinnedDigest digest={process.imageDigest} />
+      {unit.recipeId === null ? null : (
+        <Row label="Recipe">
+          <RecipeLink recipe={unit.recipeId} />
+        </Row>
+      )}
+      {process.buildId === null ? null : (
+        <Row label="Build">
+          <Link
+            to={paths.project(org, unit.projectId, "builds")}
+            className="min-w-0 truncate font-mono text-xs underline-offset-4 hover:underline"
+          >
+            {process.buildId}
+          </Link>
+        </Row>
+      )}
+    </dl>
+  );
+  if (flat) {
+    return (
+      <section aria-label="Image" className="min-w-0">
+        {header}
+        <div className="@container/image px-4 pt-1 pb-4">{details}</div>
+      </section>
+    );
+  }
   return (
     <Card className="min-w-0">
-      <div className="flex min-h-11 flex-wrap items-center justify-between gap-1 border-b px-3 py-1">
-        <h2 className="flex items-center gap-2 text-sm font-medium">
-          Image
-          {staged ? (
-            <Badge tone="info" className="whitespace-nowrap">
-              New image staged
-            </Badge>
-          ) : null}
-        </h2>
-        {unit.kind === "game" && unit.recipeId !== null ? null : build !== undefined ? (
-          <RebuildButton org={org} build={build} linked />
-        ) : (
-          <Link
-            to={paths.server(org, unit.id, "settings")}
-            className="flex min-h-8 items-center rounded-sm text-xs font-medium text-muted-foreground focus-ring hover:text-foreground"
-          >
-            Change image
-          </Link>
-        )}
-      </div>
-      <CardBody className="@container/image px-3 py-2">
-        <dl className="grid gap-x-3 gap-y-1 @sm/image:grid-cols-2 @sm/image:gap-y-2">
-          {build === undefined ? (
-            <Row label="Source">
-              <CopyableValue text={process.image} what="Image" truncate />
-            </Row>
-          ) : (
-            <BuildRows build={build} />
-          )}
-          <PinnedDigest digest={process.imageDigest} />
-          {unit.recipeId === null ? null : (
-            <Row label="Recipe">
-              <RecipeLink recipe={unit.recipeId} />
-            </Row>
-          )}
-          {process.buildId === null ? null : (
-            <Row label="Build">
-              <Link
-                to={paths.project(org, unit.projectId, "builds")}
-                className="min-w-0 truncate font-mono text-xs underline-offset-4 hover:underline"
-              >
-                {process.buildId}
-              </Link>
-            </Row>
-          )}
-        </dl>
-      </CardBody>
+      {header}
+      <CardBody className="@container/image px-3 py-2">{details}</CardBody>
     </Card>
   );
 }

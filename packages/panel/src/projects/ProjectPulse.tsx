@@ -42,7 +42,7 @@ function Kpi({
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "group flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2 py-2 text-left focus-ring transition-colors hover:bg-muted/50 @xl:px-4 @xl:py-3",
+        "group flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2 py-2 text-left focus-ring transition-colors hover:bg-muted/50 max-md:rounded-none md:@xl:px-4 md:@xl:py-3",
         active && "bg-muted hover:bg-muted",
       )}
     >
@@ -51,7 +51,7 @@ function Kpi({
         {coverage === null ? null : (
           <span className="text-2xs tabular-nums">
             {coverage}
-            <span className="hidden @lg:inline"> reporting</span>
+            <span className="hidden md:@lg:inline"> reporting</span>
           </span>
         )}
         <Arrow
@@ -70,7 +70,7 @@ function Kpi({
         {coverage === null ? null : <span className="sr-only">{coverage} reporting, </span>}
         <span
           className={cn(
-            "shrink-0 text-xs font-semibold tracking-tight whitespace-nowrap @xs:text-sm @md:text-lg",
+            "shrink-0 text-xs font-semibold tracking-tight whitespace-nowrap md:@xs:text-sm @sm:text-sm md:@md:text-lg",
             valueClassName,
           )}
         >
@@ -105,7 +105,7 @@ export function PulseStrip({
     <div
       role="group"
       aria-label="Sort servers"
-      className="grid grid-cols-3 gap-1 rounded-xl bg-card p-1 ring-1 ring-foreground/10"
+      className="grid grid-cols-3 max-md:divide-x max-md:border-b max-md:bg-card/50 md:gap-1 md:rounded-xl md:bg-card md:p-1 md:ring-1 md:ring-foreground/10"
     >
       <Kpi
         label="CPU"

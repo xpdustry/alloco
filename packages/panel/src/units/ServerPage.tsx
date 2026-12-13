@@ -18,7 +18,14 @@ import { interactive } from "../console/LogView.tsx";
 import { FilesTab } from "../files/FilesTab.tsx";
 import { HistoryList } from "../history/HistoryList.tsx";
 import { Gone } from "../navigation/Gone.tsx";
-import { navigate, paths, SERVER_TABS, type ServerTab } from "../navigation/router.ts";
+import { Link } from "../navigation/Link.tsx";
+import {
+  navigate,
+  paths,
+  SERVER_TABS,
+  type ServerTab,
+  useSearchParam,
+} from "../navigation/router.ts";
 import { AccessTab } from "../org/AccessTab.tsx";
 import { allOf } from "../org/gates.ts";
 import { Volumes } from "../projects/Volumes.tsx";
@@ -43,6 +50,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/shadcn/select.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tabs, type TabItem } from "../ui/Tabs.tsx";
 import { Duration, Time } from "../ui/Time.tsx";
 import { VariablesPanel } from "../variables/VariablesPanel.tsx";
@@ -55,6 +63,13 @@ import {
 } from "./Addresses.tsx";
 import { ImageAction } from "./ImageCard.tsx";
 import { RANGES, type Range } from "./metrics.ts";
+import {
+  isSecondaryServerTab,
+  MobileMorePane,
+  MobileSectionBar,
+  MobileServerDock,
+  MobileServerHeader,
+} from "./MobileServerChrome.tsx";
 import { NetworkTab } from "./NetworkTab.tsx";
 import { Overview } from "./Overview.tsx";
 import { PowerControls } from "./PowerControls.tsx";
@@ -201,7 +216,7 @@ function Subtitle({ unit, network }: { readonly unit: Unit; readonly network: bo
       {loading ? (
         <span aria-hidden className="h-4 w-32 rounded-sm bg-muted" />
       ) : address === undefined && failure === null ? null : (
-        <div className="flex max-w-full min-w-0 shrink-0 items-center gap-1">
+        <div className="flex max-w-full min-w-0 shrink items-center gap-1">
           {address === undefined ? null : <AddressLine address={address} />}
           {address?.certificate === "failed" ? (
             <span className="shrink-0 text-destructive-foreground">TLS failed</span>
@@ -258,25 +273,47 @@ function TimeRange({
         <Pills label="Time range" choices={choices} value={value} onChange={onChange} />
       </div>
       <div className="@5xl:hidden">
-        <Select
-          value={value}
-          onValueChange={(next) => {
-            if (next !== null) onChange(next);
-          }}
-        >
-          <SelectTrigger aria-label="Time range" className="w-17 text-xs md:text-xs">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent align="end">
-            {choices.map((choice) => (
-              <SelectItem key={choice.value} value={choice.value}>
-                {choice.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <RangeSelect value={value} onChange={onChange} />
       </div>
     </>
+  );
+}
+
+function RangeSelect({
+  compact = false,
+  value,
+  onChange,
+}: {
+  readonly compact?: boolean;
+  readonly value: Range;
+  readonly onChange: (next: Range) => void;
+}) {
+  const choices = Object.values(RANGES);
+  return (
+    <Select
+      value={value}
+      onValueChange={(next) => {
+        if (next !== null) onChange(next);
+      }}
+    >
+      <SelectTrigger
+        aria-label="Time range"
+        className={
+          compact
+            ? "h-10 w-auto shrink-0 border-0 bg-transparent px-1.5 text-xs text-muted-foreground shadow-none hover:text-foreground dark:bg-transparent"
+            : "w-17 text-xs md:text-xs"
+        }
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent align="end">
+        {choices.map((choice) => (
+          <SelectItem key={choice.value} value={choice.value}>
+            {choice.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
@@ -311,6 +348,87 @@ function MoreMenu({ unit }: { readonly unit: Unit }) {
   );
 }
 
+const useSectionNavigation = (org: string, id: string, tab: ServerTab, mobile: boolean) => {
+  const moreOpen = useSearchParam("more") !== null && mobile;
+  const openMore = () => navigate(paths.server(org, id, tab) + "?more");
+  const select = (next: ServerTab | "more") => {
+    if (next === "more") openMore();
+    else if (moreOpen || next !== tab) navigate(paths.server(org, id, next));
+  };
+  return { moreOpen, openMore, select };
+};
+
+function ServerPane({
+  org,
+  unit,
+  tab,
+  gates,
+  range,
+  setRange,
+  mobile,
+  moreOpen,
+  select,
+}: TabProps & {
+  readonly tab: ServerTab;
+  readonly gates: ReturnType<typeof useTabGates>;
+  readonly range: Range;
+  readonly setRange: (range: Range) => void;
+  readonly mobile: boolean;
+  readonly moreOpen: boolean;
+  readonly select: (next: ServerTab) => void;
+}) {
+  if (moreOpen)
+    return (
+      <MobileMorePane org={org} unit={unit} currentTab={tab} gates={gates} onSelectTab={select} />
+    );
+  if (tab === "overview")
+    return (
+      <div
+        className={
+          mobile
+            ? "@container flex min-w-0 flex-1 flex-col"
+            : "@container -mt-2 flex min-w-0 flex-col gap-3"
+        }
+      >
+        {mobile ? (
+          <div className="flex min-h-11 items-center justify-between gap-2 border-b px-4">
+            <Subtitle unit={unit} network={gates.network.allowed} />
+            <RangeSelect compact value={range} onChange={setRange} />
+          </div>
+        ) : null}
+        <Overview
+          org={org}
+          unit={unit}
+          range={range}
+          consoleAllowed={gates.console.allowed}
+          backupsShown={shown(gates.backups)}
+          backupsAllowed={gates.backups.allowed}
+          settingsShown={shown(gates.settings)}
+          mobile={mobile}
+        />
+      </div>
+    );
+  if (shown(gates[tab]))
+    return (
+      <div
+        className={
+          !mobile
+            ? "contents"
+            : tab === "console"
+              ? "flex h-0 min-h-0 grow flex-col"
+              : "@container flex min-w-0 flex-1 flex-col gap-3 p-3"
+        }
+      >
+        {TABS[tab]({ org, unit })}
+      </div>
+    );
+  return (
+    <EmptyState icon="lock" title="You do not have access to this section">
+      {gates[tab].reason}
+    </EmptyState>
+  );
+}
+
 function ServerView({
   org,
   unit,
@@ -320,16 +438,31 @@ function ServerView({
   readonly unit: Unit;
   readonly tab: ServerTab;
 }) {
+  const mobile = useIsMobile();
   const gates = useTabGates(unit);
   const [range, setRange] = useState<Range>("1h");
   // Backups used to live under Volumes: links there from people who only see backups land on them.
   const tab =
     asked === "volumes" && !shown(gates.volumes) && shown(gates.backups) ? "backups" : asked;
+  const { moreOpen, openMore, select } = useSectionNavigation(org, unit.id, tab, mobile);
+  const consoleOpen = !moreOpen && tab === "console" && shown(gates.console);
   const items: ReadonlyArray<TabItem<ServerTab>> = SERVER_TABS.filter((id) => shown(gates[id])).map(
     (id) => ({ id, label: id === "console" && !interactive(unit) ? "Logs" : LABELS[id] }),
   );
   return (
     <Page
+      compactHeader={
+        mobile ? (
+          <MobileServerHeader
+            org={org}
+            unit={unit}
+            tab={tab}
+            moreOpen={moreOpen}
+            gates={gates}
+            onSelectPrimary={select}
+          />
+        ) : null
+      }
       headerClassName="gap-2.5 sm:max-lg:flex-col sm:max-lg:items-start"
       icon={<KindTile unit={unit} size="lg" />}
       title={
@@ -355,28 +488,39 @@ function ServerView({
         </div>
       }
     >
-      <div className="@container -mt-2 flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          <Tabs
-            label="Server sections"
-            items={items}
-            value={tab}
-            onChange={(next) => navigate(paths.server(org, unit.id, next))}
-          />
+      {!mobile ? (
+        <div className="@container -mt-2 flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <Tabs
+              label="Server sections"
+              items={items}
+              value={tab}
+              onChange={(next) => navigate(paths.server(org, unit.id, next))}
+            />
+          </div>
+          {tab === "overview" ? <TimeRange value={range} onChange={setRange} /> : null}
         </div>
-        {tab === "overview" ? <TimeRange value={range} onChange={setRange} /> : null}
-      </div>
-      {tab === "overview" ? (
-        <div className="@container -mt-2 flex min-w-0 flex-col gap-3">
-          <Overview org={org} unit={unit} range={range} consoleAllowed={gates.console.allowed} />
-        </div>
-      ) : shown(gates[tab]) ? (
-        TABS[tab]({ org, unit })
-      ) : (
-        <EmptyState icon="lock" title="You do not have access to this section">
-          {gates[tab].reason}
-        </EmptyState>
-      )}
+      ) : !moreOpen && isSecondaryServerTab(tab) ? (
+        <MobileSectionBar label={LABELS[tab]} onAllSections={openMore} />
+      ) : null}
+      <ServerPane
+        org={org}
+        unit={unit}
+        tab={tab}
+        gates={gates}
+        range={range}
+        setRange={setRange}
+        mobile={mobile}
+        moreOpen={moreOpen}
+        select={select}
+      />
+      {mobile && !consoleOpen ? (
+        <MobileServerDock
+          unit={unit}
+          consoleAllowed={shown(gates.console)}
+          onConsole={() => select("console")}
+        />
+      ) : null}
     </Page>
   );
 }
@@ -392,6 +536,7 @@ export function ServerPage({
 }) {
   const client = useQueryClient();
   const snapshot = useQuery(unitQuery(unit));
+  const mobile = useIsMobile();
   const last = snapshot.data?.unit;
   const gone = (
     <Gone
@@ -407,8 +552,15 @@ export function ServerPage({
   // Short-circuit when this client deleted the server so the page renders Gone instead of loading forever.
   if (deleted(client, unit)) return gone;
   return (
-    <Loaded query={snapshot} gone={gone} className="m-8">
-      {({ unit: loaded }) => <ServerView org={org} unit={loaded} tab={tab} />}
-    </Loaded>
+    <>
+      {mobile && !last ? (
+        <Link to={paths.home(org)} className="flex h-12 items-center px-4 text-sm focus-ring-inset">
+          ← Back to Fleet
+        </Link>
+      ) : null}
+      <Loaded query={snapshot} gone={gone} className="m-8">
+        {({ unit: loaded }) => <ServerView org={org} unit={loaded} tab={tab} />}
+      </Loaded>
+    </>
   );
 }

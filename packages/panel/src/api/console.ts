@@ -12,6 +12,7 @@
 import { queryOptions } from "@tanstack/react-query";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
+import { resetComposerStore } from "../console/composerState.ts";
 import { api, read, type Schemas } from "./client.ts";
 import { ProblemError } from "./problem.ts";
 import { parseJson, typeOf } from "./wire.ts";
@@ -167,6 +168,7 @@ const coolIdle = (keep: number) => {
 /** Closes all open and warm console sockets and clears cached lines on session end. */
 export const forgetConsoles = () => {
   epoch += 1;
+  resetComposerStore();
   cache.clear();
   for (const entry of warm.values()) {
     cool(entry);

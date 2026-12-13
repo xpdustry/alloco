@@ -495,6 +495,10 @@
   right: 1rem;
   bottom: 1rem;
   width: min(22rem, calc(100vw - 2rem));
+  /* Keep the phone's navigation and command bar tappable. */
+  @media (width < 48rem) {
+    bottom: calc(5rem + env(safe-area-inset-bottom));
+  }
 }
 @utility toast-root {
   --gap: 0.625rem;
@@ -746,4 +750,20 @@
       }
     }
   }
+}
+
+@utility mobile-dock {
+  padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
+}
+
+@utility mobile-sheet {
+  max-height: 85dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* Filtering should never pull the search box down behind the keyboard. */
+@utility jump-height {
+  min-height: 85dvh;
 }

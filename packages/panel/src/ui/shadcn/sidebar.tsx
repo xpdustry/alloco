@@ -42,7 +42,7 @@ const subscribeMobile = (onChange: () => void) => {
   return () => query.removeEventListener("change", onChange);
 };
 
-const useIsMobile = () =>
+export const useIsMobile = () =>
   React.useSyncExternalStore(subscribeMobile, () => window.matchMedia(MOBILE_QUERY).matches);
 
 const useSidebar = () => {

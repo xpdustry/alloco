@@ -36,17 +36,19 @@ const claimOnMount = (heading: HTMLHeadingElement | null) => {
   if (now === null || now === document.body) takeFocus(heading);
 };
 
-/** The `h1` of a screen that does not use `Page` (sign-in, setup, invites), focused as it mounts. */
+/** Only screens outside the shell should take focus on initial load. The shell has a skip link. */
 export function ScreenHeading({
+  standalone = false,
   className,
   children,
 }: {
+  readonly standalone?: boolean;
   readonly className?: string | undefined;
   readonly children: ReactNode;
 }) {
   return (
     <h1
-      ref={claimOnMount}
+      ref={standalone ? claimOnMount : claimFocus}
       tabIndex={-1}
       data-page-heading
       className={cn("font-heading tracking-heading outline-none", className)}
@@ -94,7 +96,9 @@ function Heading({
   );
 }
 
+/** Keep the same child tree across rotations, including dialogs and drafts inside the active pane. */
 export function Page({
+  compactHeader,
   title,
   headerClassName,
   eyebrow,
@@ -104,6 +108,7 @@ export function Page({
   children,
 }: {
   readonly title: ReactNode;
+  readonly compactHeader?: ReactNode;
   readonly headerClassName?: string;
   readonly eyebrow?: ReactNode;
   readonly icon?: ReactNode;
@@ -112,18 +117,25 @@ export function Page({
   readonly children: ReactNode;
 }) {
   return (
-    <div className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col gap-6 px-4 pt-6 pb-12 md:px-6">
-      <header
-        className={cn(
-          "flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between",
-          headerClassName,
-        )}
-      >
-        <Heading title={title} eyebrow={eyebrow} description={description} icon={icon} />
-        {actions === undefined ? null : (
-          <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
-        )}
-      </header>
+    <div
+      className={cn(
+        "mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col",
+        !compactHeader && "gap-6 px-4 pt-6 pb-12 md:px-6",
+      )}
+    >
+      {compactHeader || (
+        <header
+          className={cn(
+            "flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between",
+            headerClassName,
+          )}
+        >
+          <Heading title={title} eyebrow={eyebrow} description={description} icon={icon} />
+          {actions === undefined ? null : (
+            <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+          )}
+        </header>
+      )}
       {children}
     </div>
   );

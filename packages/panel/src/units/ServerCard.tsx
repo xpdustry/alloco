@@ -1,5 +1,6 @@
 import { Bytes } from "@alloco/contract/pure";
 import { ArrowDownUp, RotateCcw } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
@@ -89,13 +90,15 @@ export function NetworkRate({
   name,
   rate,
   inTable = false,
+  children,
 }: {
   readonly name: string;
   readonly rate: Rate | null;
   readonly inTable?: boolean;
+  readonly children?: ReactNode;
 }) {
   if (rate === null) {
-    return <span className="font-mono leading-5 text-muted-foreground">–</span>;
+    return children ?? <span className="font-mono leading-5 text-muted-foreground">–</span>;
   }
   const [value, unit] = formatRate(totalRate(rate)).split(" ");
   const label = `Network traffic for ${name}`;
@@ -107,13 +110,18 @@ export function NetworkRate({
         className={cn(
           "relative z-10 inline-flex h-6 shrink-0 items-center gap-1 rounded align-top text-xs whitespace-nowrap text-muted-foreground focus-ring hover:text-foreground aria-expanded:text-foreground",
           inTable ? "-my-0.5" : "-my-1",
+          children && "-my-2 h-10",
         )}
       >
         <span className="sr-only">{label}, </span>
-        {inTable ? null : <ArrowDownUp aria-hidden className="size-3.5" />}
-        <span className="flex items-center gap-1">
-          <span className="font-mono text-foreground">{value}</span> {unit}
-        </span>
+        {children ?? (
+          <>
+            {inTable ? null : <ArrowDownUp aria-hidden className="size-3.5" />}
+            <span className="flex items-center gap-1">
+              <span className="font-mono text-foreground">{value}</span> {unit}
+            </span>
+          </>
+        )}
       </PopoverTrigger>
       <PopoverContent aria-label={label} align="end" className="w-fit px-3 py-2">
         <dl className="grid grid-cols-label-value gap-x-4 gap-y-1 text-xs">

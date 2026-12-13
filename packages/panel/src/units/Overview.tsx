@@ -47,6 +47,7 @@ import {
   type Stat,
   type Range,
 } from "./metrics.ts";
+import { MobileConsolePreview, MobileOverviewLinks } from "./MobileOverviewSections.tsx";
 import { useUnitPower } from "./PowerControls.tsx";
 import { RestartAlert, RestartNotes } from "./RestartNeeded.tsx";
 import { outOfMemory } from "./runs.ts";
@@ -273,13 +274,29 @@ function StatCard({
   chart,
   children,
   warning,
+  flat = false,
 }: {
   readonly label: string;
   readonly detail: string;
   readonly chart: ReactNode;
   readonly children: ReactNode;
   readonly warning?: string | undefined;
+  readonly flat?: boolean;
 }) {
+  if (flat) {
+    return (
+      <div className="flex min-w-0 flex-col bg-card tabular-nums">
+        <div className="flex items-baseline justify-between gap-1 px-3.5 pt-2.5 text-xs text-muted-foreground">
+          <span className="shrink-0 text-foreground/80">{label}</span>
+          <span className={cn("truncate text-2xs", warning)}>{detail}</span>
+        </div>
+        <div className="px-3.5 pt-0.5 pb-1 text-lg leading-6 font-semibold tracking-tight whitespace-nowrap">
+          {children}
+        </div>
+        <div className="mt-auto">{chart}</div>
+      </div>
+    );
+  }
   return (
     <Card className="min-w-0 tabular-nums">
       <div className="flex items-center justify-between gap-1 px-2.5 pt-2 text-xs text-muted-foreground @xl:px-3">
@@ -450,14 +467,16 @@ function IdleUsage({
   quiet,
   space,
   tone,
+  flat = false,
 }: {
   readonly unit: Unit;
   readonly quiet: ReactNode;
   readonly space: string | undefined;
   readonly tone: string | undefined;
+  readonly flat?: boolean;
 }) {
-  return (
-    <Card className="flex-row flex-wrap items-center gap-x-4 gap-y-2 px-3 py-3 text-xs tabular-nums">
+  const content = (
+    <>
       <span className="mr-auto w-full text-muted-foreground @xl:w-auto">{quiet}</span>
       <dl className="flex flex-1 justify-between gap-2 @xl:flex-none @xl:gap-6">
         <div>
@@ -475,6 +494,18 @@ function IdleUsage({
           </div>
         )}
       </dl>
+    </>
+  );
+  if (flat) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-card px-4 py-3 text-xs tabular-nums">
+        {content}
+      </div>
+    );
+  }
+  return (
+    <Card className="flex-row flex-wrap items-center gap-x-4 gap-y-2 px-3 py-3 text-xs tabular-nums">
+      {content}
     </Card>
   );
 }
@@ -501,12 +532,14 @@ function Cards({
   range,
   points,
   plot,
+  flat = false,
 }: {
   readonly unit: Unit;
   readonly current: ReturnType<typeof currentOf>;
   readonly range: Range;
   readonly points: MetricPoints;
   readonly plot: Plot;
+  readonly flat?: boolean;
 }) {
   const cpus = unit.limits.cpuMillis / 1000;
   const memory = unit.limits.memoryMiB * Bytes.MiB;
@@ -531,12 +564,19 @@ function Cards({
   const transfer = [live?.read ?? null, live?.write ?? null];
   const { space, tone, detail } = diskDetails(reading, disk);
   if (!isActive(unit.observedState) && !Object.values(points).some(hasPoints))
-    return <IdleUsage unit={unit} quiet={plot.quiet} space={space} tone={tone} />;
+    return <IdleUsage unit={unit} quiet={plot.quiet} space={space} tone={tone} flat={flat} />;
   return (
-    <div className="grid grid-cols-2 gap-2 @2xl:grid-cols-4 @2xl:gap-3">
+    <div
+      className={
+        flat
+          ? "grid grid-cols-2 gap-px border-b border-border bg-border"
+          : "grid grid-cols-2 gap-2 @2xl:grid-cols-4 @2xl:gap-3"
+      }
+    >
       <StatCard
         label="CPU"
         detail={cores(cpus)}
+        flat={flat}
         chart={
           <Chart
             plot={plot}
@@ -559,6 +599,7 @@ function Cards({
       <StatCard
         label="Memory"
         detail={Bytes.format(memory)}
+        flat={flat}
         chart={
           <Chart
             plot={plot}
@@ -582,6 +623,7 @@ function Cards({
       <StatCard
         label="Network"
         detail="in + out"
+        flat={flat}
         chart={<Chart plot={plot} max={netMax} label="Network I/O" lines={network} />}
       >
         <Transfer label="Network" lines={network} values={throughput} />
@@ -590,6 +632,7 @@ function Cards({
         label="Disk I/O"
         detail={space ?? "read + write"}
         warning={tone}
+        flat={flat}
         chart={<Chart plot={plot} max={ioMax} label="Disk I/O" lines={io} />}
       >
         <Transfer label="Disk" lines={io} values={transfer} disk={detail} />
@@ -598,7 +641,15 @@ function Cards({
   );
 }
 
-function Usage({ unit, range }: { readonly unit: Unit; readonly range: Range }) {
+function Usage({
+  unit,
+  range,
+  flat = false,
+}: {
+  readonly unit: Unit;
+  readonly range: Range;
+  readonly flat?: boolean;
+}) {
   const metrics = useQuery(metricsQuery(unit.id));
   const now = useNow();
   const data = metrics.data?.metrics;
@@ -628,15 +679,17 @@ function Usage({ unit, range }: { readonly unit: Unit; readonly range: Range }) 
       ),
   };
   return (
-    <section aria-label="Usage" className="flex flex-col gap-3">
-      <Cards unit={unit} current={current} range={range} points={points} plot={plot} />
+    <section aria-label="Usage" className={cn("flex flex-col", !flat && "gap-3")}>
+      <Cards unit={unit} current={current} range={range} points={points} plot={plot} flat={flat} />
       {metrics.isError ? (
-        <ProblemBanner
-          error={metrics.error}
-          title="Could not load metrics"
-          onRetry={() => void metrics.refetch()}
-          retrying={metrics.isFetching}
-        />
+        <div className={flat ? "border-b border-border px-4 py-2.5" : undefined}>
+          <ProblemBanner
+            error={metrics.error}
+            title="Could not load metrics"
+            onRetry={() => void metrics.refetch()}
+            retrying={metrics.isFetching}
+          />
+        </div>
       ) : null}
     </section>
   );
@@ -675,15 +728,22 @@ export function Overview({
   unit,
   range,
   consoleAllowed,
+  mobile = false,
+  backupsShown = false,
+  backupsAllowed = false,
+  settingsShown = false,
 }: {
   readonly org: string;
   readonly unit: Unit;
   readonly range: Range;
   readonly consoleAllowed: boolean;
+  readonly mobile?: boolean;
+  readonly backupsShown?: boolean;
+  readonly backupsAllowed?: boolean;
+  readonly settingsShown?: boolean;
 }) {
   const [pinned] = useConsolePin(unit);
-  const preview = consoleAllowed && pinned && isRunning(unit);
-  return (
+  const alerts = (
     <>
       <SetupAlert org={org} unit={unit} />
       <MemoryAlert org={org} unit={unit} />
@@ -692,6 +752,33 @@ export function Overview({
       <WaitingAlert unit={unit} />
       <RestartAlert unit={unit} />
       <RestartNotes unit={unit} />
+    </>
+  );
+  if (mobile) {
+    return (
+      <div className="flex min-w-0 flex-col">
+        <div className="flex flex-col empty:hidden [&>[data-slot=alert]]:rounded-none [&>[data-slot=alert]]:border-x-0 [&>[data-slot=alert]]:border-t-0 [&>[data-slot=alert]]:px-4 [&>[data-slot=alert]]:py-3">
+          {alerts}
+        </div>
+        <Usage unit={unit} range={range} flat />
+        {consoleAllowed && pinned ? (
+          <MobileConsolePreview key={unit.id} org={org} unit={unit} />
+        ) : null}
+        <MobileOverviewLinks
+          org={org}
+          unit={unit}
+          backupsShown={backupsShown}
+          backupsAllowed={backupsAllowed}
+          settingsShown={settingsShown}
+        />
+        <ImageCard org={org} unit={unit} flat />
+      </div>
+    );
+  }
+  const preview = consoleAllowed && pinned && isRunning(unit);
+  return (
+    <>
+      {alerts}
       <Usage unit={unit} range={range} />
       <div className={cn("grid items-start gap-3", preview && "@4xl:grid-cols-3")}>
         {preview ? (

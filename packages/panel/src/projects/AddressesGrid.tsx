@@ -10,7 +10,7 @@ import { Badge } from "../ui/reui/badge.tsx";
 import { type Address, AddressLine, useAddressRead } from "../units/Addresses.tsx";
 import { KindTile } from "../units/UnitState.tsx";
 
-function Reach({ address }: { readonly address: Address }) {
+export function Reach({ address }: { readonly address: Address }) {
   if (address.kind === "domain") {
     if (address.certificate === "failed")
       return <Badge variant="destructive-light">Certificate failed</Badge>;

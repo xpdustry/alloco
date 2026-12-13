@@ -18,7 +18,8 @@ import type { Schemas } from "../api/client.ts";
 import { announce } from "../ui/Announcer.tsx";
 import { cn } from "../ui/cn.ts";
 import { Badge as ReuiBadge } from "../ui/reui/badge.tsx";
-import type { DotTone } from "../ui/StatusDot.tsx";
+import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
+import { Duration } from "../ui/Time.tsx";
 
 type Unit = Schemas["Unit"];
 type UnitState = Schemas["UnitState"];
@@ -164,6 +165,16 @@ export const needsAttention = (unit: Unit) => {
   return tone === "warn" || tone === "danger";
 };
 
+const useAnnounceState = (name: string, label: string) => {
+  const announced = useRef(label);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- tells assistive tech about a state change while the badge is on screen, not the state it mounted with.
+  useEffect(() => {
+    if (announced.current === label) return;
+    announced.current = label;
+    announce(`${name}: ${label}`);
+  }, [name, label]);
+};
+
 export function StateBadge({
   unit,
   className,
@@ -173,13 +184,7 @@ export function StateBadge({
 }) {
   const view = unitView(unit);
   const Glyph = view.icon;
-  const announced = useRef(view.label);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- tells assistive tech about a state change while the badge is on screen, not the state it mounted with.
-  useEffect(() => {
-    if (announced.current === view.label) return;
-    announced.current = view.label;
-    announce(`${unit.name}: ${view.label}`);
-  }, [unit.name, view.label]);
+  useAnnounceState(unit.name, view.label);
   return (
     <ReuiBadge variant={STATE_VARIANT[view.tone]} className={cn("gap-1", className)}>
       <Glyph
@@ -192,5 +197,44 @@ export function StateBadge({
       />
       {view.label}
     </ReuiBadge>
+  );
+}
+
+const PILL_TONE: Readonly<Record<DotTone, string>> = {
+  ok: "bg-success/12 text-success-foreground",
+  busy: "bg-info/12 text-info-foreground",
+  warn: "bg-warning/12 text-warning-foreground",
+  danger: "bg-destructive/15 text-destructive-foreground",
+  idle: "bg-muted text-muted-foreground",
+};
+
+/** Compact rounded pill for the mobile server header, optionally showing elapsed uptime when running. */
+export function StatePill({
+  unit,
+  className,
+}: {
+  readonly unit: Unit;
+  readonly className?: string;
+}) {
+  const view = unitView(unit);
+  const startedAt = isRunning(unit) ? unit.runtime.startedAt : null;
+  useAnnounceState(unit.name, view.label);
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium whitespace-nowrap",
+        PILL_TONE[view.tone],
+        className,
+      )}
+    >
+      <StatusDot tone={view.tone} className="size-1.5" />
+      <span>{view.label}</span>
+      {startedAt === null ? null : (
+        <span className="hidden text-success-foreground/75 @[336px]/header:inline">
+          <span className="sr-only">Uptime </span>
+          <Duration since={startedAt} className="no-underline" />
+        </span>
+      )}
+    </span>
   );
 }

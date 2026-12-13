@@ -6,12 +6,14 @@ import { useSampleHistories } from "../api/events.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { useDisplayed } from "../ui/useDisplayed.ts";
 import { ServerCard } from "../units/ServerCard.tsx";
 import { ServerTable } from "../units/ServerTable.tsx";
 import { pulseOf, sortedBy, type SortKey } from "../units/telemetry.ts";
 import { needsAttention, unitView } from "../units/UnitState.tsx";
+import { MobileServerList } from "./MobileServerList.tsx";
 import { PulseStrip } from "./ProjectPulse.tsx";
 
 const layouts = [
@@ -63,6 +65,7 @@ export function Fleet({
   readonly project: string;
   readonly units: ReadonlyArray<Schemas["Unit"]>;
 }) {
+  const mobile = useIsMobile();
   const key = `alloco:server-view:${project}`;
   const [layout, setLayout] = useState(() => storedLayout(key));
   const viewPicker = useDisplayed();
@@ -102,10 +105,13 @@ export function Fleet({
   };
 
   return (
-    <section className="@container -mt-2 flex min-w-0 flex-col gap-3" aria-label="Servers">
+    <section
+      className="@container flex min-w-0 flex-col max-md:pb-8 md:-mt-2 md:gap-3"
+      aria-label="Servers"
+    >
       <PulseStrip pulse={pulseOf(units, histories)} sort={sort} onSort={rankBy} />
-      <div className="mt-1 flex items-center gap-2 @xl:mt-2">
-        <h2 className="mr-auto hidden items-center gap-2 text-lg font-heading tracking-heading @lg:flex">
+      <div className="flex items-center gap-2 max-md:border-b max-md:px-4 max-md:py-2.5 md:mt-1 md:@xl:mt-2">
+        <h2 className="mr-auto hidden items-center gap-2 text-lg font-heading tracking-heading md:@lg:flex">
           Servers
           <span className="text-sm font-normal text-muted-foreground tabular-nums">
             {shown.length}
@@ -114,23 +120,14 @@ export function Fleet({
         <span className="sr-only" role="status">
           {shown.length > 0 ? serverCount(shown.length) : ""}
         </span>
-        {attention > 0 || urgent ? (
-          <Tooltip content={urgent ? "Show all statuses" : "Show servers that need attention"}>
-            <Button
-              variant="ghost"
-              className="gap-1 px-2 text-warning-foreground aria-pressed:bg-warning/15"
-              aria-label={`Needs attention, ${serverCount(attention)}`}
-              aria-pressed={urgent}
-              onClick={() => filter(query, !urgent)}
-            >
-              <TriangleAlert /> {attention}{" "}
-              <span className="hidden @2xl:inline">need{attention === 1 ? "s" : ""} attention</span>
-            </Button>
-          </Tooltip>
-        ) : null}
+        <AttentionFilter
+          attention={attention}
+          urgent={urgent}
+          toggle={() => filter(query, !urgent)}
+        />
         <QuickFilter
           label="Filter by name or status"
-          className="flex-1 @lg:max-w-60"
+          className="flex-1 max-md:h-10 md:@lg:max-w-60 max-md:[&_button]:size-10"
           value={query}
           onChange={filter}
           onOpenFirst={openFirst}
@@ -158,11 +155,16 @@ export function Fleet({
         </div>
       </div>
       {shown.length === 0 ? (
-        <p role="status" className="py-6 text-center text-sm wrap-anywhere text-muted-foreground">
+        <p
+          role="status"
+          className="px-4 py-6 text-center text-sm wrap-anywhere text-muted-foreground"
+        >
           {urgent && attention === 0
             ? "No servers need attention."
             : `No servers match “${query.trim()}”.`}
         </p>
+      ) : mobile ? (
+        <MobileServerList org={org} units={shown} />
       ) : layout === "table" && viewPicker.displayed ? (
         <ServerTable org={org} units={shown} sort={sort} onSort={rankBy} />
       ) : (
@@ -173,5 +175,37 @@ export function Fleet({
         </div>
       )}
     </section>
+  );
+}
+
+function AttentionFilter({
+  attention,
+  urgent,
+  toggle,
+}: {
+  readonly attention: number;
+  readonly urgent: boolean;
+  readonly toggle: () => void;
+}) {
+  return (
+    <>
+      {" "}
+      {attention > 0 || urgent ? (
+        <Tooltip content={urgent ? "Show all statuses" : "Show servers that need attention"}>
+          <Button
+            variant="ghost"
+            className="gap-1 px-2 text-warning-foreground aria-pressed:bg-warning/15 max-md:h-10"
+            aria-label={`Needs attention, ${serverCount(attention)}`}
+            aria-pressed={urgent}
+            onClick={toggle}
+          >
+            <TriangleAlert /> {attention}{" "}
+            <span className="hidden md:@2xl:inline">
+              need{attention === 1 ? "s" : ""} attention
+            </span>
+          </Button>
+        </Tooltip>
+      ) : null}
+    </>
   );
 }

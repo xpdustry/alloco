@@ -52,6 +52,7 @@ export const useLogViewport = (
   follow: boolean,
   onFollow: (follow: boolean) => void,
   search?: LogSearch,
+  anchorNone = false,
 ) => {
   const viewportRef = useRef<HTMLDivElement>(null);
   const hit = search?.current;
@@ -59,19 +60,42 @@ export const useLogViewport = (
   const pin = follow && !searching;
   const targetKey = hit === undefined ? null : `${hit.seq}/${hit.from}/${hit.to}`;
   const pinnedAt = useRef<number | null>(null);
+  const lastHeight = useRef<number | null>(null);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- disable browser scroll anchoring on mobile console so keyboard resize and tail pinning stay predictable.
+  useLayoutEffect(() => {
+    const box = viewportRef.current;
+    if (box === null || !anchorNone) return;
+    box.style.overflowAnchor = "none";
+    return () => {
+      box.style.overflowAnchor = "";
+    };
+  }, [anchorNone]);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- scroll before paint on resize and when a new line or search hit arrives.
   useLayoutEffect(() => {
     const box = viewportRef.current;
     if (box === null) return;
-    if (targetKey !== null) return observeScrollArea(box, () => reveal(box), false);
+    if (targetKey !== null) {
+      reveal(box);
+      return observeScrollArea(box, () => reveal(box), false);
+    }
     if (!pin) return;
-    return observeScrollArea(box, () => {
+    const pinToBottom = () => {
       box.scrollTop = box.scrollHeight;
       pinnedAt.current = box.scrollTop;
-    });
+      lastHeight.current = box.clientHeight;
+    };
+    pinToBottom();
+    return observeScrollArea(box, pinToBottom);
   }, [pin, targetKey]);
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
     const box = event.currentTarget;
+    if (pin && lastHeight.current !== null && box.clientHeight !== lastHeight.current) {
+      box.scrollTop = box.scrollHeight;
+      pinnedAt.current = box.scrollTop;
+      lastHeight.current = box.clientHeight;
+      return;
+    }
+    lastHeight.current = box.clientHeight;
     if (pin && box.scrollTop === pinnedAt.current) return;
     const bottom = atBottom(box);
     if (bottom !== follow) onFollow(bottom);

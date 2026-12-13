@@ -41,7 +41,7 @@ export const useUnitPower = (unit: string, verb: PowerVerb) => {
   return { run, pending: running === verb, locked: running !== undefined };
 };
 
-const ACTIONS: Readonly<
+export const POWER_ACTIONS: Readonly<
   Record<
     PowerVerb,
     { readonly label: string; readonly icon: IconName; readonly action: Schemas["Action"] }
@@ -53,6 +53,8 @@ const ACTIONS: Readonly<
   "cancel-wait": { label: "Start now", icon: "play", action: "power.start" },
 };
 
+export const isDestructivePower = (verb: PowerVerb) => verb === "stop" || verb === "restart";
+
 const VARIANTS: Readonly<Record<PowerVerb, "default" | "outline">> = {
   start: "default",
   stop: "outline",
@@ -61,7 +63,7 @@ const VARIANTS: Readonly<Record<PowerVerb, "default" | "outline">> = {
 };
 
 function PowerButton({ unit, verb }: { readonly unit: Unit; readonly verb: PowerVerb }) {
-  const { label, icon, action } = ACTIONS[verb];
+  const { label, icon, action } = POWER_ACTIONS[verb];
   const gate = useCapability({ action, targets: { unit: unit.id } });
   const power = useUnitPower(unit.id, verb);
   return (
@@ -80,7 +82,7 @@ function PowerButton({ unit, verb }: { readonly unit: Unit; readonly verb: Power
   );
 }
 
-const verbsFor = (unit: Unit): ReadonlyArray<PowerVerb> => {
+export const verbsFor = (unit: Unit): ReadonlyArray<PowerVerb> => {
   if (unit.observedState === "waiting") return ["cancel-wait", "stop"];
   if (unit.observedState === "running") return ["restart", "stop"];
   return isActive(unit.observedState) ? ["stop"] : ["start"];

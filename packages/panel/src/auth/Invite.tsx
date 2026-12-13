@@ -184,7 +184,9 @@ export function AcceptInvite() {
   return (
     <div className="mx-auto w-full max-w-lg px-4 py-16">
       <Card className="p-6">
-        <ScreenHeading className="mb-4 text-lg">You're invited</ScreenHeading>
+        <ScreenHeading standalone className="mb-4 text-lg">
+          You're invited
+        </ScreenHeading>
         <WithInvite code={code}>
           <p className="mb-3 text-xs text-muted-foreground">
             If you already have a role at this scope, accepting replaces it.

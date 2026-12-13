@@ -8,6 +8,8 @@ export type BackupSelection = string | Schemas["BackupVolume"];
 
 const transfer = (row: Backup) => row.kind === "export" || row.kind === "uploaded";
 
+export const isRestorePoint = (row: Backup) => row.state === "done" && !transfer(row);
+
 interface Filter {
   readonly label: string;
   readonly matches: (row: Backup) => boolean;
@@ -16,7 +18,7 @@ interface Filter {
 const ALL: Filter = { label: "All", matches: () => true };
 const FILTERS: ReadonlyArray<Filter> = [
   ALL,
-  { label: "Restore points", matches: (row) => row.state === "done" && !transfer(row) },
+  { label: "Restore points", matches: isRestorePoint },
   { label: "Problems", matches: (row) => row.state === "failed" || row.state === "missing" },
   { label: "Manual", matches: (row) => row.kind === "manual" },
   { label: "Scheduled", matches: (row) => row.kind === "scheduled" },

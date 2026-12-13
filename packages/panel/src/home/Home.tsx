@@ -26,8 +26,10 @@ import {
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { unitView } from "../units/UnitState.tsx";
+import { MobileFleet, type ShownProject } from "./MobileFleet.tsx";
 import { ProjectTile, summarise, type Summary } from "./ProjectTile.tsx";
 
 function ServerCounts({ summaries }: { readonly summaries: ReadonlyArray<Summary> }) {
@@ -57,14 +59,9 @@ function ServerCounts({ summaries }: { readonly summaries: ReadonlyArray<Summary
   );
 }
 
-interface Shown {
-  readonly summary: Summary;
-  readonly only: ReadonlySet<string> | undefined;
-}
-
-const filter = (summaries: ReadonlyArray<Summary>, needle: string): ReadonlyArray<Shown> => {
+const filter = (summaries: ReadonlyArray<Summary>, needle: string): ReadonlyArray<ShownProject> => {
   if (needle === "") return summaries.map((summary) => ({ summary, only: undefined }));
-  return summaries.flatMap((summary): ReadonlyArray<Shown> => {
+  return summaries.flatMap((summary): ReadonlyArray<ShownProject> => {
     if (summary.project.name.toLowerCase().includes(needle)) return [{ summary, only: undefined }];
     const hits = summary.units.filter((unit) => unit.name.toLowerCase().includes(needle));
     return hits.length > 0 ? [{ summary, only: new Set(hits.map((unit) => unit.id)) }] : [];
@@ -91,10 +88,12 @@ function NewServer({
   org,
   rows,
   loaded,
+  compact = false,
 }: {
   readonly org: string;
   readonly rows: ReadonlyArray<ProjectUnits>;
   readonly loaded: boolean;
+  readonly compact?: boolean;
 }) {
   const looks = useLooks();
   const gates = useCapabilities(
@@ -104,9 +103,16 @@ function NewServer({
   const [only] = allowed;
   if (loaded && rows.length === 0) return <FirstServer org={org} />;
   if (only === undefined) return null;
+  const triggerProps = compact
+    ? ({
+        variant: "ghost",
+        size: "sm",
+        className: "h-9 text-muted-foreground hover:text-foreground",
+      } as const)
+    : ({ variant: "brand" } as const);
   if (allowed.length === 1) {
     return (
-      <Button variant="brand" onClick={() => navigate(paths.newServer(org, only.project.id))}>
+      <Button {...triggerProps} onClick={() => navigate(paths.newServer(org, only.project.id))}>
         <Plus />
         New server
       </Button>
@@ -114,7 +120,7 @@ function NewServer({
   }
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="brand" />}>
+      <DropdownMenuTrigger render={<Button {...triggerProps} />}>
         <Plus />
         New server
       </DropdownMenuTrigger>
@@ -148,7 +154,7 @@ function Tiles({
   onCreateProject,
 }: {
   readonly org: string;
-  readonly shown: ReadonlyArray<Shown>;
+  readonly shown: ReadonlyArray<ShownProject>;
   readonly needle: string;
   readonly query: string;
   readonly total: number;
@@ -202,6 +208,7 @@ function Tiles({
 }
 
 export function Home({ org }: { readonly org: string }) {
+  const mobile = useIsMobile();
   const organisation = useQuery(orgQuery(org));
   const person = useMe().person.id;
   const pins = usePins(person);
@@ -214,6 +221,7 @@ export function Home({ org }: { readonly org: string }) {
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   const shown = filter(summaries, needle);
+  const orgName = organisation.data?.organisation.name ?? "Home";
 
   const openFirst = () => {
     const [first] = shown;
@@ -226,14 +234,29 @@ export function Home({ org }: { readonly org: string }) {
     );
   };
 
-  return (
+  const content = mobile ? (
+    <MobileFleet
+      org={org}
+      orgName={orgName}
+      projects={projects}
+      projectsRead={projectsRead}
+      all={all}
+      summaries={summaries}
+      shown={shown}
+      query={query}
+      needle={needle}
+      onQueryChange={setQuery}
+      onOpenFirst={openFirst}
+      pins={pins}
+      person={person}
+      canCreateProject={createProject.allowed}
+      onCreateProject={() => setAddingProject(true)}
+      newServer={<NewServer org={org} rows={rows} loaded={projects.data !== undefined} compact />}
+    />
+  ) : (
     <Page
       headerClassName="lake-header min-h-18 justify-center sm:min-h-22 rounded-xl px-4 py-2 ring-1 ring-foreground/10 sm:justify-start sm:px-5"
-      title={
-        <span className="text-2xl font-bold tracking-tight sm:text-3xl">
-          {organisation.data?.organisation.name ?? "Home"}
-        </span>
-      }
+      title={<span className="text-2xl font-bold tracking-tight sm:text-3xl">{orgName}</span>}
       description={
         answered(projectsRead) ? (
           <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-medium text-foreground text-shadow-background text-shadow-sm sm:text-sm">
@@ -287,9 +310,14 @@ export function Home({ org }: { readonly org: string }) {
           )}
         </Loaded>
       </section>
+    </Page>
+  );
+  return (
+    <>
+      {content}
       {addingProject ? (
         <NewProjectDialog org={org} onClose={() => setAddingProject(false)} />
       ) : null}
-    </Page>
+    </>
   );
 }

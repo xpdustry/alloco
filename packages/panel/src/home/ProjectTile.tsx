@@ -47,7 +47,7 @@ export const summarise = (
   };
 };
 
-function Highlight({ text, needle }: { readonly text: string; readonly needle: string }) {
+export function Highlight({ text, needle }: { readonly text: string; readonly needle: string }) {
   const at = needle === "" ? -1 : text.toLowerCase().indexOf(needle);
   if (at < 0) return text;
   return (
@@ -61,7 +61,7 @@ function Highlight({ text, needle }: { readonly text: string; readonly needle: s
   );
 }
 
-const SEGMENT: Readonly<Record<DotTone, string>> = {
+export const SEGMENT: Readonly<Record<DotTone, string>> = {
   ok: "bg-success-foreground/75",
   busy: "animate-pulse bg-info motion-reduce:animate-none",
   idle: "bg-muted-foreground/35",

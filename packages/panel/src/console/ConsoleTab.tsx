@@ -1,9 +1,28 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { Check, ChevronDown, CornerDownLeft, Maximize2, Pin, SquareTerminal } from "lucide-react";
-import { useEffect, useId, useState, type KeyboardEvent } from "react";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  CornerDownLeft,
+  Maximize2,
+  Pin,
+  SquareTerminal,
+} from "lucide-react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  type PointerEvent,
+  type RefObject,
+} from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
-import { unitRunsQuery } from "../api/catalog.ts";
+import { recipesQuery, unitRunsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { rowsOf, useConsole, type ConsoleStatus, type Hole } from "../api/console.ts";
 import { Link } from "../navigation/Link.tsx";
@@ -11,6 +30,7 @@ import { navigate, paths, useRoutePath, useSearchParam } from "../navigation/rou
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
+import { cn } from "../ui/cn.ts";
 import { Icon } from "../ui/Icons.tsx";
 import {
   DropdownMenu,
@@ -20,11 +40,21 @@ import {
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
+import { Input } from "../ui/shadcn/input.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { Clock, dayHeading, Time, useNow } from "../ui/Time.tsx";
 import { SavedLogs, type RunSummary } from "../units/RunLogsSheet.tsx";
 import { describeRun, linkedRunOf, type RunDescription, type RunLink } from "../units/runs.ts";
 import { isActive } from "../units/UnitState.tsx";
+import {
+  chipsForRecipe,
+  recallStep,
+  recordComposerSent,
+  setComposerDraft,
+  useComposerState,
+  type CommandChip,
+} from "./composerState.ts";
 import { ConsoleLineRow, HoleRow, RunMarkRow } from "./ConsoleLine.tsx";
 import { useLogSearch, useLogViewport, type LogSearch } from "./LogFind.tsx";
 import { LogTools } from "./LogTools.tsx";
@@ -36,6 +66,7 @@ import {
   useLogLook,
   ViewToggle,
 } from "./LogView.tsx";
+import { useMobileKeyboard } from "./mobileKeyboard.ts";
 import { repliesTo } from "./replies.ts";
 import { withRunMarks } from "./runMarks.ts";
 
@@ -164,6 +195,7 @@ function Output({
   runs,
   wrap,
   stamps,
+  anchorNone = false,
 }: {
   readonly compact?: boolean;
   readonly search?: LogSearch;
@@ -176,8 +208,9 @@ function Output({
   readonly follow: boolean;
   readonly onFollow: (follow: boolean) => void;
   readonly lastRun: { readonly latest: boolean; readonly onOpen: () => void } | null;
+  readonly anchorNone?: boolean;
 }) {
-  const { viewportRef, onScroll, searching } = useLogViewport(follow, onFollow, search);
+  const { viewportRef, onScroll, searching } = useLogViewport(follow, onFollow, search, anchorNone);
   return (
     <LogArea
       compact={compact}
@@ -226,12 +259,6 @@ const RECALL_STEPS = new Map([
   ["ArrowDown", 1],
 ]);
 
-const recallFrom = (sent: ReadonlyArray<string>, recall: number | null, step: number) => {
-  if (recall === null && step > 0) return null;
-  const next = Math.min(Math.max((recall ?? sent.length) + step, 0), sent.length);
-  return { recall: next === sent.length ? null : next, command: sent[next] ?? "" };
-};
-
 const blockOf = (write: Capability, live: boolean, running: boolean) => {
   if (!write.allowed) return write.reason;
   if (!running) return "Start the server to send commands.";
@@ -243,80 +270,296 @@ const placeholderOf = (write: Capability, running: boolean) => {
   return running ? "Type a command" : "Server is stopped";
 };
 
-function CommandBar({
+const keepFocus = (event: PointerEvent<HTMLElement>) => {
+  event.preventDefault();
+};
+
+const NO_CHIPS: ReadonlyArray<CommandChip> = [];
+
+function CommandShortcuts({
+  chips,
+  hasPrevious,
+  hasNext,
+  stepRecall,
+  fillChip,
+}: {
+  readonly chips: ReadonlyArray<CommandChip>;
+  readonly hasPrevious: boolean;
+  readonly hasNext: boolean;
+  readonly stepRecall: (step: number) => void;
+  readonly fillChip: (value: string) => void;
+}) {
+  return (
+    <div
+      role="toolbar"
+      aria-label="Command shortcuts"
+      className="flex items-center gap-1.5 border-t border-border bg-card px-2.5 py-1"
+    >
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="ghost"
+        className="size-9 shrink-0 text-foreground"
+        aria-label="Previous command"
+        disabled={!hasPrevious}
+        onPointerDown={keepFocus}
+        onClick={() => stepRecall(-1)}
+      >
+        <ArrowUp className="size-4" />
+      </Button>
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="ghost"
+        className="size-9 shrink-0 text-foreground"
+        aria-label="Next command"
+        disabled={!hasNext}
+        onPointerDown={keepFocus}
+        onClick={() => stepRecall(1)}
+      >
+        <ArrowDown className="size-4" />
+      </Button>
+      {chips.length > 0 ? (
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {chips.map((chip) => (
+            <Button
+              key={chip.label}
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="h-8 min-w-0 flex-1 rounded-md px-2 font-mono text-xs"
+              onPointerDown={keepFocus}
+              onClick={() => fillChip(chip.insert)}
+            >
+              {chip.label}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const useCommandHistory = (
+  unit: string,
+  mobile: boolean,
+  inputRef: RefObject<HTMLInputElement | null>,
+) => {
+  const { draft: command, sent } = useComposerState(unit);
+  const [recall, setRecall] = useState<number | null>(null);
+  const [stashed, setStashed] = useState("");
+  const placeCaret = (length: number) => {
+    queueMicrotask(() => {
+      const input = inputRef.current;
+      if (input !== null && document.activeElement === input) {
+        input.setSelectionRange(length, length);
+      }
+    });
+  };
+
+  const stepRecall = (step: number) => {
+    const at = recallStep(sent, recall, command, stashed, step);
+    if (at === null) return;
+    setRecall(at.recall);
+    setStashed(at.stashed);
+    setComposerDraft(unit, at.command);
+    if (mobile) {
+      inputRef.current?.focus({ preventScroll: true });
+      placeCaret(at.command.length);
+    }
+  };
+
+  const fillChip = (insert: string) => {
+    setRecall(null);
+    setStashed("");
+    setComposerDraft(unit, insert);
+    inputRef.current?.focus({ preventScroll: true });
+    placeCaret(insert.length);
+  };
+
+  const browse = (event: KeyboardEvent<HTMLInputElement>) => {
+    const step = RECALL_STEPS.get(event.key);
+    if (step === undefined) return;
+    event.preventDefault();
+    stepRecall(step);
+  };
+
+  const clearRecall = () => {
+    setRecall(null);
+    setStashed("");
+  };
+  return { command, sent, recall, fillChip, stepRecall, browse, clearRecall };
+};
+
+const useCommand = ({
   unit,
   live,
   running,
   send,
   onSent,
+  mobile,
 }: {
   readonly unit: string;
   readonly live: boolean;
   readonly running: boolean;
   readonly send: (line: string) => boolean;
   readonly onSent: () => void;
-}) {
+  readonly mobile: boolean;
+}) => {
   const helpId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
   const write = useCapability({ action: "console.write", targets: { unit } });
-  const [command, setCommand] = useState("");
-  const [sent, setSent] = useState<ReadonlyArray<string>>([]);
-  const [recall, setRecall] = useState<number | null>(null);
+  const { command, sent, recall, fillChip, stepRecall, browse, clearRecall } = useCommandHistory(
+    unit,
+    mobile,
+    inputRef,
+  );
   const block = blockOf(write, live, running);
   const disabled = block !== null;
-  const browse = (event: KeyboardEvent<HTMLInputElement>) => {
-    const step = RECALL_STEPS.get(event.key);
-    if (step === undefined) return;
+  const canSend = !disabled && command.trim() !== "";
+  const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const at = recallFrom(sent, recall, step);
-    if (at === null) return;
-    setRecall(at.recall);
-    setCommand(at.command);
+    const line = command.trim();
+    if (disabled || line === "" || !send(line)) return;
+    onSent();
+    recordComposerSent(unit, line);
+    clearRecall();
+    if (mobile) inputRef.current?.focus({ preventScroll: true });
   };
+
+  const handleChange = (value: string) => {
+    clearRecall();
+    setComposerDraft(unit, value.replaceAll(/[\r\n]/gu, ""));
+  };
+
+  const field = {
+    ref: inputRef,
+    "aria-label": "Command",
+    "aria-describedby": block === null ? undefined : helpId,
+    placeholder: placeholderOf(write, running),
+    value: command,
+    disabled,
+    autoComplete: "off",
+    autoCorrect: "off",
+    autoCapitalize: "none",
+    spellCheck: false,
+    enterKeyHint: "send",
+    onKeyDown: browse,
+    onChange: (event: ChangeEvent<HTMLInputElement>) => handleChange(event.target.value),
+  } as const;
+  return { field, disabled, block, helpId, canSend, sent, recall, stepRecall, fillChip, submit };
+};
+
+function CommandBar({
+  unit,
+  live,
+  running,
+  send,
+  onSent,
+  mobile = false,
+  keyboardInset = 0,
+  showAccessory = false,
+  chips = NO_CHIPS,
+  onFocusChange,
+  onInteract,
+}: {
+  readonly unit: string;
+  readonly live: boolean;
+  readonly running: boolean;
+  readonly send: (line: string) => boolean;
+  readonly onSent: () => void;
+  readonly mobile?: boolean;
+  readonly keyboardInset?: number;
+  readonly showAccessory?: boolean;
+  readonly chips?: ReadonlyArray<CommandChip>;
+  readonly onFocusChange?: (focused: boolean) => void;
+  readonly onInteract?: () => void;
+}) {
+  const { field, disabled, block, helpId, canSend, sent, recall, stepRecall, fillChip, submit } =
+    useCommand({ unit, live, running, send, onSent, mobile });
+  const accessoryVisible = showAccessory && !disabled && (chips.length > 0 || sent.length > 0);
+
+  const help =
+    block === null ? null : (
+      <p id={helpId} className="px-1 text-xs text-muted-foreground">
+        {block}
+      </p>
+    );
+  if (mobile) {
+    return (
+      <div className="flex flex-col">
+        {accessoryVisible ? (
+          <CommandShortcuts
+            chips={chips}
+            hasPrevious={sent.length > 0 && recall !== 0}
+            hasNext={recall !== null}
+            stepRecall={stepRecall}
+            fillChip={fillChip}
+          />
+        ) : null}
+        <form
+          className={cn(
+            "flex flex-col gap-1.5 bg-background px-2.5",
+            accessoryVisible ? "pt-1" : "border-t border-border pt-2",
+            keyboardInset > 0 && "pb-2",
+          )}
+          style={
+            keyboardInset > 0
+              ? undefined
+              : { paddingBottom: "calc(0.5rem + env(safe-area-inset-bottom, 0px))" }
+          }
+          onSubmit={submit}
+        >
+          <div className="flex items-center gap-2">
+            <Input
+              {...field}
+              className="h-11 flex-1 font-mono text-base"
+              onFocus={() => {
+                onInteract?.();
+                onFocusChange?.(true);
+              }}
+              onBlur={() => onFocusChange?.(false)}
+              onClick={() => onInteract?.()}
+            />
+            <Button
+              type="submit"
+              variant={canSend ? "brand" : "secondary"}
+              size="icon-lg"
+              aria-label="Send"
+              className="size-11 shrink-0"
+              disabled={!canSend}
+              onPointerDown={keepFocus}
+            >
+              <ArrowUp className="size-4.5" />
+            </Button>
+          </div>
+          {help}
+        </form>
+      </div>
+    );
+  }
+
   return (
-    <form
-      className="flex flex-col gap-1.5 border-t border-border p-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const line = command.trim();
-        if (disabled || line === "" || !send(line)) return;
-        onSent();
-        setSent([...sent.slice(-49), line]);
-        setRecall(null);
-        setCommand("");
-      }}
-    >
+    <form className="flex flex-col gap-1.5 border-t border-border p-2" onSubmit={submit}>
       <InputGroup className="h-9 font-mono pointer-coarse:h-12">
         <InputGroupAddon aria-hidden className="font-mono">
           &gt;
         </InputGroupAddon>
-        <InputGroupInput
-          aria-label="Command"
-          aria-describedby={block === null ? undefined : helpId}
-          className="font-mono"
-          placeholder={placeholderOf(write, running)}
-          value={command}
-          disabled={disabled}
-          onKeyDown={browse}
-          onChange={(event) => setCommand(event.target.value.replaceAll(/[\r\n]/gu, ""))}
-        />
+        <InputGroupInput {...field} className="font-mono" />
         <InputGroupAddon align="inline-end" className="pointer-coarse:py-0">
           <Button
             type="submit"
             variant="ghost"
             size="xs"
             className="font-sans text-muted-foreground pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:px-3"
-            disabled={disabled || command.trim() === ""}
+            disabled={!canSend}
           >
             Send
             <CornerDownLeft />
           </Button>
         </InputGroupAddon>
       </InputGroup>
-      {block === null ? null : (
-        <p id={helpId} className="px-1 text-xs text-muted-foreground">
-          {block}
-        </p>
-      )}
+      {help}
     </form>
   );
 }
@@ -514,6 +757,7 @@ export function ConsolePreview({
       />
       {canType ? (
         <CommandBar
+          key={unit.id}
           unit={unit.id}
           live={status.kind === "live"}
           running={isActive(unit.observedState)}
@@ -530,6 +774,36 @@ const consoleNotice = (status: ConsoleStatus, notice: string | null, missing: bo
   if (status.kind === "closed") return CLOSED[status.reason];
   if (notice !== null) return notice;
   return missing ? "No saved logs found for that crash." : null;
+};
+
+const useConsoleLayout = (unit: Schemas["Unit"], canType: boolean, live: boolean) => {
+  const isMobile = useIsMobile();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [composerFocused, setComposerFocused] = useState(false);
+  const activeComposerFocus = isMobile && canType && composerFocused && live;
+  const keyboard = useMobileKeyboard(isMobile, containerRef, activeComposerFocus);
+  const accessoryVisible = activeComposerFocus && !keyboard.dismissed;
+  const recipes = useQuery({
+    ...recipesQuery,
+    enabled: isMobile && canType && unit.kind === "game" && unit.recipeId !== null,
+    retry: false,
+  });
+  const chips = isMobile && canType ? chipsForRecipe(unit, recipes.data?.recipes) : NO_CHIPS;
+  const mobileStyle =
+    keyboard.inset > 0
+      ? { paddingBottom: `${keyboard.inset}px` }
+      : !canType || !live
+        ? { paddingBottom: "env(safe-area-inset-bottom, 0px)" }
+        : undefined;
+  return {
+    isMobile,
+    containerRef,
+    setComposerFocused,
+    keyboard,
+    accessoryVisible,
+    chips,
+    mobileStyle,
+  };
 };
 
 export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
@@ -550,14 +824,23 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const view = viewOf(status, running);
   const picker = <RunPicker runs={logs.past} saved={logs.opened?.run.id} onOpen={logs.open} />;
   const message = consoleNotice(status, notice, logs.missing);
+  const canType = interactive(unit);
+  const {
+    isMobile,
+    containerRef,
+    setComposerFocused,
+    keyboard,
+    accessoryVisible,
+    chips,
+    mobileStyle,
+  } = useConsoleLayout(unit, canType, logs.opened === null);
   const followLive = () => {
     search.change(null);
     setFollow(true);
     logs.close();
   };
-  return (
-    // Use part of Page’s tab gap and bottom padding for the log, retaining a small gutter.
-    <Card className="-mt-2 -mb-7 h-0 min-h-72 grow overflow-hidden">
+  const content = (
+    <>
       {logs.opened !== null ? (
         <SavedLogs
           key={logs.opened.run.id}
@@ -610,6 +893,7 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
             runs={history.runs}
             wrap={look.wrap}
             stamps={look.stamps}
+            anchorNone={isMobile}
             lastRun={
               offered === undefined
                 ? null
@@ -619,17 +903,40 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
           <Announcements lines={lines} asked={asked} status={status} />
         </>
       )}
-      {interactive(unit) ? (
+      {canType ? (
         <div hidden={logs.opened !== null} className="shrink-0">
           <CommandBar
+            key={unit.id}
             unit={unit.id}
             live={status.kind === "live"}
             running={running}
             send={send}
             onSent={() => setAsked(lines.at(-1)?.seq ?? -1)}
+            mobile={isMobile}
+            keyboardInset={keyboard.inset}
+            showAccessory={accessoryVisible}
+            chips={chips}
+            onFocusChange={setComposerFocused}
+            onInteract={keyboard.clearDismissed}
           />
         </div>
       ) : null}
-    </Card>
+    </>
+  );
+  if (isMobile) {
+    return (
+      <div
+        ref={containerRef}
+        data-slot="console-mobile"
+        style={mobileStyle}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+      >
+        {content}
+      </div>
+    );
+  }
+  return (
+    // Use part of Page’s tab gap and bottom padding for the log, retaining a small gutter.
+    <Card className="-mt-2 -mb-7 h-0 min-h-72 grow overflow-hidden">{content}</Card>
   );
 }

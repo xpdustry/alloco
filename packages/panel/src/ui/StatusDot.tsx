@@ -17,6 +17,14 @@ const dot = cva("inline-block size-2 shrink-0 rounded-full", {
 
 export type DotTone = NonNullable<VariantProps<typeof dot>["tone"]>;
 
+export const STATUS_TEXT: Readonly<Record<DotTone, string>> = {
+  ok: "text-success-foreground",
+  busy: "text-info-foreground",
+  idle: "text-muted-foreground",
+  danger: "text-destructive-foreground",
+  warn: "text-attention",
+};
+
 /** Highlight the whole card or row when a status needs attention. */
 export const STATUS_HIGHLIGHT: Partial<Record<DotTone, string>> = {
   danger: "bg-destructive/8 hover:bg-destructive/12",
