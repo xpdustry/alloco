@@ -38,7 +38,7 @@ export function EditSetting({
       gate={gate}
       disabled={disabled === true}
       size="sm"
-      className="pointer-coarse:h-9"
+      className="pointer-coarse:h-10"
       aria-label={label}
       onClick={onClick}
     >
@@ -61,7 +61,7 @@ export function SettingsCard({
 }) {
   return (
     <Card className="@container/settings min-w-0">
-      <div className="flex min-h-11 items-center justify-between gap-2 border-b px-3 py-1">
+      <div className="flex min-h-11 items-center justify-between gap-2 border-b px-3 py-1 max-md:min-h-13 max-md:bg-card/60 max-md:px-4">
         <SettingTitle icon={icon}>{title}</SettingTitle>
         {actions}
       </div>
@@ -82,9 +82,9 @@ export function Setting({
   return (
     <div
       className={cn(
-        "flex min-h-8 min-w-0 items-start gap-2 py-1 text-xs",
+        "flex min-h-8 min-w-0 items-start gap-2 py-1 text-xs max-md:min-h-10 max-md:items-center max-md:[&_.copy-value]:min-h-8",
         wide &&
-          "@max-sm/settings:relative @max-sm/settings:flex-col @max-sm/settings:items-stretch @max-sm/settings:gap-1 @max-sm/settings:pb-2",
+          "@max-md/settings:relative @max-md/settings:flex-col @max-md/settings:items-stretch @max-md/settings:gap-1 @max-md/settings:pb-2",
       )}
     >
       <dt className="w-24 shrink-0 py-1 leading-4 text-muted-foreground @sm/settings:w-32">
@@ -93,7 +93,7 @@ export function Setting({
       <dd
         className={cn(
           "flex min-h-6 min-w-0 flex-1 items-center wrap-anywhere tabular-nums",
-          wide && "@max-sm/settings:grid",
+          wide && "@max-md/settings:grid",
         )}
       >
         {children}

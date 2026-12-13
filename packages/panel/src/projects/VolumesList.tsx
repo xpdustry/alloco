@@ -198,11 +198,19 @@ function VolumeRow({
   const { volume, server } = props;
   const usage = useQuery(volumeUsageQuery(volume.id));
   return (
-    <li className="grid grid-cols-volume-phone items-center gap-x-3 px-3 py-2 text-xs transition-colors hover:bg-accent/30 @2xl:min-h-14 @2xl:grid-cols-volume @2xl:py-1.5 @4xl:gap-x-5">
+    <li className="grid grid-cols-volume-phone items-center gap-x-3 px-3 py-2 text-xs transition-colors hover:bg-accent/30 max-md:px-4 max-md:pt-1 max-md:pb-2 @2xl:min-h-14 @2xl:grid-cols-volume @2xl:py-1.5 @4xl:gap-x-5">
       <div className="min-w-0">
         <div className="flex min-w-0 items-center gap-2">
-          <Icon name="disk" className="size-3.5 text-muted-foreground @2xl:hidden" />
-          <CopyableValue what="Volume name" text={volume.name} truncate />
+          <Icon
+            name="disk"
+            className="size-3.5 shrink-0 text-muted-foreground max-md:size-4 @2xl:hidden"
+          />
+          <CopyableValue
+            className="max-md:min-h-10 max-md:font-semibold"
+            what="Volume name"
+            text={volume.name}
+            truncate
+          />
         </div>
         {volume.includeManagedFiles ? (
           <span className="block text-2xs text-warning-foreground">Managed files in backups</span>
@@ -211,14 +219,14 @@ function VolumeRow({
       <div className="min-w-0 @max-2xl:col-span-2">
         <VolumeMount org={org} volume={volume} mount={mounter} showServer={server === undefined} />
       </div>
-      <div className="min-w-0 @max-2xl:col-span-2 @max-2xl:mt-2">
+      <div className="min-w-0 @max-2xl:col-span-2 @max-2xl:mt-2 max-md:@max-2xl:mt-1">
         <VolumeUsage volume={volume} query={usage} />
       </div>
-      <div className="flex min-w-0 items-center gap-3 @max-2xl:col-span-2 @max-2xl:mt-2">
+      <div className="flex min-w-0 items-center gap-3 @max-2xl:col-span-2 @max-2xl:mt-2 max-md:@max-2xl:mt-1">
         <span className="shrink-0 text-muted-foreground @2xl:hidden">Backup policy</span>
         <PolicyPicker org={org} volume={volume} />
       </div>
-      <div className="flex justify-end @max-2xl:col-start-2 @max-2xl:row-start-1">
+      <div className="flex justify-end max-md:-mr-2.5 @max-2xl:col-start-2 @max-2xl:row-start-1">
         <VolumeActions org={org} {...props} />
       </div>
     </li>
@@ -288,7 +296,7 @@ export function VolumesList({
   const shown = dataOf(result);
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 max-md:px-4">
         <h2 className="flex min-h-7 min-w-0 flex-1 items-center gap-2 text-sm font-medium">
           Volumes
           {shown !== undefined && shown.count > 0 ? (
@@ -303,14 +311,16 @@ export function VolumesList({
           <QuickFilter
             label="Search volumes"
             placeholder={server === undefined ? "Name, server or path" : "Name or path"}
-            className="h-7 min-w-0 @max-xl:order-last @max-xl:basis-full @xl:w-56"
+            className="h-7 min-w-0 max-md:h-10 @max-xl:order-last @max-xl:basis-full @xl:w-56"
             value={search}
             onChange={setSearch}
           />
         ) : null}
         {shown?.count === 0 ? null : headerAction}
       </div>
-      {notice ? <p className="border-b px-3 py-2 text-xs text-muted-foreground">{notice}</p> : null}
+      {notice ? (
+        <p className="border-b px-3 py-2 text-xs text-muted-foreground max-md:px-4">{notice}</p>
+      ) : null}
       <Remote data={result} className="m-4" retrying={query.isFetching}>
         {({ count, rows }) =>
           count === 0 ? (

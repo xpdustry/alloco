@@ -35,7 +35,12 @@ function ProjectVolumes({ org, project }: { readonly org: string; readonly proje
   const [resizing, setResizing] = useState<Volume | null>(null);
   const [deleting, setDeleting] = useState<Volume | null>(null);
   const action = (
-    <GatedButton gate={createGate} size="sm" onClick={() => setCreating(true)}>
+    <GatedButton
+      gate={createGate}
+      size="sm"
+      className="max-md:h-10"
+      onClick={() => setCreating(true)}
+    >
       <Icon name="plus" />
       New volume
     </GatedButton>
@@ -199,7 +204,7 @@ function ServerVolumes({
     setDialog("mount");
   };
   const action = (
-    <GatedButton gate={addGate} size="sm" onClick={openMount}>
+    <GatedButton gate={addGate} size="sm" className="max-md:h-10" onClick={openMount}>
       <Icon name="plus" />
       Mount volume
     </GatedButton>

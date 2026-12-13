@@ -93,7 +93,10 @@ function Destination({ unit, domain, ports }: Pick<RowProps, "unit" | "domain" |
     <div className="flex flex-col gap-1">
       {[...destinations.values()].map((port) => (
         <div key={port.id} className="flex items-center gap-2">
-          <ArrowRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <ArrowRight
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground max-md:hidden"
+          />
           <AddressLine address={{ kind: "inside", text: `${unit.name}:${port.containerPort}` }} />
           {destinations.size > 1 ? (
             <span className="text-muted-foreground">{port.protocol.toUpperCase()}</span>
@@ -187,13 +190,13 @@ export function DomainRow(props: RowProps) {
     <>
       <Tr
         className={cn(
-          "relative @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-2 @max-4xl:px-3 @max-4xl:py-3 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0",
+          "relative @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-2 @max-4xl:px-3 @max-4xl:py-3 max-md:@max-4xl:gap-y-1 max-md:@max-4xl:px-4 max-md:@max-4xl:py-1.5 max-md:[&_.copy-value]:my-0 max-md:[&_.copy-value]:min-h-10 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0",
           details && "border-b-0",
         )}
       >
         <Td className="h-11 @max-4xl:min-w-0 @max-xl:w-full @xl:@max-4xl:w-2/5">
           <AddressLine
-            className="@max-xl:me-16"
+            className="@max-xl:me-16 max-md:@max-xl:me-20"
             address={
               hostPort === null || hostPort === undefined
                 ? { kind: "domain", text: domain.hostname }
@@ -202,7 +205,7 @@ export function DomainRow(props: RowProps) {
           />
         </Td>
         <Td className="py-1 @max-4xl:min-w-0 @max-4xl:py-0 @max-xl:w-full @xl:@max-4xl:w-1/2">
-          <div className="@xl:@max-4xl:me-6">
+          <div className="max-md:@xl:me-16 @xl:@max-4xl:me-6">
             <Destination unit={unit} domain={domain} ports={ports} />
           </div>
         </Td>
@@ -214,6 +217,7 @@ export function DomainRow(props: RowProps) {
           <div className="flex justify-end">
             <Button
               size="icon-sm"
+              className="max-md:size-10"
               variant="ghost"
               aria-expanded={open}
               aria-label={`Details for ${domain.hostname}`}
@@ -227,12 +231,12 @@ export function DomainRow(props: RowProps) {
       </Tr>
       {details ? (
         <Tr className="hover:bg-transparent @max-4xl:block">
-          <Td colSpan={6} className="h-auto pb-2 @max-4xl:block">
+          <Td colSpan={6} className="h-auto pb-2 max-md:px-4 @max-4xl:block">
             {notice === null ? null : (
               <button
                 type="button"
                 className={cn(
-                  "flex min-h-6 w-full items-start gap-1.5 rounded-sm text-left focus-ring hover:underline",
+                  "flex min-h-6 w-full items-start gap-1.5 rounded-sm text-left focus-ring hover:underline max-md:min-h-10 max-md:py-2",
                   noticeColor(facts),
                   open && "mb-2",
                 )}

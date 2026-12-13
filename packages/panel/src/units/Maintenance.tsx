@@ -149,7 +149,7 @@ export function Maintenance({ org, unit }: { readonly org: string; readonly unit
   const [asking, setAsking] = useState<Asking>(null);
   const close = () => setAsking(null);
   return (
-    <Card className="flex-row flex-wrap items-center justify-between gap-2 px-3 py-2">
+    <Card className="flex-row flex-wrap items-center justify-between gap-2 px-3 py-2 max-md:px-4 max-md:[&_button]:min-h-10">
       <SettingTitle icon={Wrench}>Maintenance</SettingTitle>
       {unit.kind === "game" && unit.recipeId !== null ? (
         <div className="flex flex-wrap gap-2 @max-xl:order-last @max-xl:w-full @max-xl:border-t @max-xl:pt-2 @xl:mr-auto @xl:pl-3">

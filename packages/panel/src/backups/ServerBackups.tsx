@@ -476,8 +476,8 @@ function Backups({
   const close = () => setPending(null);
   return (
     <Card className="@container min-w-0">
-      <div className="flex items-center gap-2 border-b px-3 py-2">
-        <h2 className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium">
+      <div className="flex items-center gap-2 border-b px-3 py-2 max-md:px-4">
+        <h2 className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-sm font-medium">
           {ids === null ? "Project backups" : "Backups"}
           {rows.length > 0 ? (
             <Badge size="sm" className="tabular-nums" aria-live="polite">
@@ -491,10 +491,10 @@ function Backups({
         <BackUpNow project={project} volumes={volumes} />
       </div>
       {filtered ? (
-        <div className="border-b px-3 py-1 @md:hidden">
+        <div className="border-b px-3 py-1 max-md:px-4 @md:hidden">
           <button
             type="button"
-            className="inline-flex h-6 max-w-full items-center gap-1 rounded-md bg-secondary px-2 text-xs focus-ring"
+            className="inline-flex h-6 max-w-full items-center gap-1 rounded-md bg-secondary px-2 text-xs focus-ring max-md:h-10"
             aria-label="Clear backup filter"
             onClick={() => setSelection("All")}
           >
@@ -565,17 +565,20 @@ function BackUpNow({
       <GatedButton
         gate={create}
         size="sm"
+        className="max-md:h-10"
         loading={backUp.isPending}
         onClick={() => backUp.mutate(only.id)}
       >
-        <Icon name="archive" className="@max-xs:hidden" />
+        <Icon name="archive" className="@max-sm:hidden" />
         Back up now
       </GatedButton>
     );
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button size="sm" loading={backUp.isPending} />}>
-        <Icon name="archive" className="@max-xs:hidden" />
+      <DropdownMenuTrigger
+        render={<Button size="sm" className="max-md:h-10" loading={backUp.isPending} />}
+      >
+        <Icon name="archive" className="@max-sm:hidden" />
         Back up now
         <Icon name="chevronDown" />
       </DropdownMenuTrigger>

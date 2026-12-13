@@ -187,7 +187,7 @@ function LinkedDomains({
     <Popover>
       <PopoverTrigger
         aria-description="Public access"
-        className="flex min-h-6 shrink-0 items-center gap-1.5 rounded-sm text-xs text-addr-domain focus-ring hover:underline"
+        className="flex min-h-6 shrink-0 items-center gap-1.5 rounded-sm text-xs text-addr-domain focus-ring hover:underline max-md:min-h-10"
       >
         {port.hostPort === null ? <Globe aria-hidden className="size-3.5" /> : null}
         {domains.length} {domains.length === 1 ? "domain" : "domains"}
@@ -224,7 +224,7 @@ function AccessHint({ access }: { readonly access: Access }) {
   return (
     <Tooltip open={open} onOpenChange={setOpen}>
       <TooltipTrigger
-        className="min-h-6 cursor-help rounded-sm text-muted-foreground underline decoration-muted-foreground/50 decoration-dotted underline-offset-4 focus-ring"
+        className="min-h-6 cursor-help rounded-sm text-muted-foreground underline decoration-muted-foreground/50 decoration-dotted underline-offset-4 focus-ring max-md:min-h-10"
         aria-description={hint}
         closeOnClick={false}
         onClick={() => setOpen(!open)}
@@ -288,20 +288,23 @@ function PortRow({
   readonly onRemove: () => void;
 }) {
   return (
-    <Tr className="@max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-y-1 @max-xl:py-2">
+    <Tr className="@max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-y-1 @max-xl:py-2 max-md:@max-xl:gap-y-0 max-md:@max-xl:py-1 max-md:[&_.copy-value]:my-0 max-md:[&_.copy-value]:min-h-10 max-md:[&>td]:px-4">
       <Td className="py-1 @max-xl:h-auto @max-xl:min-w-0 @max-xl:py-0 @max-xl:pr-0">
         <AccessCell port={port} domains={domains} access={access} />
       </Td>
       <Td className="@max-xl:col-start-1 @max-xl:row-start-2 @max-xl:h-auto @max-xl:min-w-0 @max-xl:pr-0">
         <div className="flex items-center gap-2">
-          <ArrowRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <ArrowRight
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground max-md:hidden"
+          />
           <AddressLine address={{ kind: "inside", text: `${unit.name}:${port.containerPort}` }} />
         </div>
       </Td>
       <Td className="@max-xl:col-start-2 @max-xl:row-start-2 @max-xl:h-auto @max-xl:text-right">
         <Badge tone={port.http ? "web" : "outline"}>{protocolOf(port)}</Badge>
       </Td>
-      <Td className="text-right @max-xl:col-start-2 @max-xl:row-start-1 @max-xl:-my-1 @max-xl:h-auto">
+      <Td className="text-right @max-xl:col-start-2 @max-xl:row-start-1 @max-xl:h-auto md:@max-xl:-my-1 max-md:@max-xl:[&>button]:-mr-1">
         <PortActions
           port={port}
           running={isActive(unit.observedState)}
@@ -452,7 +455,12 @@ function Ports({
         count={ports.data?.ports.length}
         empty="Add a port for other servers in this project. Publish it for external access."
         actions={
-          <GatedButton gate={gate} size="sm" onClick={() => setAdding(true)}>
+          <GatedButton
+            gate={gate}
+            size="sm"
+            className="max-md:h-10"
+            onClick={() => setAdding(true)}
+          >
             <Icon name="plus" />
             Add port
           </GatedButton>
@@ -537,7 +545,7 @@ export function NetworkTab({ unit }: { readonly unit: Unit }) {
   const write = useCapability({ action: "network.write", targets: { scope: `unit:${unit.id}` } });
   const org = useQuery(projectQuery(unit.projectId)).data?.project.organisationId;
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-3 max-md:gap-0">
       <Ports unit={unit} org={org} write={write} />
       <DomainsCard unit={unit} org={org} write={write} />
     </div>

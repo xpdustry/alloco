@@ -73,7 +73,7 @@ export function BackupFilter({
     <Menu
       label={`Filter backups, ${filter.label}`}
       className={cn(
-        "inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2 text-xs hover:bg-accent @max-md:size-7 @max-md:px-0",
+        "inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2 text-xs hover:bg-accent max-md:h-10 @max-md:size-7 @max-md:px-0 max-md:@max-md:size-10",
         filter.key !== ALL.label && "border-primary/30 bg-primary/10 text-primary",
       )}
       align="end"

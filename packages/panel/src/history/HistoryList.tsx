@@ -177,7 +177,7 @@ function Events({
               <EmptyState icon="history" title="No activity yet" />
             );
           return (
-            <div className="p-3 @sm:p-4">
+            <div className="p-3 max-md:px-4 @sm:p-4">
               <Feed
                 entries={filters.group ? summarize(entries) : entries}
                 units={units}
@@ -233,14 +233,7 @@ function FilterButton({
       onClick={onToggle}
     >
       <ListFilter aria-hidden />
-      <span
-        className={cn(
-          extra === "Operations" && "@max-sm:sr-only",
-          extra === "Runs" && "@max-xs:sr-only",
-        )}
-      >
-        Filters
-      </span>
+      <span className={extra === undefined ? undefined : "@max-md:sr-only"}>Filters</span>
       {count === 0 ? null : (
         <span className="text-xs text-muted-foreground tabular-nums">{count}</span>
       )}
@@ -270,7 +263,7 @@ function ActivityToolbar({
     Boolean,
   ).length;
   return (
-    <div className="grid gap-3 border-b p-3 @sm:px-4">
+    <div className="grid gap-3 border-b p-3 max-md:px-4 max-md:py-2 @sm:px-4">
       <div className="flex items-center gap-2">
         {showExtra ? null : (
           <>
@@ -317,13 +310,14 @@ function ActivityToolbar({
             <Checkbox
               label="Group related events"
               checked={filters.group}
-              className="py-1.5"
+              className="py-1.5 max-md:py-3"
               onCheckedChange={(group) => setFilters({ ...filters, group })}
             />
             <Button
               variant="ghost"
               size="sm"
               aria-label="Reset filters"
+              className="max-md:h-10"
               disabled={count === 0}
               onClick={() => setFilters(initial)}
             >
@@ -362,8 +356,8 @@ function ExtraButton({
         ) : (
           <>
             <Glyph aria-hidden />
-            <span className="@max-xs:hidden">{label}</span>
-            <span className="@xs:hidden">{label === "Runs" ? "Runs" : "Ops"}</span>
+            <span className="@max-sm:hidden">{label}</span>
+            <span className="@sm:hidden">{label === "Runs" ? "Runs" : "Ops"}</span>
           </>
         )}
       </Button>
@@ -398,7 +392,7 @@ function Activity(props: HistoryProps) {
           {extra?.notice === undefined ? null : (
             <button
               type="button"
-              className="flex items-center gap-2 border-b px-4 py-2 text-left text-xs focus-ring hover:bg-accent/40"
+              className="flex items-center gap-2 border-b px-4 py-2 text-left text-xs focus-ring hover:bg-accent/40 max-md:min-h-11"
               onClick={() => setShowExtra(true)}
             >
               {extra.notice}

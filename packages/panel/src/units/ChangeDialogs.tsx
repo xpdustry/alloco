@@ -228,7 +228,7 @@ export function StartOrderDialog({
             {visible.map(({ id, name, project, loops }) => (
               <li key={id}>
                 <Checkbox
-                  className="flex w-full rounded-md p-2 hover:bg-muted"
+                  className="flex w-full rounded-md p-2 hover:bg-muted pointer-coarse:py-3"
                   label={
                     <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 wrap-anywhere">
                       <span className="font-medium">{name}</span>

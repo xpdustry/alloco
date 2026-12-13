@@ -89,7 +89,7 @@ function ServerLinks({
             ) : (
               <Link
                 to={paths.server(org, id, "settings")}
-                className="inline-flex min-h-6 min-w-0 items-center gap-1.5 rounded-md border px-1.5 text-xs focus-ring-inset hover:bg-muted"
+                className="inline-flex min-h-6 min-w-0 items-center gap-1.5 rounded-md border px-1.5 text-xs focus-ring-inset hover:bg-muted max-md:min-h-9"
               >
                 <Icon name="server" className="size-3 shrink-0 text-muted-foreground" />
                 <span className="truncate">{server.name}</span>
@@ -136,7 +136,7 @@ export function StartOrderCard({ org, unit }: { readonly org: string; readonly u
           onRetry={failure.retry}
         />
       ) : null}
-      <dl className="px-3 py-1" aria-busy={loading}>
+      <dl className="px-3 py-1 max-md:px-4" aria-busy={loading}>
         <Setting label="Wait for">
           {loading && unknown.length > 0 ? (
             "Loading…"

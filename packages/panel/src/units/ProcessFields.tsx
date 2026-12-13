@@ -29,6 +29,8 @@ export function TextArgs({
     <Field label={label} className="sm:col-span-3" hint={hint}>
       {(id, describedBy) => (
         <Textarea
+          autoCapitalize="off"
+          autoCorrect="off"
           id={id}
           rows={3}
           spellCheck={false}
@@ -131,6 +133,8 @@ export function ProcessAdvanced({
       <Field label="Working directory" className="sm:col-span-2">
         {(id) => (
           <Input
+            autoCapitalize="off"
+            autoCorrect="off"
             id={id}
             className="font-mono"
             placeholder="Image default"
@@ -146,6 +150,8 @@ export function ProcessAdvanced({
       >
         {(id, hint) => (
           <Input
+            autoCapitalize="off"
+            autoCorrect="off"
             id={id}
             placeholder="Auto (from image)"
             aria-describedby={hint}
@@ -168,6 +174,8 @@ export function ProcessAdvanced({
       >
         {(id, hint) => (
           <Input
+            autoCapitalize="off"
+            autoCorrect="off"
             id={id}
             type="number"
             min="1"

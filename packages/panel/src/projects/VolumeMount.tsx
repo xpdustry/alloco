@@ -14,7 +14,7 @@ function ServerLink({ org, mount }: { readonly org: string; readonly mount: Moun
     <Tooltip content={mount.unitName} className="min-w-0">
       <Link
         to={paths.server(org, mount.unitId, "volumes")}
-        className="min-w-0 truncate rounded font-medium underline-offset-4 focus-ring hover:underline"
+        className="min-w-0 truncate rounded font-medium underline-offset-4 focus-ring hover:underline max-md:py-2"
       >
         {mount.unitName}
       </Link>
@@ -38,7 +38,7 @@ function SharedMounts({
         openOnHover
         delay={300}
         aria-label={`All mounts for ${volume.name}`}
-        className="inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded text-muted-foreground tabular-nums focus-ring hover:text-foreground"
+        className="inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded text-muted-foreground tabular-nums focus-ring hover:text-foreground max-md:size-9"
       >
         <span className="rounded bg-muted px-1.5 py-0.5 text-2xs">
           +{volume.mounters.length - 1}
@@ -111,7 +111,7 @@ export function VolumeMount({
           showServer && "text-muted-foreground",
         )}
       >
-        <CopyableValue what="Mount path" text={mount.target} truncate />
+        <CopyableValue className="max-md:min-h-9" what="Mount path" text={mount.target} truncate />
       </div>
     </div>
   );

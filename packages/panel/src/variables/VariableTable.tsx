@@ -23,8 +23,20 @@ function ValueCell({ row }: { readonly row: VariableRow }) {
       <SecretValue key={`${variable.id}:${variable.revision}`} owner={owner} variable={variable} />
     );
   }
-  if (!variable.value) return <span className="text-xs text-muted-foreground italic">Empty</span>;
-  return <CopyableValue text={variable.value} what={`${variable.key} value`} truncate />;
+  if (!variable.value)
+    return (
+      <span className="text-xs text-muted-foreground italic max-md:inline-flex max-md:min-h-9 max-md:items-center">
+        Empty
+      </span>
+    );
+  return (
+    <CopyableValue
+      className="max-md:min-h-9 max-md:text-muted-foreground"
+      text={variable.value}
+      what={`${variable.key} value`}
+      truncate
+    />
+  );
 }
 
 const SOURCES = {
@@ -123,11 +135,16 @@ export function VariableTable({
       {(row) => (
         <Tr
           key={`${row.owner.id}:${row.variable.key}`}
-          className="relative @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-1 @max-xl:px-3 @max-xl:py-2 @max-xl:[&>td]:h-auto @max-xl:[&>td]:px-0"
+          className="relative @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-1 @max-xl:px-3 @max-xl:py-2 max-md:@max-xl:gap-y-0 max-md:@max-xl:px-4 max-md:@max-xl:py-1 @max-xl:[&>td]:h-auto @max-xl:[&>td]:px-0"
         >
           <Td className="@max-xl:col-span-2 @max-xl:min-w-0">
-            <div className={cn(canEdit && "@max-xl:me-8")}>
-              <CopyableValue text={row.variable.key} what={`${row.variable.key} name`} truncate />
+            <div className={cn(canEdit && "@max-xl:me-8 max-md:@max-xl:me-10")}>
+              <CopyableValue
+                className="max-md:min-h-10 max-md:font-semibold"
+                text={row.variable.key}
+                what={`${row.variable.key} name`}
+                truncate
+              />
             </div>
           </Td>
           <Td
@@ -144,7 +161,7 @@ export function VariableTable({
             </Td>
           ) : null}
           {canEdit ? (
-            <Td className="text-right @max-xl:absolute @max-xl:top-1.5 @max-xl:right-2">
+            <Td className="text-right @max-xl:absolute @max-xl:top-1.5 @max-xl:right-2 max-md:@max-xl:top-1">
               <RowActions
                 row={row}
                 inherited={showSource && row.source === "Project"}

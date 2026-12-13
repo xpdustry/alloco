@@ -577,6 +577,7 @@ export function DomainsCard({
         actions={
           <GatedButton
             id={claimId}
+            className="max-md:h-10"
             gate={canClaim}
             size="sm"
             disabled={targets.length === 0}

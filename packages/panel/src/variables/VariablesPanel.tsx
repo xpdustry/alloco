@@ -133,10 +133,10 @@ export function VariablesPanel({
   const { failure, loading } = inherited;
   return (
     <Card className="@container min-w-0">
-      <div className="flex items-center gap-2 border-b px-3 py-2 @max-xl:flex-wrap">
+      <div className="flex items-center gap-2 border-b px-3 py-2 max-md:px-4 @max-xl:flex-wrap">
         <h2 className="flex flex-1 items-center gap-2 text-sm font-medium">
           Variables
-          {!loading && variables.data !== undefined ? (
+          {!loading && rows.length > 0 && variables.data !== undefined ? (
             <Badge size="sm" className="tabular-nums" aria-live="polite">
               {matches.length === rows.length ? rows.length : `${matches.length} of ${rows.length}`}
             </Badge>
@@ -151,7 +151,12 @@ export function VariablesPanel({
             onFilter={setFilter}
           />
         ) : null}
-        <GatedButton gate={write} size="sm" onClick={() => setPending({ kind: "add" })}>
+        <GatedButton
+          gate={write}
+          size="sm"
+          className="max-md:h-10"
+          onClick={() => setPending({ kind: "add" })}
+        >
           <Icon name="plus" />
           Add variable
         </GatedButton>
