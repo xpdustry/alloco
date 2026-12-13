@@ -876,8 +876,24 @@ test(
     const latest = page.getByRole("button", { name: "Jump to latest" });
     await expect(latest).toBeVisible();
     await expect(result).toBeInViewport();
+    // The log fades towards the lines beyond it, and the button takes no room from them.
+    const beyond = () =>
+      output.evaluate((log) =>
+        ["start", "end"].map(
+          (edge) =>
+            Number.parseFloat(
+              getComputedStyle(log).getPropertyValue(`--scroll-area-overflow-y-${edge}`),
+            ) > 0,
+        ),
+      );
+    expect(await output.evaluate((log) => getComputedStyle(log).maskImage)).toContain("gradient");
+    await expect.poll(beyond).toEqual([true, true]);
+    const height = (await output.boundingBox())?.height;
     await latest.click();
     await expect(result).not.toBeInViewport();
+    await expect(latest).toHaveCount(0);
+    await expect.poll(beyond).toEqual([true, false]);
+    expect((await output.boundingBox())?.height).toBe(height);
     const command = page.getByRole("textbox", { name: "Command", exact: true });
     await command.fill("status");
     await command.press("Enter");

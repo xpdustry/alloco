@@ -405,6 +405,16 @@
     transparent
   );
 }
+/* The same on a ScrollArea's viewport, which says how far it can scroll: the fade grows with it. */
+@utility fade-scroll {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black min(2rem, var(--scroll-area-overflow-y-start, 0px)),
+    black calc(100% - min(2rem, var(--scroll-area-overflow-y-end, 0px))),
+    transparent
+  );
+}
 /* Builds stack the Git ref under the repository until both fit side by side. */
 @utility grid-cols-build-details {
   grid-template-columns: max-content minmax(0, 1fr);

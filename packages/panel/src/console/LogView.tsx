@@ -147,8 +147,8 @@ export const atBottom = (box: HTMLElement) =>
   box.scrollHeight - box.scrollTop - box.clientHeight < NEAR_BOTTOM_PX;
 
 /**
- * A log's scroll area. Not wrapping, long lines scroll sideways. `onLatest` adds a strip under
- * the lines with a button that jumps back to the newest one, so it never covers a line.
+ * A log's scroll area, fading out towards lines beyond it. Not wrapping, long lines scroll
+ * sideways. `onLatest` floats a button over the faded end that jumps back to the newest line.
  */
 export function LogArea({
   compact = false,
@@ -170,7 +170,7 @@ export function LogArea({
   readonly children: ReactNode;
 }) {
   return (
-    <div className={cn("flex min-h-0 flex-col", compact && "py-2.5 sm:py-3", className)}>
+    <div className={cn("relative flex min-h-0 flex-col", className)}>
       <ScrollArea
         axis={wrap ? "y" : "both"}
         viewportRef={viewportRef}
@@ -181,18 +181,18 @@ export function LogArea({
         onScroll={onScroll}
         className="min-h-0 flex-1"
         viewportClassName={cn(
-          "font-mono text-xs leading-relaxed outline-none",
-          compact ? "px-3 sm:px-4" : "px-2.5 py-3 sm:px-4",
+          "fade-scroll py-3 font-mono text-xs leading-relaxed outline-none sm:px-4",
+          compact ? "px-3" : "px-2.5",
         )}
       >
         {children}
       </ScrollArea>
       {onLatest === null || onLatest === undefined ? null : (
-        <div className="flex shrink-0 justify-center border-t border-border/60 py-1">
+        <div className="pointer-events-none absolute inset-x-0 bottom-2 flex animate-in justify-center duration-200 fade-in slide-in-from-bottom-2 motion-reduce:animate-none">
           <Button
             size="xs"
             variant="secondary"
-            className="rounded-full pointer-coarse:h-10 pointer-coarse:px-3"
+            className="pointer-events-auto rounded-full shadow-lg shadow-black/60 pointer-coarse:h-10 pointer-coarse:px-3"
             onClick={onLatest}
           >
             <Icon name="arrowDown" />
