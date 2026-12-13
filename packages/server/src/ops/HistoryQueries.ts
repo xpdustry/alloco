@@ -42,6 +42,7 @@ const EntryRow = Schema.Struct({
   unit_id: Schema.NullOr(Ids.UnitId),
   actor: Access.Actor,
   actor_name: Schema.NullOr(Schema.String),
+  member_name: Schema.NullOr(Schema.String),
   actor_owner_name: Schema.NullOr(Schema.String),
   verb: Schema.String,
   detail_json: Schema.fromJsonString(History.HistoryEntry.fields.detail),
@@ -61,7 +62,8 @@ const entryOf = (row: EntryRow): History.HistoryEntry => ({
   actorName:
     row.actor_name === null ? null : { name: row.actor_name, ownerName: row.actor_owner_name },
   verb: row.verb,
-  detail: row.detail_json,
+  detail:
+    row.member_name === null ? row.detail_json : { ...row.detail_json, member: row.member_name },
   operationId: row.operation_id,
 });
 
@@ -79,6 +81,18 @@ const phrases: Partial<Record<HistoryVerbs.Verb, string>> = {
   "unit.halted": "halted crash crashes crashed exit code",
   "unit.exited.unknown": "lost track of as it exited",
   "unit.stopped.diskLimit": "stopped disk limit exceeded",
+  "access.invite.created": "created invite invitation",
+  "access.invite.accepted": "accepted invite invitation",
+  "access.invite.withdrawn": "withdrew withdrawn invite invitation",
+  "access.member.granted": "granted role to",
+  "access.member.updated": "changed role access for",
+  "access.member.removed": "removed role from",
+  "access.role.created": "created role",
+  "access.role.updated": "changed role",
+  "access.role.deleted": "deleted role",
+  "access.token.created": "created api token",
+  "access.token.updated": "changed renamed api token grants",
+  "access.token.revoked": "revoked api token",
   "person.created": "created an account",
   "person.updated": "updated an account",
   "person.passwordReset": "reset an account password",
@@ -131,6 +145,9 @@ const matches = (sql: SqlClient.SqlClient, word: string, allowedJson: string) =>
       WHERE o.deactivated_at IS NULL AND
         (instr(lower(t.name), ${term}) > 0 OR instr(lower(o.username), ${term}) > 0)
     )
+    OR (i.verb GLOB 'access.member.*' AND json_extract(i.detail_json, '$.personId') IN (
+      SELECT id FROM person WHERE deactivated_at IS NULL AND instr(lower(username), ${term}) > 0
+    ))
     OR i.unit_id IN (
       SELECT id FROM unit WHERE deleted_at IS NULL AND instr(lower(name), ${term}) > 0
     )
@@ -142,8 +159,16 @@ const matches = (sql: SqlClient.SqlClient, word: string, allowedJson: string) =>
   )`;
 };
 
-const conditions = (sql: SqlClient.SqlClient, filter: HistoryFilter, allowedJson: string) => {
+const conditions = (
+  sql: SqlClient.SqlClient,
+  filter: HistoryFilter,
+  allowedJson: string,
+  canListMembers: boolean,
+) => {
   const clauses = [];
+  // Grant changes are filed only on their organisation or on the node. Apply visibility
+  // before search and pagination so a hidden change never displaces a visible result.
+  if (!canListMembers) clauses.push(sql`i.verb NOT GLOB 'access.*' AND i.verb NOT GLOB 'person.*'`);
   if (filter.category !== undefined)
     clauses.push(sql.in("verb", HistoryVerbs.byCategory[filter.category]));
   const search = filter.search?.trim();
@@ -156,21 +181,22 @@ const conditions = (sql: SqlClient.SqlClient, filter: HistoryFilter, allowedJson
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
 
-  const load = (filter: HistoryFilter) => (allowedJson: string, limit: number) =>
-    SqlClient.SqlClient.use((sql) =>
-      Effect.gen(function* () {
-        const ids = yield* newestPerScope(
-          HISTORY,
-          allowedJson,
-          filter.before,
-          conditions(sql, filter, allowedJson),
-          limit,
-        );
-        if (Option.isNone(ids)) return [];
-        return yield* sql`
+  const load =
+    (filter: HistoryFilter, canListMembers: boolean) => (allowedJson: string, limit: number) =>
+      SqlClient.SqlClient.use((sql) =>
+        Effect.gen(function* () {
+          const ids = yield* newestPerScope(
+            HISTORY,
+            allowedJson,
+            filter.before,
+            conditions(sql, filter, allowedJson, canListMembers),
+            limit,
+          );
+          if (Option.isNone(ids)) return [];
+          return yield* sql`
           SELECT h.id, h.at, h.organisation_id, h.project_id, h.unit_id, h.actor,
             coalesce(p.username, CASE WHEN o.id IS NOT NULL THEN t.name END) AS actor_name,
-            o.username AS actor_owner_name,
+            o.username AS actor_owner_name, m.username AS member_name,
             h.verb, h.detail_json, h.operation_id
           FROM json_each(${allowedJson}) AS s
           JOIN history_entry h ON h.id IN (${ids.value})
@@ -178,19 +204,23 @@ const make = Effect.gen(function* () {
             AND p.deactivated_at IS NULL
           LEFT JOIN token t ON h.actor GLOB 'token:*' AND t.id = substr(h.actor, 7)
           LEFT JOIN person o ON o.id = t.person_id AND o.deactivated_at IS NULL
+          LEFT JOIN person m ON h.verb GLOB 'access.member.*'
+            AND m.id = json_extract(h.detail_json, '$.personId') AND m.deactivated_at IS NULL
           ORDER BY h.at DESC, h.id DESC LIMIT ${limit}
         `.pipe(Rows.all(EntryRow));
-      }),
-    );
+        }),
+      );
 
   const list: Shape["list"] = (principal, filter) =>
     authorizer.read(principal, (viewer) =>
-      scopedPage(viewer, filter.scope, load(filter), filter.limit).pipe(
-        Effect.map((page) => ({
-          items: Arr.map(page.items, entryOf),
-          nextBefore: page.nextBefore,
-        })),
-      ),
+      Effect.gen(function* () {
+        const { scope } = filter;
+        const canListMembers =
+          (scope === Access.NODE_SCOPE || scope.startsWith("org:")) &&
+          (yield* viewer.decide({ action: "member.list", targets: { scope } })).status === "allow";
+        const page = yield* scopedPage(viewer, scope, load(filter, canListMembers), filter.limit);
+        return { items: Arr.map(page.items, entryOf), nextBefore: page.nextBefore };
+      }),
     );
 
   return HistoryQueries.of({ list });

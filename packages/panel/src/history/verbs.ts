@@ -90,6 +90,21 @@ const waitedOut = (detail: Detail) => {
     : `without ${late} dependencies that were not ready in time`;
 };
 
+const access = (before: string, note: string | null = null): Reading => ({
+  before,
+  after: "",
+  glyph: "person",
+  tone: "plain",
+  note,
+});
+
+const member = (d: Detail) => text(d["member"]) ?? "a former member";
+const role = (d: Detail) => text(d["role"]) ?? "a role";
+const token = (d: Detail) => {
+  const id = text(d["tokenId"]);
+  return id === null ? "an API token" : `API token …${id.slice(-6)}`;
+};
+
 const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>> = {
   "unit.created": () => ({
     before: "Created",
@@ -295,6 +310,21 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     tone: "domain",
     note: routingNote(detail),
   }),
+  "access.invite.created": (d) => access(`Created an invite for ${role(d)}`, text(d["places"])),
+  "access.invite.accepted": (d) => access(`Accepted an invite for ${role(d)}`, text(d["places"])),
+  "access.invite.withdrawn": (d) => access(`Withdrew an invite for ${role(d)}`, text(d["places"])),
+  "access.member.granted": (d) => access(`Granted ${role(d)} to ${member(d)}`, text(d["places"])),
+  "access.member.updated": (d) =>
+    access(`Changed ${member(d)}’s role to ${role(d)}`, text(d["places"])),
+  "access.member.removed": (d) => access(`Removed ${role(d)} from ${member(d)}`, text(d["places"])),
+  "access.role.created": (d) => access(`Created role ${role(d)}`),
+  "access.role.updated": (d) => access(`Changed role ${role(d)}`),
+  "access.role.deleted": (d) => access(`Deleted role ${role(d)}`),
+  "access.token.created": (d) =>
+    access(`Created ${token(d)}`, d["expires"] === "never" ? "Never expires" : null),
+  "access.token.updated": (d) =>
+    access(d["grantsChanged"] === true ? `Changed grants for ${token(d)}` : `Renamed ${token(d)}`),
+  "access.token.revoked": (d) => access(`Revoked ${token(d)}`),
   "person.created": () => ({
     before: "Created an account",
     after: "",

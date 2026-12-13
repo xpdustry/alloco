@@ -37,7 +37,11 @@ export const NAMED = {
     "body.roleId": "target",
   },
   "access.updateMembership": { "body.scope": "target", "body.roleId": "target" },
-  "access.createInvite": { "body.scope": "target", "body.roleId": "target" },
+  "access.createInvite": {
+    "body.scope": "target",
+    "body.additionalScopes[]": "target",
+    "body.roleId": "target",
+  },
   "access.mintToken": { "body.grants[].scope": "target", "body.grants[].roleId": "target" },
   "access.updateToken": { "body.grants[].scope": "target", "body.grants[].roleId": "target" },
   "access.createShare": { "body.scope": "target", "body.receivingOrgId": "target" },

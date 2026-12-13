@@ -32325,6 +32325,14 @@
           "scope": {
             "$ref": "#/components/schemas/Scope"
           },
+          "additionalScopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            },
+            "maxItems": 19,
+            "description": "The other projects and servers the invite joins, beside `scope`, with the same role; absent when there are none."
+          },
           "createdBy": {
             "$ref": "#/components/schemas/PersonId"
           },
@@ -32370,8 +32378,7 @@
           "scope",
           "roleId"
         ],
-        "additionalProperties": false,
-        "description": "On `node` the role is one of the node's: a built-in one or the node's own. Whoever creates the invite must hold every right the role carries, when it is created and still when it is taken."
+        "additionalProperties": false
       },
       "InviteList": {
         "type": "object",
@@ -32456,6 +32463,14 @@
           },
           "scope": {
             "$ref": "#/components/schemas/Scope"
+          },
+          "additionalScopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            },
+            "maxItems": 19,
+            "description": "The other projects and servers the invite joins, beside `scope`, with the same role; absent when there are none."
           },
           "roleId": {
             "$ref": "#/components/schemas/RoleId"
@@ -32934,6 +32949,28 @@
               }
             ],
             "description": "The place's human path, such as `org / project / server`; `null` for the node, or once the place is gone."
+          },
+          "additionalScopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            },
+            "maxItems": 19,
+            "description": "The other projects and servers the invite joins, beside `scope`, with the same role; absent when there are none."
+          },
+          "additionalScopeNames": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "The human path of each of `additionalScopes`, in the same order."
           },
           "expiresAt": {
             "type": "string"

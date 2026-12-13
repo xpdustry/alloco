@@ -29,6 +29,18 @@ export type Verb =
   | "domain.verified.approved"
   | "domain.settings.changed"
   | "domain.routing.changed"
+  | "access.invite.created"
+  | "access.invite.accepted"
+  | "access.invite.withdrawn"
+  | "access.member.granted"
+  | "access.member.updated"
+  | "access.member.removed"
+  | "access.role.created"
+  | "access.role.updated"
+  | "access.role.deleted"
+  | "access.token.created"
+  | "access.token.updated"
+  | "access.token.revoked"
   | "person.created"
   | "person.updated"
   | "person.passwordReset"
@@ -93,6 +105,18 @@ export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
     "domain.routing.changed",
   ],
   access: [
+    "access.invite.created",
+    "access.invite.accepted",
+    "access.invite.withdrawn",
+    "access.member.granted",
+    "access.member.updated",
+    "access.member.removed",
+    "access.role.created",
+    "access.role.updated",
+    "access.role.deleted",
+    "access.token.created",
+    "access.token.updated",
+    "access.token.revoked",
     "person.created",
     "person.updated",
     "person.passwordReset",

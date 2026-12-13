@@ -377,6 +377,12 @@ export type Membership = typeof Membership.Type;
 
 const LinkState = Schema.Literals(["pending", "used", "withdrawn", "expired"]);
 
+/** With the first scope, an invite joins at most 20 places. */
+const AdditionalScopes = Schema.Array(Scope).check(Schema.isMaxLength(19)).annotate({
+  description:
+    "The other projects and servers the invite joins, beside `scope`, with the same role; absent when there are none.",
+});
+
 export const Invite = Schema.Struct({
   id: Ids.InviteId,
   organisationId: Schema.NullOr(Ids.OrgId).annotate({
@@ -384,6 +390,7 @@ export const Invite = Schema.Struct({
   }),
   roleId: Ids.RoleId,
   scope: Scope,
+  additionalScopes: Schema.optionalKey(AdditionalScopes),
   createdBy: Ids.PersonId,
   createdAt: Schema.DateTimeUtcFromString,
   expiresAt: Schema.DateTimeUtcFromString,
@@ -410,6 +417,12 @@ export const InvitePreview = Schema.Struct({
     description:
       "The place's human path, such as `org / project / server`; `null` for the node, or once the place is gone.",
   }),
+  additionalScopes: Schema.optionalKey(AdditionalScopes),
+  additionalScopeNames: Schema.NullOr(Schema.String)
+    .pipe(Schema.Array, Schema.optionalKey)
+    .annotate({
+      description: "The human path of each of `additionalScopes`, in the same order.",
+    }),
   expiresAt: Schema.DateTimeUtcFromString,
 }).annotate({
   identifier: "InvitePreview",
@@ -654,11 +667,31 @@ export const MembershipList = Schema.Struct({
   memberships: Schema.Array(Membership),
 }).annotate({ identifier: "MembershipList" });
 
-export const InviteCreate = Schema.Struct({ scope: Scope, roleId: Ids.RoleId }).annotate({
-  identifier: "InviteCreate",
-  description:
-    "On `node` the role is one of the node's: a built-in one or the node's own. Whoever creates the invite must hold every right the role carries, when it is created and still when it is taken.",
-});
+export const InviteCreate = Schema.Struct({
+  scope: Scope,
+  additionalScopes: Schema.optionalKey(AdditionalScopes),
+  roleId: Ids.RoleId,
+})
+  .check(
+    Schema.makeFilter(({ additionalScopes = [], scope }) => {
+      if (additionalScopes.length === 0) return undefined;
+      const scopes = [scope, ...additionalScopes];
+      if (Arr.some(scopes, (held) => held === NODE_SCOPE || Str.startsWith("org:")(held))) {
+        return {
+          path: ["additionalScopes"],
+          issue: "an invite to several places names projects and servers only",
+        };
+      }
+      return Arr.dedupe(scopes).length < scopes.length
+        ? { path: ["additionalScopes"], issue: "each place is named once" }
+        : undefined;
+    }),
+  )
+  .annotate({
+    identifier: "InviteCreate",
+    description:
+      "On `node` the role is one of the node's: a built-in one or the node's own. Whoever creates the invite must hold every right the role carries, on every place it joins, when it is created and still when it is taken. `additionalScopes` takes distinct projects and servers of one organisation, `scope` being one too; the node and a whole organisation are invited to alone. Taking the invite joins every place or none.",
+  });
 
 export const InviteList = Schema.Struct({
   cursor: Cursor,

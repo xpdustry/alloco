@@ -151,7 +151,11 @@ export const layer = HttpApiBuilder.group(
       .handle("createInvite", ({ payload }) =>
         asCaller((principal) =>
           problems(
-            memberships.createInvite(principal, { scope: payload.scope, role: payload.roleId }),
+            memberships.createInvite(principal, {
+              scope: payload.scope,
+              additionalScopes: payload.additionalScopes,
+              role: payload.roleId,
+            }),
           ),
         ),
       )

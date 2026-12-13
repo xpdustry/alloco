@@ -35,10 +35,15 @@ const showMinted = Render.answer(Access.AgentTokenCreated, (created) => [
     : `expires ${Render.when(created.token.expiresAt)}`,
   ...(created.token.grants.some(
     (grant) =>
-      grant.scope === Access.NODE_SCOPE && ("roleId" in grant || grant.category === "node"),
+      grant.scope === Access.NODE_SCOPE &&
+      ("roleId" in grant
+        ? Access.BUILT_IN_ROLES.some(
+            (role) => role.id === grant.roleId && role.levels.node !== "none",
+          )
+        : grant.category === "node"),
   )
     ? []
-    : ["Node health requires a separate node:read grant."]),
+    : ["Node health requires node:read, directly or through a role."]),
   `secret (shown once): ${created.secret}`,
 ]);
 

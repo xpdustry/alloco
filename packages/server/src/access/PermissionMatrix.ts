@@ -358,6 +358,8 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
 
 export interface Facts {
   readonly place?: Place | undefined;
+  /** Further targets of the same call: each needs what `place` does. */
+  readonly alsoPlaces?: ReadonlyArray<Place> | undefined;
   /** Alternative place that independently authorizes the action (e.g. receiving org on `share.revoke`). */
   readonly altPlace?: Place | undefined;
   readonly origin?: Place | undefined;
@@ -387,7 +389,7 @@ const placesOn = (where: On, facts: Facts): ReadonlyArray<Place> | undefined => 
   if (where === "mounters") return facts.mounters ?? [];
   if (where === "origin") return facts.origin === undefined ? [] : [facts.origin];
   if (facts.place === undefined) return undefined;
-  if (where === "target") return [facts.place];
+  if (where === "target") return [facts.place, ...(facts.alsoPlaces ?? [])];
   const place = where === "org" ? orgOf(facts.place) : projectOf(facts.place);
   return place === undefined ? undefined : [place];
 };
@@ -565,6 +567,7 @@ export const reach = (subject: Subject, target: Place): Reach =>
 const unseen = (subject: Subject, facts: Facts) => {
   const places = [
     ...(facts.place === undefined ? [] : [facts.place]),
+    ...(facts.alsoPlaces ?? []),
     ...Arr.map(facts.handed ?? [], (grant) => grant.place),
   ];
   return Arr.some(places, (place) => place.kind !== "node" && reach(subject, place) === "none");

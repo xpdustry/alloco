@@ -74,3 +74,18 @@ describe("a start that stopped waiting for its dependencies", () => {
     );
   });
 });
+
+describe("Access changes", () => {
+  it("distinguishes the affected person from the actor and names every invited place", () => {
+    const update = readVerb("access.member.updated", { member: "sara", role: "Operator" });
+    expect(update.before).toBe("Changed sara’s role to Operator");
+    const invite = readVerb("access.invite.created", {
+      role: "Viewer",
+      places: "games / hub, games / test",
+    });
+    expect(invite.note).toBe("games / hub, games / test");
+    expect(
+      readVerb("access.token.created", { tokenId: "tok_123456789", expires: "never" }).before,
+    ).toBe("Created API token …456789");
+  });
+});

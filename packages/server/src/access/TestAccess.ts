@@ -107,6 +107,12 @@ export const since = (before: ReadonlyArray<string>, after: ReadonlyArray<string
     Arr.join(Arr.drop(Str.split(event, ":"), 1), ":"),
   );
 
+/** Keep history notifications in order without depending on random entry IDs. */
+export const accessChanges = (before: ReadonlyArray<string>, after: ReadonlyArray<string>) =>
+  since(before, after).map((event) =>
+    event.startsWith("history.appended:aud_") ? "history.appended" : event,
+  );
+
 export const select = (strings: TemplateStringsArray, ...args: ReadonlyArray<unknown>) =>
   ReadDb.use((readDb) =>
     readDb.read(SqlClient.SqlClient.use((sql) => sql(strings, ...args).values)),
