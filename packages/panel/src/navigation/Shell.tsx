@@ -175,7 +175,9 @@ const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame
   token: (route) => <TokenPage key={route.token} token={route.token} />,
   orgs: (_route, { org }) => <OrgsPage current={org} />,
   recipes: (_route, { me, org }) => <RecipesPage me={me} org={org} />,
-  recipe: (route, { me }) => <RecipeDetailPage key={route.recipe} me={me} recipe={route.recipe} />,
+  recipe: (route, { me, org }) => (
+    <RecipeDetailPage key={route.recipe} me={me} org={org} recipe={route.recipe} />
+  ),
   node: (route, { me, org }) =>
     holdsOnNode(me, "node", "read") || holdsOnNode(me, "access", "read") ? (
       <NodePage me={me.person.id} tab={route.tab} />

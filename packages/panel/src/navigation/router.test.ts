@@ -97,6 +97,20 @@ const makeBlocker = () => {
 };
 
 describe("history router leave guard", () => {
+  it("updates the visible tab without losing other parameters or releasing a draft", () => {
+    const fake = makeFakeHost("/recipes?order=new");
+    const router = createHistoryRouter(fake.host);
+    const blocker = makeBlocker();
+    router.setBlocker(blocker.capture);
+    router.replaceView("tab", "yaml");
+    expect(router.getSnapshot()).toBe("/recipes?order=new&tab=yaml");
+    router.replaceView("tab", null);
+    expect(router.getSnapshot()).toBe("/recipes?order=new");
+    expect(blocker.current()).toBeNull();
+    router.navigate("/orgs");
+    expect(blocker.current()).not.toBeNull();
+  });
+
   it("guards browser Back and Forward when unsaved work is active", () => {
     const fake = makeFakeHost("/o/org_1");
     const router = createHistoryRouter(fake.host);

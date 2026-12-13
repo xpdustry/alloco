@@ -383,6 +383,16 @@ export const createHistoryRouter = (host: RouterHost) => {
     guarded,
     navigate: (to: string, options: { readonly replace?: boolean } = {}) =>
       guarded(() => go(to, options)),
+    /** Reflect a view within the mounted page. The draft stays mounted, so no leave prompt. */
+    replaceView: (name: string, value: string | null) => {
+      ensureInitialized();
+      const query = new URLSearchParams(searchOf(currentLocation));
+      if (value === null) query.delete(name);
+      else query.set(name, value);
+      go(pathOf(currentLocation) + (query.size ? `?${query}` : "") + host.location.hash, {
+        replace: true,
+      });
+    },
     /** Complete a pasted link in place, only if the browser is still on that address. */
     resolve: (source: string, expanded: string) => {
       if (source !== host.location.pathname || source !== pathOf(currentLocation)) return;
@@ -443,6 +453,9 @@ export const dropHash = () => browser?.dropHash();
 
 export const navigate = (to: string, options: { readonly replace?: boolean } = {}) =>
   browser?.navigate(to, options);
+
+export const replaceView = (name: string, value: string | null) =>
+  browser?.replaceView(name, value);
 
 export const resolvePath = (source: string, expanded: string) => browser?.resolve(source, expanded);
 

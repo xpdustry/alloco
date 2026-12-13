@@ -14,11 +14,17 @@ import {
 import { usePinned } from "../api/seen.ts";
 import { Gone } from "../navigation/Gone.tsx";
 import { holdsOnNode } from "../navigation/me.ts";
-import { navigate, paths, useLeaveGuard } from "../navigation/router.ts";
+import {
+  navigate,
+  paths,
+  replaceView,
+  useLeaveGuard,
+  useSearchParam,
+} from "../navigation/router.ts";
 import { FormDialog } from "../org/FormDialog.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
+import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { CodeArea, isSaveShortcut } from "../ui/CodeArea.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
@@ -27,11 +33,15 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { LoadMore } from "../ui/LoadMore.tsx";
+import { Menu } from "../ui/Menu.tsx";
 import { Page } from "../ui/Page.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { Tabs } from "../ui/Tabs.tsx";
 import { Time } from "../ui/Time.tsx";
+import { CreateRecipeDialog } from "./CreateRecipe.tsx";
 import { DeleteRecipeDialog } from "./DeleteRecipe.tsx";
+import { DeployButton, DeployNotice, useDeploy } from "./Deploy.tsx";
 import {
   countsOf,
   diffLines,
@@ -58,13 +68,16 @@ import {
   type YamlEdit,
 } from "./editor.ts";
 import { NodeStream } from "./NodeStream.tsx";
-import { ShareGroups } from "./ShareGroups.tsx";
+import { Overview } from "./Overview.tsx";
+import { RecipeIcon } from "./RecipeIcon.tsx";
 
 type Recipe = Schemas["Recipe"];
 type Revision = Schemas["RecipeRevision"];
 type Summary = Schemas["RecipeRevisionSummary"];
 
 const ignore = () => undefined;
+
+const focusButton = (button: HTMLButtonElement | null) => button?.focus();
 
 function DiscardDialog({
   onKeep,
@@ -100,8 +113,8 @@ function BehindBanner({
       className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
     >
       <span>
-        Revision #{recipe.latestRevision.number} was saved since you started editing. Saving now
-        will be rejected.
+        Revision #{recipe.latestRevision.number} was saved while you were editing. Copy your changes
+        before loading it.
       </span>
       <Button size="sm" variant="ghost" onClick={onLoadLatest}>
         Load latest
@@ -115,6 +128,7 @@ function YamlActions({
   problem,
   gate,
   saving,
+  behind,
   onReset,
   onSave,
 }: {
@@ -122,23 +136,23 @@ function YamlActions({
   readonly problem: string | null;
   readonly gate: Capability;
   readonly saving: boolean;
+  readonly behind: boolean;
   readonly onReset: () => void;
   readonly onSave: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-end gap-2">
-      {dirty ? (
-        <span className="mr-auto text-xs text-warning-foreground">Unsaved changes</span>
+    <div className="flex flex-wrap items-center justify-end gap-2 pointer-coarse:[&_button]:min-h-10">
+      {dirty && !behind ? (
+        <Button size="sm" variant="ghost" disabled={saving} onClick={onReset}>
+          Reset
+        </Button>
       ) : null}
-      <Button size="sm" variant="ghost" disabled={!dirty || saving} onClick={onReset}>
-        <Icon name="restart" />
-        Reset
-      </Button>
       <GatedButton
         gate={gate}
         size="sm"
         variant="default"
-        disabled={!dirty || problem !== null || saving}
+        disabled={!dirty || behind || problem !== null || saving}
+        title="Save as a new revision (Ctrl or ⌘ + S)"
         loading={saving}
         onClick={onSave}
       >
@@ -161,9 +175,11 @@ function YamlCard({
 }) {
   const update = useUpdateRecipe();
   const yaml = yamlOf(edit, recipe);
-  const problem = edit === null ? null : yamlProblemOf(yaml);
+  const behind = isBehind(edit, recipe);
+  const problem = edit === null ? null : yamlProblemOf(yaml, edit.base);
+  const [reset, setReset] = useState(false);
   const save = () => {
-    if (edit === null || problem !== null || update.isPending) return;
+    if (edit === null || behind || problem !== null || update.isPending) return;
     const sent = yamlUpdateOf(edit, recipe);
     update.mutate(
       { recipe: recipe.id, update: sent },
@@ -180,43 +196,61 @@ function YamlCard({
     <Card>
       <CardHeader
         title="Recipe YAML"
-        description={gate.allowed ? "Press Ctrl+S to save as a new revision." : "Read-only."}
+        description={gate.allowed ? "Use Edit details to change the catalogue name." : undefined}
+        stack={false}
+        className="px-4"
+        actions={
+          gate.allowed ? (
+            <YamlActions
+              dirty={edit !== null}
+              problem={problem}
+              gate={gate}
+              saving={update.isPending}
+              behind={behind}
+              onReset={() => setReset(true)}
+              onSave={save}
+            />
+          ) : (
+            <span className="text-xs text-muted-foreground">Read-only</span>
+          )
+        }
       />
-      <CardBody
-        className="flex flex-col gap-3"
+      <div
+        className="flex min-w-0 flex-col"
         onKeyDown={(event) => {
           if (!isSaveShortcut(event)) return;
           event.preventDefault();
           if (gate.allowed) save();
         }}
       >
-        {isBehind(edit, recipe) ? (
-          <BehindBanner recipe={recipe} onLoadLatest={() => onEdit(null)} />
+        {behind ? <BehindBanner recipe={recipe} onLoadLatest={() => setReset(true)} /> : null}
+        {reset ? (
+          <DiscardDialog
+            onKeep={() => setReset(false)}
+            onDiscard={() => {
+              setReset(false);
+              onEdit(null);
+            }}
+          />
         ) : null}
+        {problem === null ? null : (
+          <p
+            role="alert"
+            className="border-b px-4 py-2 text-xs wrap-anywhere text-destructive-foreground"
+          >
+            {problem}
+          </p>
+        )}
+        <ProblemBanner error={update.error} />
         <CodeArea
+          className="h-112 rounded-none border-0 md:h-136 dark:bg-transparent"
           label={`YAML of ${recipe.name}`}
           filename="recipe.yaml"
           text={yaml}
           readOnly={!gate.allowed}
           onChange={(next) => onEdit(editYaml(edit, recipe, next))}
         />
-        {problem === null ? null : (
-          <p role="alert" className="text-xs text-destructive">
-            {problem}
-          </p>
-        )}
-        <ProblemBanner error={update.error} />
-        {gate.allowed ? (
-          <YamlActions
-            dirty={edit !== null}
-            problem={problem}
-            gate={gate}
-            saving={update.isPending}
-            onReset={() => onEdit(null)}
-            onSave={save}
-          />
-        ) : null}
-      </CardBody>
+      </div>
     </Card>
   );
 }
@@ -247,11 +281,7 @@ function DiffRow({ line }: { readonly line: DiffLine }) {
 }
 
 function Note({ children }: { readonly children: ReactNode }) {
-  return (
-    <p className="rounded-lg border px-3 py-6 text-center text-sm text-muted-foreground">
-      {children}
-    </p>
-  );
+  return <p className="px-3 py-6 text-center text-sm text-muted-foreground">{children}</p>;
 }
 
 function DiffView({ before, after }: { readonly before: Revision; readonly after: Revision }) {
@@ -371,7 +401,7 @@ function RevisionHeader({
           <Time at={picked.createdAt} />
         </span>
       }
-      stack
+      stack={revertable}
       actions={
         <>
           {revertable ? (
@@ -385,7 +415,14 @@ function RevisionHeader({
               Revert to revision #{picked.number}
             </GatedButton>
           ) : null}
-          <Button size="icon-sm" variant="ghost" aria-label="Close revision" onClick={onClose}>
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            className="pointer-coarse:size-10"
+            ref={focusButton}
+            aria-label="Close revision"
+            onClick={onClose}
+          >
             <Icon name="close" />
           </Button>
         </>
@@ -410,7 +447,7 @@ function ViewControls({
   readonly onTo: (to: CompareTo) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2 pointer-coarse:[&_button]:min-h-9">
       <Pills
         label="Show"
         value={view}
@@ -466,13 +503,18 @@ function RevisionCard({
 }) {
   const latest = recipe.latestRevision;
   const isLatest = picked.id === latest.id;
-  const [view, setView] = useState<View>("yaml");
+  const sameAsLatest = !isLatest && picked.hash === latest.hash;
+  const [view, setView] = useState<View>(latest.number > 1 && !sameAsLatest ? "changes" : "yaml");
   const [to, setTo] = useState<CompareTo>(isLatest ? "previous" : "latest");
   const full = useRevision(recipe, picked.id);
   const loaded = full.data;
-  const sameAsLatest = !isLatest && picked.hash === latest.hash;
+
   return (
-    <Card>
+    <Card
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented) onClose();
+      }}
+    >
       <RevisionHeader
         picked={picked}
         isLatest={isLatest}
@@ -481,7 +523,7 @@ function RevisionCard({
         onRevert={loaded === undefined ? null : () => onRevert(loaded)}
         onClose={onClose}
       />
-      <CardBody className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3 p-3 @lg:p-4">
         <ViewControls
           view={view}
           to={to}
@@ -508,7 +550,7 @@ function RevisionCard({
             )
           }
         </Loaded>
-      </CardBody>
+      </div>
     </Card>
   );
 }
@@ -586,25 +628,22 @@ function Compared({
 }
 
 function RevisionItem({
+  restore,
   revision,
   latest,
-  picked,
   onPick,
 }: {
+  readonly restore: boolean;
   readonly revision: Summary;
   readonly latest: boolean;
-  readonly picked: boolean;
   readonly onPick: () => void;
 }) {
   return (
     <li>
       <button
         type="button"
-        aria-pressed={picked}
-        className={cn(
-          "flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm focus-ring-inset transition-colors hover:bg-muted/50 focus-visible:bg-muted/60",
-          picked && "bg-muted",
-        )}
+        ref={restore ? focusButton : undefined}
+        className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm focus-ring-inset transition-colors hover:bg-muted/50 focus-visible:bg-muted/60"
         onClick={onPick}
       >
         <span className="w-10 shrink-0 font-medium tabular-nums">#{revision.number}</span>
@@ -619,25 +658,25 @@ function RevisionItem({
 }
 
 function RevisionList({
+  returnTo,
   recipe,
   revisions,
-  picked,
   onPick,
 }: {
   readonly recipe: Recipe;
   readonly revisions: ReadonlyArray<Summary>;
-  readonly picked: string | null;
-  readonly onPick: (revision: string | null) => void;
+  readonly returnTo: string | null;
+  readonly onPick: (revision: string) => void;
 }) {
   return (
     <ul className="divide-y">
       {revisions.map((revision) => (
         <RevisionItem
           key={revision.id}
+          restore={returnTo === revision.id}
           revision={revision}
           latest={revision.id === recipe.latestRevision.id}
-          picked={revision.id === picked}
-          onPick={() => onPick(revision.id === picked ? null : revision.id)}
+          onPick={() => onPick(revision.id)}
         />
       ))}
     </ul>
@@ -713,6 +752,7 @@ function DetailsDialog({
 }
 
 type Asking =
+  | { readonly kind: "duplicate" }
   | { readonly kind: "details" }
   | { readonly kind: "delete" }
   | { readonly kind: "revert"; readonly revision: Revision };
@@ -732,6 +772,7 @@ function AskDialog({
   readonly onDeleted: () => void;
   readonly onClose: () => void;
 }) {
+  if (asking.kind === "duplicate") return <CreateRecipeDialog source={recipe} onClose={onClose} />;
   if (asking.kind === "details") return <DetailsDialog recipe={recipe} onClose={onClose} />;
   if (asking.kind === "delete") {
     return <DeleteRecipeDialog recipe={recipe} onDeleted={onDeleted} onClose={onClose} />;
@@ -747,27 +788,97 @@ function AskDialog({
   );
 }
 
-function Header({ recipe }: { readonly recipe: Recipe }) {
+type Tab = "overview" | "yaml" | "revisions";
+
+function Actions({
+  recipe,
+  gate,
+  ask,
+  dirty,
+}: {
+  readonly recipe: Recipe;
+  readonly gate: Capability;
+  readonly ask: (asking: Asking) => void;
+  readonly dirty: boolean;
+}) {
+  const blocked = { disabled: !gate.allowed, reason: gate.reason };
   return (
-    <>
-      <span className="font-mono text-xs">{recipe.slug}</span>
-      <Badge tone="outline" className="tabular-nums">
-        Rev #{recipe.latestRevision.number}
-      </Badge>
-      <span className="text-xs">
-        <ShareGroups groups={recipe.shareGroups} empty="No share groups" />
-      </span>
-      <span>
-        Created <Time at={recipe.createdAt} />
-      </span>
-      <span>
-        Updated <Time at={recipe.latestRevision.createdAt} />
-      </span>
-    </>
+    <Menu
+      align="end"
+      label={`Actions for ${recipe.name}`}
+      className="pointer-coarse:size-10"
+      entries={[
+        {
+          key: "details",
+          icon: "edit",
+          label: "Edit details",
+          onSelect: () => ask({ kind: "details" }),
+          ...blocked,
+        },
+        {
+          key: "copy",
+          icon: "copy",
+          label: "Duplicate",
+          onSelect: () => ask({ kind: "duplicate" }),
+          disabled: dirty || !gate.allowed,
+          reason: dirty ? "Save or discard your YAML edits first." : gate.reason,
+        },
+        {
+          key: "delete",
+          icon: "trash",
+          label: "Delete",
+          danger: true,
+          group: "delete",
+          onSelect: () => ask({ kind: "delete" }),
+          ...blocked,
+        },
+      ]}
+    />
   );
 }
 
+function RecipeTabs({
+  tab,
+  dirty,
+  onChange,
+}: {
+  readonly tab: Tab;
+  readonly dirty: boolean;
+  readonly onChange: (tab: Tab) => void;
+}) {
+  return (
+    <Tabs<Tab>
+      label="Recipe"
+      items={[
+        { id: "overview", label: "Overview" },
+        {
+          id: "yaml",
+          label: dirty ? (
+            <span className="flex items-center gap-1.5">
+              YAML <span className="size-1.5 rounded-full bg-warning-foreground" />
+              <span className="sr-only">Unsaved changes</span>
+            </span>
+          ) : (
+            "YAML"
+          ),
+        },
+        { id: "revisions", label: "Revisions" },
+      ]}
+      value={tab}
+      onChange={onChange}
+    />
+  );
+}
+
+const deploymentBlocker = (edit: YamlEdit, shown: Summary | undefined, recipe: Recipe) => {
+  if (edit) return "Save or discard your YAML edits first.";
+  if (shown && shown.id !== recipe.latestRevision.id)
+    return "Only the latest revision can be deployed.";
+  return null;
+};
+
 function RecipeDetail({
+  org,
   recipe,
   cursor,
   me,
@@ -775,68 +886,93 @@ function RecipeDetail({
   readonly recipe: Recipe;
   readonly cursor: string;
   readonly me: Schemas["Me"];
+  readonly org: string | null;
 }) {
   const gate = useCapability(RECIPE_WRITE);
+  const deploy = useDeploy(org);
+  const view = useSearchParam("tab");
+  const tab = view === "yaml" || view === "revisions" ? view : "overview";
   const revisions = useInfiniteQuery(recipeRevisionsQuery(recipe.id));
   const [edit, setEdit] = useState<YamlEdit>(null);
   const [picked, setPicked] = useState<string | null>(null);
+  const [returnTo, setReturnTo] = useState<string | null>(null);
+  const closeRevision = () => {
+    setReturnTo(picked);
+    setPicked(null);
+  };
   const [asking, setAsking] = useState<Asking | null>(null);
   const leave = useLeaveGuard(edit !== null);
   const list = revisions.data?.pages.flatMap((page) => page.revisions) ?? [];
   const shown = list.find((revision) => revision.id === picked);
   return (
     <Page
+      headerClassName="flex-row flex-wrap items-center justify-between gap-2 -mb-3 max-sm:[&>div:first-child]:gap-2 max-sm:[&>div:last-child]:gap-0 max-sm:[&>div:last-child]:max-w-full"
       title={recipe.name}
-      icon={
-        <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-muted-foreground">
-          <Icon name="file" />
-        </span>
+      icon={<RecipeIcon recipe={recipe} large />}
+      description={
+        <>
+          <span className="text-xs">Revision {recipe.latestRevision.number}</span>
+          <Time className="text-xs" at={recipe.latestRevision.createdAt} />
+        </>
       }
-      description={<Header recipe={recipe} />}
-      {...(holdsOnNode(me, "node", "write")
-        ? {
-            actions: (
-              <>
-                <GatedButton gate={gate} onClick={() => setAsking({ kind: "details" })}>
-                  <Icon name="edit" />
-                  Edit details
-                </GatedButton>
-                <GatedButton gate={gate} onClick={() => setAsking({ kind: "delete" })}>
-                  <Icon name="trash" />
-                  Delete
-                </GatedButton>
-              </>
-            ),
-          }
-        : {})}
+      actions={
+        <>
+          <DeployButton
+            primary
+            recipe={recipe}
+            deploy={deploy}
+            blocked={deploymentBlocker(edit, tab === "revisions" ? shown : undefined, recipe)}
+          />
+          {holdsOnNode(me, "node", "write") ? (
+            <Actions recipe={recipe} gate={gate} ask={setAsking} dirty={edit !== null} />
+          ) : null}
+        </>
+      }
     >
       <NodeStream me={me} cursor={cursor} />
-      <div className="grid items-start gap-6 lg:grid-cols-3">
-        <div className="min-w-0 lg:col-span-2">
-          {shown === undefined ? (
-            <YamlCard recipe={recipe} edit={edit} gate={gate} onEdit={setEdit} />
-          ) : (
-            <RevisionCard
-              key={shown.id}
-              recipe={recipe}
-              revisions={list}
-              picked={shown}
-              gate={gate}
-              onRevert={(revision) => setAsking({ kind: "revert", revision })}
-              onClose={() => setPicked(null)}
-            />
-          )}
+      <RecipeTabs
+        tab={tab}
+        dirty={edit !== null}
+        onChange={(next) => {
+          setReturnTo(null);
+          replaceView("tab", next === "overview" ? null : next);
+        }}
+      />
+      <DeployNotice deploy={deploy} />
+      {tab === "overview" ? <Overview recipe={recipe} /> : null}
+      {tab === "yaml" || edit !== null ? (
+        <div hidden={tab !== "yaml"}>
+          <YamlCard recipe={recipe} edit={edit} gate={gate} onEdit={setEdit} />
         </div>
-        <Card>
-          <CardHeader title="Revisions" count={recipe.latestRevision.number} />
-          <Loaded query={revisions} className="m-4">
-            {() => (
-              <RevisionList recipe={recipe} revisions={list} picked={picked} onPick={setPicked} />
-            )}
-          </Loaded>
-          <LoadMore query={revisions} />
-        </Card>
-      </div>
+      ) : null}
+      {tab === "revisions" ? (
+        shown === undefined ? (
+          <Card>
+            <CardHeader title="Revisions" count={recipe.latestRevision.number} />
+            <Loaded query={revisions} className="m-4">
+              {() => (
+                <RevisionList
+                  returnTo={returnTo}
+                  recipe={recipe}
+                  revisions={list}
+                  onPick={setPicked}
+                />
+              )}
+            </Loaded>
+            <LoadMore query={revisions} />
+          </Card>
+        ) : (
+          <RevisionCard
+            key={shown.id}
+            recipe={recipe}
+            revisions={list}
+            picked={shown}
+            gate={gate}
+            onRevert={(revision) => setAsking({ kind: "revert", revision })}
+            onClose={closeRevision}
+          />
+        )
+      ) : null}
       {asking === null ? null : (
         <AskDialog
           asking={asking}
@@ -861,10 +997,12 @@ function RecipeDetail({
 }
 
 export function RecipeDetailPage({
+  org,
   me,
   recipe,
 }: {
   readonly me: Schemas["Me"];
+  readonly org: string | null;
   readonly recipe: string;
 }) {
   const client = useQueryClient();
@@ -880,7 +1018,7 @@ export function RecipeDetailPage({
   if (deleted(client, recipe)) return gone;
   return (
     <Loaded query={snapshot} gone={gone} className="m-6">
-      {(data) => <RecipeDetail recipe={data.recipe} cursor={data.cursor} me={me} />}
+      {(data) => <RecipeDetail org={org} recipe={data.recipe} cursor={data.cursor} me={me} />}
     </Loaded>
   );
 }

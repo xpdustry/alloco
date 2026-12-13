@@ -4,6 +4,8 @@ import type { Schemas } from "../api/client.ts";
 import { seenIn } from "../api/seen.ts";
 import {
   baseOf,
+  copyYamlOf,
+  creationOf,
   editYaml,
   isBehind,
   parseShareGroups,
@@ -84,6 +86,27 @@ describe("recipe YAML editor", () => {
       "Line 2 uses a tab for indentation. YAML requires spaces.",
     );
     expect(yamlProblemOf("motd: 'a\tb'\n")).toBeNull();
+  });
+});
+
+describe("recipe imports and copies", () => {
+  it("uses the parsed name and slug and preserves the exact file", () => {
+    const yaml = "# example\r\nname: 'Saves: West'\r\nslug: west\r\n";
+    expect(creationOf(yaml)).toEqual({ name: "Saves: West", slug: "west", yaml });
+    expect(creationOf(yaml, "west")).toContain("new slug");
+    expect(creationOf("slug: UP\nname: Test")).toContain("lowercase");
+    expect(creationOf("slug: a\nslug: b")).toContain("unique");
+    expect(creationOf("slug: a\n---\nname: b")).toContain("single YAML document");
+    expect(creationOf("é".repeat(131073))).toContain("256 KiB");
+    expect(yamlProblemOf("script: |\n  cat <<-END\n  \tmessage\n  \tEND\n")).toBeNull();
+  });
+
+  it("copies the current display name while preserving scripts and comments", () => {
+    const source = recipeAt(3, 2, "name: Old # keep\nslug: paper\nscript: |\n  name: Old\n");
+    const copy = copyYamlOf(source);
+    expect(copy).toBe('name: "Paper copy" # keep\nslug: paper-copy\nscript: |\n  name: Old\n');
+    expect(creationOf(copy, source.slug)).toMatchObject({ name: "Paper copy", slug: "paper-copy" });
+    expect(yamlProblemOf(copy, source)).toContain("Duplicate");
   });
 });
 

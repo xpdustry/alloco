@@ -2035,6 +2035,136 @@ test(
   },
 );
 
+test("keeps the recipe project picker open when a new project arrives @mobile", async ({
+  page,
+  request,
+}) => {
+  const node = await other(request);
+  const projects: string[] = [];
+  const add = async (name: string) => {
+    const project = await node.call<{ id: string }>("POST", `/v1/orgs/${node.org}/projects`, {
+      name,
+    });
+    projects.push(project.id);
+  };
+  const stamp = Date.now().toString(36);
+  const first = `alpha-${stamp}`;
+  const second = `bravo-${stamp}`;
+  try {
+    await add(first);
+    await page.goto("/recipes");
+    const main = page.getByRole("main");
+    await main.getByRole("button", { name: "Deploy Paper", exact: true }).click();
+    const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
+    await expect(item(first)).toBeVisible();
+    await add(second);
+    await expect(item(second)).toBeVisible();
+    await item(first).click();
+    await expect(main.getByRole("heading", { level: 2, name: "Basics" })).toBeVisible();
+    await expect(main.getByText(first, { exact: true })).toBeVisible();
+  } finally {
+    await page.goto("about:blank");
+    for (const id of projects) await node.call("DELETE", `/v1/projects/${id}`);
+  }
+});
+
+test("imports a recipe, inspects its defaults, and deploys a saved revision @mobile", async ({
+  page,
+  request,
+}) => {
+  const node = await other(request);
+  const stamp = Date.now().toString(36);
+  const slug = `relay-${stamp}`;
+  const name = `Relay ${stamp}`;
+  const yaml = [
+    `slug: ${slug}`,
+    `name: ${name}`,
+    "description: Example game relay",
+    "runtime:",
+    "  image: registry.example/paper@sha256:fake",
+    "  user: { uid: 1000, gid: 1000 }",
+    "  cmd: [java, -jar, game.jar]",
+    "  workingDir: /data",
+    "ports:",
+    "  - { name: game, containerPort: 6567 }",
+    "  - { name: udp, containerPort: 6567, protocol: udp }",
+    "volumes: [{ name: data, target: /data, sizeGiB: 5 }]",
+    "install: []",
+  ].join("\n");
+  await page.goto("/recipes");
+  const main = page.getByRole("main");
+  await main.getByRole("button", { name: "New recipe" }).click();
+  const dialog = page.getByRole("dialog", { name: "New recipe" });
+  await dialog
+    .getByLabel("Recipe file")
+    .setInputFiles({ name: "relay.yaml", mimeType: "application/yaml", buffer: Buffer.from(yaml) });
+  const add = dialog.getByRole("button", { name: "Add recipe" });
+  await expect(add).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Keep editing" }).click();
+  const creation = () =>
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" && response.url().endsWith("/v1/recipes"),
+    );
+  const created = creation();
+  await add.click();
+  const { id } = (await (await created).json()) as { id: string };
+  try {
+    await expect(main.getByRole("heading", { level: 1, name })).toBeVisible();
+    await expect(main.getByText("TCP + UDP", { exact: true })).toBeVisible();
+    await main.getByRole("tab", { name: "YAML" }).click();
+    const editor = main.getByRole("textbox", { name: `YAML of ${name}` });
+    await editor.press("Control+End");
+    await page.keyboard.insertText("[");
+    const save = main.getByRole("button", { name: "Save", exact: true });
+    await expect(save).toBeDisabled();
+    await expect(main.getByRole("alert")).toBeVisible();
+    await editor.press("Backspace");
+    await page.keyboard.insertText(" # stable");
+    await expect(save).toBeEnabled();
+    await main.getByRole("tab", { name: "Revisions" }).click();
+    await expect(page).toHaveURL(/\?tab=revisions$/u);
+    await expect(main.getByRole("button", { name: `Deploy ${name}` })).toBeDisabled();
+    await main.getByRole("tab", { name: /YAML/u }).click();
+    await expect(editor).toContainText("stable");
+    await save.click();
+    await expect(main.getByText("Revision 2", { exact: true })).toBeVisible();
+    await main.getByRole("tab", { name: "Revisions" }).click();
+    await main.getByRole("button", { name: /#1/u }).click();
+    await expect(main.getByText("Revision #1 to #2")).toBeVisible();
+    await page.keyboard.press("Escape");
+    const previous = main.getByRole("button", { name: /#1/u });
+    await expect(previous).toBeFocused();
+    await previous.click();
+    await main.getByRole("button", { name: "Revert to revision #1" }).click();
+    await page.getByRole("button", { name: "Revert to #1", exact: true }).click();
+    await expect(main.getByText("Revision 3", { exact: true })).toBeVisible();
+    await main.getByRole("button", { name: `Actions for ${name}` }).click();
+    await page.getByRole("menuitem", { name: "Duplicate" }).click();
+    const copied = creation();
+    await page.getByRole("button", { name: "Create copy" }).click();
+    const copy = (await (await copied).json()) as { id: string };
+    try {
+      await expect(main.getByRole("heading", { level: 1, name: `${name} copy` })).toBeVisible();
+      await expect(main.getByText(`${slug}-copy`, { exact: true })).toBeVisible();
+    } finally {
+      await page.goto("about:blank");
+      await node.call("DELETE", `/v1/recipes/${copy.id}`);
+    }
+    await page.goto("/recipes");
+    const search = main.getByRole("textbox", { name: "Search recipes" });
+    await search.fill("example game relay");
+    await expect(main.getByRole("link", { name, exact: true })).toBeVisible();
+    await search.press("Enter");
+    await main.getByRole("button", { name: `Deploy ${name}` }).click();
+    await expect(main.getByRole("heading", { level: 2, name: "Basics" })).toBeVisible();
+    await expect(main.getByText(name, { exact: true })).toBeVisible();
+  } finally {
+    await node.call("DELETE", `/v1/recipes/${id}`);
+  }
+});
+
 test("reviews a PostgreSQL preset and resets the new server form @mobile", async ({
   page,
   request,
