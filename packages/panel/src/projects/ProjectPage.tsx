@@ -13,7 +13,6 @@ import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
 import {
   MobileSections,
-  MobileSectionBar,
   MobileSectionList,
   useSectionNavigation,
 } from "../navigation/MobileSections.tsx";
@@ -256,7 +255,19 @@ function ProjectSections({
   readonly counts: Partial<Record<ProjectTab, number | undefined>>;
   readonly navigation: ReturnType<typeof useSectionNavigation<ProjectTab>>;
 }) {
-  const { moreOpen, openMore, select } = navigation;
+  const { select, moreOpen } = navigation;
+  if (mobile) {
+    const primary = visible.filter((id) => !secondary(id)).map((id) => ({ id, label: LABELS[id] }));
+    return (
+      <MobileSections
+        label="Project sections"
+        section={!moreOpen && secondary(tab) ? LABELS[tab] : undefined}
+        items={[...primary, { id: "more" as const, label: "More" }]}
+        value={moreOpen || secondary(tab) ? "more" : tab}
+        onChange={select}
+      />
+    );
+  }
   const tabItems = visible.map((id) => ({
     id,
     label: (
@@ -267,17 +278,8 @@ function ProjectSections({
     ),
   }));
 
-  if (mobile)
-    return !moreOpen && secondary(tab) ? (
-      <MobileSectionBar label={LABELS[tab]} onAllSections={openMore} />
-    ) : null;
   return <Tabs label="Project sections" items={tabItems} value={tab} onChange={select} />;
 }
-
-const paneLayout = (mobile: boolean, flat: boolean) => {
-  if (!mobile) return "contents";
-  return flat ? "flex min-w-0 flex-1 flex-col" : "px-4 pt-4 pb-8";
-};
 
 function ProjectView({
   org,
@@ -332,7 +334,6 @@ function ProjectView({
   const visible = visibleProjectTabs(gates);
   const navigation = useSectionNavigation(tab, mobile, (id) => paths.project(org, project.id, id));
   const { moreOpen, select } = navigation;
-  const primary = visible.filter((id) => !secondary(id)).map((id) => ({ id, label: LABELS[id] }));
   const other = visible
     .filter(secondary)
     .map((id) => ({ id, label: LABELS[id], icon: SECONDARY[id] }));
@@ -344,7 +345,6 @@ function ProjectView({
       onClose={() => setPicking(false)}
     />
   ) : null;
-  const flatTab = tab === "servers" || tab === "network" || moreOpen;
   const menu = (
     <ProjectMenu
       org={org}
@@ -376,12 +376,7 @@ function ProjectView({
         pickIcon={() => setPicking(true)}
         menu={menu}
       />
-      <MobileSections
-        label="Project sections"
-        items={[...primary, { id: "more" as const, label: "More" }]}
-        value={moreOpen || secondary(tab) ? "more" : tab}
-        onChange={select}
-      />
+      <ProjectSections tab={tab} mobile visible={visible} counts={counts} navigation={navigation} />
     </header>
   ) : null;
   return (
@@ -428,14 +423,16 @@ function ProjectView({
         </>
       }
     >
-      <ProjectSections
-        tab={tab}
-        mobile={mobile}
-        visible={visible}
-        counts={counts}
-        navigation={navigation}
-      />
-      <div className={paneLayout(mobile, flatTab)}>
+      {!mobile && (
+        <ProjectSections
+          tab={tab}
+          mobile={mobile}
+          visible={visible}
+          counts={counts}
+          navigation={navigation}
+        />
+      )}
+      <div className={mobile ? "flex min-w-0 flex-1 flex-col gap-2" : "contents"}>
         {moreOpen ? (
           <MobileSectionList
             label="More project sections"

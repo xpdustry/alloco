@@ -12,7 +12,16 @@ import {
 } from "./shadcn/card.tsx";
 
 export function Card({ className, ...props }: ComponentProps<typeof Primitive>) {
-  return <Primitive className={cn("gap-0 overflow-clip py-0", className)} {...props} />;
+  return (
+    <Primitive
+      className={cn(
+        "gap-0 overflow-clip py-0",
+        "max-md:in-[[data-panel-page]]:mobile-section",
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
 export function CardHeader({

@@ -118,15 +118,16 @@ export function Page({
 }) {
   return (
     <div
+      data-panel-page
       className={cn(
         "mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col",
-        !compactHeader && "gap-6 px-4 pt-6 pb-12 md:px-6",
+        !compactHeader && "gap-2 pb-6 md:gap-6 md:px-6 md:pt-6 md:pb-12",
       )}
     >
       {compactHeader || (
         <header
           className={cn(
-            "flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between",
+            "flex flex-col gap-4 max-md:gap-2 max-md:px-4 max-md:pt-3 max-md:pb-1 sm:flex-row sm:items-center sm:justify-between",
             headerClassName,
           )}
         >

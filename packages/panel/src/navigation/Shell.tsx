@@ -20,6 +20,7 @@ import { whileFailing } from "../api/queryClient.ts";
 import { Home } from "../home/Home.tsx";
 import { ORG_TAB_LABELS } from "../org/tabs.ts";
 import { ProjectPage } from "../projects/ProjectPage.tsx";
+import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { Announcer } from "../ui/Announcer.tsx";
 import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -48,6 +49,7 @@ import { StatusDot } from "../ui/StatusDot.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { usePlaceCrumbs, type Crumb } from "./crumbs.ts";
+import { Gone } from "./Gone.tsx";
 import { orgOr, rememberOrg, useLastOrg } from "./lastOrg.ts";
 import { Link } from "./Link.tsx";
 import { expandLink, shortLink, type ShortLink } from "./links.ts";
@@ -138,18 +140,11 @@ function Root({ org }: { readonly org: string | null }) {
 
 function NotFound({ org }: { readonly org: string | null }) {
   return (
-    <EmptyState
-      icon="alert"
-      title="Page not found"
-      className="py-24"
-      action={
-        <Link to={org === null ? "/" : paths.home(org)} className="text-sm underline">
-          Go home
-        </Link>
-      }
-    >
-      The page you're looking for doesn't exist or you don't have access to it.
-    </EmptyState>
+    <Gone
+      what="Page"
+      name={undefined}
+      back={{ to: org === null ? "/" : paths.home(org), label: "Go home" }}
+    />
   );
 }
 
@@ -252,10 +247,10 @@ function LivePill({
       ? undefined
       : `Disconnected ${formatRelative(new Date(since).toISOString(), now)}`;
   return (
-    <Tooltip content={detail} className="min-w-0 shrink">
+    <Tooltip content={detail} className="min-w-0 shrink max-md:shrink-0">
       <span
         role="status"
-        className="flex min-w-0 shrink animate-in items-center gap-1.5 rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-xs whitespace-nowrap text-warning-foreground delay-1000 duration-300 fill-mode-both fade-in motion-reduce:duration-0"
+        className="flex min-w-0 shrink animate-in items-center gap-1.5 rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-xs whitespace-nowrap text-warning-foreground duration-300 fill-mode-both fade-in motion-reduce:duration-0 max-md:w-full max-md:justify-center max-md:rounded-none max-md:border-x-0 max-md:border-t-0 md:delay-1000"
       >
         <StatusDot tone={state === "offline" ? "danger" : "warn"} className="size-1.5 shrink-0" />
         <span className="truncate">{LIVENESS_WORDS[state]}</span>
@@ -281,6 +276,69 @@ function CrumbLabel({ crumb, last }: { readonly crumb: Crumb; readonly last: boo
   );
 }
 
+function MobileTopBar({
+  route,
+  org,
+  name,
+  current,
+  pending,
+}: {
+  readonly route: Route;
+  readonly org: string | null;
+  readonly name: string | undefined;
+  readonly current: string;
+  readonly pending: boolean;
+}) {
+  if (
+    route.page === "recipes" ||
+    route.page === "recipe" ||
+    route.page === "new-server" ||
+    route.page === "home" ||
+    (route.page === "root" && org !== null) ||
+    route.page === "project" ||
+    route.page === "server"
+  ) {
+    return (
+      <>
+        <title>{`${current} - alloco`}</title>
+        <LiveNotice />
+        {pending ? <div className="relative">{PENDING_LINE}</div> : null}
+      </>
+    );
+  }
+  return (
+    <>
+      <header className="relative z-20 flex h-13 shrink-0 items-center gap-1 border-b bg-background px-2">
+        <title>{`${current} - alloco`}</title>
+        <SidebarTrigger className="size-10" />
+        <Link
+          to={org === null ? "/" : paths.home(org)}
+          aria-label="Home"
+          className="mr-auto flex min-h-10 min-w-0 items-center rounded-md px-1 text-sm font-medium focus-ring"
+        >
+          {name && (route.page === "history" || route.page === "shared") ? (
+            <span className="truncate">{name}</span>
+          ) : (
+            <AllocoLogo open />
+          )}
+        </Link>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-10"
+          aria-label="Search"
+          onClick={() => setPalette(true)}
+        >
+          <Search />
+        </Button>
+        {org === null ? null : <AlertsBell org={org} />}
+        {pending ? PENDING_LINE : null}
+      </header>
+      <LiveNotice />
+    </>
+  );
+}
+
 function TopBar({
   route,
   org,
@@ -295,24 +353,8 @@ function TopBar({
   const orgs = useQuery(orgsQuery);
   const name = orgs.data?.organisations.find((each) => each.id === org)?.name;
   const current = place.at(-1)?.label ?? sectionOf(route.page, route);
-  if (
-    mobile &&
-    org &&
-    (route.page === "home" ||
-      route.page === "root" ||
-      route.page === "project" ||
-      route.page === "server")
-  ) {
-    return (
-      <>
-        <title>{`${current} - alloco`}</title>
-        <div className="absolute inset-x-0 top-0 z-30 mx-auto w-fit">
-          <LiveNotice />
-        </div>
-        {pending ? <div className="relative">{PENDING_LINE}</div> : null}
-      </>
-    );
-  }
+  if (mobile)
+    return <MobileTopBar route={route} org={org} name={name} current={current} pending={pending} />;
   return (
     <header className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur md:rounded-t-xl">
       <title>{`${current} - alloco`}</title>
@@ -361,15 +403,6 @@ function TopBar({
         <Search />
         Search
         <Kbd className="ml-4">⌘K</Kbd>
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        className="md:hidden"
-        aria-label="Search"
-        onClick={() => setPalette(true)}
-      >
-        <Search />
       </Button>
       {org === null ? null : <AlertsBell org={org} />}
       {pending ? PENDING_LINE : null}

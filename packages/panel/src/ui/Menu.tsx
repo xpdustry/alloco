@@ -27,7 +27,7 @@ export interface MenuEntry {
 
 const triggerOf = (trigger: ReactNode, className: string | undefined) =>
   trigger === undefined ? (
-    <Button variant="ghost" size="icon-sm" className={className} />
+    <Button variant="ghost" size="icon-sm" className={cn("pointer-coarse:size-10", className)} />
   ) : (
     <button type="button" className={cn("focus-ring", className)} />
   );

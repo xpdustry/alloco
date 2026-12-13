@@ -1,3 +1,4 @@
+import { Bytes } from "@alloco/contract/pure";
 import { useId, type PointerEvent, type ReactNode } from "react";
 
 import { cn } from "./cn.ts";
@@ -226,8 +227,12 @@ const noteOf = (
 ) => {
   if (error !== null && error !== undefined) return { text: error, alarm: true };
   if (view.over && view.freeAmount !== null) {
+    const remaining =
+      unit === "GiB"
+        ? Bytes.format(view.freeAmount * Bytes.GiB)
+        : `${shownAmount(view.freeAmount)} ${unit}`;
     return {
-      text: `Exceeds the ${shownAmount(view.freeAmount)} ${unit} remaining in the budget.`,
+      text: `Exceeds the ${remaining} remaining in the budget.`,
       alarm: true,
     };
   }

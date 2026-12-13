@@ -19,7 +19,7 @@ import { FilesTab } from "../files/FilesTab.tsx";
 import { HistoryList } from "../history/HistoryList.tsx";
 import { Gone } from "../navigation/Gone.tsx";
 import { Link } from "../navigation/Link.tsx";
-import { MobileSectionBar, useSectionNavigation } from "../navigation/MobileSections.tsx";
+import { useSectionNavigation } from "../navigation/MobileSections.tsx";
 import { navigate, paths, SERVER_TABS, type ServerTab } from "../navigation/router.ts";
 import { AccessTab } from "../org/AccessTab.tsx";
 import { allOf } from "../org/gates.ts";
@@ -58,12 +58,7 @@ import {
 } from "./Addresses.tsx";
 import { ImageAction } from "./ImageCard.tsx";
 import { RANGES, type Range } from "./metrics.ts";
-import {
-  isSecondaryServerTab,
-  MobileMorePane,
-  MobileServerDock,
-  MobileServerHeader,
-} from "./MobileServerChrome.tsx";
+import { MobileMorePane, MobileServerDock, MobileServerHeader } from "./MobileServerChrome.tsx";
 import { NetworkTab } from "./NetworkTab.tsx";
 import { Overview } from "./Overview.tsx";
 import { PowerControls } from "./PowerControls.tsx";
@@ -398,9 +393,9 @@ function ServerPane({
         className={
           !mobile
             ? "contents"
-            : tab === "console"
+            : tab === "console" || tab === "files"
               ? "flex h-0 min-h-0 grow flex-col"
-              : "@container flex min-w-0 flex-1 flex-col gap-3 p-3"
+              : "@container flex min-w-0 flex-1 flex-col gap-2"
         }
       >
         {TABS[tab]({ org, unit })}
@@ -428,7 +423,7 @@ function ServerView({
   // Backups used to live under Volumes: links there from people who only see backups land on them.
   const tab =
     asked === "volumes" && !shown(gates.volumes) && shown(gates.backups) ? "backups" : asked;
-  const { moreOpen, openMore, select } = useSectionNavigation(tab, mobile, (id) =>
+  const { moreOpen, select } = useSectionNavigation(tab, mobile, (id) =>
     paths.server(org, unit.id, id),
   );
   const consoleOpen = !moreOpen && tab === "console" && shown(gates.console);
@@ -486,8 +481,6 @@ function ServerView({
           </div>
           {tab === "overview" ? <TimeRange value={range} onChange={setRange} /> : null}
         </div>
-      ) : !moreOpen && isSecondaryServerTab(tab) ? (
-        <MobileSectionBar label={LABELS[tab]} onAllSections={openMore} />
       ) : null}
       <ServerPane
         org={org}

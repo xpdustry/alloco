@@ -3,8 +3,7 @@ import { useId, useState } from "react";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.tsx";
-import { Icon } from "../ui/Icons.tsx";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
+import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { COLOURS, DEFAULT_LOOK, type Look, saveLook, searchGlyphs } from "./look.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
@@ -36,10 +35,15 @@ export function IconPicker({
     <Dialog
       open
       onClose={onClose}
-      title={<span className="wrap-anywhere">Choose icon for {name}</span>}
-      description="Shown on Home and in the sidebar, in this browser."
+      title={
+        <span className="flex items-center gap-2.5">
+          <ProjectIcon look={draft} className="size-9 [&_svg]:size-4.5" />
+          <span className="min-w-0 wrap-anywhere">Choose icon for {name}</span>
+        </span>
+      }
+      description="Saved in this browser."
       footer={
-        <>
+        <div className="flex w-full items-center justify-between gap-2">
           <Button variant="ghost" className="mr-auto" onClick={() => setDraft(DEFAULT_LOOK)}>
             Reset
           </Button>
@@ -52,34 +56,56 @@ export function IconPicker({
           >
             Done
           </Button>
-        </>
+        </div>
       }
     >
       <div className="flex flex-col gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <ProjectIcon look={draft} className="size-10 [&_svg]:size-5" />
-          <span className="min-w-0 truncate text-sm font-medium">{name}</span>
+        <div className="flex flex-col gap-2">
+          <span id={`${group}-colour`} className="text-xs text-muted-foreground">
+            Colour
+          </span>
+          <div
+            role="radiogroup"
+            aria-labelledby={`${group}-colour`}
+            className="grid grid-cols-8 justify-items-center gap-y-1 px-1 py-1 sm:grid-cols-16 sm:gap-1"
+          >
+            {COLOURS.map((colour) => (
+              <Tooltip key={colour.id} content={colour.label}>
+                <label className="relative grid h-8 w-full place-items-center sm:h-6">
+                  <input
+                    type="radio"
+                    name={`${group}-colour`}
+                    aria-label={colour.label}
+                    className="peer sr-only"
+                    checked={draft.color === colour.id}
+                    onChange={() => setDraft({ ...draft, color: colour.id })}
+                  />
+                  <span
+                    className={cn(
+                      "block size-6 cursor-pointer rounded-full ring-offset-2 ring-offset-background",
+                      colour.swatch,
+                      SWATCH_RING,
+                    )}
+                  />
+                </label>
+              </Tooltip>
+            ))}
+          </div>
         </div>
-        <InputGroup>
-          <InputGroupAddon>
-            <Icon name="search" />
-          </InputGroupAddon>
-          <InputGroupInput
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search icons"
-            aria-label="Search icons"
-          />
-        </InputGroup>
+        <QuickFilter label="Search icons" className="w-full" value={query} onChange={setQuery} />
         {found.length === 0 ? (
-          <p role="status" className="py-2 text-sm text-muted-foreground">
+          <p role="status" className="py-2 text-sm wrap-anywhere text-muted-foreground">
             No icons match "{query.trim()}".
           </p>
         ) : (
-          <div role="radiogroup" aria-label="Icon" className="grid grid-cols-8 gap-1 p-1">
+          <div
+            role="radiogroup"
+            aria-label="Icon"
+            className="grid grid-cols-5 gap-1 p-1 min-[360px]:grid-cols-6 min-[420px]:grid-cols-8"
+          >
             {found.map(({ id, glyph: Glyph }) => (
               <Tooltip key={id} content={id.charAt(0).toUpperCase() + id.slice(1)}>
-                <label className="relative h-9 w-full">
+                <label className="relative h-9 w-full pointer-coarse:h-10">
                   <input
                     type="radio"
                     name={`${group}-icon`}
@@ -101,38 +127,6 @@ export function IconPicker({
             ))}
           </div>
         )}
-        <div className="flex flex-col gap-2">
-          <span id={`${group}-colour`} className="text-xs text-muted-foreground">
-            Colour
-          </span>
-          <div
-            role="radiogroup"
-            aria-labelledby={`${group}-colour`}
-            className="grid grid-cols-8 justify-items-center gap-2 px-1 py-1 sm:grid-cols-16 sm:gap-1.5"
-          >
-            {COLOURS.map((colour) => (
-              <Tooltip key={colour.id} content={colour.label}>
-                <label className="relative">
-                  <input
-                    type="radio"
-                    name={`${group}-colour`}
-                    aria-label={colour.label}
-                    className="peer sr-only"
-                    checked={draft.color === colour.id}
-                    onChange={() => setDraft({ ...draft, color: colour.id })}
-                  />
-                  <span
-                    className={cn(
-                      "block size-6 cursor-pointer rounded-full ring-offset-2 ring-offset-background",
-                      colour.swatch,
-                      SWATCH_RING,
-                    )}
-                  />
-                </label>
-              </Tooltip>
-            ))}
-          </div>
-        </div>
       </div>
     </Dialog>
   );

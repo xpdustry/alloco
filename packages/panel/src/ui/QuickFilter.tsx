@@ -1,6 +1,7 @@
 import { Search, X } from "lucide-react";
 import { useEffect, useRef } from "react";
 
+import { cn } from "./cn.ts";
 import { Button } from "./shadcn/button.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "./shadcn/input-group.tsx";
 import { Kbd } from "./shadcn/kbd.tsx";
@@ -48,7 +49,7 @@ export function QuickFilter({
   }, []);
 
   return (
-    <InputGroup className={className}>
+    <InputGroup className={cn("pointer-coarse:min-h-10", className)}>
       <InputGroupAddon>
         <Search />
       </InputGroupAddon>
@@ -76,6 +77,7 @@ export function QuickFilter({
             type="button"
             variant="ghost"
             size="icon-sm"
+            className="pointer-coarse:size-10"
             aria-label="Clear filter"
             onClick={() => {
               onChange("");

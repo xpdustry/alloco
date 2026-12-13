@@ -57,8 +57,7 @@ const SECONDARY_ITEMS: ReadonlyArray<SecondaryItem> = [
 
 const SECONDARY_SET: ReadonlySet<ServerTab> = new Set(SECONDARY_ITEMS.map((item) => item.id));
 
-export const isSecondaryServerTab = (tab: ServerTab): tab is SecondaryServerTab =>
-  SECONDARY_SET.has(tab);
+const isSecondaryServerTab = (tab: ServerTab): tab is SecondaryServerTab => SECONDARY_SET.has(tab);
 
 const shown = (gate: Capability) => gate.state !== "denied";
 
@@ -129,6 +128,7 @@ export function MobileServerHeader({
       </div>
       <MobileSections
         label="Server sections"
+        section={!moreOpen ? SECONDARY_ITEMS.find((item) => item.id === tab)?.label : undefined}
         items={tabs}
         value={activePrimary}
         onChange={onSelectPrimary}

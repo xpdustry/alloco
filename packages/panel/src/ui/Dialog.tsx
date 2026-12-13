@@ -58,7 +58,9 @@ function Drawer({ title, description, children, footer, dismissible }: DialogPro
         {children}
       </ScrollArea>
       {footer === undefined ? null : (
-        <SheetFooter className="flex-row flex-wrap justify-end border-t">{footer}</SheetFooter>
+        <SheetFooter className="flex-row flex-wrap justify-end border-t pointer-coarse:[&_button]:min-h-10">
+          {footer}
+        </SheetFooter>
       )}
     </SheetContent>
   );
@@ -69,7 +71,7 @@ function Modal({ title, description, children, footer, dismissible, side }: Dial
     <DialogContent
       {...useInitialFocus()}
       showCloseButton={dismissible !== false}
-      className={`flex max-h-11/12 flex-col ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
+      className={`flex max-h-11/12 flex-col max-md:phone-dialog ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
     >
       <DialogHeader className="pr-8">
         <DialogTitle className="leading-snug break-words">{title}</DialogTitle>
@@ -81,7 +83,9 @@ function Modal({ title, description, children, footer, dismissible, side }: Dial
         {children}
       </ScrollArea>
       {footer === undefined ? null : (
-        <DialogFooter className="flex-wrap sm:items-center">{footer}</DialogFooter>
+        <DialogFooter className="flex-wrap sm:items-center pointer-coarse:[&_button]:min-h-10">
+          {footer}
+        </DialogFooter>
       )}
     </DialogContent>
   );

@@ -1,4 +1,4 @@
-import { Check, ChevronRight, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, type LucideIcon } from "lucide-react";
 
 import { cn } from "../ui/cn.ts";
 import { navigate, useSearchParam } from "./router.ts";
@@ -14,7 +14,7 @@ export const useSectionNavigation = <Id extends string>(
     if (next === "more") openMore();
     else if (moreOpen || next !== tab) navigate(path(next));
   };
-  return { moreOpen, openMore, select };
+  return { moreOpen, select };
 };
 
 interface Sections<Id extends string> {
@@ -24,25 +24,35 @@ interface Sections<Id extends string> {
   readonly onChange: (id: Id) => void;
 }
 
-export function MobileSections<Id extends string>({ label, items, value, onChange }: Sections<Id>) {
+export function MobileSections<Id extends string>({
+  label,
+  items,
+  value,
+  onChange,
+  section,
+}: Sections<Id> & { readonly section?: string | undefined }) {
   return (
     <nav aria-label={label} className="flex gap-1 border-b border-border px-2.5">
       {items.map((item) => {
         const active = value === item.id;
+        const current = item.id === "more" ? section : undefined;
         return (
           <button
             key={item.id}
             type="button"
+            aria-label={current ? `${current}, more sections` : undefined}
             aria-current={active ? "page" : undefined}
             onClick={() => onChange(item.id)}
             className={cn(
-              "relative flex min-h-11 min-w-0 flex-1 items-center justify-center px-1 text-xs font-medium whitespace-nowrap focus-ring-inset transition-colors @[340px]/header:text-sm",
+              "relative flex min-h-11 min-w-0 flex-1 items-center justify-center gap-0.5 text-xs font-medium whitespace-nowrap focus-ring-inset transition-colors @[340px]/header:text-sm",
+              current && "min-w-fit",
               active
                 ? "text-foreground after:absolute after:inset-x-1.5 after:-bottom-px after:h-0.5 after:bg-brand"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            <span className="truncate">{item.label}</span>
+            <span className="truncate">{current ?? item.label}</span>
+            {current ? <ChevronDown aria-hidden className="size-3 shrink-0" /> : null}
           </button>
         );
       })}
@@ -89,27 +99,5 @@ export function MobileSectionList<Id extends string>({
         );
       })}
     </ul>
-  );
-}
-
-export function MobileSectionBar({
-  label,
-  onAllSections,
-}: {
-  readonly label: string;
-  readonly onAllSections: () => void;
-}) {
-  return (
-    <div className="flex min-h-11 items-center justify-between gap-2 border-b border-border px-4 py-1.5">
-      <h2 className="truncate text-sm font-semibold text-foreground">{label}</h2>
-      <button
-        type="button"
-        onClick={onAllSections}
-        className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-md px-1 text-xs font-medium text-muted-foreground focus-ring hover:text-foreground"
-      >
-        All sections
-        <ChevronRight className="size-3.5" aria-hidden />
-      </button>
-    </div>
   );
 }

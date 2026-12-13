@@ -316,6 +316,12 @@
 }
 
 /* Lac aux Caïmans, Yamoussoukro. Keep the reflection in view as the header narrows. */
+@utility lost-lake {
+  image-rendering: pixelated;
+  background:
+    linear-gradient(to bottom, var(--background), transparent 60%, var(--background)),
+    url("./home/lac-aux-caimans.png") 74% center / cover;
+}
 @utility lake-header {
   background-color: var(--sidebar);
   background-image:
@@ -752,6 +758,20 @@
   }
 }
 
+@utility phone-dialog {
+  top: calc(var(--visible-top, 0px) + var(--visible-height, 100dvh) / 2);
+  max-height: calc(var(--visible-height, 100dvh) - 1.5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@utility phone-palette {
+  top: calc(var(--visible-top, 0px) + 0.75rem);
+  max-height: calc(var(--visible-height, 100dvh) - 1.5rem);
+}
+/* Phone pages use one continuous surface. Keep framed cards in dialogs and sign-in. */
+@utility mobile-section {
+  @apply rounded-none border-b bg-background ring-0 inset-shadow-none;
+}
 @utility mobile-dock {
   padding-top: 0.5625rem;
   padding-bottom: max(0.625rem, env(safe-area-inset-bottom));

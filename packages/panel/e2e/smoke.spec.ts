@@ -147,7 +147,10 @@ const section = (page: Page, name: string) =>
 
 const tab = async (page: Page, name: string) => {
   if (compact(page) && !["Overview", "Console", "Logs", "Files"].includes(name)) {
-    await section(page, "More").click();
+    await page
+      .getByRole("navigation", { name: "Server sections" })
+      .getByRole("button", { name: /(?:^More|, more sections)$/u })
+      .click();
     await page
       .getByRole("list", { name: "More server sections" })
       .getByRole("button", { name, exact: true })
@@ -214,6 +217,10 @@ test("keeps Fleet gutters and project and server navigation aligned @mobile", as
   await tabs.getByRole("button", { name: "More" }).click();
   const extra = main.getByRole("list", { name: "More project sections" });
   await extra.getByRole("button", { name: "Network" }).click();
+  await expect(tabs.getByRole("button", { name: "Network, more sections" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
   const addresses = main.getByRole("list", { name: "Addresses" });
   await expect(addresses.getByRole("link", { name: "paper", exact: true })).toHaveCount(1);
   await expect(addresses.getByRole("button", { name: /^Copy paper:25565/u })).toBeVisible();

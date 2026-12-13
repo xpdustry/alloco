@@ -94,7 +94,7 @@ export function AlertsBell({ org }: { readonly org: string }) {
                   size="icon-sm"
                   aria-label={label}
                   data-urgent={pulsing || undefined}
-                  className="relative aria-expanded:bg-accent"
+                  className="relative aria-expanded:bg-accent max-md:size-10"
                 />
               }
             />
@@ -102,7 +102,7 @@ export function AlertsBell({ org }: { readonly org: string }) {
         >
           <Bell />
           {count > 0 ? (
-            <span aria-hidden className="absolute -top-1 -right-1.5 grid">
+            <span aria-hidden className="absolute top-0 right-0 grid md:-top-1 md:-right-1.5">
               {pulsing ? (
                 <span className="col-start-1 row-start-1 animate-ping rounded-full bg-attention/70 motion-reduce:hidden" />
               ) : null}
