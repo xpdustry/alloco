@@ -16,9 +16,8 @@ import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card } from "../ui/Card.tsx";
+import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { Table, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -26,16 +25,14 @@ import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { NameDialog } from "../ui/NameDialog.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
+import { QuickFilter } from "../ui/QuickFilter.tsx";
 import {
   builtInRolesOf,
   type Category,
   categoriesOf,
-  FULL_MEANS,
   inRoleOrder,
   LEVEL_LABELS,
   LEVELS,
-  type Level,
   LOWEST,
   matrixRows,
   homeScope,
@@ -46,7 +43,7 @@ import {
   withLevel,
 } from "./grid.ts";
 import { PermissionMatrix, useMatrixGates } from "./PermissionMatrix.tsx";
-import { RoleIcon } from "./RoleAccess.tsx";
+import { RoleDetails, RoleIcon } from "./RoleAccess.tsx";
 
 type Role = Schemas["Role"];
 
@@ -133,7 +130,7 @@ function CardActions({
       <GatedButton
         gate={duplicate}
         size="xs"
-        className="ml-auto"
+        className="ml-auto shrink-0 pointer-coarse:min-h-10"
         onClick={() => onAsk("duplicate")}
       >
         <Icon name="copy" />
@@ -147,11 +144,49 @@ function CardActions({
     entryOf("delete", "Delete", deletable(remove, role), onAsk),
   ];
   return (
-    <Menu label={`Actions for ${role.name}`} align="end" className="ml-auto" entries={entries} />
+    <Menu
+      label={`Actions for ${role.name}`}
+      align="end"
+      className="ml-auto shrink-0 pointer-coarse:min-h-10"
+      entries={entries}
+    />
   );
 }
 
-function RoleCard({
+function RoleLabel({ role, open }: { readonly role: Role; readonly open: boolean }) {
+  const summary = role.builtIn ? roleSummaryOf(role.id) : null;
+  return (
+    <>
+      {" "}
+      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted/50 text-muted-foreground group-hover:text-foreground">
+        <RoleIcon id={role.id} className="size-4.5" />
+      </span>
+      <span className="min-w-0">
+        <span className="flex items-center gap-2">
+          <span className="min-w-0 text-sm font-medium wrap-anywhere">{role.name}</span>
+          {role.builtIn ? (
+            <Badge className="hidden @xl:inline-flex" tone="outline">
+              Built-in
+            </Badge>
+          ) : null}
+          <Icon
+            name="chevronDown"
+            className="size-3.5 shrink-0 text-muted-foreground group-aria-expanded:rotate-180"
+          />
+        </span>
+        {summary ? (
+          <span className="mt-0.5 hidden text-xs text-muted-foreground @md:block">{summary}</span>
+        ) : null}
+        <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-muted-foreground @xl:hidden">
+          {role.builtIn ? "Built-in" : "Custom"}
+          {open && role.holders > 0 ? null : <span>{plural(role.holders, "holder")}</span>}
+        </span>
+      </span>
+    </>
+  );
+}
+
+function RoleRow({
   home,
   role,
   members,
@@ -162,6 +197,7 @@ function RoleCard({
   readonly members: number | undefined;
   readonly onAsk: (asking: Asking) => void;
 }) {
+  const [open, setOpen] = useState(false);
   const update = useUpdateRole(home);
   // Follows the live role directly; each step saves one change immediately.
   const shown = useEdit(role, levelsOf);
@@ -175,11 +211,11 @@ function RoleCard({
   } | null>(null);
   const busy = update.isPending;
   const levels = busy && saving !== null ? saving.levels : shown.value;
-  const summary = role.builtIn ? roleSummaryOf(role.id) : null;
+
   const rows = matrixRows({ atNode: home === NODE_HOME, nodeRow: home === NODE_HOME });
   const gateOf = useMatrixGates(
     rows,
-    role.builtIn
+    role.builtIn || !open
       ? null
       : (category, level) => ({
           action: "role.update",
@@ -191,42 +227,57 @@ function RoleCard({
         }),
   );
   return (
-    <Card className="flex flex-col">
-      <header className="flex min-h-14 flex-wrap items-center gap-2 border-b border-border px-4 py-3">
-        <RoleIcon id={role.id} className="size-4 shrink-0 text-muted-foreground" />
-        <h3 className="min-w-0 text-sm font-medium break-words md:truncate">{role.name}</h3>
-        {role.builtIn ? <Badge tone="outline">Built-in</Badge> : null}
+    <li>
+      <div className="flex items-center gap-3 px-4 py-2.5">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label={`Permissions for ${role.name}`}
+          onClick={() => setOpen(!open)}
+          className="group flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-sm text-left focus-ring"
+        >
+          <RoleLabel role={role} open={open} />
+        </button>
+        <span className="hidden w-44 flex-col gap-1 text-xs @xl:flex">
+          <Holders home={home} role={role} members={members} />
+        </span>
         <CardActions home={home} role={role} onAsk={onAsk} />
-      </header>
-      {summary === null ? null : (
-        <p className="px-4 pt-3 text-xs text-muted-foreground">{summary}</p>
-      )}
-      <div className="p-4 pb-3">
-        <PermissionMatrix
-          label={`Permissions for ${role.name}`}
-          rows={rows}
-          levels={levels}
-          busy={busy ? (saving?.category ?? null) : null}
-          {...(role.builtIn
-            ? {}
-            : {
-                gateOf,
-                onChange: (category: Category, level: Level) => {
+      </div>
+      {open ? (
+        <div className="border-t border-border/60 px-4 py-2 @xl:pl-16">
+          {role.holders > 0 && (
+            <div className="mb-1 flex flex-wrap items-center gap-3 text-xs @xl:hidden">
+              <Holders home={home} role={role} members={members} />
+            </div>
+          )}
+          {role.builtIn ? (
+            <RoleDetails levels={role.levels} scope={homeScope(home)} />
+          ) : (
+            <>
+              <p className="pb-2 text-xs text-muted-foreground">
+                Changes apply immediately to everyone with this role.
+              </p>
+              <PermissionMatrix
+                label={`Permissions for ${role.name}`}
+                rows={rows}
+                levels={levels}
+                busy={busy ? (saving?.category ?? null) : null}
+                gateOf={gateOf}
+                onChange={(category, level) => {
                   const next = withLevel(shown.value, category, level);
                   setSaving({ category, levels: next });
                   update.mutate({
                     role: role.id,
                     update: { name: shown.base.name, levels: next, revision: shown.revision },
                   });
-                },
-              })}
-        />
-      </div>
+                }}
+              />
+            </>
+          )}
+        </div>
+      ) : null}
       <ProblemBanner error={update.error} className="mx-4 mb-3" />
-      <footer className="mt-auto flex flex-wrap gap-x-4 gap-y-1 border-t border-border px-4 py-3 text-sm">
-        <Holders home={home} role={role} members={members} />
-      </footer>
-    </Card>
+    </li>
   );
 }
 
@@ -238,28 +289,38 @@ function LevelsInfo({ home, onClose }: { readonly home: RoleHome; readonly onClo
       side="wide"
       onClose={onClose}
       title="Permission levels"
-      description={`Each level includes all permissions from the levels below it. Full: ${FULL_MEANS}`}
+      description="Higher levels include all lower permissions."
     >
-      <Table columns={["Category", ...LEVELS.map((level) => LEVEL_LABELS[level])]}>
+      <div className="divide-y">
         {categoriesOf(home).map((category) => (
-          <Tr key={category.id}>
-            <Td className="font-medium whitespace-nowrap">
-              <span className="flex items-center gap-2">
-                <Icon name={category.icon} className="text-muted-foreground" />
-                {category.label}
-              </span>
-            </Td>
-            {LEVELS.map((level) => (
-              <Td key={level} className="min-w-32 text-xs text-muted-foreground">
-                {category.means[level] ?? <span aria-label="Not available">–</span>}
-                {category.warns?.[level] === undefined ? null : (
-                  <span className="mt-1 block text-warning">{category.warns[level]}</span>
-                )}
-              </Td>
-            ))}
-          </Tr>
+          <section
+            key={category.id}
+            className="flex flex-col gap-2 py-3 first:pt-0 sm:flex-row sm:gap-4"
+          >
+            <h3 className="flex w-28 shrink-0 items-center gap-2 self-start text-sm font-medium">
+              <Icon name={category.icon} className="text-muted-foreground" />
+              {category.label}
+            </h3>
+            <dl className="min-w-0 space-y-1 text-xs">
+              {LEVELS.map((level) =>
+                level === "none" || !category.means[level] ? null : (
+                  <div key={level} className="flex gap-2">
+                    <dt className="w-10 shrink-0 font-medium">{LEVEL_LABELS[level]}</dt>
+                    <dd className="text-muted-foreground">
+                      {category.means[level]}
+                      {category.warns?.[level] && (
+                        <span className="block text-warning-foreground">
+                          {category.warns[level]}
+                        </span>
+                      )}
+                    </dd>
+                  </div>
+                ),
+              )}
+            </dl>
+          </section>
         ))}
-      </Table>
+      </div>
       <section aria-labelledby={builtIns} className="mt-4 flex flex-col gap-2">
         <h3 id={builtIns} className="text-sm font-medium">
           Built-in roles
@@ -380,7 +441,7 @@ const useMemberCounts = (home: RoleHome) => {
   return counts;
 };
 
-function RoleCards({
+function RoleRows({
   home,
   roles,
   find,
@@ -398,12 +459,12 @@ function RoleCards({
     home,
   );
   if (shownRoles.length === 0) {
-    return <p className="text-sm text-muted-foreground">No roles match your search.</p>;
+    return <p className="p-4 text-sm text-muted-foreground">No roles match your search.</p>;
   }
   return (
-    <div className="grid items-start gap-4 @2xl:grid-cols-2 @5xl:grid-cols-3">
+    <ul className="divide-y divide-border/60">
       {shownRoles.map((role) => (
-        <RoleCard
+        <RoleRow
           key={role.id}
           home={home}
           role={role}
@@ -411,7 +472,7 @@ function RoleCards({
           onAsk={(asking) => onAsk(role, asking)}
         />
       ))}
-    </div>
+    </ul>
   );
 }
 
@@ -425,37 +486,42 @@ export function RolesTab({ home }: { readonly home: RoleHome }) {
     null,
   );
   return (
-    <div className="@container flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <InputGroup className="h-8 max-w-64 min-w-0 flex-1">
-          <InputGroupAddon>
-            <Icon name="search" />
-          </InputGroupAddon>
-          <InputGroupInput
-            aria-label="Search roles"
-            placeholder="Search roles"
-            value={find}
-            onChange={(event) => setFind(event.target.value)}
-          />
-        </InputGroup>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Permission levels reference"
-            onClick={() => setDialog("levels")}
-          >
-            <Icon name="info" />
-          </Button>
-          <GatedButton gate={create} variant="outline" onClick={() => setDialog("create")}>
-            <Icon name="plus" />
-            New role
-          </GatedButton>
+    <Card className="@container">
+      <CardHeader
+        title="Roles"
+        count={roles.data?.roles.length}
+        actions={
+          <>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="pointer-coarse:size-10"
+              aria-label="Permission levels reference"
+              onClick={() => setDialog("levels")}
+            >
+              <Icon name="info" />
+            </Button>
+            <GatedButton
+              gate={create}
+              size="sm"
+              className="pointer-coarse:min-h-10"
+              variant="outline"
+              onClick={() => setDialog("create")}
+            >
+              <Icon name="plus" />
+              New role
+            </GatedButton>
+          </>
+        }
+      />
+      {find || (roles.data && roles.data.roles.length > 5) ? (
+        <div className="border-b px-4 py-2">
+          <QuickFilter label="Search roles" value={find} onChange={setFind} className="max-w-sm" />
         </div>
-      </div>
+      ) : null}
       <Loaded query={roles}>
         {({ roles: list }) => (
-          <RoleCards
+          <RoleRows
             home={home}
             roles={list}
             find={find}
@@ -463,8 +529,8 @@ export function RolesTab({ home }: { readonly home: RoleHome }) {
           />
         )}
       </Loaded>
-      <p className="text-xs text-muted-foreground">
-        Built-in roles are read-only. Duplicate one to customise.
+      <p className="border-t px-4 py-3 text-xs text-muted-foreground">
+        Duplicate a built-in role to customise it.
       </p>
       {dialog === "create" ? (
         <CreateRoleDialog home={home} onClose={() => setDialog(null)} />
@@ -478,6 +544,6 @@ export function RolesTab({ home }: { readonly home: RoleHome }) {
           onClose={() => setAsking(null)}
         />
       )}
-    </div>
+    </Card>
   );
 }

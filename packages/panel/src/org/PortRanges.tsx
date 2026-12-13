@@ -107,7 +107,11 @@ export function AddRangeDialog({
       }}
       onClose={onClose}
     >
-      <div role="group" aria-label="Allocation" className="flex gap-1">
+      <div
+        role="group"
+        aria-label="Allocation"
+        className="flex gap-1 pointer-coarse:[&_button]:min-h-10"
+      >
         <Button
           type="button"
           size="sm"
@@ -252,7 +256,7 @@ function RangeRow({
 }) {
   const size = sizeOf(range);
   return (
-    <li className="grid grid-cols-range-phone items-center gap-x-4 px-4 py-2 text-sm sm:grid-cols-range">
+    <li className="grid grid-cols-range-phone items-center gap-x-2 px-4 py-2 text-xs sm:grid-cols-range sm:gap-x-4 sm:text-sm">
       <span className="flex items-center gap-2 font-mono">
         <span aria-hidden className="size-2 shrink-0 rounded-full bg-addr-port" />
         {rangeLabel(range)}
@@ -265,7 +269,7 @@ function RangeRow({
         gate={release}
         size="icon-sm"
         variant="ghost"
-        className="text-muted-foreground hover:text-destructive"
+        className="text-muted-foreground hover:text-destructive pointer-coarse:size-10"
         aria-label={`Release ${rangeWords(range)}`}
         onClick={onRelease}
       >
@@ -387,7 +391,7 @@ function DraftEditor({
         onLanes={onLanes}
       />
       <ProblemBanner className="mx-4 mb-3" error={save.error} />
-      <div className="flex flex-wrap justify-end gap-2 border-t px-4 py-3">
+      <div className="flex flex-wrap justify-end gap-2 border-t px-4 py-3 pointer-coarse:[&_button]:min-h-10">
         <Button
           variant="ghost"
           size="sm"
@@ -464,11 +468,16 @@ export function PortRangesCard({ organisation }: { readonly organisation: Organi
         actions={
           lanes === null ? (
             <>
-              <GatedButton gate={add} size="sm" onClick={() => setAdding(true)}>
+              <GatedButton
+                gate={add}
+                size="sm"
+                className="pointer-coarse:min-h-10"
+                onClick={() => setAdding(true)}
+              >
                 <Icon name="plus" />
                 Add ports
               </GatedButton>
-              <GatedButton gate={edit} size="sm" onClick={open}>
+              <GatedButton gate={edit} size="sm" className="pointer-coarse:min-h-10" onClick={open}>
                 <Icon name="edit" />
                 Edit ports
               </GatedButton>

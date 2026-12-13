@@ -155,7 +155,7 @@ function InviteForm({
   return (
     <FormDialog
       title={home === NODE_HOME ? "Invite to this node" : "Create invite link"}
-      description="Only the first person to use this link can join. It expires in 7 days."
+      description="One person can use this link within 7 days. It replaces any role they already have on that scope."
       submitLabel="Create invite link"
       pending={create.isPending}
       ready={current !== undefined && !create.isPending}
@@ -377,8 +377,7 @@ function InviteList({ home, scope }: InviteListProps) {
       : scope.startsWith("unit:")
         ? "Pending server invites"
         : "Pending project invites";
-  if (scope !== undefined && !invites.isError && !links?.length && withdrawing === null)
-    return null;
+  if (!invites.isError && !links?.length && withdrawing === null) return null;
   return (
     <Card>
       <CardHeader

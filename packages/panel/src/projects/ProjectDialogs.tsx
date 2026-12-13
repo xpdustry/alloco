@@ -4,7 +4,7 @@ import { usePinned } from "../api/seen.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { NameDialog } from "../ui/NameDialog.tsx";
 
-export const PROJECT_SHARING =
+const PROJECT_SHARING =
   "Servers in a project share its variables and private network: give friends' servers their own project.";
 
 export function NewProjectDialog({

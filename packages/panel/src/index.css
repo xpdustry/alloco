@@ -431,11 +431,6 @@
   );
 }
 
-/* Budget's By project rows: name, then CPU, memory and disk. */
-@utility grid-cols-holding {
-  grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr));
-}
-
 /* A port range: its ports, how full, how many used, release. */
 @utility grid-cols-range {
   grid-template-columns: 9rem minmax(0, 1fr) auto 2rem;
@@ -453,10 +448,6 @@
   grid-template-rows: minmax(20rem, 1fr) minmax(0, auto);
 }
 
-/* A member row: person, role, place, since, remove; on a phone person and remove, the rest under. */
-@utility grid-cols-member {
-  grid-template-columns: minmax(0, 1fr) 11rem 15rem 7rem 2rem;
-}
 @utility grid-cols-activity {
   grid-template-columns: 1.75rem minmax(0, 1fr) 1rem;
 }

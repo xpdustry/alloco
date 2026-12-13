@@ -1,4 +1,5 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Plug, Settings } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { orgQuery, projectsQuery, unitsQuery } from "../api/catalog.ts";
@@ -6,11 +7,17 @@ import type { Schemas } from "../api/client.ts";
 import { deleted } from "../api/gone.ts";
 import { membershipsQuery } from "../api/orgAdmin.ts";
 import { Gone } from "../navigation/Gone.tsx";
+import {
+  MobileSectionList,
+  MobileSections,
+  useSectionNavigation,
+} from "../navigation/MobileSections.tsx";
 import { OrgMark } from "../navigation/OrgMark.tsx";
-import { navigate, paths, type OrgTab } from "../navigation/router.ts";
+import { paths, type OrgTab } from "../navigation/router.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tabs } from "../ui/Tabs.tsx";
 import { BudgetTab } from "./BudgetTab.tsx";
 import { IntegrationsTab } from "./IntegrationsTab.tsx";
@@ -66,19 +73,47 @@ function OrgView({
   readonly tab: OrgTab;
 }) {
   const gates = useOrgTabGates(organisation.id);
+  const mobile = useIsMobile();
+  const path = (next: OrgTab) => paths.org(organisation.id, next, next === "members" ? role : null);
+
+  const tabs = visibleTabs(gates).map((id) => ({ id, label: ORG_TAB_LABELS[id] }));
+  const secondary = tabs.flatMap(({ id, label }) =>
+    id === "settings" || id === "integrations"
+      ? [{ id, label, icon: id === "settings" ? Settings : Plug }]
+      : [],
+  );
+  const secondaryMenu = secondary.length > 1;
+  const { moreOpen, select } = useSectionNavigation(tab, mobile && secondaryMenu, path);
+  const primary = tabs.filter(({ id }) => !secondary.some((item) => item.id === id));
+  const sub = secondary.find(({ id }) => id === tab);
   return (
     <Page
       icon={<OrgMark id={organisation.id} name={organisation.name} size="lg" />}
       title={organisation.name}
       description={<Summary org={organisation.id} members={gates.members.allowed} />}
     >
-      <Tabs
-        label="Organisation sections"
-        items={visibleTabs(gates).map((id) => ({ id, label: ORG_TAB_LABELS[id] }))}
-        value={tab}
-        onChange={(next) => navigate(paths.org(organisation.id, next))}
-      />
-      {shown(gates[tab]) ? (
+      {mobile ? (
+        <div className="@container/header">
+          <MobileSections
+            label="Organisation sections"
+            items={secondaryMenu ? [...primary, { id: "more" as const, label: "More" }] : tabs}
+            section={moreOpen || !secondaryMenu ? undefined : sub?.label}
+            value={moreOpen || (secondaryMenu && sub) ? "more" : tab}
+            onChange={select}
+          />
+          {moreOpen ? (
+            <MobileSectionList
+              label="More organisation sections"
+              items={secondary}
+              value={tab}
+              onChange={select}
+            />
+          ) : null}
+        </div>
+      ) : (
+        <Tabs label="Organisation sections" items={tabs} value={tab} onChange={select} />
+      )}
+      {moreOpen ? null : shown(gates[tab]) ? (
         TABS[tab]({ organisation, me, role })
       ) : (
         <EmptyState icon="lock" title="You don't have access to this section">

@@ -12,11 +12,8 @@ import { useOrgUnits } from "../projects/orgUnits.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
-import { EmptyState } from "../ui/EmptyState.tsx";
-import { Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { budgetOf, draftOf } from "./budget.ts";
@@ -24,8 +21,7 @@ import {
   BarLegend,
   BudgetBar,
   inkAt,
-  ProjectList,
-  RESOURCE_ICON,
+  ResourceBreakdown,
   RESOURCE_WORD,
   type Ink,
 } from "./BudgetBars.tsx";
@@ -39,10 +35,8 @@ import {
   amountWithUnit,
   RESOURCES,
   resourceSummaryOf,
-  SORTS,
   type OrgUsage,
   type Resource,
-  type SortKey,
   type SpecialHold,
   unreadTitle,
 } from "./usage.ts";
@@ -130,7 +124,7 @@ function BudgetDialog({
   return (
     <FormDialog
       title="Edit budget"
-      description="Shared resource limits across all servers in this organisation. Stopped servers release CPU and memory, while volumes always count toward disk. Set a resource to unlimited to rely only on per-server limits."
+      description="Stopping servers frees CPU and memory. Volumes still count toward disk usage."
       submitLabel={saving.label}
       pending={saving.pending}
       ready={budget !== null && !edit.moved}
@@ -180,9 +174,8 @@ function ResourceSection({
   return (
     <section className="flex flex-col gap-2.5" aria-label={RESOURCE_WORD[resource]}>
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h3 className="flex items-center gap-1.5 text-sm font-medium">
-          <Icon name={RESOURCE_ICON[resource]} className="text-muted-foreground" />
-          {RESOURCE_WORD[resource]}
+        <h3 className="text-sm font-medium">
+          <ResourceBreakdown resource={resource} bar={summary.bar} inkOf={inkOf} />
         </h3>
         <span className="text-sm tabular-nums">
           <span className="text-lg font-medium">{amountOf(resource, summary.held)}</span>
@@ -204,7 +197,7 @@ function GapsBanner({ gaps }: { readonly gaps: ReadonlyArray<Gap> }) {
   return (
     <ProblemBanner
       title={unreadTitle(gaps)}
-      hint="Active and available totals come from the node. Allocated limits and live usage omit unreadable resources."
+      hint="Reserved and free totals come from the node. Allocated limits and live usage omit unreadable resources."
       error={first.error}
       onRetry={() => {
         for (const gap of gaps) gap.retry();
@@ -278,15 +271,20 @@ function BudgetCard({
   return (
     <Card>
       <CardHeader
-        title="Budget"
+        title="Resource budget"
         actions={
-          <GatedButton gate={gate} size="sm" onClick={() => setEditing(true)}>
+          <GatedButton
+            gate={gate}
+            size="sm"
+            className="pointer-coarse:min-h-10"
+            onClick={() => setEditing(true)}
+          >
             <Icon name="edit" />
             Edit budget
           </GatedButton>
         }
       />
-      <CardBody className="flex flex-col gap-6">
+      <CardBody className="flex flex-col gap-5">
         {usageRead.state === "failed" ? (
           <ProblemBanner
             title="Could not load organisation usage"
@@ -321,42 +319,6 @@ function BudgetCard({
   );
 }
 
-function ByProjectCard({
-  org,
-  holdings,
-  inkOf,
-}: {
-  readonly org: string;
-  readonly holdings: ReadonlyArray<ProjectUsage>;
-  readonly inkOf: (project: string) => Ink;
-}) {
-  const [sort, setSort] = useState<SortKey>("memory");
-  return (
-    <Card>
-      <CardHeader
-        title="By project"
-        count={holdings.length}
-        actions={
-          <Select
-            aria-label="Sort by"
-            className="w-44"
-            value={sort}
-            options={SORTS}
-            onValueChange={(next) =>
-              setSort(SORTS.find((each) => each.value === next)?.value ?? "memory")
-            }
-          />
-        }
-      />
-      {holdings.length === 0 ? (
-        <EmptyState icon="folder" title="No projects yet" />
-      ) : (
-        <ProjectList org={org} holdings={holdings} inkOf={inkOf} sort={sort} />
-      )}
-    </Card>
-  );
-}
-
 const NO_PROJECTS: ReadonlyArray<Schemas["Project"]> = [];
 
 export function BudgetTab({ organisation }: { readonly organisation: Organisation }) {
@@ -366,7 +328,7 @@ export function BudgetTab({ organisation }: { readonly organisation: Organisatio
   const order = (projects.data?.projects ?? NO_PROJECTS).map((project) => project.id);
   const inkOf = (project: string) => inkAt(Math.max(0, order.indexOf(project)));
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-2 md:gap-5">
       <BudgetCard
         organisation={organisation}
         usageRead={usageRead}
@@ -378,17 +340,6 @@ export function BudgetTab({ organisation }: { readonly organisation: Organisatio
         inkOf={inkOf}
       />
       <PortRangesCard organisation={organisation} />
-      <Loaded query={projects}>
-        {() => (
-          <details className="group">
-            <summary className="flex w-fit cursor-pointer items-center gap-2 text-sm text-muted-foreground group-open:mb-3 hover:text-foreground">
-              <Icon name="chevronRight" className="group-open:rotate-90" />
-              Project breakdown
-            </summary>
-            <ByProjectCard org={organisation.id} holdings={holdings} inkOf={inkOf} />
-          </details>
-        )}
-      </Loaded>
     </div>
   );
 }

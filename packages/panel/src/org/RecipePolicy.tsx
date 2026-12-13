@@ -151,7 +151,7 @@ function PolicyCard({ organisation }: { readonly organisation: Organisation }) {
     <Card>
       <CardHeader
         title="Recipes"
-        description="Set by the node admin."
+
         actions={
           <GatedButton gate={gate} size="sm" onClick={() => setEditing(true)}>
             <Icon name="edit" />
@@ -160,10 +160,10 @@ function PolicyCard({ organisation }: { readonly organisation: Organisation }) {
         }
       />
       <CardBody>
-        <dl className="grid gap-4 sm:grid-cols-2">
+        <dl className="grid gap-3">
           <div className="min-w-0">
             <dt className="text-xs text-muted-foreground">Only run recipes</dt>
-            <dd className="mt-1 flex flex-col items-start gap-1 text-sm">
+            <dd className="mt-1 flex items-start gap-2 text-sm">
               <Badge tone={policy.recipesOnly ? "info" : "outline"}>
                 {policy.recipesOnly ? "On" : "Off"}
               </Badge>

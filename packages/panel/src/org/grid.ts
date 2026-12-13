@@ -15,8 +15,6 @@ export const LEVEL_LABELS: Readonly<Record<Level, string>> = {
   full: "Full",
 };
 
-export const FULL_MEANS = "Leaves the recipe sandbox or cannot be undone.";
-
 const READS_SECRETS = "can expose server secrets";
 
 /** Whose roles: an organisation's (its id), or the node's own. */
@@ -162,6 +160,7 @@ export interface MatrixRow {
   readonly subtitle: string;
   /** What each level gives here; a level left out does not exist for this category. */
   readonly means: Partial<Readonly<Record<Level, string>>>;
+  readonly warns?: CategoryInfo["warns"];
   /** The Node row outside the node scope: shown, but nothing can be picked. */
   readonly locked: boolean;
 }
@@ -191,6 +190,7 @@ export const matrixRows = ({
         label: info.label,
         subtitle: id === "access" && atNode ? "Members, roles, people" : SUBTITLES[id],
         means: noneAlways ? { none: "No access", ...info.means } : info.means,
+        warns: info.warns,
         locked: id === "node" && !atNode,
       },
     ];

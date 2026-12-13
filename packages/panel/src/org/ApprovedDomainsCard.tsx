@@ -63,7 +63,7 @@ function AddForm({
     >
       <Field
         label="Approve a domain"
-        hint="example.org approves that name alone; *.example.org every name beneath it, but not example.org itself."
+        hint="Use example.org for that name alone or *.example.org for its subdomains."
         error={problem}
       >
         {(id, hint) => (
@@ -112,17 +112,13 @@ function Entries({
     setAsking(entry);
   };
   if (approved.length === 0) {
-    return (
-      <p className="text-xs text-muted-foreground">
-        No approved domains: every claim needs its TXT record or a proven zone.
-      </p>
-    );
+    return <p className="text-xs text-muted-foreground">No approved domains yet.</p>;
   }
   return (
     <>
-      <ul aria-label="Approved domains" className="divide-y rounded-lg border">
+      <ul aria-label="Approved domains" className="divide-y">
         {approved.map((entry) => (
-          <li key={entry} className="flex items-center gap-3 px-3 py-2">
+          <li key={entry} className="flex items-center gap-3 py-2">
             <span className="min-w-0 flex-1 font-mono text-xs break-all">{entry}</span>
             {gate.state === "denied" ? null : (
               <GatedButton
@@ -188,7 +184,7 @@ export function ApprovedDomainsCard({ org }: { readonly org: string }) {
     <Card>
       <CardHeader
         title="Approved domains"
-        description="Claims of these domains are verified as soon as they are made, without a TXT record. Only node admins change this list; removing a domain does not unverify domains already verified."
+        description="A node admin can approve domains to skip TXT verification."
       />
       <Loaded query={verification} className="m-4">
         {(loaded) => <Approved org={org} verification={loaded} gate={gate} />}

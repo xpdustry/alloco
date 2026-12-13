@@ -39,12 +39,12 @@ function HolderRow({
   readonly me: string | undefined;
 }) {
   return (
-    <li className="px-4 py-2.5 transition-colors focus-within:bg-accent/40 hover:bg-accent/40 @xs:@max-sm:px-3">
-      <div className="grid items-center gap-x-2 gap-y-1 @xs:grid-cols-access-compact @sm:gap-x-3 @sm:gap-y-1.5 @xl:grid-cols-access">
+    <li className="px-4 py-2.5 transition-colors focus-within:bg-accent/40 hover:bg-accent/40">
+      <div className="grid items-center gap-x-2 gap-y-1 @sm:grid-cols-access-compact @sm:gap-x-3 @sm:gap-y-1.5 @xl:grid-cols-access">
         <PersonLabel person={holder.person} me={me} />
         {holder.grants.map((grant) => (
           <div key={grant.id} className="contents">
-            <div className="flex min-w-0 @max-xs:pl-9 @xs:col-start-2">
+            <div className="flex min-w-0 @max-sm:pl-8 @sm:col-start-2">
               <RoleBadge
                 org={org}
                 roles={roles}
@@ -75,8 +75,8 @@ function ManageMembers({ org }: { readonly org: string }) {
         aria-label="Manage organisation members"
         className="inline-flex min-h-7 min-w-7 items-center justify-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground focus-ring hover:bg-muted hover:text-foreground pointer-coarse:min-h-10 pointer-coarse:min-w-10"
       >
-        <UserRoundCog aria-hidden className="size-4" />
-        <span className="hidden @sm:inline">Manage</span>
+        <UserRoundCog aria-hidden className="hidden size-4 @sm:inline" />
+        Manage
       </Link>
     </Tooltip>
   );
@@ -99,7 +99,7 @@ function AccessList({ org, scope }: Place) {
       grants.some(({ roleId }) => roleNameOf(roles, roleId).toLowerCase().includes(query)),
   );
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-2 md:gap-4">
       <Card className="@container">
         <CardHeader
           title={

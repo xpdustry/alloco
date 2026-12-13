@@ -193,7 +193,7 @@ export interface Lane {
 export const laneOf = (span: Span, key: number): Lane => ({
   key,
   from: String(span.fromPort),
-  to: String(span.toPort),
+  to: span.toPort === span.fromPort ? "" : String(span.toPort),
 });
 
 export const spanOf = (lane: Lane): Span | null => typedRange(lane.from, lane.to);

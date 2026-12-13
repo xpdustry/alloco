@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { laneProblem, mapPieces, placeWithin, rangeWeight, spanOf } from "./portMap.ts";
+import { laneOf, laneProblem, mapPieces, placeWithin, rangeWeight, spanOf } from "./portMap.ts";
 import { MAX_PORT } from "./ports.ts";
 
 const piecesFor = (ranges: ReadonlyArray<readonly [number, number]>) =>
@@ -53,6 +53,11 @@ describe("the public ports bar", () => {
 
 describe("a typed port range", () => {
   const lane = (from: string, to: string) => ({ key: 0, from, to });
+
+  it("moves an existing single port without accidentally growing its range", () => {
+    const single = laneOf({ fromPort: 4190, toPort: 4190 }, 0);
+    expect(spanOf({ ...single, from: "4189" })).toEqual({ fromPort: 4189, toPort: 4189 });
+  });
 
   it("is a single port when its end is left empty", () => {
     expect(spanOf(lane("4190", ""))).toEqual({ fromPort: 4190, toPort: 4190 });

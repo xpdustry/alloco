@@ -15,8 +15,9 @@ import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
+import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { EmptyState } from "../ui/EmptyState.tsx";
+import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
@@ -68,18 +69,16 @@ interface KindCopy {
 
 const COPY: Readonly<Record<Kind, KindCopy>> = {
   cloudflare: {
-    description:
-      "Issue TLS certificates for domains in this zone through Cloudflare DNS, wildcards included, and let alloco keep their DNS records.",
+    description: "Manage DNS records and issue certificates, including wildcards.",
     address: {
       label: "Zone",
-      hint: "The one DNS zone this API token can edit, such as example.com.",
+      hint: "Use the zone name, without a protocol or path.",
       placeholder: "example.com",
     },
     secret: {
       label: "API token",
       keep: "Leave blank to keep the current token.",
-      create:
-        "A Cloudflare API token with two permissions on this zone only: Zone:Read and DNS:Edit. alloco checks it with Cloudflare when you save, then stores it encrypted and never shows it again.",
+      create: "Grant Zone Read and DNS Edit for this zone. Alloco checks the token when you save.",
     },
     sealed: "Token stored",
     missing: "Missing token. alloco cannot manage DNS for this zone.",
@@ -100,7 +99,7 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
       label: "Access token",
       keep: "Leave blank to keep the current token.",
       create:
-        "A read-only access token for these repositories, or username:token where the host needs a username (GitLab: oauth2:token). Stored encrypted on the node and never shown again.",
+        "Use a read-only token. If the host needs a username, enter username:token. For GitLab use oauth2:token.",
     },
     sealed: "Token stored",
     missing: "Missing token. Builds cannot fetch private repositories.",
@@ -120,7 +119,7 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
     secret: {
       label: "Secret access key",
       keep: "Leave blank to keep the current secret key.",
-      create: "Stored encrypted on the node and never shown again. Used to sign S3 requests.",
+      create: "Use the secret paired with the access key ID.",
     },
     sealed: "Secret key stored",
     missing: "Missing secret key. Backups cannot reach this store.",
@@ -130,8 +129,7 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
     inUse: "Point its backup policies at another store and delete the backups kept in it first.",
   },
   registry: {
-    description:
-      "Pull private images from this registry for this organisation's servers. Credentials are scoped to this organisation and verified against the registry on every pull.",
+    description: "Pull private images for servers in this organisation.",
     address: {
       label: "Registry",
       hint: "Registry host as used in image names, e.g. ghcr.io, registry.example.com:5000, or docker.io for Docker Hub.",
@@ -140,8 +138,7 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
     secret: {
       label: "Access token",
       keep: "Leave blank to keep the current token.",
-      create:
-        "A read-only access token where the registry offers one. Stored encrypted on the node, sent to Docker only with each pull, and never shown again.",
+      create: "Use a read-only token with permission to pull images.",
     },
     sealed: "Token stored",
     missing: "Missing token. Private images from this registry cannot be pulled.",
@@ -305,7 +302,7 @@ function CreateIntegrationDialog({
             options={CREATABLE.map((kind) => ({ value: kind, label: KIND_LABELS[kind] }))}
             onValueChange={(next) => {
               const kind = CREATABLE.find((choice) => choice === next);
-              if (kind !== undefined) setDraft({ ...draft, kind });
+              if (kind !== undefined && kind !== draft.kind) setDraft(blankDraft(kind));
             }}
           />
         )}
@@ -395,23 +392,36 @@ function IntegrationItem({
 }) {
   const refused = { disabled: !gate.allowed, reason: gate.reason };
   return (
-    <li className="flex items-start gap-3 px-4 py-4">
-      <Icon name={KIND_ICONS[integration.kind]} className="mt-0.5 text-muted-foreground" />
+    <li
+      className={cn(
+        "flex items-start gap-3 px-4 py-3",
+        !integration.hasCredential && "bg-warning/6",
+      )}
+    >
+      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted/50 text-muted-foreground">
+        <Icon name={KIND_ICONS[integration.kind]} />
+      </span>
       <div className="min-w-0 flex-1">
         <p className="flex flex-wrap items-center gap-x-2 text-sm font-medium">
-          {integration.name}
-          <span className="font-normal text-muted-foreground">{KIND_LABELS[integration.kind]}</span>
+          <span className="min-w-0 wrap-anywhere">{integration.name}</span>
+          <span className="text-xs font-normal text-muted-foreground">
+            {KIND_LABELS[integration.kind]}
+          </span>
         </p>
-        <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-          <span className="font-mono text-xs break-all">{integration.address}</span>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <CopyableValue
+            what="Integration address"
+            text={integration.address}
+            className="pointer-coarse:min-h-9"
+          />
           {integration.accessKeyId === null ? null : (
             <span className="text-xs">
-              Key <span className="font-mono break-all">{integration.accessKeyId}</span>
+              Key <CopyableValue text={integration.accessKeyId} what="Access key ID" />
             </span>
           )}
           {integration.username === null ? null : (
             <span className="text-xs">
-              User <span className="font-mono break-all">{integration.username}</span>
+              User <CopyableValue text={integration.username} what="Username" />
             </span>
           )}
           {integration.hasCredential ? (
@@ -423,7 +433,7 @@ function IntegrationItem({
           <span className="inline-flex gap-1 text-xs md:hidden">
             Updated <Time at={integration.updatedAt} />
           </span>
-        </p>
+        </div>
         {integration.hasCredential ? null : (
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
             <span className="flex items-center gap-1.5 text-sm text-warning">
@@ -437,10 +447,11 @@ function IntegrationItem({
         )}
       </div>
       <span className="flex shrink-0 items-center gap-2">
-        <span className="hidden gap-1 text-sm text-muted-foreground md:inline-flex">
+        <span className="hidden gap-1 text-xs text-muted-foreground md:inline-flex">
           Updated <Time at={integration.updatedAt} />
         </span>
         <Menu
+          className="pointer-coarse:size-10"
           label={`Actions for ${integration.name}`}
           align="end"
           entries={[
@@ -494,8 +505,9 @@ function ProviderButton({
 }) {
   const state = list === undefined ? null : providerState(provider, list);
   return (
-    <Tooltip content={gate.allowed ? provider.purpose : null}>
+    <Tooltip content={gate.allowed ? provider.purpose : null} className="max-w-full">
       <GatedButton
+        className="w-full justify-start pointer-coarse:min-h-11"
         gate={gate}
         size="sm"
         onClick={onConnect}
@@ -504,7 +516,9 @@ function ProviderButton({
       >
         <Icon name={KIND_ICONS[provider.kind]} />
         {provider.name}
-        {state?.tone === "warn" ? <Badge tone="outline">{state.label}</Badge> : null}
+        {state?.tone === "warn" ? (
+          <Icon name="alert" className="ml-auto text-warning-foreground" />
+        ) : null}
       </GatedButton>
     </Tooltip>
   );
@@ -516,37 +530,13 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
   const [asking, setAsking] = useState<Asking | null>(null);
   const list = integrations.data?.integrations;
   return (
-    <>
-      <Card>
-        <CardHeader title="Integrations" count={list?.length} />
-        <Loaded query={integrations} className="m-4">
-          {({ integrations: loaded }) =>
-            loaded.length === 0 ? (
-              <EmptyState icon="globe" title="No integrations yet">
-                Choose a provider below to connect your first account.
-              </EmptyState>
-            ) : (
-              <ul className="divide-y divide-border/60">
-                {loaded.map((integration) => (
-                  <IntegrationItem
-                    key={integration.id}
-                    integration={integration}
-                    gate={gate}
-                    onEdit={() => setAsking({ kind: "edit", integration: integration.id })}
-                    onRemove={() => setAsking({ kind: "remove", integration: integration.id })}
-                  />
-                ))}
-              </ul>
-            )
-          }
-        </Loaded>
-        {asking === null ? null : (
-          <AskDialog org={org} asking={asking} list={list} onClose={() => setAsking(null)} />
-        )}
-      </Card>
-      <section aria-label="Add integration" className="flex flex-col gap-2">
-        <h2 className="text-sm font-medium">Add integration</h2>
-        <div className="flex flex-wrap items-center gap-2">
+    <Card>
+      <section
+        aria-label="Add integration"
+        className="@container flex flex-col gap-2 border-b px-4 py-3"
+      >
+        <h2 className="text-xs font-medium text-muted-foreground">Add integration</h2>
+        <div className="grid grid-cols-2 items-center gap-2 @2xl:flex @2xl:flex-wrap">
           {PROVIDERS.map((provider) => (
             <ProviderButton
               key={provider.kind}
@@ -557,8 +547,8 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
             />
           ))}
           {PLANNED.map(({ name, purpose }) => (
-            <Tooltip key={name} content={purpose}>
-              <span className="inline-flex items-center gap-2 px-2 text-xs text-muted-foreground">
+            <Tooltip key={name} content={purpose} className="col-span-2">
+              <span className="inline-flex items-center gap-2 text-xs text-muted-foreground @2xl:px-2">
                 <Icon name="key" />
                 {name}
                 <Badge tone="outline">Planned</Badge>
@@ -567,6 +557,29 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
           ))}
         </div>
       </section>
-    </>
+      <CardHeader title="Integrations" count={list?.length} />
+      <Loaded query={integrations} className="m-4">
+        {({ integrations: loaded }) =>
+          loaded.length === 0 ? (
+            <p className="px-4 py-4 text-sm text-muted-foreground">No integrations connected.</p>
+          ) : (
+            <ul className="divide-y divide-border/60">
+              {loaded.map((integration) => (
+                <IntegrationItem
+                  key={integration.id}
+                  integration={integration}
+                  gate={gate}
+                  onEdit={() => setAsking({ kind: "edit", integration: integration.id })}
+                  onRemove={() => setAsking({ kind: "remove", integration: integration.id })}
+                />
+              ))}
+            </ul>
+          )
+        }
+      </Loaded>
+      {asking === null ? null : (
+        <AskDialog org={org} asking={asking} list={list} onClose={() => setAsking(null)} />
+      )}
+    </Card>
   );
 }

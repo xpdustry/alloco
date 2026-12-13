@@ -1,3 +1,4 @@
+import { Bytes } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -19,6 +20,13 @@ import { Page } from "../ui/Page.tsx";
 import { BUDGET_FIELDS, budgetWords, type BudgetKey } from "./budget.ts";
 import { NewOrgDialog } from "./NewOrgDialog.tsx";
 
+const shortAmount = (budget: Schemas["Budget"], key: BudgetKey) => {
+  const value = budget[key];
+  return key === "cpuMillis" || value === null
+    ? budgetWords(budget, key)
+    : Bytes.format(value * Bytes.MiB);
+};
+
 function Resource({
   org,
   field,
@@ -32,16 +40,16 @@ function Resource({
   const holding = held?.[field.key];
   return (
     <div className="flex min-w-0 flex-col gap-1 text-xs">
-      <span className="flex items-baseline justify-between gap-2 whitespace-nowrap">
+      <span className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
         <span className="text-muted-foreground">{field.label}</span>
-        <span className="truncate tabular-nums">
+        <span className="tabular-nums">
           {held === undefined ? (
-            budgetWords(org.budget, field.key)
+            shortAmount(org.budget, field.key)
           ) : (
             <>
-              {budgetWords(held, field.key)}
+              {shortAmount(held, field.key)}
               <span className="text-muted-foreground">
-                {cap === null ? " (unlimited)" : ` of ${budgetWords(org.budget, field.key)}`}
+                {cap === null ? " (unlimited)" : ` of ${shortAmount(org.budget, field.key)}`}
               </span>
             </>
           )}
@@ -72,22 +80,22 @@ function OrgRow({
         to={paths.home(org.id)}
         aria-current={current ? "page" : undefined}
         className={cn(
-          "flex flex-col gap-3 px-4 py-3 transition-colors hover:bg-muted/40 md:flex-row md:items-center md:gap-6",
+          "flex flex-col gap-3 px-4 py-3 transition-colors hover:bg-muted/40 @4xl:flex-row @4xl:items-center @4xl:gap-6",
           fresh && "bg-primary/5 ring-1 ring-primary/30 ring-inset",
         )}
       >
-        <span className="flex min-w-0 items-center gap-3 md:flex-1">
+        <span className="flex min-w-0 items-center gap-3 @4xl:flex-1">
           <OrgMark id={org.id} name={org.name} />
           <span className="truncate font-medium">{org.name}</span>
           {current ? <Badge tone="info">Current</Badge> : null}
           {fresh ? <Badge tone="success">New</Badge> : null}
         </span>
-        <span className="grid gap-2 sm:grid-cols-3 sm:gap-4 md:w-xl md:shrink-0">
+        <span className="grid gap-2 @xl:grid-cols-3 @xl:gap-4 @4xl:w-xl @4xl:shrink-0">
           {BUDGET_FIELDS.map((field) => (
             <Resource key={field.key} org={org} field={field} held={held} />
           ))}
         </span>
-        <Icon name="chevronRight" className="hidden text-muted-foreground md:block" />
+        <Icon name="chevronRight" className="hidden text-muted-foreground @4xl:block" />
       </Link>
     </li>
   );
@@ -99,13 +107,10 @@ export function OrgsPage({ current }: { readonly current: string | null }) {
   const [adding, setAdding] = useState(false);
   const [fresh, setFresh] = useState<string | null>(null);
   return (
-    <Page
-      title="Organisations"
-      description="Organisations you belong to and their resource budgets."
-    >
-      <Card>
+    <Page title="Organisations">
+      <Card className="@container">
         <CardHeader
-          title="All organisations"
+          title="Budgets"
           count={orgs.data?.organisations.length}
           actions={
             create.allowed ? (

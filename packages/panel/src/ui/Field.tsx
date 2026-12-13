@@ -115,9 +115,6 @@ export function Select({
   );
 }
 
-export const selected = (value: string, options: ReadonlyArray<{ readonly id: string }>) =>
-  value === "" ? (options[0]?.id ?? "") : value;
-
 export function Checkbox({
   label,
   className,

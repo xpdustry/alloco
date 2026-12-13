@@ -9,6 +9,7 @@ import { navigate } from "../navigation/router.ts";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { CopyableId } from "../ui/CopyButton.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -42,14 +43,31 @@ function NameCard({ organisation }: { readonly organisation: Organisation }) {
           }
         }}
       >
-        <CardHeader title="Organisation" />
-        <CardBody className="flex flex-col gap-4">
-          <Field label="Name" className="max-w-md">
+        <CardHeader
+          title="Organisation"
+          actions={
+            gate.state === "denied" ? undefined : (
+              <GatedButton
+                gate={gate}
+                type="submit"
+                size="sm"
+                className="pointer-coarse:min-h-10"
+                variant="default"
+                loading={rename.isPending}
+                disabled={!changed}
+              >
+                Save
+              </GatedButton>
+            )
+          }
+        />
+        <CardBody className="flex flex-col gap-3">
+          <Field label="Name">
             {(id) => (
               <Input
                 id={id}
                 maxLength={MAX_NAME}
-                disabled={!gate.allowed}
+                disabled={!gate.allowed || rename.isPending}
                 value={name}
                 onChange={(event) => edit.set(event.target.value)}
               />
@@ -57,28 +75,17 @@ function NameCard({ organisation }: { readonly organisation: Organisation }) {
           </Field>
           <ChangedSince moved={edit.moved} onRestart={edit.restart} />
           <ProblemBanner error={rename.error} />
-          <dl className="grid max-w-md gap-4 sm:grid-cols-2">
+          <dl className="flex min-w-0 flex-wrap items-start justify-between gap-3">
             <Detail label="ID" mono>
-              {organisation.id}
+              <CopyableId id={organisation.id} what="Organisation ID" />
             </Detail>
-            <Detail label="Created">
-              <Time at={organisation.createdAt} />
-            </Detail>
+            <div className="shrink-0">
+              <Detail label="Created">
+                <Time at={organisation.createdAt} />
+              </Detail>
+            </div>
           </dl>
         </CardBody>
-        {gate.state !== "denied" ? (
-          <div className="flex justify-end border-t bg-muted/30 px-4 py-3">
-            <GatedButton
-              gate={gate}
-              type="submit"
-              variant="default"
-              loading={rename.isPending}
-              disabled={!changed}
-            >
-              Save
-            </GatedButton>
-          </div>
-        ) : null}
       </form>
     </Card>
   );
@@ -93,7 +100,7 @@ function DeleteCard({ organisation }: { readonly organisation: Organisation }) {
     <Card className="ring-destructive/40">
       <CardBody className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-sm font-medium">Delete {organisation.name}</p>
+          <p className="text-sm font-medium wrap-anywhere">Delete {organisation.name}</p>
           <p className="mt-0.5 text-xs text-muted-foreground">
             Only available once all projects have been removed. Deletes all members, roles, invites,
             shares, and port ranges.
@@ -124,11 +131,13 @@ function DeleteCard({ organisation }: { readonly organisation: Organisation }) {
 
 export function SettingsTab({ organisation }: { readonly organisation: Organisation }) {
   return (
-    <div className="flex flex-col gap-5">
-      <NameCard organisation={organisation} />
-      <RecipePolicyCard organisation={organisation} />
-      <DomainVerificationCard org={organisation.id} />
-      <ApprovedDomainsCard org={organisation.id} />
+    <div className="@container flex flex-col gap-2 md:gap-5">
+      <div className="grid grid-cols-1 gap-2 md:gap-5 @3xl:grid-cols-2">
+        <NameCard organisation={organisation} />
+        <RecipePolicyCard organisation={organisation} />
+        <DomainVerificationCard org={organisation.id} />
+        <ApprovedDomainsCard org={organisation.id} />
+      </div>
       <BackupPolicies org={organisation.id} />
       <DeleteCard organisation={organisation} />
     </div>
