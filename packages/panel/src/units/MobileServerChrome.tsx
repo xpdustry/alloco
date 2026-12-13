@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   Archive,
@@ -20,7 +19,7 @@ import {
 import { useState } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
-import { projectQuery } from "../api/catalog.ts";
+import { useProject } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { interactive } from "../console/LogView.tsx";
 import { Link } from "../navigation/Link.tsx";
@@ -61,7 +60,8 @@ const isSecondaryServerTab = (tab: ServerTab): tab is SecondaryServerTab => SECO
 
 const shown = (gate: Capability) => gate.state !== "denied";
 
-const useProjectName = (projectId: string) => useQuery(projectQuery(projectId)).data?.project.name;
+const useProjectName = (org: string, project: string) =>
+  useProject(org, project).data?.project.name;
 
 export function MobileServerHeader({
   org,
@@ -79,7 +79,7 @@ export function MobileServerHeader({
   readonly onSelectPrimary: (next: PrimaryMobileTab) => void;
 }) {
   const jump = useServerJump();
-  const projectName = useProjectName(unit.projectId);
+  const projectName = useProjectName(org, unit.projectId);
   const rename = useCapability({ action: "unit.update", targets: { unit: unit.id } });
   const hasMore = rename.allowed || SECONDARY_ITEMS.some((item) => shown(gates[item.id]));
   const consoleLabel = interactive(unit) ? "Console" : "Logs";
@@ -151,12 +151,12 @@ export function MobileMorePane({
   readonly onSelectTab: (next: SecondaryServerTab) => void;
 }) {
   const rename = useCapability({ action: "unit.update", targets: { unit: unit.id } });
-  const projectName = useProjectName(unit.projectId);
+  const projectName = useProjectName(org, unit.projectId);
   const [renaming, setRenaming] = useState(false);
   const permitted = SECONDARY_ITEMS.filter((item) => shown(gates[item.id]));
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col">
+    <div className="flex min-w-0 flex-1 animate-in flex-col duration-200 fade-in motion-reduce:animate-none">
       <MobileSectionList
         label="More server sections"
         items={permitted}

@@ -310,7 +310,7 @@ function MobileLiveNotice() {
   if (cut && last !== live) setLast(live);
   return (
     <Collapsible.Root open={cut && shown} className="shrink-0">
-      <Collapsible.Panel className="collapsible-panel">
+      <Collapsible.Panel className="flex collapsible-panel flex-col">
         {last.state === "live" ? null : <LivePill state={last.state} since={last.since} />}
       </Collapsible.Panel>
     </Collapsible.Root>

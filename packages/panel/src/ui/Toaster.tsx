@@ -78,7 +78,7 @@ function Notices() {
                   ) : null}
                 </Toast.Title>
                 <Toast.Description className="mt-0.5 text-xs wrap-anywhere whitespace-pre-line text-muted-foreground" />
-                <Toast.Action className="mt-1.5 rounded-sm text-xs font-medium text-foreground underline-offset-4 focus-ring hover:underline" />
+                <Toast.Action className="mt-1.5 block rounded-sm text-xs font-medium text-foreground underline-offset-4 focus-ring hover:underline" />
               </div>
               <Toast.Close
                 aria-label="Dismiss"

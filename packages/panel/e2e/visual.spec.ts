@@ -198,6 +198,23 @@ test("keeps what was typed when the organisation is confirmed late @mobile", asy
   await expect(filter).toBeFocused();
 });
 
+test("spans the page with the lost connection, below which it moves as one @mobile", async ({
+  page,
+  context,
+}) => {
+  test.skip(!isCompactViewport(page), "desktop shows a pill in its bar");
+  const places = await seededPlaces(page);
+  await page.goto(places.orgPath);
+  await waitUntilSettled(page);
+  await context.setOffline(true);
+  const strip = page.getByRole("status").filter({ hasText: "Offline" });
+  await expect(strip).toBeVisible();
+  const box = await boxOf(strip);
+  expect([box.x, box.y, box.width]).toEqual([0, 0, page.viewportSize()!.width]);
+  await context.setOffline(false);
+  await expect(strip).toHaveCount(0);
+});
+
 test.describe("in motion", () => {
   test.use({ reducedMotion: "no-preference" });
 

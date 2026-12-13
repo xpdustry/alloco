@@ -385,7 +385,7 @@ function FleetHeader({
         <div className="size-10 shrink-0 rounded-lg bg-background/45 backdrop-blur-xs">{bell}</div>
       </div>
       <div className="mt-1.5 flex min-h-5 flex-wrap items-center gap-x-3 gap-y-0.5 text-sm font-medium text-foreground/90 tabular-nums text-shadow-background text-shadow-sm">
-        {counts ?? <Skeleton className="h-3.5 w-28 bg-foreground/15" />}
+        {counts === undefined ? <Skeleton className="h-3.5 w-28 bg-foreground/15" /> : counts}
       </div>
     </header>
   );

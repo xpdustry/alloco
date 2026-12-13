@@ -111,6 +111,15 @@ const openHome = async (page: Page) => {
 
 const compact = (page: Page) => (page.viewportSize()?.width ?? 1440) < 768;
 
+/** Once a screen that slid in has come to rest, so its boxes can be measured. */
+const atRest = (page: Page) =>
+  page.getByRole("main").evaluate(async (main) => {
+    const sliding = main
+      .getAnimations({ subtree: true })
+      .filter((each) => each.effect?.getTiming().iterations === 1);
+    await Promise.allSettled(sliding.map((each) => each.finished));
+  });
+
 const openSurvival = async (page: Page) => {
   const main = page.getByRole("main");
   const project = main.getByRole("button", { name: /^survival\b/u });
@@ -122,6 +131,7 @@ const openSurvival = async (page: Page) => {
     await main.getByRole("link", { name: "survival", exact: true }).click();
   }
   await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
+  await atRest(page);
 };
 
 /** From the organisation's home to the seeded game server, the way a person clicks there. */
@@ -129,6 +139,7 @@ const openPaper = async (page: Page) => {
   await openSurvival(page);
   await page.getByRole("link", { name: /paper/u }).first().click();
   await expect(page.getByRole("heading", { name: "paper" })).toBeVisible();
+  await atRest(page);
 };
 
 /** The seeded file, in the tree or the folder's table: which one shows depends on the width. */
@@ -230,6 +241,7 @@ test("keeps Fleet gutters and project and server navigation aligned @mobile", as
   await main.getByRole("link", { name: "paper", exact: true }).click();
   const serverBar = main.getByRole("navigation", { name: "Server sections" });
   await expect(serverBar).toBeVisible();
+  await atRest(page);
   expect(await serverBar.boundingBox()).toEqual(projectBar);
   const actions = main.getByRole("region", { name: "Server actions" });
   expect(await actions.evaluate((el) => el.clientHeight)).toBe(height);
@@ -427,6 +439,8 @@ test("keeps power controls on the unit page and traffic details in both views @m
   if (isMobile) {
     const dock = main.getByRole("region", { name: "Server actions" });
     await expect(main.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+    await expect(dock).toBeVisible();
+    await atRest(page);
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 800 });
       await expect(dock).toBeInViewport();

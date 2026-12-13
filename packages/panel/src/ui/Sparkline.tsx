@@ -154,6 +154,8 @@ interface Hover {
   readonly left: number;
   readonly x: number;
   readonly top: number;
+  /** Where the readout goes instead when a sticky header is in its way above. */
+  readonly below: number | null;
   readonly at: number;
   readonly values: ReadonlyArray<{ readonly line: Line; readonly value: number | null }>;
 }
@@ -168,6 +170,7 @@ const sameHover = (a: Hover | null, b: Hover | null) =>
     a.left === b.left &&
     a.x === b.x &&
     a.top === b.top &&
+    a.below === b.below &&
     a.at === b.at &&
     a.values.every((each, index) => each.value === b.values[index]?.value));
 
@@ -175,11 +178,11 @@ const sameHover = (a: Hover | null, b: Hover | null) =>
 const drawing = (event: PointerEvent) =>
   event.pointerType === "touch" || event.pointerType === "pen";
 
-/** The measured point closest to `at`, if one is within `reach`. */
-const nearest = (points: ReadonlyArray<Point>, at: number, reach: number) => {
+/** The measured point since `from` closest to `at`, if one is within `reach`. */
+const nearest = (points: ReadonlyArray<Point>, at: number, reach: number, from: number) => {
   let best: Measured | undefined;
   for (const point of points) {
-    if (!isMeasured(point) || Math.abs(point.at - at) > reach) continue;
+    if (!isMeasured(point) || point.at < from || Math.abs(point.at - at) > reach) continue;
     if (best === undefined || Math.abs(point.at - at) < Math.abs(best.at - at)) best = point;
   }
   return best;
@@ -194,6 +197,15 @@ const inView = (root: HTMLElement, box: DOMRect) => {
   return top !== null && root.contains(top);
 };
 
+/** Room for the tallest readout, kept below the top of the screen. */
+const TALLEST = 72;
+
+/** Whether a sticky header, or the top of the screen, takes the room above the chart. */
+const headed = (box: DOMRect) => {
+  const above = document.elementFromPoint(box.left + box.width / 2, box.top - TALLEST);
+  return above === null || above.closest("header") !== null;
+};
+
 /** What the chart shows for `aim`, the right edge being at `edge`. */
 const hoverOf = (root: HTMLElement, now: Geometry, edge: number, aim: Aim): Hover | null => {
   const box = root.getBoundingClientRect();
@@ -203,7 +215,7 @@ const hoverOf = (root: HTMLElement, now: Geometry, edge: number, aim: Aim): Hove
     aim.by === "pin"
       ? aim.at
       : start + Math.min(Math.max((aim.x - box.left) / box.width, 0), 1) * now.windowMs;
-  const found = now.lines.map((line) => nearest(line.points, at, now.stepMs / 2));
+  const found = now.lines.map((line) => nearest(line.points, at, now.stepMs / 2, start));
   const snapped = found.find((point) => point !== undefined)?.at ?? at;
   const left = Math.min(Math.max((snapped - start) / now.windowMs, 0), 1);
   return {
@@ -214,6 +226,7 @@ const hoverOf = (root: HTMLElement, now: Geometry, edge: number, aim: Aim): Hove
     x: box.left + left * box.width,
     // A finger drawn up over the card pushes the readout ahead of it.
     top: aim.by === "finger" ? Math.min(box.top, aim.y - FINGER) : box.top,
+    below: aim.by === "pin" && headed(box) ? box.bottom : null,
     at: aim.by === "pin" ? aim.at : snapped,
     values:
       aim.by === "pin"
@@ -227,8 +240,6 @@ const FINGER = 24;
 /** How far above the chart, or that finger, its readout sits. */
 const CLEAR = 10;
 const MARGIN = 8;
-/** Room for the tallest readout, kept below the top of the screen. */
-const TALLEST = 72;
 
 const tipStyle = (hover: Hover): CSSProperties => {
   const width = globalThis.innerWidth;
@@ -237,7 +248,9 @@ const tipStyle = (hover: Hover): CSSProperties => {
     const share = Math.min(Math.max(hover.x / width, 0), 1);
     return {
       left: MARGIN + share * (width - 2 * MARGIN),
-      bottom: globalThis.innerHeight - Math.max(hover.top - CLEAR, TALLEST),
+      ...(hover.below === null
+        ? { bottom: globalThis.innerHeight - Math.max(hover.top - CLEAR, TALLEST) }
+        : { top: hover.below + CLEAR }),
       translate: `${-share * 100}%`,
     };
   }
@@ -336,39 +349,41 @@ const useMoves = (target: RefObject<HTMLElement | null>, on: boolean, moved: () 
   }, [target, on]);
 };
 
-/** How far a press moves sideways before it is drawing across a chart rather than scrolling. */
-const DRAWN = 8;
-
 /**
- * Calls `left` when a press ends outside `target` while `on`, or is drawn across another chart. A
- * scroll ends in `pointercancel` instead, so moving the page keeps the readout.
+ * Tells `on` chart's readout about presses elsewhere: one held on another chart, one the browser
+ * turned into a scroll, and one that ended.
  */
-const useTapOutside = (target: RefObject<HTMLElement | null>, on: boolean, left: () => void) => {
-  const latest = useRef(left);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- hands the listener this render's callback.
+const usePressOutside = (
+  target: RefObject<HTMLElement | null>,
+  on: boolean,
+  heard: (press: "chart" | "scroll" | "ended") => void,
+) => {
+  const latest = useRef(heard);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- hands the listeners this render's callback.
   useLayoutEffect(() => {
-    latest.current = left;
+    latest.current = heard;
   });
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- listens to the page outside the chart while its readout is open.
   useEffect(() => {
     if (!on) return;
-    let from: globalThis.PointerEvent | null = null;
-    const heard = (event: globalThis.PointerEvent) => {
-      const at = event.target instanceof Element ? event.target : null;
-      if (at !== null && target.current?.contains(at) === true) return;
-      if (event.type === "pointerdown") from = event;
-      if (event.type === "pointerup") latest.current();
-      if (event.type !== "pointermove" || from?.pointerId !== event.pointerId) return;
-      const across = Math.abs(event.clientX - from.clientX);
-      const drawn = across > DRAWN && across > Math.abs(event.clientY - from.clientY);
-      if (event.buttons !== 0 && drawn && at?.closest("[data-slot=chart]") != null)
-        latest.current();
-    };
-    const heeded = ["pointerdown", "pointermove", "pointerup"] as const;
-    for (const type of heeded) document.addEventListener(type, heard, { capture: true });
-    return () => {
-      for (const type of heeded) document.removeEventListener(type, heard, { capture: true });
-    };
+    const listening = new AbortController();
+    const listen = (
+      type: "pointerdown" | "pointercancel" | "pointerup",
+      press: (at: Element) => void,
+    ) =>
+      document.addEventListener(
+        type,
+        ({ target: at }) => {
+          if (at instanceof Element && target.current?.contains(at) !== true) press(at);
+        },
+        { capture: true, signal: listening.signal },
+      );
+    listen("pointerdown", (at) => {
+      if (at.closest("[data-slot=chart]") !== null) latest.current("chart");
+    });
+    listen("pointercancel", () => latest.current("scroll"));
+    listen("pointerup", () => latest.current("ended"));
+    return () => listening.abort();
   }, [target, on]);
 };
 
@@ -380,13 +395,15 @@ const useReadout = (
   const [hover, setHover] = useState<Hover | null>(null);
   const aim = useRef<Aim | null>(null);
   const press = useRef<{ readonly id: number; readonly before: Aim | null } | null>(null);
+  const aside = useRef(false);
   const refreshHover = () => {
     const element = root.current;
     const at = aim.current;
     // A resize or scroll can move the chart out from under a mouse that has not moved.
     const off = at?.by === "mouse" && element && !inside(element.getBoundingClientRect(), at);
-    const next = element === null || at === null || off ? null : read(element, at);
-    if (next === null) aim.current = null;
+    const found = element === null || at === null || off ? null : read(element, at);
+    if (found === null) aim.current = null;
+    const next = found === null ? null : { ...found, seen: found.seen && !aside.current };
     setHover((previous) => (sameHover(previous, next) ? previous : next));
     return next;
   };
@@ -397,10 +414,16 @@ const useReadout = (
   };
 
   useMoves(root, hover !== null, refreshHover);
-  useTapOutside(root, hover?.touch === true, () => aimAt(null));
+  usePressOutside(root, hover?.touch === true, (press) => {
+    // Another chart's readout takes over while it is held, and for good unless that was a scroll.
+    aside.current = press === "chart";
+    if (press === "ended") aimAt(null);
+    else refreshHover();
+  });
 
   const down = (event: PointerEvent<HTMLDivElement>) => {
     if (!drawing(event) || !event.isPrimary) return;
+    aside.current = false;
     press.current = { id: event.pointerId, before: aim.current };
     aimAt({ by: "finger", x: event.clientX, y: event.clientY });
   };
