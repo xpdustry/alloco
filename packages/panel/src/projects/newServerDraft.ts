@@ -149,7 +149,7 @@ const switched = (draft: Draft, source: Source, suggestion: string): Draft => {
     suggestedName: suggestion,
     cores: supplied ? EMPTY.cores : draft.cores,
     memoryGiB: supplied ? EMPTY.memoryGiB : draft.memoryGiB,
-    processes: draft.processes,
+    processes: draft.source === "recipe" ? EMPTY.processes : draft.processes,
     startsAfter: draft.startsAfter,
     start: draft.start,
     customize: draft.customize,
@@ -173,7 +173,7 @@ export const published = (
     return [...made, host === null ? port : { ...port, exposure: "public", host: String(host) }];
   }, []);
 
-const recipePortsOf = (facts: RecipeFacts): ReadonlyArray<PortDraft> => {
+export const recipePortsOf = (facts: RecipeFacts): ReadonlyArray<PortDraft> => {
   const protocols = new Map<number, ReadonlySet<string>>();
   for (const port of facts.ports) {
     const protocol = port.protocol === "udp" ? "udp" : "tcp";
@@ -205,6 +205,7 @@ export const withRecipe = (
     ports: published(recipePortsOf(facts), room),
     cores: coresOf(facts.limits.cpuMillis, fresh.cores),
     memoryGiB: gibOf(facts.limits.memoryMiB, fresh.memoryGiB),
+    processes: String(facts.limits.pidsLimit ?? EMPTY.processes),
   };
 };
 

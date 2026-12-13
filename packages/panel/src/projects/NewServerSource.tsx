@@ -7,6 +7,7 @@ import type { Schemas } from "../api/client.ts";
 import { dataOf, type RemoteData } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
+import { matchesRecipe } from "../recipes/catalogue.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
@@ -283,9 +284,7 @@ const optionsOf = ({ recipes, custom, builds, buildList }: Reads, query: string)
     ? APP_PRESETS.filter((preset) => matches(query, preset.title, preset.description, preset.image))
     : [];
   const image = custom.allowed && matches(query, "Custom image", "Docker", "Container registry");
-  const games = (dataOf(recipes) ?? []).filter((recipe) =>
-    matches(query, recipe.name, recipe.slug),
-  );
+  const games = (dataOf(recipes) ?? []).filter((recipe) => matchesRecipe(recipe, query));
   const images =
     custom.allowed && buildList.allowed
       ? (dataOf(builds) ?? []).filter(
