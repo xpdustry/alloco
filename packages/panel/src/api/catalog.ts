@@ -3,6 +3,8 @@ import {
   queryOptions,
   useQuery,
   useQueryClient,
+  type QueryClient,
+  type QueryKey,
 } from "@tanstack/react-query";
 
 import { showing } from "../navigation/router.ts";
@@ -82,6 +84,14 @@ export const projectQuery = (project: string) =>
       ),
   });
 
+/** What a list last said, unless an event or a failed refresh since has put it in doubt. */
+const trusted = <T>(client: QueryClient, queryKey: QueryKey) => {
+  const state = client.getQueryState<T>(queryKey);
+  return state === undefined || state.isInvalidated || state.status !== "success"
+    ? undefined
+    : state.data;
+};
+
 /** Shows the project as the organisation's list last had it until its own read answers. */
 export const useProject = (org: string, project: string) => {
   const client = useQueryClient();
@@ -89,7 +99,7 @@ export const useProject = (org: string, project: string) => {
     ...projectQuery(project),
     placeholderData: () => {
       if (readsGone(client, keys.project(project))) return undefined;
-      const list = client.getQueryData(projectsQuery(org).queryKey);
+      const list = trusted<Schemas["ProjectList"]>(client, keys.projects(org));
       const found = list?.projects.find((each) => each.id === project);
       return list && found && { cursor: list.cursor, project: found };
     },
@@ -154,8 +164,8 @@ export const useUnit = (unit: string) => {
     ...unitQuery(unit),
     placeholderData: () => {
       if (readsGone(client, keys.unit(unit))) return undefined;
-      const lists = client.getQueriesData<Schemas["UnitList"]>({ queryKey: roots.unitLists });
-      for (const [, list] of lists) {
+      for (const { queryKey } of client.getQueryCache().findAll({ queryKey: roots.unitLists })) {
+        const list = trusted<Schemas["UnitList"]>(client, queryKey);
         const found = list?.units.find((each) => each.id === unit);
         if (list && found) return { cursor: list.cursor, unit: found };
       }

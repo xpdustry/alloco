@@ -131,18 +131,17 @@ function OrgStream({ org }: { readonly org: string }) {
 function Root({ org }: { readonly org: string | null }) {
   const orgs = useQuery(orgsQuery);
   const mobile = useIsMobile();
-  if (mobile && orgs.isPending) return org === null ? <FleetLanding /> : <Home org={org} />;
+  // The organisation visited last shows before the list confirms it, and stays mounted once it does.
+  if (org !== null && (orgs.data !== undefined || (mobile && orgs.isPending)))
+    return <Home key={org} org={org} />;
+  if (mobile && orgs.isPending) return <FleetLanding />;
   return (
     <Loaded query={orgs} className="m-6">
-      {() =>
-        org === null ? (
-          <EmptyState icon="folder" title="You're not in an organisation yet" className="py-24">
-            Ask an organisation owner for an invite link to get started.
-          </EmptyState>
-        ) : (
-          <Home org={org} />
-        )
-      }
+      {() => (
+        <EmptyState icon="folder" title="You're not in an organisation yet" className="py-24">
+          Ask an organisation owner for an invite link to get started.
+        </EmptyState>
+      )}
     </Loaded>
   );
 }
@@ -166,7 +165,7 @@ type RouteOf = { readonly [R in Route as R["page"]]: R };
 
 const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame) => ReactNode } = {
   root: (_route, { org }) => <Root org={org} />,
-  home: (route) => <Home org={route.org} />,
+  home: (route) => <Home key={route.org} org={route.org} />,
   history: (route) => <OrgHistory org={route.org} />,
   project: (route) => (
     <ProjectPage key={route.project} org={route.org} project={route.project} tab={route.tab} />
@@ -233,7 +232,7 @@ const screenKey = (route: Route) =>
     .join("|");
 
 /** How far down Fleet, project, server a screen sits. */
-const depthOf = (key: string) => ["project|", "server|"].findIndex((at) => key.startsWith(at)) + 1;
+const depthOf = (page: Route["page"]) => (page === "server" ? 2 : page === "project" ? 1 : 0);
 
 /** Going deeper slides a phone's new screen in from the right, coming back from the left. */
 const enterScreen = (screen: HTMLElement, direction: number) => {
@@ -512,6 +511,35 @@ export function Shell({ me }: { readonly me: Schemas["Me"] }) {
   return link === null ? <Panel me={me} path={path} /> : <ResolveLink path={path} link={link} />;
 }
 
+/** Moves focus and scrolling from the outgoing screen to `shown`, which slides in on a phone. */
+const useScreen = (shown: Route, shownPath: string, leaving: boolean, mobile: boolean) => {
+  const shownKey = screenKey(shown);
+  const screen = useRef<HTMLDivElement>(null);
+  const focusedKey = useRef(shownKey);
+  const entered = useRef(shown.page);
+  const viewport = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- drops focus from the outgoing screen as it turns inert, before it paints.
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (leaving && focused instanceof HTMLElement && screen.current?.contains(focused) === true)
+      focused.blur();
+  }, [leaving]);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- scrolls to the top once the new screen commits, before it paints.
+  useLayoutEffect(() => {
+    if (shownPath !== "" && viewport.current !== null) viewport.current.scrollTop = 0;
+  }, [shownPath]);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- hands focus to the new screen's heading once it commits, never on first load.
+  useLayoutEffect(() => {
+    if (focusedKey.current === shownKey || screen.current === null) return;
+    const deeper = depthOf(shown.page) - depthOf(entered.current);
+    focusedKey.current = shownKey;
+    entered.current = shown.page;
+    focusPageHeading(screen.current);
+    if (mobile) enterScreen(screen.current, Math.sign(deeper));
+  }, [shownKey, focusedKey, shown.page, mobile]);
+  return { screen, viewport };
+};
+
 function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string }) {
   const mobile = useIsMobile();
   const shownPath = useDeferredValue(path);
@@ -531,27 +559,7 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
   const pending = shownPath !== path;
   const shownKey = screenKey(shown);
   const leaving = shownKey !== screenKey(route);
-  const screen = useRef<HTMLDivElement>(null);
-  const focusedKey = useRef(shownKey);
-  const viewport = useRef<HTMLDivElement>(null);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- drops focus from the outgoing screen as it turns inert, before it paints.
-  useLayoutEffect(() => {
-    const focused = document.activeElement;
-    if (leaving && focused instanceof HTMLElement && screen.current?.contains(focused) === true)
-      focused.blur();
-  }, [leaving]);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- scrolls to the top once the new screen commits, before it paints.
-  useLayoutEffect(() => {
-    if (shownPath !== "" && viewport.current !== null) viewport.current.scrollTop = 0;
-  }, [shownPath]);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- hands focus to the new screen's heading once it commits, never on first load.
-  useLayoutEffect(() => {
-    if (focusedKey.current === shownKey || screen.current === null) return;
-    const deeper = depthOf(shownKey) - depthOf(focusedKey.current);
-    focusedKey.current = shownKey;
-    focusPageHeading(screen.current);
-    if (mobile) enterScreen(screen.current, Math.sign(deeper));
-  }, [shownKey, focusedKey, mobile]);
+  const { screen, viewport } = useScreen(shown, shownPath, leaving, mobile);
   return (
     <MeContext value={me}>
       <SidebarProvider defaultOpen={sidebarOpenAtLoad()} className="h-dvh overflow-hidden">

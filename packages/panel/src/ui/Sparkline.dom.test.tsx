@@ -137,6 +137,12 @@ describe("a sparkline", () => {
     await act(async () => globalThis.dispatchEvent(new Event("scroll")));
     expect(tip()?.textContent).toBe(`t${END - 20_000}CPU 5`);
 
+    await act(async () =>
+      document.body.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, clientX: 10, pointerType: "pen" }),
+      ),
+    );
+    expect(tip()).toBeDefined();
     await touch(document.body, "pointerup", 10);
     expect(tip()).toBeUndefined();
   });

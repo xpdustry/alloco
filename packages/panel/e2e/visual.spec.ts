@@ -176,68 +176,132 @@ test("lands on Fleet in one step, however late each read answers @mobile", async
   await page.unrouteAll({ behavior: "wait" });
 });
 
-test("scrolls a project's servers into view as they open @mobile", async ({ page }) => {
-  test.skip(!isCompactViewport(page), "desktop projects do not unfold");
-  await page.setViewportSize({ width: 390, height: 420 });
+test("keeps what was typed when the organisation is confirmed late @mobile", async ({ page }) => {
+  test.skip(!isCompactViewport(page), "only the phone starts before the list answers");
+  const places = await seededPlaces(page);
+  let confirm = () => {};
+  const held = new Promise<void>((resolve) => (confirm = resolve));
+  await page.route("**/v1/orgs", async (route) => {
+    await held;
+    await route.continue();
+  });
+  // A page in the organisation remembers it, so "/" opens it before the list has answered.
+  await page.goto(places.orgPath);
   await page.goto("/");
-  const project = page.getByRole("main").getByRole("button", { name: /^survival\b/u });
+  const filter = page.getByRole("textbox", { name: "Filter projects and servers" });
+  await filter.fill("pap");
+  const answered = page.waitForResponse("**/v1/orgs");
+  confirm();
+  await answered;
   await waitUntilSettled(page);
-  if ((await project.getAttribute("aria-expanded")) === "true") await project.click();
-  await expect(project).toHaveAttribute("aria-expanded", "false");
-  await project.click();
-  await expect(page.getByRole("link", { name: /^paper\b/u })).toBeInViewport({ ratio: 1 });
-  await expect(project).toBeInViewport();
+  await expect(filter).toHaveValue("pap");
+  await expect(filter).toBeFocused();
 });
 
-test("keeps a chart's reading where a finger left it @mobile", async ({ page }) => {
-  test.skip(!isCompactViewport(page), "a mouse hovers instead");
-  const places = await seededPlaces(page);
-  const paper = await page.evaluate(async (project) => {
-    const response = await fetch(`/v1/projects/${project}/units`);
-    const { units } = (await response.json()) as {
-      readonly units: ReadonlyArray<{ readonly id: string; readonly name: string }>;
-    };
-    return units.find((unit) => unit.name === "paper")!.id;
-  }, places.projectPath.split("/").at(-1));
-  await page.goto(`${places.orgPath}/servers/${paper}`);
-  const chart = page.getByRole("img", { name: /^CPU usage/u });
-  const tip = page.locator("[data-slot=chart-tip]");
-  const session = await page.context().newCDPSession(page);
-  const touch = (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
-    session.send("Input.dispatchTouchEvent", {
-      type,
-      touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+test.describe("in motion", () => {
+  test.use({ reducedMotion: "no-preference" });
+
+  test("scrolls a project's servers into view as they open @mobile", async ({ page }) => {
+    test.skip(!isCompactViewport(page), "desktop projects do not unfold");
+    await page.setViewportSize({ width: 390, height: 420 });
+    await page.goto("/");
+    const project = page.getByRole("main").getByRole("button", { name: /^survival\b/u });
+    await waitUntilSettled(page);
+    if ((await project.getAttribute("aria-expanded")) === "true") await project.click();
+    await expect(project).toHaveAttribute("aria-expanded", "false");
+    await project.click();
+    await expect(page.getByRole("link", { name: /^paper\b/u })).toBeInViewport({ ratio: 1 });
+    await expect(project).toBeInViewport();
+  });
+
+  test("slides deeper screens in from the right and back from the left @mobile", async ({
+    page,
+  }) => {
+    test.skip(!isCompactViewport(page), "desktop keeps its frame");
+    await page.addInitScript(() => {
+      const slides: Array<string> = [];
+      Object.assign(window, { slides });
+      const animate: Element["animate"] = Reflect.get(Element.prototype, "animate");
+      Element.prototype.animate = function (frames, options) {
+        const first = Array.isArray(frames) ? frames[0]?.["translate"] : undefined;
+        if (typeof first === "string") slides.push(first);
+        return animate.call(this, frames, options);
+      };
     });
+    const places = await seededPlaces(page);
+    await page.goto(places.projectPath);
+    await waitUntilSettled(page);
+    await page.getByRole("main").getByRole("link", { name: "paper", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "paper", level: 1 })).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole("heading", { name: "survival", level: 1 })).toBeVisible();
+    const slides = await page.evaluate(
+      () => (window as unknown as { slides: ReadonlyArray<string> }).slides,
+    );
+    expect(slides).toEqual(["1.5rem 0", "-1.5rem 0"]);
+  });
 
-  // Both an hour at rest and a live minute, whose clock never stops.
-  for (const range of ["1h", "1m"]) {
-    await page.getByRole("combobox").first().click();
-    await page.getByRole("option", { name: range, exact: true }).click();
-    await expect(chart).toBeVisible({ timeout: 15_000 });
-    const box = await boxOf(chart);
-    const y = box.y + box.height / 2;
-    await touch("touchStart", box.x + box.width - 60, y);
-    await touch("touchMove", box.x + box.width - 30, y);
-    await touch("touchMove", box.x + box.width - 4, y - 60);
-    await touch("touchEnd");
-    await expect(tip).toHaveCount(1);
-    const at = await tip.locator("div").first().textContent();
-    const shown = await boxOf(tip);
-    expect(shown.y + shown.height, "the reading clears the finger").toBeLessThan(box.y);
-    expect(shown.x).toBeGreaterThanOrEqual(0);
-    expect(shown.x + shown.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  test("keeps a chart's reading where a finger left it @mobile", async ({ page }) => {
+    test.skip(!isCompactViewport(page), "a mouse hovers instead");
+    const places = await seededPlaces(page);
+    await page.goto(places.projectPath);
+    await page.getByRole("main").getByRole("link", { name: "paper", exact: true }).click();
+    const chart = page.getByRole("img", { name: /^CPU usage/u });
+    const tip = page.locator("[data-slot=chart-tip]");
+    const stamp = tip.locator("div").first();
+    const session = await page.context().newCDPSession(page);
+    const touch = (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
+      session.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+      });
 
-    if (range === "1m") {
-      // The picked sample moves left with the line rather than sliding along it.
-      const marker = chart.locator(":scope > div").last();
-      const left = () => marker.evaluate((node: HTMLElement) => Number.parseFloat(node.style.left));
-      const from = await left();
-      await expect.poll(left).toBeLessThan(from);
+    // Both an hour at rest and a live minute, whose clock never stops.
+    for (const range of ["1h", "1m"]) {
+      await page.getByRole("combobox", { name: "Time range" }).click();
+      await page.getByRole("option", { name: range, exact: true }).click();
+      await expect(chart).toBeVisible({ timeout: 15_000 });
+      const box = await boxOf(chart);
+      const y = box.y + box.height / 2;
+      const clears = async (finger: number) => {
+        const shown = await boxOf(tip);
+        expect(shown.y + shown.height, "the reading clears the finger").toBeLessThan(finger);
+        expect(shown.x).toBeGreaterThanOrEqual(0);
+        expect(shown.x + shown.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+      };
+      await touch("touchStart", box.x + box.width - 60, y);
+      await touch("touchMove", box.x + box.width - 30, y);
+      await clears(box.y);
+      await touch("touchMove", box.x + box.width - 4, y - 50);
+      await expect.poll(async () => (await boxOf(tip)).y).toBeLessThan(y - 100);
+      await clears(y - 50);
+      await touch("touchEnd");
+      await expect(tip).toHaveCount(1);
+      const at = (await stamp.textContent()) ?? "";
+      await clears(box.y);
+
+      if (range === "1m") {
+        // The picked sample moves left with the line rather than sliding along it.
+        const marker = chart.locator(":scope > div").last();
+        const left = () =>
+          marker.evaluate((node: HTMLElement) => Number.parseFloat(node.style.left));
+        const from = await left();
+        await expect.poll(left).toBeLessThan(from);
+      }
+
+      // A scroll that starts on another chart is not a press on it.
+      const other = await boxOf(page.getByRole("img", { name: /^Network I\/O/u }));
+      const scroller = page.locator("main [data-slot=scroll-area-viewport]").first();
+      await touch("touchStart", other.x + 60, other.y + 20);
+      for (const up of [10, 25, 40, 55]) await touch("touchMove", other.x + 60, other.y + 20 - up);
+      await touch("touchEnd");
+      await scroller.evaluate((node) => node.scrollTo({ top: 0, behavior: "instant" }));
+      await expect(stamp).toHaveText(at);
+
+      await page.getByRole("main").getByRole("heading", { level: 1 }).tap();
+      await expect(tip).toHaveCount(0);
     }
-    await expect(tip.locator("div").first()).toHaveText(at ?? "");
-    await page.getByRole("main").getByRole("heading", { level: 1 }).tap();
-    await expect(tip).toHaveCount(0);
-  }
+  });
 });
 
 test(

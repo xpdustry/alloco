@@ -456,7 +456,7 @@ function FleetProjects({
     needle,
     ids: new Set(),
   });
-  const closedIds = closed.needle === needle ? closed.ids : new Set<string>();
+  if (closed.needle !== needle) setClosed({ needle, ids: new Set() });
   return (
     <div className="divide-y border-y empty:hidden">
       {shown.map(({ summary, only }) => {
@@ -471,9 +471,10 @@ function FleetProjects({
             only={only}
             look={lookOf(looks, id)}
             pinned={pins.includes(id)}
-            expanded={matched ? !closedIds.has(id) : opened.has(id)}
+            expanded={matched ? !closed.ids.has(id) : opened.has(id)}
             onToggle={() => {
-              if (matched) setClosed({ needle, ids: closedIds.symmetricDifference(new Set([id])) });
+              if (matched)
+                setClosed({ needle, ids: closed.ids.symmetricDifference(new Set([id])) });
               else setOpened(opened.symmetricDifference(new Set([id])));
             }}
             onTogglePin={() => togglePin(person, id)}
@@ -524,7 +525,7 @@ export function MobileFleet({
 }) {
   // Coming back to a list already read shows it at once. Only a wait ends in a fade.
   const [waited] = useState(!revealed);
-  if (!revealed) {
+  if (!revealed && projectsRead.state !== "failed") {
     return (
       <div className="flex min-w-0 flex-1 flex-col pb-8">
         <FleetHeader name={orgName} bell={<AlertsBell org={org} />} counts={undefined} />

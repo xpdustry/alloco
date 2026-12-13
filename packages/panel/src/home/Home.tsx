@@ -209,21 +209,21 @@ function Tiles({
 const PATIENCE_MS = 2_500;
 
 /**
- * Whether to show `org`'s servers rather than their placeholder: once every read has answered, so
- * the page settles in one step, or `PATIENCE_MS` after the projects did. It never goes back, so a
+ * Whether to show the servers rather than their placeholder: once every read has answered, so the
+ * page settles in one step, or `PATIENCE_MS` after the projects did. It never goes back, so a
  * project added later loads in its own row.
  */
-const useRevealed = (org: string, listed: boolean, settled: boolean) => {
-  const [revealed, setRevealed] = useState(settled ? org : null);
-  if (settled && revealed !== org) setRevealed(org);
-  const waiting = listed && revealed !== org;
+const useRevealed = (listed: boolean, settled: boolean) => {
+  const [revealed, setRevealed] = useState(settled);
+  if (settled && !revealed) setRevealed(true);
+  const waiting = listed && !revealed;
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- one slow project must not hold back the others for long.
   useEffect(() => {
     if (!waiting) return;
-    const timer = setTimeout(() => setRevealed(org), PATIENCE_MS);
+    const timer = setTimeout(() => setRevealed(true), PATIENCE_MS);
     return () => clearTimeout(timer);
-  }, [org, waiting]);
-  return revealed === org;
+  }, [waiting]);
+  return revealed;
 };
 
 /** `org`'s projects and servers, where this person may add to them, and whether to show them yet. */
@@ -233,9 +233,8 @@ const useFleet = (org: string) => {
   const gates = useCapabilities(
     rows.map((row) => ({ action: "unit.create", targets: { project: row.project.id } })),
   );
-  const listed = projectsRead.state !== "loading";
+  const listed = answered(projectsRead);
   const revealed = useRevealed(
-    org,
     listed,
     listed &&
       rows.every((row) => row.read.state !== "loading") &&

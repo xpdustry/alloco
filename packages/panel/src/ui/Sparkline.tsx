@@ -142,13 +142,15 @@ interface Geometry extends ClockGeometry {
  */
 type Aim =
   | { readonly by: "mouse"; readonly x: number; readonly y: number }
-  | { readonly by: "finger"; readonly x: number }
-  | { readonly by: "pin"; readonly at: number };
+  | { readonly by: "finger"; readonly x: number; readonly y: number }
+  | { readonly by: "pin"; readonly at: number; readonly values: Hover["values"] };
 
 interface Hover {
   readonly touch: boolean;
   /** Whether the chart itself is in view: a picked sample outlives scrolling away, its box does not. */
   readonly seen: boolean;
+  /** Whether a live chart has carried the picked sample off its left edge. Its values stay. */
+  readonly past: boolean;
   readonly left: number;
   readonly x: number;
   readonly top: number;
@@ -162,6 +164,7 @@ const sameHover = (a: Hover | null, b: Hover | null) =>
     b !== null &&
     a.touch === b.touch &&
     a.seen === b.seen &&
+    a.past === b.past &&
     a.left === b.left &&
     a.x === b.x &&
     a.top === b.top &&
@@ -191,12 +194,11 @@ const inView = (root: HTMLElement, box: DOMRect) => {
   return top !== null && root.contains(top);
 };
 
-/** What the chart shows for `aim`, the right edge being at `edge`; `null` once a picked sample has left. */
+/** What the chart shows for `aim`, the right edge being at `edge`. */
 const hoverOf = (root: HTMLElement, now: Geometry, edge: number, aim: Aim): Hover | null => {
   const box = root.getBoundingClientRect();
   if (box.width === 0) return null;
   const start = edge - now.windowMs;
-  if (aim.by === "pin" && aim.at < start) return null;
   const at =
     aim.by === "pin"
       ? aim.at
@@ -207,17 +209,26 @@ const hoverOf = (root: HTMLElement, now: Geometry, edge: number, aim: Aim): Hove
   return {
     touch: aim.by !== "mouse",
     seen: aim.by !== "pin" || inView(root, box),
+    past: at < start,
     left,
     x: box.left + left * box.width,
-    top: box.top,
-    at: snapped,
-    values: now.lines.map((line, index) => ({ line, value: found[index]?.value ?? null })),
+    // A finger drawn up over the card pushes the readout ahead of it.
+    top: aim.by === "finger" ? Math.min(box.top, aim.y - FINGER) : box.top,
+    at: aim.by === "pin" ? aim.at : snapped,
+    values:
+      aim.by === "pin"
+        ? aim.values
+        : now.lines.map((line, index) => ({ line, value: found[index]?.value ?? null })),
   };
 };
 
-/** How far above the chart a finger's readout sits, so the finger never covers it. */
+/** How far above its centre a finger covers the screen. */
+const FINGER = 24;
+/** How far above the chart, or that finger, its readout sits. */
 const CLEAR = 10;
 const MARGIN = 8;
+/** Room for the tallest readout, kept below the top of the screen. */
+const TALLEST = 72;
 
 const tipStyle = (hover: Hover): CSSProperties => {
   const width = globalThis.innerWidth;
@@ -226,7 +237,7 @@ const tipStyle = (hover: Hover): CSSProperties => {
     const share = Math.min(Math.max(hover.x / width, 0), 1);
     return {
       left: MARGIN + share * (width - 2 * MARGIN),
-      bottom: globalThis.innerHeight - hover.top + CLEAR,
+      bottom: globalThis.innerHeight - Math.max(hover.top - CLEAR, TALLEST),
       translate: `${-share * 100}%`,
     };
   }
@@ -325,6 +336,9 @@ const useMoves = (target: RefObject<HTMLElement | null>, on: boolean, moved: () 
   }, [target, on]);
 };
 
+/** How far a press moves sideways before it is drawing across a chart rather than scrolling. */
+const DRAWN = 8;
+
 /**
  * Calls `left` when a press ends outside `target` while `on`, or is drawn across another chart. A
  * scroll ends in `pointercancel` instead, so moving the page keeps the readout.
@@ -338,16 +352,22 @@ const useTapOutside = (target: RefObject<HTMLElement | null>, on: boolean, left:
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- listens to the page outside the chart while its readout is open.
   useEffect(() => {
     if (!on) return;
+    let from: globalThis.PointerEvent | null = null;
     const heard = (event: globalThis.PointerEvent) => {
       const at = event.target instanceof Element ? event.target : null;
       if (at !== null && target.current?.contains(at) === true) return;
-      if (event.type === "pointerup" || at?.closest("[data-slot=chart]") != null) latest.current();
+      if (event.type === "pointerdown") from = event;
+      if (event.type === "pointerup") latest.current();
+      if (event.type !== "pointermove" || from?.pointerId !== event.pointerId) return;
+      const across = Math.abs(event.clientX - from.clientX);
+      const drawn = across > DRAWN && across > Math.abs(event.clientY - from.clientY);
+      if (event.buttons !== 0 && drawn && at?.closest("[data-slot=chart]") != null)
+        latest.current();
     };
-    document.addEventListener("pointerup", heard, { capture: true });
-    document.addEventListener("pointermove", heard, { capture: true });
+    const heeded = ["pointerdown", "pointermove", "pointerup"] as const;
+    for (const type of heeded) document.addEventListener(type, heard, { capture: true });
     return () => {
-      document.removeEventListener("pointerup", heard, { capture: true });
-      document.removeEventListener("pointermove", heard, { capture: true });
+      for (const type of heeded) document.removeEventListener(type, heard, { capture: true });
     };
   }, [target, on]);
 };
@@ -359,7 +379,7 @@ const useReadout = (
 ) => {
   const [hover, setHover] = useState<Hover | null>(null);
   const aim = useRef<Aim | null>(null);
-  const press = useRef<{ readonly before: Aim | null } | null>(null);
+  const press = useRef<{ readonly id: number; readonly before: Aim | null } | null>(null);
   const refreshHover = () => {
     const element = root.current;
     const at = aim.current;
@@ -381,22 +401,23 @@ const useReadout = (
 
   const down = (event: PointerEvent<HTMLDivElement>) => {
     if (!drawing(event) || !event.isPrimary) return;
-    press.current = { before: aim.current };
-    aimAt({ by: "finger", x: event.clientX });
+    press.current = { id: event.pointerId, before: aim.current };
+    aimAt({ by: "finger", x: event.clientX, y: event.clientY });
   };
   const move = (event: PointerEvent<HTMLDivElement>) => {
-    if (!drawing(event)) aimAt({ by: "mouse", x: event.clientX, y: event.clientY });
-    else if (press.current !== null && event.isPrimary) aimAt({ by: "finger", x: event.clientX });
+    const { clientX: x, clientY: y } = event;
+    if (!drawing(event)) aimAt({ by: "mouse", x, y });
+    else if (press.current?.id === event.pointerId) aimAt({ by: "finger", x, y });
   };
   const up = (event: PointerEvent<HTMLDivElement>) => {
-    if (press.current === null || !event.isPrimary) return;
+    if (press.current?.id !== event.pointerId) return;
     press.current = null;
-    const picked = aimAt({ by: "finger", x: event.clientX });
-    aimAt(picked === null ? null : { by: "pin", at: picked.at });
+    const picked = aimAt({ by: "finger", x: event.clientX, y: event.clientY });
+    aimAt(picked === null ? null : { by: "pin", at: picked.at, values: picked.values });
   };
   /** The browser took the gesture to scroll the page: put back what it interrupted. */
-  const cancel = () => {
-    if (press.current === null) return;
+  const cancel = (event: PointerEvent) => {
+    if (press.current?.id !== event.pointerId) return;
     const { before } = press.current;
     press.current = null;
     aimAt(before);
@@ -556,6 +577,7 @@ export function Sparkline({
         <>
           <div
             aria-hidden
+            hidden={hover.past}
             className="pointer-events-none absolute inset-y-0 w-px bg-foreground/30"
             style={{ left: `${hover.left * 100}%` }}
           >
