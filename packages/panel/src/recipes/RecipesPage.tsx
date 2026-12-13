@@ -45,8 +45,8 @@ function RecipeRow({ recipe, gate, deploy, onAsk }: Controls & { readonly recipe
   const description = profile.description || profile.image || recipe.slug;
   const refused = gate === null ? null : { disabled: !gate.allowed, reason: gate.reason };
   return (
-    <li className="relative grid min-w-0 grid-cols-label-value items-center gap-x-1.5 gap-y-2 px-3 py-3 transition-colors focus-within:bg-muted/40 hover:bg-muted/40 @xs:gap-x-3 @sm:px-4 @2xl:flex @2xl:gap-3 @4xl:gap-5">
-      <div className="flex min-w-0 items-center gap-2 @xs:gap-3 @2xl:flex-1">
+    <li className="relative grid min-w-0 grid-cols-label-value items-center gap-x-1.5 gap-y-2 border-t px-3 py-3 transition-colors first:border-t-0 focus-within:bg-muted/40 hover:bg-muted/40 @xs:gap-x-3 @sm:px-4 @4xl:row-span-3 @4xl:grid-rows-subgrid @4xl:p-5 @4xl:even:border-l @4xl:nth-2:border-t-0">
+      <div className="flex min-w-0 items-center gap-2 @xs:gap-3">
         <RecipeIcon recipe={recipe} />
         <div className="min-w-0">
           <Link
@@ -55,15 +55,19 @@ function RecipeRow({ recipe, gate, deploy, onAsk }: Controls & { readonly recipe
           >
             {recipe.name}
           </Link>
-          <span className="hidden truncate text-xs text-muted-foreground @xl:block">
+          <div className="hidden gap-2 text-xs text-muted-foreground @4xl:flex">
+            <span>Revision {revision.number}</span>
+            <time dateTime={revision.createdAt}>{formatRelative(revision.createdAt, now)}</time>
+          </div>
+          <span className="hidden truncate text-xs text-muted-foreground @xl:@max-4xl:block">
             {description}
           </span>
         </div>
       </div>
-      <span className="col-span-2 row-start-2 line-clamp-2 text-xs wrap-anywhere text-muted-foreground @xl:hidden">
+      <span className="col-span-2 row-start-2 line-clamp-2 text-xs wrap-anywhere text-muted-foreground @xl:@max-4xl:hidden @4xl:my-1">
         {description}
       </span>
-      <div className="col-span-2 row-start-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs whitespace-nowrap text-muted-foreground tabular-nums @xl:row-start-2 @xl:pl-12 @2xl:grid @2xl:w-68 @2xl:grid-cols-3 @2xl:gap-3 @2xl:pl-0 @4xl:w-76">
+      <div className="col-span-2 row-start-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs whitespace-nowrap text-muted-foreground tabular-nums @xl:@max-4xl:row-start-2 @xl:@max-4xl:pl-12 @4xl:gap-x-5">
         <span className="inline-flex items-center gap-1.5">
           <Cpu className="size-3.5" />
           {defaults.cpu}
@@ -78,10 +82,6 @@ function RecipeRow({ recipe, gate, deploy, onAsk }: Controls & { readonly recipe
           <span className="sr-only">Disk </span>
           {defaults.disk}
         </span>
-      </div>
-      <div className="hidden min-w-22 flex-col text-xs text-muted-foreground @5xl:flex">
-        <span>Revision {revision.number}</span>
-        <time dateTime={revision.createdAt}>{formatRelative(revision.createdAt, now)}</time>
       </div>
       <div className="relative col-start-2 row-start-1 flex items-center justify-end gap-1 text-foreground @max-sm:gap-0">
         <DeployButton recipe={recipe} deploy={deploy} />
@@ -171,7 +171,7 @@ function Catalog({ list, ...controls }: Controls & { readonly list: ReadonlyArra
           }
         />
       ) : (
-        <ul className="divide-y">
+        <ul className="grid @4xl:grid-cols-2">
           {shown.map((recipe) => (
             <RecipeRow key={recipe.id} recipe={recipe} {...controls} />
           ))}
