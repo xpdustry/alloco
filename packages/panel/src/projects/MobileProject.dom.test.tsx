@@ -243,7 +243,13 @@ describe("Mobile ProjectPage & Fleet", () => {
     const view = await mount({ tab: "network" });
     await until(() => expect(view.host.textContent).toContain("203.0.113.7:25565"));
     expect(view.host.querySelector("table")).toBeNull();
-    expect(view.host.querySelector('ul[aria-label="Addresses"]')).not.toBeNull();
+    const addresses = view.host.querySelector('ul[aria-label="Addresses"]');
+    expect(addresses?.querySelectorAll("li")).toHaveLength(2);
+    const group = addresses?.querySelector("li");
+    expect(group?.querySelectorAll("a")).toHaveLength(1);
+    expect(group?.querySelector("a")?.textContent).toBe("survival");
+    expect(group?.textContent).toContain("Container port6567");
+    expect(group?.textContent).toContain("survival:6567");
 
     const copy = view.host.querySelector('button[aria-label^="Copy 203.0.113.7:25565"]');
     await press(copy);

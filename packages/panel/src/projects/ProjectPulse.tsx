@@ -42,7 +42,7 @@ function Kpi({
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "group flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2 py-2 text-left focus-ring transition-colors hover:bg-muted/50 max-md:rounded-none md:@xl:px-4 md:@xl:py-3",
+        "group flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2 py-2 text-left focus-ring transition-colors hover:bg-muted/50 max-md:rounded-none max-md:first:pl-4 max-md:last:pr-4 max-md:last:text-right md:@xl:px-4 md:@xl:py-3 max-md:last:[&>span:first-child]:justify-end",
         active && "bg-muted hover:bg-muted",
       )}
     >

@@ -19,13 +19,8 @@ import { FilesTab } from "../files/FilesTab.tsx";
 import { HistoryList } from "../history/HistoryList.tsx";
 import { Gone } from "../navigation/Gone.tsx";
 import { Link } from "../navigation/Link.tsx";
-import {
-  navigate,
-  paths,
-  SERVER_TABS,
-  type ServerTab,
-  useSearchParam,
-} from "../navigation/router.ts";
+import { MobileSectionBar, useSectionNavigation } from "../navigation/MobileSections.tsx";
+import { navigate, paths, SERVER_TABS, type ServerTab } from "../navigation/router.ts";
 import { AccessTab } from "../org/AccessTab.tsx";
 import { allOf } from "../org/gates.ts";
 import { Volumes } from "../projects/Volumes.tsx";
@@ -66,7 +61,6 @@ import { RANGES, type Range } from "./metrics.ts";
 import {
   isSecondaryServerTab,
   MobileMorePane,
-  MobileSectionBar,
   MobileServerDock,
   MobileServerHeader,
 } from "./MobileServerChrome.tsx";
@@ -348,16 +342,6 @@ function MoreMenu({ unit }: { readonly unit: Unit }) {
   );
 }
 
-const useSectionNavigation = (org: string, id: string, tab: ServerTab, mobile: boolean) => {
-  const moreOpen = useSearchParam("more") !== null && mobile;
-  const openMore = () => navigate(paths.server(org, id, tab) + "?more");
-  const select = (next: ServerTab | "more") => {
-    if (next === "more") openMore();
-    else if (moreOpen || next !== tab) navigate(paths.server(org, id, next));
-  };
-  return { moreOpen, openMore, select };
-};
-
 function ServerPane({
   org,
   unit,
@@ -444,7 +428,9 @@ function ServerView({
   // Backups used to live under Volumes: links there from people who only see backups land on them.
   const tab =
     asked === "volumes" && !shown(gates.volumes) && shown(gates.backups) ? "backups" : asked;
-  const { moreOpen, openMore, select } = useSectionNavigation(org, unit.id, tab, mobile);
+  const { moreOpen, openMore, select } = useSectionNavigation(tab, mobile, (id) =>
+    paths.server(org, unit.id, id),
+  );
   const consoleOpen = !moreOpen && tab === "console" && shown(gates.console);
   const items: ReadonlyArray<TabItem<ServerTab>> = SERVER_TABS.filter((id) => shown(gates[id])).map(
     (id) => ({ id, label: id === "console" && !interactive(unit) ? "Logs" : LABELS[id] }),

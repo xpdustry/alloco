@@ -753,6 +753,7 @@
 }
 
 @utility mobile-dock {
+  padding-top: 0.5625rem;
   padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
 }
 

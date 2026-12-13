@@ -3,7 +3,6 @@ import {
   Activity,
   Archive,
   ArrowLeftRight,
-  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -25,9 +24,9 @@ import { projectQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { interactive } from "../console/LogView.tsx";
 import { Link } from "../navigation/Link.tsx";
+import { MobileSections, MobileSectionList } from "../navigation/MobileSections.tsx";
 import { paths, type ServerTab } from "../navigation/router.ts";
 import { useServerJump } from "../navigation/ServerJump.tsx";
-import { cn } from "../ui/cn.ts";
 import { ScreenHeading } from "../ui/Page.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { MobilePowerSheet } from "./MobilePowerSheet.tsx";
@@ -128,50 +127,13 @@ export function MobileServerHeader({
           <StatePill unit={unit} />
         )}
       </div>
-      <nav aria-label="Server sections" className="flex gap-1 border-b border-border px-2.5">
-        {tabs.map((item) => {
-          const active = activePrimary === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              aria-current={active ? "page" : undefined}
-              onClick={() => onSelectPrimary(item.id)}
-              className={cn(
-                "relative flex min-h-11 min-w-0 flex-1 items-center justify-center px-1 text-xs font-medium whitespace-nowrap focus-ring-inset transition-colors @[340px]/header:text-sm",
-                active
-                  ? "text-foreground after:absolute after:inset-x-1.5 after:-bottom-px after:h-0.5 after:bg-brand"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <span className="truncate">{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      <MobileSections
+        label="Server sections"
+        items={tabs}
+        value={activePrimary}
+        onChange={onSelectPrimary}
+      />
     </header>
-  );
-}
-
-export function MobileSectionBar({
-  label,
-  onAllSections,
-}: {
-  readonly label: string;
-  readonly onAllSections: () => void;
-}) {
-  return (
-    <div className="flex min-h-11 items-center justify-between gap-2 border-b border-border px-4 py-1.5">
-      <h2 className="truncate text-sm font-semibold text-foreground">{label}</h2>
-      <button
-        type="button"
-        onClick={onAllSections}
-        className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-md px-1 text-xs font-medium text-muted-foreground focus-ring hover:text-foreground"
-      >
-        All sections
-        <ChevronRight className="size-3.5" aria-hidden />
-      </button>
-    </div>
   );
 }
 
@@ -195,33 +157,12 @@ export function MobileMorePane({
 
   return (
     <div className="flex min-w-0 flex-1 flex-col">
-      <ul
-        aria-label="More server sections"
-        className="divide-y divide-border border-b border-border"
-      >
-        {permitted.map((item) => {
-          const Glyph = item.icon;
-          const active = currentTab === item.id;
-          return (
-            <li key={item.id}>
-              <button
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => onSelectTab(item.id)}
-                className="flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium text-foreground focus-ring-inset active:bg-accent"
-              >
-                <Glyph className="size-4.5 shrink-0 text-muted-foreground" aria-hidden />
-                <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                {active ? (
-                  <Check className="size-4 shrink-0 text-brand" aria-hidden />
-                ) : (
-                  <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                )}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+      <MobileSectionList
+        label="More server sections"
+        items={permitted}
+        value={currentTab}
+        onChange={onSelectTab}
+      />
       <div className="divide-y divide-border border-b border-border">
         {rename.allowed ? (
           <button
@@ -229,7 +170,9 @@ export function MobileMorePane({
             onClick={() => setRenaming(true)}
             className="flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium text-foreground focus-ring-inset active:bg-accent"
           >
-            <Pencil className="size-4.5 shrink-0 text-muted-foreground" aria-hidden />
+            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted/60 text-muted-foreground">
+              <Pencil className="size-4.5" aria-hidden />
+            </span>
             <span className="min-w-0 flex-1 truncate">Rename server</span>
           </button>
         ) : null}
@@ -238,7 +181,9 @@ export function MobileMorePane({
             to={paths.project(org, unit.projectId)}
             className="flex min-h-13 w-full items-center gap-3 px-4 py-3 text-sm font-medium text-muted-foreground focus-ring-inset hover:text-foreground active:bg-accent"
           >
-            <Folder className="size-4.5 shrink-0" aria-hidden />
+            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted/60 text-muted-foreground">
+              <Folder className="size-4.5" aria-hidden />
+            </span>
             <span className="min-w-0 flex-1 truncate">{projectName}</span>
             <ChevronRight className="size-4 shrink-0" aria-hidden />
           </Link>
@@ -305,7 +250,7 @@ export function MobileServerDock({
       <div
         role="region"
         aria-label="Server actions"
-        className="sticky bottom-0 z-20 flex shrink-0 items-center gap-2 border-t border-border bg-card/95 px-3 pt-2 mobile-dock backdrop-blur"
+        className="sticky bottom-0 z-20 flex shrink-0 items-center gap-2 border-t border-border bg-card/95 px-3 mobile-dock backdrop-blur"
       >
         <button
           type="button"

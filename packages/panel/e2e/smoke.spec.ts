@@ -193,6 +193,41 @@ test("filters projects and opens a matching server from Home @mobile", async ({ 
   await expect(page.getByRole("heading", { name: "paper", level: 1 })).toBeVisible();
 });
 
+test("keeps Fleet gutters and project and server navigation aligned @mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 710 });
+  await openHome(page);
+  const main = page.getByRole("main");
+  const project = main.getByRole("button", { name: /^survival\b/u });
+  await expect(project.getByText("CPU", { exact: true })).toBeVisible({ timeout: 12000 });
+  const gutters = await project.evaluate((button) => {
+    const { left, right } = button.getBoundingClientRect();
+    const row = button.querySelector(':scope > [aria-hidden="true"]');
+    const box = row?.getBoundingClientRect();
+    return box && [left, box.left, window.innerWidth - box.right, window.innerWidth - right];
+  });
+  expect(gutters).toEqual([0, 16, 16, 0]);
+  const dock = page.getByRole("navigation", { name: "Main", exact: true });
+  const height = await dock.evaluate((el) => el.clientHeight);
+  await openSurvival(page);
+  const tabs = main.getByRole("navigation", { name: "Project sections" });
+  const projectBar = await tabs.boundingBox();
+  await tabs.getByRole("button", { name: "More" }).click();
+  const extra = main.getByRole("list", { name: "More project sections" });
+  await extra.getByRole("button", { name: "Network" }).click();
+  const addresses = main.getByRole("list", { name: "Addresses" });
+  await expect(addresses.getByRole("link", { name: "paper", exact: true })).toHaveCount(1);
+  await expect(addresses.getByRole("button", { name: /^Copy paper:25565/u })).toBeVisible();
+  await page.goBack();
+  await expect(extra).toBeVisible();
+  await tabs.getByRole("button", { name: "Servers" }).click();
+  await main.getByRole("link", { name: "paper", exact: true }).click();
+  const serverBar = main.getByRole("navigation", { name: "Server sections" });
+  await expect(serverBar).toBeVisible();
+  expect(await serverBar.boundingBox()).toEqual(projectBar);
+  const actions = main.getByRole("region", { name: "Server actions" });
+  expect(await actions.evaluate((el) => el.clientHeight)).toBe(height);
+});
+
 test("switches server views without losing the filter or sort", async ({ page }) => {
   await openHome(page);
   const main = page.getByRole("main");
@@ -371,6 +406,7 @@ test("keeps power controls on the unit page and traffic details in both views @m
     const traffic = servers.getByRole("button", { name: /^Network traffic for paper,/u });
     await expect(traffic).toBeVisible({ timeout: 12_000 });
     await expect(servers.getByRole("button", { name: /^(Start|Stop|Restart)\b/u })).toHaveCount(0);
+    await expect(traffic).toHaveText(/B\/s/u);
     await traffic.click();
     const details = page.getByRole("dialog", { name: "Network traffic for paper" });
     await expect(details.getByText("In", { exact: true })).toBeVisible();

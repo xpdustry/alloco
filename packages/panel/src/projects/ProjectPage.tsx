@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { ChevronLeft, Pin, Plus } from "lucide-react";
+import { Activity, ChevronLeft, CodeXml, Globe, Pin, Plus, Users } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
@@ -11,6 +11,12 @@ import { volumesQuery } from "../api/storage.ts";
 import { HistoryList } from "../history/HistoryList.tsx";
 import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
+import {
+  MobileSections,
+  MobileSectionBar,
+  MobileSectionList,
+  useSectionNavigation,
+} from "../navigation/MobileSections.tsx";
 import { navigate, paths, type ProjectTab } from "../navigation/router.ts";
 import { OperationList } from "../operations/OperationList.tsx";
 import { AccessTab } from "../org/AccessTab.tsx";
@@ -29,7 +35,7 @@ import { AddressesGrid } from "./AddressesGrid.tsx";
 import { BuildsTab } from "./BuildsTab.tsx";
 import { Fleet } from "./Fleet.tsx";
 import { IconPicker } from "./IconPicker.tsx";
-import { lookOf, useLooks } from "./look.ts";
+import { lookOf, useLooks, type Look } from "./look.ts";
 import { MobileAddresses } from "./MobileAddresses.tsx";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 import { ProjectMenu } from "./ProjectMenu.tsx";
@@ -158,6 +164,15 @@ const LABELS: Readonly<Record<ProjectTab, string>> = {
   history: "Activity",
 };
 
+const SECONDARY = {
+  variables: CodeXml,
+  network: Globe,
+  access: Users,
+  history: Activity,
+};
+
+const secondary = (id: ProjectTab): id is keyof typeof SECONDARY => id in SECONDARY;
+
 function Count({ children }: { readonly children: ReactNode }) {
   return <span className="text-xs text-muted-foreground tabular-nums">{children}</span>;
 }
@@ -165,6 +180,104 @@ function Count({ children }: { readonly children: ReactNode }) {
 function OrgName({ org }: { readonly org: string }) {
   return useQuery(orgQuery(org)).data?.organisation.name ?? "Fleet";
 }
+
+function MobileProjectTitle({
+  org,
+  project,
+  look,
+  pinned,
+  count,
+  running,
+  pickIcon,
+  menu,
+}: {
+  readonly org: string;
+  readonly project: Project;
+  readonly look: Look;
+  readonly pinned: boolean;
+  readonly count: number | undefined;
+  readonly running: number | undefined;
+  readonly pickIcon: () => void;
+  readonly menu: ReactNode;
+}) {
+  return (
+    <div className="flex min-h-13 items-center gap-1.5 px-1.5 pt-1">
+      <Link
+        to={paths.home(org)}
+        aria-label="Back to Fleet"
+        className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground focus-ring hover:bg-muted hover:text-foreground active:bg-accent"
+      >
+        <ChevronLeft aria-hidden className="size-5" />
+      </Link>
+      <button
+        type="button"
+        aria-label={`Change icon for ${project.name}`}
+        onClick={pickIcon}
+        className="shrink-0 rounded-lg focus-ring"
+      >
+        <ProjectIcon look={look} className="size-8 rounded-lg [&_svg]:size-4" />
+      </button>
+      <div className="min-w-0 flex-1 pl-0.5">
+        <div className="flex min-w-0 items-center gap-2 text-2xs text-muted-foreground tabular-nums">
+          <span className="truncate">
+            <OrgName org={org} />
+          </span>
+          {count === undefined ? null : (
+            <span className="shrink-0">
+              {running} of {count} running
+            </span>
+          )}
+        </div>
+        <ScreenHeading className="flex items-center gap-1.5 text-base leading-5 font-semibold tracking-heading">
+          <span className="truncate">{project.name}</span>
+          {pinned ? (
+            <Pin aria-label="Pinned" role="img" className="size-3 shrink-0 text-muted-foreground" />
+          ) : null}
+        </ScreenHeading>
+      </div>
+      <div className="flex shrink-0 items-center gap-0.5">
+        <NewServerButton org={org} project={project} variant="ghost" iconOnly />
+        {menu}
+      </div>
+    </div>
+  );
+}
+
+function ProjectSections({
+  tab,
+  mobile,
+  visible,
+  counts,
+  navigation,
+}: {
+  readonly tab: ProjectTab;
+  readonly mobile: boolean;
+  readonly visible: ReadonlyArray<ProjectTab>;
+  readonly counts: Partial<Record<ProjectTab, number | undefined>>;
+  readonly navigation: ReturnType<typeof useSectionNavigation<ProjectTab>>;
+}) {
+  const { moreOpen, openMore, select } = navigation;
+  const tabItems = visible.map((id) => ({
+    id,
+    label: (
+      <>
+        {LABELS[id]}
+        {counts[id] === undefined ? null : <Count>{counts[id]}</Count>}
+      </>
+    ),
+  }));
+
+  if (mobile)
+    return !moreOpen && secondary(tab) ? (
+      <MobileSectionBar label={LABELS[tab]} onAllSections={openMore} />
+    ) : null;
+  return <Tabs label="Project sections" items={tabItems} value={tab} onChange={select} />;
+}
+
+const paneLayout = (mobile: boolean, flat: boolean) => {
+  if (!mobile) return "contents";
+  return flat ? "flex min-w-0 flex-1 flex-col" : "px-4 pt-4 pb-8";
+};
 
 function ProjectView({
   org,
@@ -216,24 +329,13 @@ function ProjectView({
     access: () => <AccessTab org={org} scope={`project:${project.id}`} />,
     history: withUnits((each) => <History org={org} project={project} units={each} />),
   };
-  const tabItems = visibleProjectTabs(gates).map((id) => ({
-    id,
-    label: (
-      <>
-        {LABELS[id]}
-        {counts[id] === undefined ? null : <Count>{counts[id]}</Count>}
-      </>
-    ),
-  }));
-
-  const sections = (
-    <Tabs
-      label="Project sections"
-      items={tabItems}
-      value={tab}
-      onChange={(next) => navigate(paths.project(org, project.id, next))}
-    />
-  );
+  const visible = visibleProjectTabs(gates);
+  const navigation = useSectionNavigation(tab, mobile, (id) => paths.project(org, project.id, id));
+  const { moreOpen, select } = navigation;
+  const primary = visible.filter((id) => !secondary(id)).map((id) => ({ id, label: LABELS[id] }));
+  const other = visible
+    .filter(secondary)
+    .map((id) => ({ id, label: LABELS[id], icon: SECONDARY[id] }));
   const picker = picking ? (
     <IconPicker
       project={project.id}
@@ -242,62 +344,44 @@ function ProjectView({
       onClose={() => setPicking(false)}
     />
   ) : null;
-  const flatTab = tab === "servers" || tab === "network";
-  const compactHeader = mobile ? (
-    <header className="flex min-h-14 items-center gap-1.5 border-b px-2 py-2">
-      <Link
-        to={paths.home(org)}
-        aria-label="Back to Fleet"
-        className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg text-muted-foreground focus-ring hover:bg-muted hover:text-foreground active:bg-accent"
-      >
-        <ChevronLeft aria-hidden className="size-5" />
-      </Link>
-      <button
-        type="button"
-        aria-label={`Change icon for ${project.name}`}
-        onClick={() => setPicking(true)}
-        className="shrink-0 rounded-lg focus-ring"
-      >
-        <ProjectIcon look={look} className="size-8 rounded-lg [&_svg]:size-4" />
-      </button>
-      <div className="min-w-0 flex-1 pl-0.5">
-        <div className="flex min-w-0 items-center gap-2 text-2xs text-muted-foreground tabular-nums">
-          <span className="truncate">
-            <OrgName org={org} />
-          </span>
-          {list === undefined ? null : (
-            <span className="shrink-0">
-              {running} of {list.length} running
-            </span>
-          )}
-        </div>
-        <ScreenHeading className="flex items-center gap-1.5 text-base leading-5 font-semibold tracking-heading">
-          <span className="truncate">{project.name}</span>
-          {pinned ? (
-            <Pin aria-label="Pinned" role="img" className="size-3 shrink-0 text-muted-foreground" />
-          ) : null}
-        </ScreenHeading>
-      </div>
-      <div className="flex shrink-0 items-center gap-0.5">
-        <NewServerButton org={org} project={project} variant="ghost" iconOnly />
-        <ProjectMenu
-          org={org}
-          project={project}
-          look={look}
-          pinned={pinned}
-          onTogglePin={() => togglePin(person, project.id)}
-          onPickIcon={() => setPicking(true)}
-          includeNewServer={false}
-          trigger={
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="size-10 text-muted-foreground"
-              aria-label={`Actions for ${project.name}`}
-            />
-          }
+  const flatTab = tab === "servers" || tab === "network" || moreOpen;
+  const menu = (
+    <ProjectMenu
+      org={org}
+      project={project}
+      look={look}
+      pinned={pinned}
+      onTogglePin={() => togglePin(person, project.id)}
+      onPickIcon={() => setPicking(true)}
+      includeNewServer={false}
+      trigger={
+        <Button
+          variant="ghost"
+          size={mobile ? "icon-sm" : "icon"}
+          className={mobile ? "size-10 text-muted-foreground" : undefined}
+          aria-label={`Actions for ${project.name}`}
         />
-      </div>
+      }
+    />
+  );
+  const compactHeader = mobile ? (
+    <header className="@container/header sticky top-0 z-20 shrink-0 bg-background/95 backdrop-blur">
+      <MobileProjectTitle
+        org={org}
+        project={project}
+        look={look}
+        pinned={pinned}
+        count={list?.length}
+        running={running}
+        pickIcon={() => setPicking(true)}
+        menu={menu}
+      />
+      <MobileSections
+        label="Project sections"
+        items={[...primary, { id: "more" as const, label: "More" }]}
+        value={moreOpen || secondary(tab) ? "more" : tab}
+        onChange={select}
+      />
     </header>
   ) : null;
   return (
@@ -340,28 +424,28 @@ function ProjectView({
       actions={
         <>
           <NewServerButton org={org} project={project} />
-          <ProjectMenu
-            org={org}
-            project={project}
-            look={look}
-            pinned={pinned}
-            onTogglePin={() => togglePin(person, project.id)}
-            onPickIcon={() => setPicking(true)}
-            includeNewServer={false}
-            trigger={
-              <Button variant="ghost" size="icon" aria-label={`Actions for ${project.name}`} />
-            }
-          />
+          {menu}
         </>
       }
     >
-      <div className={mobile ? "px-2" : "contents"}>{sections}</div>
-      <div
-        className={
-          !mobile ? "contents" : flatTab ? "flex min-w-0 flex-1 flex-col" : "px-4 pt-4 pb-8"
-        }
-      >
-        <GatedPane gate={gates[tab]}>{panes[tab]}</GatedPane>
+      <ProjectSections
+        tab={tab}
+        mobile={mobile}
+        visible={visible}
+        counts={counts}
+        navigation={navigation}
+      />
+      <div className={paneLayout(mobile, flatTab)}>
+        {moreOpen ? (
+          <MobileSectionList
+            label="More project sections"
+            items={other}
+            value={tab}
+            onChange={select}
+          />
+        ) : (
+          <GatedPane gate={gates[tab]}>{panes[tab]}</GatedPane>
+        )}
       </div>
       {picker}
     </Page>

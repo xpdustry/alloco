@@ -246,15 +246,15 @@ function MobileProjectRow({
   return (
     <div className="min-w-0">
       <div className={cn("transition-colors", expanded && "bg-card")}>
-        <div className="flex items-start gap-1 pr-2">
+        <div className="relative">
           <button
             type="button"
             aria-expanded={expanded}
             aria-controls={expanded ? panelId : undefined}
             onClick={onToggle}
-            className="min-w-0 flex-1 py-3 pr-1 pl-4 text-left focus-ring-inset active:bg-accent/40"
+            className="block w-full min-w-0 px-4 py-3 text-left focus-ring-inset active:bg-accent/40"
           >
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 pr-9">
               <ProjectIcon look={look} className="size-8.5 rounded-lg [&_svg]:size-4.5" />
               <span className="min-w-0 flex-1 truncate text-base font-semibold tracking-heading">
                 <Highlight text={project.name} needle={needle} />
@@ -299,7 +299,7 @@ function MobileProjectRow({
               <Button
                 variant="ghost"
                 size="icon-sm"
-                className="mt-2.5 size-9 shrink-0 text-muted-foreground"
+                className="absolute top-2 right-1.5 size-11 text-muted-foreground"
                 aria-label={`Actions for ${project.name}`}
               />
             }

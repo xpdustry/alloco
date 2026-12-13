@@ -12,12 +12,39 @@ import { cardOf } from "../units/card.ts";
 import { RestartBadge } from "../units/RestartNeeded.tsx";
 import { RunsWhat } from "../units/RunsWhat.tsx";
 import { NetworkRate, ServerAddress } from "../units/ServerCard.tsx";
-import { formatUptime, liveOf } from "../units/telemetry.ts";
+import { formatRate, formatUptime, liveOf, totalRate, type Live } from "../units/telemetry.ts";
 import { isRunning, KindTile, unitView } from "../units/UnitState.tsx";
 
 type Unit = Schemas["Unit"];
 
 const percent = (part: number) => `${Math.round(part * 100)}%`;
+
+function MobileMetrics({ name, live }: { readonly name: string; readonly live: Live }) {
+  return (
+    <div className="-mx-4 mt-1 grid min-h-5 grid-cols-3 items-center text-xs tabular-nums">
+      <span className="flex items-center gap-1.5 pl-4">
+        <span className="text-muted-foreground">CPU</span>
+        <span className={cn("font-mono", live.cpu !== undefined && usageValueTone(live.cpu))}>
+          {live.cpu === undefined ? "–" : percent(live.cpu)}
+        </span>
+      </span>
+      <span className="flex items-center gap-1.5 pl-2">
+        <span className="text-muted-foreground">Memory</span>
+        <span className={cn("font-mono", live.memory !== undefined && usageValueTone(live.memory))}>
+          {live.memory === undefined ? "–" : percent(live.memory)}
+        </span>
+      </span>
+      <div className="flex justify-end pr-4">
+        <NetworkRate name={name} rate={live.rate}>
+          <span className="inline-flex items-center gap-1 font-mono text-foreground @max-sm:text-2xs">
+            <ArrowDownUp className="size-3.5 text-muted-foreground" aria-hidden />
+            {live.rate ? formatRate(totalRate(live.rate)) : "–"}
+          </span>
+        </NetworkRate>
+      </div>
+    </div>
+  );
+}
 
 function MobileServerRow({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   const view = cardOf(unit);
@@ -29,9 +56,11 @@ function MobileServerRow({ org, unit }: { readonly org: string; readonly unit: U
   const cause = view.note;
 
   return (
-    <li className={cn("relative px-4 py-3 transition-colors active:bg-accent/50", view.highlight)}>
+    <li
+      className={cn("relative px-4 py-2.5 transition-colors active:bg-accent/50", view.highlight)}
+    >
       <div className={cn("flex min-w-0 items-center gap-3", off && "text-muted-foreground")}>
-        <KindTile unit={unit} className={cn("size-8 rounded-lg", off && "opacity-60 grayscale")} />
+        <KindTile unit={unit} className={cn("size-9 rounded-lg", off && "opacity-60 grayscale")} />
         <div className="min-w-0 flex-1">
           <Link
             to={paths.server(org, unit.id)}
@@ -39,7 +68,7 @@ function MobileServerRow({ org, unit }: { readonly org: string; readonly unit: U
           >
             {unit.name}
           </Link>
-          <div className="mt-0.5 flex min-w-0 items-center gap-x-2 text-xs text-muted-foreground">
+          <div className="flex min-w-0 items-center gap-x-2 text-xs text-muted-foreground">
             {cause !== null ? (
               <span className="truncate">{cause}</span>
             ) : (
@@ -48,7 +77,7 @@ function MobileServerRow({ org, unit }: { readonly org: string; readonly unit: U
           </div>
         </div>
         <div className="pointer-events-none flex shrink-0 items-center gap-2">
-          <div className="flex flex-col items-end">
+          <div className="flex flex-col items-end gap-0.5">
             <span
               className={cn(
                 "inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap",
@@ -61,7 +90,7 @@ function MobileServerRow({ org, unit }: { readonly org: string; readonly unit: U
             {isRunning(unit) && unit.runtime.startedAt !== null ? (
               <time
                 dateTime={unit.runtime.startedAt}
-                className="text-2xs whitespace-nowrap text-muted-foreground tabular-nums"
+                className="font-mono text-xs whitespace-nowrap text-muted-foreground tabular-nums"
               >
                 <span aria-hidden>{formatUptime(unit.runtime.startedAt, now)}</span>
                 <span className="sr-only">for {formatDuration(unit.runtime.startedAt, now)}</span>
@@ -71,20 +100,13 @@ function MobileServerRow({ org, unit }: { readonly org: string; readonly unit: U
           <ChevronRight aria-hidden className="size-4 text-muted-foreground" />
         </div>
       </div>
-      <div className="mt-2 flex min-h-6 min-w-0 items-center justify-between gap-1 @sm:pl-11">
+      <div className="mt-1 flex min-h-6 min-w-0 items-center justify-between gap-1 @sm:pl-12">
         <ServerAddress org={org} unit={unit} />
-        {restart ? (
-          <RestartBadge unit={unit} className="pointer-events-none shrink-0" />
-        ) : live.cpu !== undefined && live.memory !== undefined ? (
-          <NetworkRate name={unit.name} rate={live.rate}>
-            <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-2xs text-muted-foreground tabular-nums">
-              <span className={usageValueTone(live.cpu)}>CPU {percent(live.cpu)}</span>
-              <span className={usageValueTone(live.memory)}>Mem {percent(live.memory)}</span>
-              {live.rate ? <ArrowDownUp className="size-3" aria-hidden /> : null}
-            </span>
-          </NetworkRate>
-        ) : null}
+        {restart ? <RestartBadge unit={unit} className="pointer-events-none shrink-0" /> : null}
       </div>
+      {live.sample !== undefined || isRunning(unit) ? (
+        <MobileMetrics name={unit.name} live={live} />
+      ) : null}
     </li>
   );
 }
