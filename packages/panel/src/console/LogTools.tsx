@@ -12,7 +12,6 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 
-import type { Schemas } from "../api/client.ts";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { copy } from "../ui/CopyButton.tsx";
@@ -24,13 +23,16 @@ import {
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { useDisplayed } from "../ui/useDisplayed.ts";
-import { logsText } from "../units/runs.ts";
 import { LogFind, type LogSearch } from "./LogFind.tsx";
+import { logsText, type LogEntry } from "./logSearch.ts";
 import { LogToggles, ViewToggle, type LogLook } from "./LogView.tsx";
 
-interface LiveControls {
+interface FollowControls {
   readonly follow: boolean;
   readonly onFollow: (follow: boolean) => void;
+}
+
+interface ConsoleControls extends FollowControls {
   readonly onClear: () => void;
   readonly pinned: boolean;
   readonly togglePin: () => void;
@@ -38,14 +40,16 @@ interface LiveControls {
 
 function Options({
   compact,
+  stamps,
   look,
   lines,
   live,
 }: {
+  readonly stamps: boolean;
   readonly compact: boolean;
   readonly look: LogLook;
-  readonly lines: ReadonlyArray<Schemas["ConsoleLine"]>;
-  readonly live: LiveControls | undefined;
+  readonly lines: ReadonlyArray<LogEntry>;
+  readonly live: ConsoleControls | undefined;
 }) {
   return (
     <DropdownMenu>
@@ -74,13 +78,15 @@ function Options({
             >
               <WrapText /> Wrap long lines {look.wrap ? <Check className="ml-auto" /> : null}
             </DropdownMenuItem>
-            <DropdownMenuItem
-              role="menuitemcheckbox"
-              aria-checked={look.stamps}
-              onClick={look.toggleStamps}
-            >
-              <Clock /> Show timestamps {look.stamps ? <Check className="ml-auto" /> : null}
-            </DropdownMenuItem>
+            {stamps ? (
+              <DropdownMenuItem
+                role="menuitemcheckbox"
+                aria-checked={look.stamps}
+                onClick={look.toggleStamps}
+              >
+                <Clock /> Show timestamps {look.stamps ? <Check className="ml-auto" /> : null}
+              </DropdownMenuItem>
+            ) : null}
           </>
         ) : null}
         {live === undefined ? null : (
@@ -118,12 +124,14 @@ export function LogTools({
   search,
   lines,
   live,
+  stamps = true,
   children,
 }: {
   readonly look: LogLook;
   readonly search: LogSearch;
-  readonly lines: ReadonlyArray<Schemas["ConsoleLine"]>;
-  readonly live?: LiveControls;
+  readonly lines: ReadonlyArray<LogEntry>;
+  readonly stamps?: boolean;
+  readonly live?: FollowControls | ConsoleControls | undefined;
   readonly children: ReactNode;
 }) {
   const toggles = useDisplayed();
@@ -145,9 +153,15 @@ export function LogTools({
           )}
           <div ref={toggles.ref} className="hidden items-center gap-1 @2xl/log:flex">
             <span className="mx-1 h-4 w-px bg-border" />
-            <LogToggles look={look} />
+            <LogToggles look={look} stamps={stamps} />
           </div>
-          <Options compact={!toggles.displayed} look={look} lines={lines} live={live} />
+          <Options
+            compact={!toggles.displayed}
+            look={look}
+            lines={lines}
+            stamps={stamps}
+            live={live && "onClear" in live ? live : undefined}
+          />
         </div>
       </div>
     </div>

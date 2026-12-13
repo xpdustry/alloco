@@ -1,7 +1,6 @@
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type UIEvent } from "react";
 
-import type { Schemas } from "../api/client.ts";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { findKeyAction, formatMatches } from "../ui/codeSearch.ts";
@@ -9,10 +8,10 @@ import { observeScrollArea } from "../ui/scrollEdges.ts";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
 import { Kbd } from "../ui/shadcn/kbd.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
-import { findLogs, indexOfMatch, type Match } from "./logSearch.ts";
+import { findLogs, indexOfMatch, type LogEntry, type Match } from "./logSearch.ts";
 import { atBottom } from "./LogView.tsx";
 
-export const useLogSearch = (lines: ReadonlyArray<Schemas["ConsoleLine"]>) => {
+export const useLogSearch = (lines: ReadonlyArray<LogEntry>) => {
   const [query, setQuery] = useState<string | null>(null);
   const [selected, select] = useState<Match>();
   const { hits, byLine, more } = findLogs(lines, query ?? "");

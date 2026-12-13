@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { AnsiText } from "./ConsoleLine.tsx";
-import { findLogs, indexOfMatch } from "./logSearch.ts";
+import { findLogs, indexOfMatch, logsText } from "./logSearch.ts";
 
 const line = (seq: number, text: string): Schemas["ConsoleLine"] => ({
   seq,
@@ -14,6 +14,14 @@ const line = (seq: number, text: string): Schemas["ConsoleLine"] => ({
 });
 
 describe("finding text in logs", () => {
+  it("copies visible build output and preserves the prompt only on console input", () => {
+    const build = { seq: 1, text: "\u001b[33mStep\u001b[0m 1" };
+    expect(findLogs([build], "Step 1").hits).toHaveLength(1);
+    expect(logsText([build, { ...line(2, "status"), stream: "stdin" }, line(3, "running")])).toBe(
+      "Step 1\n> status\nrunning",
+    );
+  });
+
   it("finds literal text across ANSI spans and leaves the rest styled", async () => {
     const row = line(7, "🟠 \u001b[33m[WARN]\u001b[0m Heap [warn] heap");
     const { hits, byLine } = findLogs([row], "[warn] heap");

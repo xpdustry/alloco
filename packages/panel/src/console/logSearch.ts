@@ -1,7 +1,7 @@
 import type { Schemas } from "../api/client.ts";
 import { stripAnsi } from "./ansi.ts";
 
-type Line = Schemas["ConsoleLine"];
+export type LogEntry = Schemas["ConsoleLine"] | Schemas["BuildLogEntry"];
 
 export interface Match {
   readonly seq: number;
@@ -11,9 +11,9 @@ export interface Match {
 
 // A broad search like "a" must not create one DOM node for every hit in a 2 MiB buffer.
 const LIMIT = 1000;
-const plain = new WeakMap<Line, string>();
+const plain = new WeakMap<LogEntry, string>();
 
-const visibleText = (line: Line) => {
+const visibleText = (line: LogEntry) => {
   const cached = plain.get(line);
   if (cached !== undefined) return cached;
   const text = stripAnsi(line.text);
@@ -21,7 +21,15 @@ const visibleText = (line: Line) => {
   return text;
 };
 
-export const findLogs = (lines: ReadonlyArray<Line>, query: string) => {
+/** Copy the same plain text Find uses, including the console's input prompt. */
+export const logsText = (lines: ReadonlyArray<LogEntry>): string =>
+  lines
+    .map((line) =>
+      "stream" in line && line.stream === "stdin" ? `> ${visibleText(line)}` : visibleText(line),
+    )
+    .join("\n");
+
+export const findLogs = (lines: ReadonlyArray<LogEntry>, query: string) => {
   const hits: Match[] = [];
   const byLine = new Map<number, ReadonlyArray<Match>>();
   if (!query) return { hits, byLine, more: false };
