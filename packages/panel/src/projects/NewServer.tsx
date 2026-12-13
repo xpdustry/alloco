@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { buildsQuery } from "../api/builds.ts";
+import { buildsQuery, isDeployable } from "../api/builds.ts";
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import {
   orgQuery,
@@ -13,7 +13,7 @@ import {
 import type { Schemas } from "../api/client.ts";
 import { operationQuery } from "../api/operations.ts";
 import { ProblemError } from "../api/problem.ts";
-import { dataOf, remoteOf, answered } from "../api/remote.ts";
+import { dataOf, remoteOf } from "../api/remote.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { useSessionDraft } from "../drafts/sessionDraft.ts";
 import { useHoldsOnNode } from "../navigation/me.ts";
@@ -22,11 +22,16 @@ import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
+import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { denialOf } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Page } from "../ui/Page.tsx";
-import { buildLabel } from "./buildView.ts";
+import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { Spinner } from "../ui/shadcn/spinner.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
+import { presetOf } from "./AppPresets.ts";
+import { buildLabel, sourceName } from "./buildView.ts";
 import { BasicsStep, type Change } from "./NewServerBasics.tsx";
 import {
   createOf,
@@ -51,7 +56,7 @@ import {
 } from "./newServerDraft.ts";
 import { NetworkStep } from "./NewServerNetwork.tsx";
 import { ResourcesStep } from "./NewServerResources.tsx";
-import { SourceStep } from "./NewServerSource.tsx";
+import { SourceStep, useSourceFilter } from "./NewServerSource.tsx";
 import { SummaryStep } from "./NewServerSummaryStep.tsx";
 import { useOrgUnits } from "./orgUnits.ts";
 import { useOrgPorts } from "./PortFields.tsx";
@@ -72,69 +77,6 @@ const ownerFor = (draft: Draft, recipe: Recipe | undefined): Owner | null => {
 const factsOf = (recipe: Recipe | undefined) =>
   recipe === undefined ? undefined : recipeFactsOf(recipe.latestRevision.yaml);
 
-type Mark = "current" | "done" | "next";
-
-const MARKS: Readonly<Record<Mark, string>> = {
-  current: "border-primary bg-primary text-primary-foreground",
-  done: "border-success/40 bg-success/15 text-success-foreground",
-  next: "bg-background text-muted-foreground",
-};
-
-function StepItem({
-  step,
-  index,
-  last,
-  mark,
-  open,
-  onPick,
-}: {
-  readonly step: Step;
-  readonly index: number;
-  readonly last: boolean;
-  readonly mark: Mark;
-  readonly open: boolean;
-  readonly onPick: () => void;
-}) {
-  return (
-    <li className="relative flex min-w-0 items-center gap-2 max-md:flex-1 max-md:last:flex-none md:block md:pb-6 md:last:pb-0">
-      {last ? null : (
-        <span
-          aria-hidden
-          className={cn(
-            "h-px flex-1 md:absolute md:top-8 md:bottom-0 md:left-3.5 md:h-auto md:w-px",
-            mark === "done" ? "bg-success/50" : "bg-border",
-          )}
-        />
-      )}
-      <button
-        type="button"
-        disabled={!open}
-        aria-current={mark === "current" ? "step" : undefined}
-        onClick={onPick}
-        className="flex min-w-0 items-start gap-3 rounded-md text-left focus-ring enabled:hover:opacity-80 disabled:cursor-default max-md:order-first md:w-full"
-      >
-        <span
-          className={cn(
-            "flex size-7 shrink-0 items-center justify-center rounded-full border text-xs font-medium tabular-nums",
-            MARKS[mark],
-          )}
-        >
-          {mark === "done" ? <Icon name="check" className="size-3.5" /> : index + 1}
-        </span>
-        <span className="min-w-0 pt-0.5 max-md:sr-only">
-          <span className="block truncate text-sm font-medium">{step.title}</span>
-          <span className="block truncate text-xs text-muted-foreground">{step.description}</span>
-        </span>
-      </button>
-    </li>
-  );
-}
-
-const markOf = (index: number, current: number): Mark => {
-  if (index === current) return "current";
-  return index < current ? "done" : "next";
-};
-
 function StepBar({
   steps,
   current,
@@ -149,22 +91,83 @@ function StepBar({
   return (
     <nav
       aria-label="Steps"
-      className="border-b bg-muted/30 p-4 md:w-60 md:shrink-0 md:border-r md:border-b-0 md:p-6"
+      className="border-b bg-muted/25 px-2 py-1 @sm/wizard:px-4 @sm/wizard:py-2"
     >
-      <ol className="flex items-center gap-2 md:flex-col md:items-stretch md:gap-0">
-        {steps.map((step, index) => (
-          <StepItem
-            key={step.id}
-            step={step}
-            index={index}
-            last={index === steps.length - 1}
-            mark={markOf(index, current)}
-            open={index <= reachable && index !== current}
-            onPick={() => onPick(index)}
-          />
-        ))}
+      <ol className="flex items-center">
+        {steps.map((step, index) => {
+          const active = index === current;
+          const done = index < current;
+          return (
+            <li key={step.id} className="flex flex-auto items-center last:flex-none">
+              <Tooltip content={active ? null : step.title}>
+                <button
+                  type="button"
+                  disabled={index > reachable || active}
+                  aria-current={active ? "step" : undefined}
+                  onClick={() => onPick(index)}
+                  className="flex h-9 items-center justify-center gap-1.5 rounded-lg px-1 text-sm font-medium focus-ring enabled:hover:bg-accent disabled:cursor-default @sm/wizard:px-2 pointer-coarse:h-11 pointer-coarse:min-w-9"
+                >
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "grid size-6 shrink-0 place-items-center rounded-full text-xs font-medium tabular-nums",
+                      active
+                        ? "bg-brand text-primary-foreground"
+                        : done
+                          ? "bg-success/15 text-success-foreground"
+                          : "border text-muted-foreground",
+                    )}
+                  >
+                    {done ? <Icon name="check" className="size-3.5" /> : index + 1}
+                  </span>
+                  <span className={cn(!active && "text-muted-foreground @max-xl/wizard:sr-only")}>
+                    {step.title}
+                  </span>
+                </button>
+              </Tooltip>
+              {index < steps.length - 1 ? (
+                <span
+                  aria-hidden
+                  className={cn(
+                    "mx-1 h-px flex-1 @sm/wizard:mx-2",
+                    done ? "bg-success/35" : "bg-border",
+                  )}
+                />
+              ) : null}
+            </li>
+          );
+        })}
       </ol>
     </nav>
+  );
+}
+
+function ResetForm({ onReset }: { readonly onReset: () => void }) {
+  const [resetting, setResetting] = useState(false);
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="text-muted-foreground pointer-coarse:h-10"
+        aria-label="Reset form"
+        onClick={() => setResetting(true)}
+      >
+        <Icon name="restart" /> Reset
+      </Button>
+      {resetting ? (
+        <ConfirmDialog
+          title="Reset this form?"
+          confirmLabel="Reset form"
+          cancelLabel="Keep editing"
+          pending={false}
+          onClose={() => setResetting(false)}
+          onConfirm={onReset}
+        >
+          This discards the settings you entered for this server.
+        </ConfirmDialog>
+      ) : null}
+    </>
   );
 }
 
@@ -182,23 +185,30 @@ const useCatalog = (org: string, project: string) => {
   const buildList = useCapability({ action: "build.list", targets: { project } });
   const recipesRead = remoteOf(useQuery(orgRecipesQuery(org)), (data) => data.recipes);
   const volumes = useQuery(volumesQuery(project)).data;
-  const builds = useQuery({ ...buildsQuery(project), enabled: buildList.allowed }).data;
+  const buildsRead = remoteOf(
+    useQuery({ ...buildsQuery(project), enabled: buildList.allowed }),
+    (data) => data.builds,
+  );
   return {
     recipesRead,
     recipes: listOf(dataOf(recipesRead)),
     volumes: listOf(volumes?.volumes),
-    builds: listOf(builds?.builds),
+    buildList,
+    buildsRead,
+    builds: buildList.allowed ? listOf(dataOf(buildsRead)) : [],
   };
 };
 
 const namesOf = (
   catalog: ReturnType<typeof useCatalog>,
-  units: ReadonlyArray<Schemas["Unit"]>,
+  rows: ReturnType<typeof useOrgUnits>["rows"],
 ): ReadonlyMap<string, string> =>
   new Map([
     ...catalog.volumes.map((volume) => [volume.id, volume.name] as const),
     ...catalog.builds.map((build) => [build.id, buildLabel(build)] as const),
-    ...units.map((unit) => [unit.id, unit.name] as const),
+    ...rows.flatMap(({ project, units }) =>
+      listOf(units).map((unit) => [unit.id, project.name + " / " + unit.name] as const),
+    ),
   ]);
 
 const blockerOf = (step: StepId, problem: string | null, body: unknown) => {
@@ -206,48 +216,51 @@ const blockerOf = (step: StepId, problem: string | null, body: unknown) => {
   return typeof body === "string" ? body : null;
 };
 
-/** One primary button across steps, so focus stays on it as Next turns into Create. */
 function Footer({
   step,
   last,
   problem,
-  modified,
   gate,
   creating,
   onBack,
   onNext,
-  onReset,
   onCreate,
 }: {
   readonly step: number;
   readonly last: boolean;
   readonly problem: string | null;
-  readonly modified: boolean;
   readonly gate: Capability;
   readonly creating: boolean;
   readonly onBack: () => void;
   readonly onNext: () => void;
-  readonly onReset: () => void;
   readonly onCreate: () => void;
 }) {
   const blocker = problem ?? (last ? denialOf(gate) : null);
   return (
-    <div className="flex flex-wrap items-center gap-3 border-t px-4 py-3 md:px-6">
-      <Button variant="ghost" disabled={step === 0 || creating} onClick={onBack}>
-        <Icon name="chevronLeft" />
-        Back
-      </Button>
-      {modified ? (
-        <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={onReset}>
-          <Icon name="restart" />
-          Reset form
+    <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-2 border-t bg-card px-3 py-2.5 shadow-sm @md/wizard:px-5">
+      {step === 0 ? null : (
+        <Button
+          variant="ghost"
+          className="-ml-2 pointer-coarse:h-10"
+          disabled={creating}
+          onClick={onBack}
+        >
+          <Icon name="chevronLeft" />
+          Back
         </Button>
+      )}
+      {blocker !== null ? (
+        <span
+          role="status"
+          className="flex min-w-0 flex-1 items-start gap-1.5 text-xs wrap-anywhere text-warning-foreground @max-md/wizard:order-first @max-md/wizard:basis-full"
+        >
+          <Icon name="alert" className="size-4 shrink-0" />
+          {blocker}
+        </span>
       ) : null}
-      <span role="status" className="ml-auto min-w-0 text-right text-xs text-muted-foreground">
-        {blocker}
-      </span>
       <Button
-        variant="default"
+        className="ml-auto pointer-coarse:h-10"
+        variant={last ? "brand" : "default"}
         disabled={blocker !== null}
         loading={last && creating}
         onClick={last ? onCreate : onNext}
@@ -260,46 +273,59 @@ function Footer({
   );
 }
 
+const sourceState = (draft: Draft, catalog: ReturnType<typeof useCatalog>, custom: Capability) => {
+  const sourceRead =
+    draft.source === "build"
+      ? catalog.buildsRead
+      : draft.source === "recipe"
+        ? catalog.recipesRead
+        : undefined;
+  const access = draft.source === "build" ? [custom, catalog.buildList] : [];
+  const denied = access.find((gate) => !gate.allowed);
+  const loading = denied ? denied.state === "checking" : sourceRead?.state === "loading";
+  const issue =
+    denied?.reason ?? (sourceRead?.state === "failed" ? "Retry or choose another source." : null);
+
+  return { issue, loading };
+};
+
 const useWizard = (org: string, project: string, custom: Capability) => {
   const catalog = useCatalog(org, project);
   const ports = useOrgPorts(org);
   const { draft, change, set } = useServerDraft(project);
   const wantedRecipe = useSearchParam("recipe");
+  const [chosen, setStep] = useState<number | null>(null);
+  const filter = useSourceFilter(
+    {
+      recipes: catalog.recipesRead,
+      builds: catalog.buildsRead,
+      buildList: catalog.buildList,
+      custom,
+    },
+    draft,
+  );
+  const picked = catalog.recipes.find(
+    (each) => each.latestRevision.id === wantedRecipe || each.id === wantedRecipe,
+  );
   const appliedRecipe = useRef<string | null>(null);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- seeds the wizard from a ?recipe= link only once recipes and port allocations have loaded, then clears the query param.
   useEffect(() => {
     if (
       wantedRecipe === null ||
       appliedRecipe.current === wantedRecipe ||
-      !answered(catalog.recipesRead) ||
+      picked === undefined ||
       !ports.ready
-    ) {
+    )
       return;
-    }
     appliedRecipe.current = wantedRecipe;
-    const picked = catalog.recipes.find(
-      (each) => each.latestRevision.id === wantedRecipe || each.id === wantedRecipe,
+    change(() =>
+      withRecipe(EMPTY, picked.latestRevision.id, recipeFactsOf(picked.latestRevision.yaml), {
+        ranges: listOf(ports.ranges),
+        claims: ports.claims,
+      }),
     );
-    if (picked !== undefined) {
-      change(() =>
-        withRecipe(EMPTY, picked.latestRevision.id, recipeFactsOf(picked.latestRevision.yaml), {
-          ranges: listOf(ports.ranges),
-          claims: ports.claims,
-        }),
-      );
-    }
     navigate(paths.newServer(org, project), { replace: true });
-  }, [
-    wantedRecipe,
-    catalog.recipesRead,
-    catalog.recipes,
-    ports.ready,
-    ports.ranges,
-    ports.claims,
-    change,
-    org,
-    project,
-  ]);
+  }, [wantedRecipe, picked, ports.ready, ports.ranges, ports.claims, change, org, project]);
   const recipe = catalog.recipes.find((each) => each.latestRevision.id === draft.recipe);
   const facts = factsOf(recipe);
   const context: DraftContext = {
@@ -308,10 +334,15 @@ const useWizard = (org: string, project: string, custom: Capability) => {
     recipeVariables: listOf(facts?.variables),
     recipesOnly: !custom.allowed,
     offered: dataOf(catalog.recipesRead)?.map((each) => each.latestRevision.id),
+    deployable: dataOf(catalog.buildsRead)
+      ?.filter(isDeployable)
+      .map((each) => each.id),
   };
   const steps = stepsOf(draft);
-  const reachable = reachableStep(draft, context);
-  const [chosen, setStep] = useState(0);
+  const start = draft.source === "build" || draft.source === "recipe" ? 1 : 0;
+  const { issue, loading } = sourceState(draft, catalog, custom);
+  const reachable = issue || filter.hidden ? 0 : reachableStep(draft, context);
+
   return {
     steps,
     catalog,
@@ -323,13 +354,31 @@ const useWizard = (org: string, project: string, custom: Capability) => {
     facts,
     context,
     reachable,
-    step: Math.min(chosen, reachable),
+    step: Math.min(chosen ?? start, reachable),
+    issue: issue ?? (filter.hidden ? "Choose a matching source or clear the filter." : null),
+    filter,
+    loading: wantedRecipe !== null || loading,
+    missing:
+      wantedRecipe !== null && picked === undefined && catalog.recipesRead.state !== "loading",
     setStep,
     build: catalog.builds.find((each) => each.id === draft.build),
   };
 };
 
 type Wizard = ReturnType<typeof useWizard>;
+
+const sourceOf = ({ draft, recipe, build }: Wizard) => {
+  switch (draft.source) {
+    case "recipe":
+      return recipe?.name ?? "Recipe";
+    case "preset":
+      return presetOf(draft.preset)?.title ?? "Preset";
+    case "image":
+      return "Custom image";
+    case "build":
+      return build ? sourceName(build.repository) : "Git build";
+  }
+};
 
 function StepBody({
   org,
@@ -341,7 +390,6 @@ function StepBody({
   names,
   body,
   created,
-  custom,
   onCustomize,
 }: {
   readonly org: string;
@@ -353,24 +401,27 @@ function StepBody({
   readonly names: ReadonlyMap<string, string>;
   readonly body: ReturnType<typeof createOf>;
   readonly created: unknown;
-  readonly custom: Capability;
   readonly onCustomize: () => void;
 }) {
   const { draft, change, set, recipe, facts, build } = wizard;
   const recipesOnly = useQuery(orgQuery(org)).data?.organisation.recipePolicy.recipesOnly ?? false;
   const admin = useHoldsOnNode("node", "write");
+  // A removed source can force the wizard back here while a later step is selected.
+  const select = (next: (previous: Draft) => Draft) => {
+    wizard.setStep(0);
+    change(next);
+  };
   const steps: Readonly<Record<StepId, () => ReactNode>> = {
     source: () => (
       <SourceStep
         org={org}
         project={project}
-        recipes={wizard.catalog.recipesRead}
-        custom={custom}
+        filter={wizard.filter}
         recipesOnly={recipesOnly}
         admin={admin}
         draft={draft}
         onRecipe={(picked) =>
-          change((previous) =>
+          select((previous) =>
             withRecipe(
               previous,
               picked.latestRevision.id,
@@ -379,9 +430,9 @@ function StepBody({
             ),
           )
         }
-        onPreset={(preset) => change((previous) => withPreset(previous, preset))}
-        onImage={() => change(withImage)}
-        onBuild={(picked) => change((previous) => withBuild(previous, picked))}
+        onPreset={(preset) => select((previous) => withPreset(previous, preset))}
+        onImage={() => select(withImage)}
+        onBuild={(picked) => select((previous) => withBuild(previous, picked))}
       />
     ),
     basics: () => (
@@ -397,7 +448,6 @@ function StepBody({
     ),
     resources: () => (
       <ResourcesStep
-        org={org}
         project={project}
         usage={usage}
         owner={ownerFor(draft, recipe)}
@@ -477,6 +527,44 @@ function Creating({
   );
 }
 
+function LoadingSource({
+  wizard,
+  org,
+  project,
+}: {
+  readonly wizard: Wizard;
+  readonly org: string;
+  readonly project: string;
+}) {
+  const read = wizard.catalog.recipesRead;
+  return (
+    <Page title="New server" eyebrow={<ProjectCrumb org={org} project={project} />}>
+      {wizard.missing ? (
+        <div className="flex flex-col items-start gap-3">
+          {read.state === "failed" ? (
+            <ProblemBanner title="Could not load recipes" error={read.error} onRetry={read.retry} />
+          ) : (
+            <p className="text-sm">This recipe is no longer available.</p>
+          )}
+          <Button
+            onClick={() => {
+              wizard.setStep(0);
+              navigate(paths.newServer(org, project), { replace: true });
+            }}
+          >
+            Choose another source
+          </Button>
+        </div>
+      ) : (
+        <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner />
+          Loading source…
+        </span>
+      )}
+    </Page>
+  );
+}
+
 export function NewServer({ org, project }: { readonly org: string; readonly project: string }) {
   const gate = useCapability({ action: "unit.create", targets: { project } });
   const custom = useCapability({ action: "unit.custom", targets: { project } });
@@ -494,14 +582,15 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
   useEffect(() => {
     if (headed.current === current.id) return;
     headed.current = current.id;
-    heading.current?.focus();
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView({ block: "start" });
   }, [current.id]);
   const customize = () => {
     change((previous) => ({ ...previous, customize: true }));
     setStep(STEPS.findIndex((each) => each.id === "resources"));
   };
   const submit = () => {
-    if (typeof body === "string") return;
+    if (typeof body === "string" || create.isPending || !gate.allowed) return;
     create.mutate(body, {
       onSuccess: (answer) => {
         newServerDrafts.write(project, null);
@@ -515,28 +604,49 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
       },
     });
   };
-  const names = namesOf(
-    wizard.catalog,
-    orgUnits.rows.flatMap((row) => listOf(row.units)),
-  );
+  if (wizard.loading) return <LoadingSource wizard={wizard} org={org} project={project} />;
+  const source =
+    step === 0 ? (custom.state === "denied" ? "From a recipe" : undefined) : sourceOf(wizard);
+  const names = namesOf(wizard.catalog, orgUnits.rows);
   return (
     <Page
       eyebrow={<ProjectCrumb org={org} project={project} />}
       title="New server"
-      description={custom.allowed ? "Recipe, image or Git build" : "From a recipe"}
+      headerClassName="flex-row flex-wrap items-center justify-between gap-2"
+      description={step === 1 && draft.source === "build" ? undefined : source}
+      actions={
+        <>
+          <span className="text-xs text-muted-foreground tabular-nums">
+            Step {step + 1} of {steps.length}
+          </span>
+          {isModified(draft) && !create.isPending ? (
+            <ResetForm
+              onReset={() => {
+                if (step === 0) heading.current?.focus();
+                wizard.filter.setQuery("");
+                change(() => EMPTY);
+                setStep(0);
+              }}
+            />
+          ) : null}
+        </>
+      }
     >
-      <Card className="md:flex-row">
-        <StepBar steps={steps} current={step} reachable={wizard.reachable} onPick={setStep} />
+      <Card className="@container/wizard relative">
+        <StepBar
+          steps={steps}
+          current={step}
+          reachable={create.isPending ? -1 : wizard.reachable}
+          onPick={(index) => {
+            wizard.filter.setQuery("");
+            setStep(index);
+          }}
+        />
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex flex-1 flex-col gap-4 p-4 md:p-6">
-            <div>
-              <p className="text-xs text-muted-foreground tabular-nums">
-                Step {step + 1} of {steps.length}
-              </p>
-              <h2 ref={heading} tabIndex={-1} className="font-medium outline-none">
-                {current.title}
-              </h2>
-            </div>
+          <div className="@container/form relative min-w-0 p-3 @md/wizard:p-5">
+            <h2 ref={heading} tabIndex={-1} className="sr-only scroll-mt-48 outline-none">
+              {current.title}
+            </h2>
             <StepBody
               org={org}
               project={project}
@@ -547,22 +657,21 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
               names={names}
               body={body}
               created={create.error}
-              custom={custom}
               onCustomize={customize}
             />
           </div>
           <Footer
             step={step}
             last={step === steps.length - 1}
-            problem={blockerOf(current.id, stepProblem(current.id, draft, context), body)}
-            modified={isModified(draft)}
+            problem={
+              wizard.issue ?? blockerOf(current.id, stepProblem(current.id, draft, context), body)
+            }
             gate={gate}
             creating={create.isPending}
             onBack={() => setStep(step - 1)}
-            onNext={() => setStep(step + 1)}
-            onReset={() => {
-              change(() => EMPTY);
-              setStep(0);
+            onNext={() => {
+              wizard.filter.setQuery("");
+              setStep(step + 1);
             }}
             onCreate={submit}
           />

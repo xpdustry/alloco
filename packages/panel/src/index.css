@@ -478,6 +478,9 @@
 @utility grid-cols-access {
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 6rem;
 }
+@utility grid-cols-new-port {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
 @utility grid-cols-volume-phone {
   grid-template-columns: minmax(0, 1fr) 2rem;
 }

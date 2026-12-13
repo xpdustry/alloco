@@ -20,7 +20,7 @@ import {
   type Draft,
   type MountDraft,
 } from "./newServerDraft.ts";
-import { budgetOf } from "./newServerSummary.ts";
+import { budgetOf, summaryOf } from "./newServerSummary.ts";
 import { recipeFactsOf, recipeHintOf, recipeOwnerOf } from "./recipeFacts.ts";
 
 const NO_PORTS = { ranges: [], claims: [] };
@@ -124,6 +124,39 @@ describe("a new server's create request", () => {
       },
       startsAfter: ["unt_db"],
     });
+  });
+
+  it("sends a saved build back to Source once its image is no longer available", () => {
+    const draft = withBuild(EMPTY, { id: "bld_1", repository: "https://github.com/acme/web.git" });
+    const removed = { ...NO_PORTS, deployable: ["bld_2"] };
+    expect(reachableStep(draft, removed)).toBe(0);
+    expect(createOf(draft, removed)).toBe("This build is unavailable. Choose another source.");
+    expect(createOf(draft, { ...NO_PORTS, deployable: ["bld_1"] })).toMatchObject({
+      process: { buildId: "bld_1" },
+    });
+  });
+
+  it("masks secret install switches and lists each dependency separately in Review", () => {
+    const facts = recipeFactsOf("variables:\n  SWITCH: { type: boolean, secret: true }");
+    const rows = summaryOf(
+      {
+        ...withRecipe(EMPTY, "rrv_1", facts, NO_PORTS),
+        values: { SWITCH: "true" },
+        startsAfter: ["unt_1", "unt_2"],
+      },
+      {
+        recipe: "Test",
+        build: undefined,
+        names: new Map([
+          ["unt_1", "game / db"],
+          ["unt_2", "site / db"],
+        ]),
+        variables: facts.variables,
+        installs: false,
+      },
+    );
+    expect(rows).toContainEqual(expect.objectContaining({ label: "SWITCH", value: "(secret)" }));
+    expect(rows).toContainEqual({ label: "Wait for", mono: false, value: "game / db\nsite / db" });
   });
 
   it("runs a Git build's image, never an image name", () => {

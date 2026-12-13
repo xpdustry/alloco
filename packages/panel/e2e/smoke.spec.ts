@@ -2035,10 +2035,55 @@ test(
   },
 );
 
+test("reviews a PostgreSQL preset and resets the new server form @mobile", async ({
+  page,
+  request,
+}) => {
+  const node = await other(request);
+  await openHome(page);
+  await page.goto(`/o/${node.org}/projects/${node.project}/new`);
+  const main = page.getByRole("main");
+  const next = main.getByRole("button", { name: "Next", exact: true });
+  const filter = main.getByLabel("Find a source");
+  await filter.fill("not-a-source");
+  await expect(main.getByText("No matching sources")).toBeVisible();
+  await expect(next).toBeDisabled();
+  await filter.fill("postgres:18");
+  await expect(next).toBeDisabled();
+  await main.getByRole("radio", { name: /^PostgreSQL/u }).click();
+  await next.click();
+  await expect(main.getByLabel("Name", { exact: true })).toHaveValue("postgres");
+  await next.click();
+  await expect(main.getByLabel("Volume name", { exact: true })).toHaveValue("postgres_data");
+  await next.click();
+  const password = main.getByLabel("Value of POSTGRES_PASSWORD", { exact: true });
+  const generated = await password.inputValue();
+  expect(generated).not.toBe("");
+  await expect(password).toHaveAttribute("type", "password");
+  const variables = main.getByRole("list", { name: "Environment variables" });
+  await variables.getByRole("checkbox", { name: "Secret" }).first().click();
+  await variables.getByRole("button", { name: "Show POSTGRES_USER" }).click();
+  await variables.getByRole("button", { name: "Remove variable POSTGRES_USER" }).click();
+  await expect(password).toHaveAttribute("type", "password");
+  await next.click();
+  await expect(main.getByRole("heading", { name: "Review" })).toBeFocused();
+  await expect(main.getByText("POSTGRES_PASSWORD=(secret)")).toBeVisible();
+  await expect(main).not.toContainText(generated);
+  const reset = main.getByRole("button", { name: "Reset form" });
+  await reset.click();
+  await page.getByRole("button", { name: "Keep editing" }).click();
+  await main.getByRole("button", { name: "Network", exact: true }).click();
+  await expect(password).toHaveValue(generated);
+  await reset.click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Reset form" }).click();
+  await expect(main.getByRole("radio", { name: "Custom image" })).toBeChecked();
+  await expect(reset).toHaveCount(0);
+});
+
 test(
   "creates a game server through the quick path, its port published",
   { tag: "@mobile" },
-  async ({ page, request }) => {
+  async ({ page, request, isMobile }) => {
     const node = await other(request);
     const stamp = Date.now().toString(36);
     const slug = `smoke-quick-${stamp}`;
@@ -2077,10 +2122,27 @@ test(
     });
     try {
       await openHome(page);
-      await page.goto(`/o/${node.org}/projects/${node.project}/new`);
-      await page.getByRole("radio", { name: new RegExp(`Quick ${stamp}`, "u") }).click();
+      const path = `/o/${node.org}/projects/${node.project}/new`;
       const next = page.getByRole("button", { name: "Next", exact: true });
-      await next.click();
+      if (isMobile) {
+        await page.goto(path);
+        await page.getByRole("radio", { name: new RegExp(`Quick ${stamp}`, "u") }).click();
+        await next.click();
+      } else {
+        const ready = Promise.withResolvers<void>();
+        await page.route(
+          "**/v1/recipes?*",
+          async (route) => {
+            await ready.promise;
+            await route.continue();
+          },
+          { times: 1 },
+        );
+        await page.goto(`${path}?recipe=${recipe.id}`);
+        await expect(page.getByText("Loading source…")).toBeVisible();
+        await expect(page.getByLabel("Image", { exact: true })).toHaveCount(0);
+        ready.resolve();
+      }
       // Recipes skip resources and network: three steps, the new one announced by its heading.
       await expect(page.getByRole("heading", { name: "Basics", level: 2 })).toBeFocused();
       await expect(page.getByText("Step 2 of 3")).toBeVisible();
@@ -2405,8 +2467,8 @@ test("runs only the recipes a node admin allows an organisation", async ({ page,
     await expect(page.getByRole("radio", { name: new RegExp(`^${allowed}`, "u") })).toBeVisible();
     await expect(page.getByRole("radio", { name: /^Paper/u })).toHaveCount(0);
     await expect(page.getByRole("radio", { name: /^Custom image/u })).toHaveCount(0);
-    await expect(page.getByRole("radiogroup", { name: "Apps and services" })).toHaveCount(0);
-    await expect(page.getByRole("radiogroup", { name: "Git builds" })).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "Apps and services" })).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "Git builds" })).toHaveCount(0);
   } finally {
     await page.goto("about:blank");
     await node.call("DELETE", `/v1/projects/${project.id}`);
@@ -2447,8 +2509,8 @@ test("lets a friend invited as Host run a recipe server, and offers them nothing
     await expect(page.getByText("From a recipe", { exact: true })).toBeVisible();
     await page.getByRole("radio", { name: /^Paper/u }).click();
     await expect(page.getByRole("radio", { name: /^Custom image/u })).toHaveCount(0);
-    await expect(page.getByRole("radiogroup", { name: "Apps and services" })).toHaveCount(0);
-    await expect(page.getByRole("radiogroup", { name: "Git builds" })).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "Apps and services" })).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "Git builds" })).toHaveCount(0);
     const next = page.getByRole("button", { name: "Next", exact: true });
     await next.click();
     await page.getByLabel("Name", { exact: true }).fill(name);
@@ -3031,32 +3093,69 @@ test(
   },
 );
 
+const runningBuild = (projectId: string): components["schemas"]["Build"] => ({
+  id: "bld_01j0qp00000000000000000001",
+  projectId,
+  repository: "https://github.com/acme/demo",
+  ref: "main",
+  context: ".",
+  dockerfile: "Dockerfile",
+  args: {},
+  commit: null,
+  integrationId: null,
+  imageId: null,
+  imageBytes: null,
+  imageAvailable: false,
+  state: "running",
+  error: null,
+  operationId: "op_01j0qp00000000000000000001",
+  actor: "system",
+  createdAt: new Date().toISOString(),
+  finishedAt: null,
+});
+
+test("rechecks a saved Git build before opening the new server form", async ({ page, request }) => {
+  const node = await other(request);
+  const build: components["schemas"]["Build"] = {
+    ...runningBuild(node.project),
+    state: "succeeded",
+    imageAvailable: true,
+    commit: "a1b2c3d".padEnd(40, "0"),
+    finishedAt: new Date().toISOString(),
+  };
+  const path = `**/v1/projects/${node.project}/builds`;
+  await page.route(path, (route) => route.fulfill({ json: { cursor: "1:1", builds: [build] } }));
+  await openHome(page);
+  await page.goto(`/o/${node.org}/projects/${node.project}/new`);
+  const main = page.getByRole("main");
+  await main.getByRole("radio", { name: /acme\/demo/u }).click();
+  await main.getByRole("button", { name: "Next", exact: true }).click();
+  const name = main.getByLabel("Name", { exact: true });
+  await expect(name).toHaveValue("demo");
+  const ready = Promise.withResolvers<void>();
+  await page.route(path, async (route) => {
+    await ready.promise;
+    await route.fulfill({ json: { cursor: "1:2", builds: [{ ...build, imageAvailable: false }] } });
+  });
+  await page.reload();
+  await expect(main.getByText("Loading source…")).toBeVisible();
+  const gone = main.getByText(/This build is unavailable/u);
+  await expect(gone).toHaveCount(0);
+  ready.resolve();
+  await expect(gone).toBeVisible();
+  await main.getByRole("radio", { name: /^PostgreSQL/u }).click();
+  await expect(main.getByText("Step 1 of 5")).toBeVisible();
+  await main.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(name).toHaveValue("postgres");
+});
+
 test(
   "keeps a build running until cancellation is confirmed",
   { tag: "@mobile" },
   async ({ page, request }) => {
     const node = await other(request);
-    const id = "bld_01j0qp00000000000000000001";
-    const build: components["schemas"]["Build"] = {
-      id,
-      projectId: node.project,
-      repository: "https://github.com/acme/demo",
-      ref: "main",
-      context: ".",
-      dockerfile: "Dockerfile",
-      args: {},
-      commit: null,
-      integrationId: null,
-      imageId: null,
-      imageBytes: null,
-      imageAvailable: false,
-      state: "running",
-      error: null,
-      operationId: "op_01j0qp00000000000000000001",
-      actor: "system",
-      createdAt: new Date().toISOString(),
-      finishedAt: null,
-    };
+    const build = runningBuild(node.project);
+    const id = build.id;
     let requests = 0;
     await page.route(`**/v1/projects/${node.project}/builds`, (route) =>
       route.fulfill({ json: { cursor: "1:1", builds: [build] } }),

@@ -29,11 +29,11 @@ import { PortFields, type OrgPorts } from "./PortFields.tsx";
 import type { RecipeFacts } from "./recipeFacts.ts";
 import { REMOVE_MARK, useRowFocus } from "./rowFocus.ts";
 
-function Heading({ title, hint }: { readonly title: string; readonly hint: string }) {
+function Heading({ title, children }: { readonly title: string; readonly children: ReactNode }) {
   return (
-    <div>
+    <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="text-sm font-medium">{title}</h3>
-      <p className="text-xs text-muted-foreground">{hint}</p>
+      {children}
     </div>
   );
 }
@@ -108,14 +108,22 @@ function Ports({
   const focus = useRowFocus();
   return (
     <section className="flex flex-col gap-3">
-      <Heading
-        title="Ports"
-        hint={
-          recipePorts === null || recipePorts === ""
-            ? "Optional. Background workers don't need ports, and you can add them later."
-            : `If left empty, the recipe's default ports (${recipePorts}) open privately. Add them here to expose them.`
-        }
-      />
+      <Heading title="Ports">
+        <Button
+          ref={focus.add}
+          size="sm"
+          className="pointer-coarse:h-10"
+          onClick={() => onChange([...list, EMPTY_PORT])}
+        >
+          <Icon name="plus" />
+          Add port
+        </Button>
+      </Heading>
+      {list.length === 0 && recipePorts ? (
+        <p className="text-xs text-muted-foreground">
+          The recipe opens {recipePorts} privately by default.
+        </p>
+      ) : null}
       {children}
       {list.length === 0 ? null : (
         <ul ref={focus.list} aria-label="Ports" className="flex flex-col gap-3">
@@ -123,7 +131,7 @@ function Ports({
             <li
               // oxlint-disable-next-line react/no-array-index-key -- rows have no identity but their place
               key={index}
-              className="rounded-lg border p-3"
+              className="min-w-0 rounded-lg border p-2.5 @md/form:p-3"
             >
               <PortFields
                 value={port}
@@ -141,16 +149,6 @@ function Ports({
           ))}
         </ul>
       )}
-      <Button
-        ref={focus.add}
-        size="sm"
-        className="w-fit"
-        variant={list.length === 0 ? "outline" : "ghost"}
-        onClick={() => onChange([...list, EMPTY_PORT])}
-      >
-        <Icon name="plus" />
-        Add port
-      </Button>
     </section>
   );
 }
@@ -168,17 +166,17 @@ function VariableLine({
 }) {
   const label = row.key.trim() === "" ? "variable" : row.key.trim();
   return (
-    <li className="flex flex-col gap-2 sm:flex-row sm:items-start">
+    <li className="flex min-w-0 flex-col gap-2 @max-xl/form:rounded-lg @max-xl/form:border @max-xl/form:p-2.5 @xl/form:flex-row @xl/form:items-center">
       <Input
         aria-label="Name"
-        className="font-mono sm:w-56"
+        className="min-w-0 font-mono @xl/form:w-52 @xl/form:flex-none"
         placeholder="NAME"
         spellCheck={false}
         aria-invalid={(problem !== null && row.key !== "") || undefined}
         value={row.key}
         onChange={(event) => onChange({ ...row, key: event.target.value })}
       />
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 @xl/form:flex-1 pointer-coarse:[&_button]:size-9">
         {row.secret ? (
           <PasswordInput
             aria-label={`Value of ${label}`}
@@ -197,8 +195,9 @@ function VariableLine({
           />
         )}
       </div>
-      <div className="flex items-center gap-1 sm:h-8 sm:w-40">
+      <div className="flex items-center gap-1 @xl/form:w-40 @xl/form:shrink-0">
         <Checkbox
+          className="mr-auto items-center pointer-coarse:min-h-9 [&_button]:mt-0"
           label="Secret"
           checked={row.secret}
           onCheckedChange={(secret) => onChange({ ...row, secret })}
@@ -209,7 +208,7 @@ function VariableLine({
               size="icon-sm"
               variant="ghost"
               aria-label={`Generate a value for ${label}`}
-              className="text-muted-foreground"
+              className="text-muted-foreground pointer-coarse:size-10"
               onClick={() => onChange({ ...row, value: randomSecret() })}
             >
               <Icon name="refresh" />
@@ -219,7 +218,7 @@ function VariableLine({
         <Button
           size="icon-sm"
           variant="ghost"
-          className="text-muted-foreground hover:text-destructive"
+          className="text-muted-foreground hover:text-destructive pointer-coarse:size-10"
           aria-label={`Remove variable ${row.key.trim()}`.trimEnd()}
           {...REMOVE_MARK}
           onClick={onRemove}
@@ -239,24 +238,39 @@ function Variables({
   readonly onChange: (rows: ReadonlyArray<VariableRow>) => void;
 }) {
   const focus = useRowFocus();
+  // A revealed password belongs to its row even after an earlier row is removed.
+  const [keys, setKeys] = useState(() => rows.map((_, index) => index));
   return (
     <section className="flex flex-col gap-3">
-      <Heading
-        title="Environment variables"
-        hint="These values override project variables. Activity records who reveals a secret."
-      />
+      <Heading title="Environment variables">
+        <Button
+          ref={focus.add}
+          size="sm"
+          className="pointer-coarse:h-10"
+          onClick={() => {
+            setKeys([...keys, (keys.at(-1) ?? -1) + 1]);
+            onChange([...rows, EMPTY_VARIABLE]);
+          }}
+        >
+          <Icon name="plus" />
+          Add variable
+        </Button>
+      </Heading>
+      <p className="-mt-2 text-xs text-muted-foreground">
+        These values override project variables.
+      </p>
       {rows.length === 0 ? null : (
         <ul ref={focus.list} aria-label="Environment variables" className="flex flex-col gap-2">
           {rows.map((row, index) => (
             <VariableLine
-              // oxlint-disable-next-line react/no-array-index-key -- rows have no identity but their place
-              key={index}
+              key={keys[index]}
               row={row}
               problem={variableProblem(row, rows.slice(0, index))}
               onChange={(next) =>
                 onChange(rows.map((each, other) => (other === index ? next : each)))
               }
               onRemove={() => {
+                setKeys(keys.filter((_, other) => other !== index));
                 onChange(rows.filter((_, other) => other !== index));
                 focus.removed(index);
               }}
@@ -264,16 +278,6 @@ function Variables({
           ))}
         </ul>
       )}
-      <Button
-        ref={focus.add}
-        size="sm"
-        className="w-fit"
-        variant={rows.length === 0 ? "outline" : "ghost"}
-        onClick={() => onChange([...rows, EMPTY_VARIABLE])}
-      >
-        <Icon name="plus" />
-        Add variable
-      </Button>
     </section>
   );
 }
@@ -282,6 +286,13 @@ interface Picker {
   readonly selected: ReadonlyArray<string>;
   readonly onChange: (selected: ReadonlyArray<string>) => void;
 }
+
+export const useSharedDependencies = (org: string) => {
+  const gate = useCapability({ action: "share.list", targets: { org } });
+  const shares = useQuery({ ...orgSharesQuery(org), enabled: gate.allowed });
+  const shared = gate.allowed && shares.data ? sharedServers(shares.data.incoming) : [];
+  return { gate, shares, shared };
+};
 
 function StartsAfter({
   org,
@@ -294,9 +305,7 @@ function StartsAfter({
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const gate = useCapability({ action: "share.list", targets: { org } });
-  const shares = useQuery({ ...orgSharesQuery(org), enabled: gate.allowed });
-  const shared = gate.allowed && shares.data ? sharedServers(shares.data.incoming) : [];
+  const { gate, shares, shared } = useSharedDependencies(org);
   const groups = [
     ...orgUnits.rows.map(({ project, units }) => ({ id: project.id, name: project.name, units })),
     {
@@ -332,12 +341,18 @@ function StartsAfter({
         {picker.selected.map((id) => {
           const group = groups.find((g) => g.units?.some((unit) => unit.id === id));
           const server = group?.units?.find((unit) => unit.id === id);
-          const label = group && server ? `${group.name} / ${server.name}` : id;
+          const label =
+            group && server
+              ? group.id === "shared"
+                ? server.name
+                : `${group.name} / ${server.name}`
+              : id;
           return (
             <Button
               key={id}
               type="button"
-              className="max-w-full min-w-0"
+              className="max-w-full min-w-0 pointer-coarse:h-10"
+              title={label}
               size="sm"
               aria-label={`Remove ${label}`}
               onClick={() => toggle(id)}
@@ -347,22 +362,23 @@ function StartsAfter({
             </Button>
           );
         })}
-        <Button
-          type="button"
-          size="icon-sm"
-          aria-label="Choose servers to wait for"
-          onClick={() => setOpen(true)}
-        >
-          <Icon name="plus" />
-        </Button>
+        <Tooltip content="Choose servers to start first">
+          <Button
+            type="button"
+            size="icon-sm"
+            aria-label="Choose servers to wait for"
+            className="pointer-coarse:size-10"
+            onClick={() => setOpen(true)}
+          >
+            <Icon name="plus" />
+          </Button>
+        </Tooltip>
       </div>
-      <p className="text-xs text-muted-foreground">
-        Wait for these servers to be ready. If a readiness check times out, startup continues.
-      </p>
       {open ? (
         <Dialog
           open
           title="Wait for"
+          description="Start once these servers are ready. If a readiness check times out, startup continues."
           onClose={close}
           footer={
             <>
@@ -380,20 +396,21 @@ function StartsAfter({
               type="search"
               data-autofocus
               aria-label="Find a server or project"
-              placeholder="Find a server or project…"
+              placeholder="Find server…"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
             <div className="flex max-h-80 flex-col gap-4 overflow-y-auto p-1">
               {matches.map((group) => (
-                <fieldset key={group.id} className="flex min-w-0 flex-col gap-2">
-                  <legend className="mb-1 truncate text-xs text-muted-foreground">
+                <fieldset key={group.id} className="flex min-w-0 flex-col gap-1">
+                  <legend className="mb-1 max-w-full truncate text-xs text-muted-foreground">
                     {group.name}
                   </legend>
                   {group.units.map((unit) => (
                     <Checkbox
                       key={unit.id}
-                      label={<span className="truncate font-medium">{unit.name}</span>}
+                      className="min-w-0 rounded-md px-2 py-1 hover:bg-muted pointer-coarse:py-2.5"
+                      label={<span className="font-medium wrap-anywhere">{unit.name}</span>}
                       checked={picker.selected.includes(unit.id)}
                       onCheckedChange={() => toggle(unit.id)}
                     />
@@ -439,7 +456,7 @@ export function NetworkStep({
   readonly change: (next: (draft: Draft) => Draft) => void;
 }) {
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col divide-y *:py-4 *:first:pt-0 *:last:pb-0">
       <Ports
         ports={ports}
         list={draft.ports}
