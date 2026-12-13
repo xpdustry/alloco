@@ -315,6 +315,20 @@ test.describe("in motion", () => {
       await scroller.evaluate((node) => node.scrollTo({ top: 0, behavior: "instant" }));
       await expect(stamp).toHaveText(at);
 
+      // A finger that strays upwards still reads the chart it is on, and the old pick stays gone.
+      for (const name of [/^Memory usage/u, /^CPU usage/u]) {
+        const next = await boxOf(page.getByRole("img", { name }));
+        const before = await tip.textContent();
+        await touch("touchStart", next.x + 40, next.y + 22);
+        for (const by of [8, 18, 30, 45, 60])
+          await touch("touchMove", next.x + 40 + by, next.y + 22 - by * 1.2);
+        await touch("touchEnd");
+        await expect(tip).toHaveCount(1);
+        await expect(tip).toContainText(name.source.includes("Memory") ? "Memory" : "CPU");
+        await expect(tip).not.toHaveText(before ?? "");
+        expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
+      }
+
       await page.getByRole("main").getByRole("heading", { level: 1 }).tap();
       await expect(tip).toHaveCount(0);
     }

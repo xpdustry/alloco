@@ -349,9 +349,61 @@ const useMoves = (target: RefObject<HTMLElement | null>, on: boolean, moved: () 
   }, [target, on]);
 };
 
+/** A finger on a chart, and whether it has shown that it reads the chart rather than scrolls. */
+interface Press {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly since: number;
+  /** What was aimed at before, put back if this turns out to be a scroll. */
+  readonly before: Aim | null;
+  claimed: boolean;
+}
+
+/** Below this a press has not gone anywhere yet. The browser starts scrolling a little later. */
+const STILL_PX = 8;
+/** A finger resting this long reads the chart, wherever it goes next. */
+const REST_MS = 250;
+/** How much further up or down than sideways a flick goes before it is a scroll. */
+const STEEP = 2;
+
+const claims = (press: Press, x: number, y: number, time: number) => {
+  const across = Math.abs(x - press.x);
+  const along = Math.abs(y - press.y);
+  if (time - press.since > REST_MS) return true;
+  return Math.hypot(across, along) >= STILL_PX && along < across * STEEP;
+};
+
+/** Sent from a chart that claims a press: any other readout closes for good. */
+const CLAIMED = "alloco:chart-claimed";
+
+/**
+ * Keeps a press that reads `target` from scrolling the page. Left to itself the browser takes any
+ * drag that strays from the horizontal, and no finger draws a straight line.
+ */
+const useClaims = (target: RefObject<HTMLElement | null>, press: RefObject<Press | null>) => {
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- React's own touch listeners are passive, and only an active one can hold back a scroll.
+  useEffect(() => {
+    const element = target.current;
+    if (element === null) return;
+    const moved = (event: TouchEvent) => {
+      const held = press.current;
+      const [finger, second] = event.touches;
+      if (held === null || finger === undefined || second !== undefined) return;
+      if (!held.claimed && claims(held, finger.clientX, finger.clientY, event.timeStamp)) {
+        held.claimed = true;
+        element.dispatchEvent(new Event(CLAIMED, { bubbles: true }));
+      }
+      if (held.claimed && event.cancelable) event.preventDefault();
+    };
+    element.addEventListener("touchmove", moved, { passive: false });
+    return () => element.removeEventListener("touchmove", moved);
+  }, [target, press]);
+};
+
 /**
  * Tells `on` chart's readout about presses elsewhere: one held on another chart, one the browser
- * turned into a scroll, and one that ended.
+ * turned into a scroll, and one that ended or that another chart claimed.
  */
 const usePressOutside = (
   target: RefObject<HTMLElement | null>,
@@ -368,7 +420,7 @@ const usePressOutside = (
     if (!on) return;
     const listening = new AbortController();
     const listen = (
-      type: "pointerdown" | "pointercancel" | "pointerup",
+      type: "pointerdown" | "pointercancel" | "pointerup" | typeof CLAIMED,
       press: (at: Element) => void,
     ) =>
       document.addEventListener(
@@ -383,6 +435,7 @@ const usePressOutside = (
     });
     listen("pointercancel", () => latest.current("scroll"));
     listen("pointerup", () => latest.current("ended"));
+    listen(CLAIMED, () => latest.current("ended"));
     return () => listening.abort();
   }, [target, on]);
 };
@@ -394,7 +447,7 @@ const useReadout = (
 ) => {
   const [hover, setHover] = useState<Hover | null>(null);
   const aim = useRef<Aim | null>(null);
-  const press = useRef<{ readonly id: number; readonly before: Aim | null } | null>(null);
+  const press = useRef<Press | null>(null);
   const aside = useRef(false);
   const refreshHover = () => {
     const element = root.current;
@@ -421,11 +474,16 @@ const useReadout = (
     else refreshHover();
   });
 
+  useClaims(root, press);
+
+  const pick = (picked: Hover | null) =>
+    aimAt(picked === null ? null : { by: "pin", at: picked.at, values: picked.values });
   const down = (event: PointerEvent<HTMLDivElement>) => {
     if (!drawing(event) || !event.isPrimary) return;
     aside.current = false;
-    press.current = { id: event.pointerId, before: aim.current };
-    aimAt({ by: "finger", x: event.clientX, y: event.clientY });
+    const { pointerId: id, clientX: x, clientY: y, timeStamp: since } = event;
+    press.current = { id, x, y, since, before: aim.current, claimed: false };
+    aimAt({ by: "finger", x, y });
   };
   const move = (event: PointerEvent<HTMLDivElement>) => {
     const { clientX: x, clientY: y } = event;
@@ -435,15 +493,18 @@ const useReadout = (
   const up = (event: PointerEvent<HTMLDivElement>) => {
     if (press.current?.id !== event.pointerId) return;
     press.current = null;
-    const picked = aimAt({ by: "finger", x: event.clientX, y: event.clientY });
-    aimAt(picked === null ? null : { by: "pin", at: picked.at, values: picked.values });
+    pick(aimAt({ by: "finger", x: event.clientX, y: event.clientY }));
   };
-  /** The browser took the gesture to scroll the page: put back what it interrupted. */
+  /**
+   * The browser took the press to scroll the page: put back what it interrupted. One the chart had
+   * claimed ends where it was instead.
+   */
   const cancel = (event: PointerEvent) => {
-    if (press.current?.id !== event.pointerId) return;
-    const { before } = press.current;
+    const ended = press.current;
+    if (ended?.id !== event.pointerId) return;
     press.current = null;
-    aimAt(before);
+    if (ended.claimed) pick(refreshHover());
+    else aimAt(ended.before);
   };
 
   const leave = (event: PointerEvent) => {
