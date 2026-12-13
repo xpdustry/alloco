@@ -13,6 +13,13 @@ const tip = () =>
       child instanceof HTMLElement && child.querySelector("[role=img]") === null,
   );
 
+const touch = (target: Element, type: string, clientX: number) =>
+  act(async () =>
+    target.dispatchEvent(
+      new PointerEvent(type, { bubbles: true, clientX, pointerType: "touch", isPrimary: true }),
+    ),
+  );
+
 const mount = async (points: ReadonlyArray<Point>, max = 10) => {
   const host = document.body.appendChild(document.createElement("div"));
   await act(async () =>
@@ -102,6 +109,35 @@ describe("a sparkline", () => {
     expect(tip()?.style.left).toBe(`${400 + 8}px`);
     expect(tip()?.textContent).toContain(`t${END - 30_000}`);
     await resize(DOMRect.fromRect({ x: 500, y: 0, width: 400, height: 100 }));
+    expect(tip()).toBeUndefined();
+  });
+
+  it("leaves the sample a finger was lifted from picked until a press ends elsewhere", async () => {
+    const { chart } = await mount([
+      { at: END - 40_000, value: 3 },
+      { at: END - 20_000, value: 5 },
+    ]);
+    document.elementFromPoint = () => chart;
+    await touch(chart, "pointerdown", 200);
+    await touch(chart, "pointermove", 400);
+    await touch(chart, "pointerup", 400);
+    await touch(chart, "pointerleave", 400);
+    expect(tip()?.textContent).toBe(`t${END - 20_000}CPU 5`);
+
+    // A scroll that happens to start on the chart is not a pick.
+    await touch(chart, "pointerdown", 200);
+    expect(tip()?.textContent).toBe(`t${END - 40_000}CPU 3`);
+    await touch(chart, "pointercancel", 200);
+    expect(tip()?.textContent).toBe(`t${END - 20_000}CPU 5`);
+
+    document.elementFromPoint = () => document.body;
+    await act(async () => globalThis.dispatchEvent(new Event("scroll")));
+    expect(tip()).toBeUndefined();
+    document.elementFromPoint = () => chart;
+    await act(async () => globalThis.dispatchEvent(new Event("scroll")));
+    expect(tip()?.textContent).toBe(`t${END - 20_000}CPU 5`);
+
+    await touch(document.body, "pointerup", 10);
     expect(tip()).toBeUndefined();
   });
 });
