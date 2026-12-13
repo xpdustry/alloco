@@ -3022,9 +3022,12 @@ test(
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
     await expect(page.getByRole("button", { name: "New build", exact: true })).toBeFocused();
-    await expect(
-      page.getByRole("button", { name: new RegExp(`View log for .*${repo}`, "u") }),
-    ).toBeVisible();
+    const row = page.getByRole("button", { name: new RegExp(`View log for .*${repo}`, "u") });
+    await row.press("Enter");
+    await expect(sheet).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    await expect(row).toBeFocused();
   },
 );
 

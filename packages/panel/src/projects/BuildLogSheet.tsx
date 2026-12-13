@@ -1,6 +1,6 @@
 import { Bytes } from "@alloco/contract/pure";
 import { GitBranch } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   isActive,
@@ -281,9 +281,15 @@ export function BuildLogSheet({
   readonly onStarted: (id: string) => void;
 }) {
   const state = BUILD_STATES[build.state];
+  // Focusing Copy commit opens its tooltip, which consumes the first Escape.
+  const sheet = useRef<HTMLDivElement>(null);
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-3xl pointer-coarse:[&>[data-slot=sheet-close]]:top-1.5 pointer-coarse:[&>[data-slot=sheet-close]]:right-1.5 pointer-coarse:[&>[data-slot=sheet-close]]:size-10">
+      <SheetContent
+        ref={sheet}
+        initialFocus={sheet}
+        className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-3xl pointer-coarse:[&>[data-slot=sheet-close]]:top-1.5 pointer-coarse:[&>[data-slot=sheet-close]]:right-1.5 pointer-coarse:[&>[data-slot=sheet-close]]:size-10"
+      >
         <SheetHeader className="shrink-0 pt-3 pr-12 pb-1">
           <SheetTitle className="flex items-center gap-2">
             <span className="min-w-0 truncate">{sourceName(build.repository)}</span>
