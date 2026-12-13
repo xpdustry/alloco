@@ -35,7 +35,10 @@ export function Bar({
       aria-hidden
     >
       <span
-        className={cn("absolute inset-y-0 left-0 rounded-full", usageBarTone(part, quiet))}
+        className={cn(
+          "absolute inset-y-0 left-0 rounded-full transition-all duration-500 ease-out motion-reduce:transition-none",
+          usageBarTone(part, quiet),
+        )}
         style={{ width: `${Math.min(100, Math.max(0, part) * 100)}%` }}
       />
     </span>

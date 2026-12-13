@@ -593,7 +593,7 @@
   height: var(--collapsible-panel-height);
   overflow: hidden;
   transition:
-    height 0.2s ease-out,
+    height 0.24s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.2s ease-out;
   &[data-starting-style],
   &[data-ending-style] {
@@ -602,6 +602,20 @@
   }
   @media (prefers-reduced-motion: reduce) {
     transition: none;
+  }
+}
+
+/* Rows a panel reveals settle one after another (`--follow`), leading the eye down the list. */
+@utility follow-in {
+  animation: follow-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--follow, 0) * 22ms) backwards;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+@keyframes follow-in {
+  from {
+    opacity: 0;
+    translate: 0 -0.625rem;
   }
 }
 

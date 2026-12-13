@@ -1,16 +1,16 @@
+import { Collapsible } from "@base-ui/react/collapsible";
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
   ArrowRight,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   Folder,
   FolderPlus,
   Pin,
   Plus,
   TriangleAlert,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import { AlertsBell } from "../alerts/AlertsBell.tsx";
 import type { Schemas } from "../api/client.ts";
@@ -22,6 +22,7 @@ import { lookOf, useLooks, type Look } from "../projects/look.ts";
 import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { ProjectMenu } from "../projects/ProjectMenu.tsx";
 import { cn } from "../ui/cn.ts";
+import { followGrowth } from "../ui/followGrowth.ts";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ScreenHeading } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -29,7 +30,7 @@ import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
 import { SidebarTrigger } from "../ui/shadcn/sidebar.tsx";
-import { Spinner } from "../ui/shadcn/spinner.tsx";
+import { Skeleton } from "../ui/shadcn/skeleton.tsx";
 import { STATUS_HIGHLIGHT, STATUS_TEXT, StatusDot } from "../ui/StatusDot.tsx";
 import { Bar, usageValueTone } from "../ui/Usage.tsx";
 import { KindTile, needsAttention, unitView } from "../units/UnitState.tsx";
@@ -69,17 +70,21 @@ const incidentsOf = (summaries: ReadonlyArray<Summary>): ReadonlyArray<Incident>
     .toSorted((a, b) => Number(b.tone === "danger") - Number(a.tone === "danger"));
 
 function BannerCounts({ summaries }: { readonly summaries: ReadonlyArray<Summary> }) {
-  const reads = Map.groupBy(summaries, (summary) => summary.read);
-  if (reads.has("loading")) return "Loading servers…";
-  const failed = reads.get("failed")?.length ?? 0;
+  const failed = summaries.filter((summary) => summary.read === "failed").length;
+  const loading = summaries.filter((summary) => summary.read === "loading").length;
   const total = summaries.reduce((sum, summary) => sum + summary.units.length, 0);
   const running = summaries.reduce((sum, summary) => sum + summary.running, 0);
-  if (total === 0 && failed === 0) return "No servers yet";
+  if (total === 0 && failed === 0 && loading === 0) return "No servers yet";
   return (
     <>
       {total > 0 ? (
         <span>
           {running} of {total} running
+        </span>
+      ) : null}
+      {loading > 0 ? (
+        <span className="text-foreground/75">
+          {loading} {loading === 1 ? "project" : "projects"} still loading
         </span>
       ) : null}
       {failed > 0 ? (
@@ -101,48 +106,54 @@ function IncidentStrip({
   readonly incidents: ReadonlyArray<Incident>;
 }) {
   const [showAll, setShowAll] = useState(false);
-  if (incidents.length === 0) return null;
-  const visible = showAll ? incidents : incidents.slice(0, MAX_SHOWN_INCIDENTS);
-  const hidden = incidents.length - visible.length;
+  const rest = incidents.slice(MAX_SHOWN_INCIDENTS);
   return (
-    <section aria-label="Incidents">
-      {visible.map((incident) => (
-        <Link
-          key={incident.unit.id}
-          to={paths.server(org, incident.unit.id)}
-          className={cn(
-            "flex min-h-14 w-full items-center gap-3 border-b px-4 py-3 text-left focus-ring-inset transition-colors",
-            incident.tone === "danger"
-              ? "border-destructive/30 bg-destructive/12 text-destructive-foreground active:bg-destructive/20"
-              : "border-attention/30 bg-attention/12 text-attention active:bg-attention/20",
-          )}
-        >
-          <TriangleAlert aria-hidden className="size-4.5 shrink-0" />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm">
-              <span className="font-semibold">{incident.unit.name}</span>{" "}
-              <span className="font-normal opacity-90">{incident.detail}</span>
-            </div>
-            <div className="mt-0.5 truncate text-xs text-foreground/75">
-              {incident.project.name}
-            </div>
-          </div>
-          <span className="shrink-0 text-xs font-medium">Inspect</span>
-          <ChevronRight aria-hidden className="size-4 shrink-0" />
-        </Link>
-      ))}
-      {incidents.length > MAX_SHOWN_INCIDENTS ? (
-        <button
-          type="button"
-          onClick={() => setShowAll((open) => !open)}
-          className="flex min-h-10 w-full items-center justify-center gap-1.5 border-b border-attention/25 bg-attention/8 px-4 text-xs font-medium text-attention focus-ring-inset active:bg-attention/15"
-        >
-          {showAll
-            ? "Show fewer incidents"
-            : `Show ${hidden} more ${hidden === 1 ? "incident" : "incidents"}`}
-        </button>
-      ) : null}
-    </section>
+    <Collapsible.Root open={incidents.length > 0}>
+      <Collapsible.Panel render={<section aria-label="Incidents" />} className="collapsible-panel">
+        {incidents.slice(0, MAX_SHOWN_INCIDENTS).map((incident) => (
+          <IncidentRow key={incident.unit.id} org={org} incident={incident} />
+        ))}
+        {rest.length > 0 ? (
+          <Collapsible.Root open={showAll} onOpenChange={setShowAll}>
+            <Collapsible.Panel className="collapsible-panel">
+              {rest.map((incident) => (
+                <IncidentRow key={incident.unit.id} org={org} incident={incident} />
+              ))}
+            </Collapsible.Panel>
+            <Collapsible.Trigger className="flex min-h-10 w-full items-center justify-center gap-1.5 border-b border-attention/25 bg-attention/8 px-4 text-xs font-medium text-attention focus-ring-inset active:bg-attention/15">
+              {showAll
+                ? "Show fewer incidents"
+                : `Show ${rest.length} more ${rest.length === 1 ? "incident" : "incidents"}`}
+            </Collapsible.Trigger>
+          </Collapsible.Root>
+        ) : null}
+      </Collapsible.Panel>
+    </Collapsible.Root>
+  );
+}
+
+function IncidentRow({ org, incident }: { readonly org: string; readonly incident: Incident }) {
+  return (
+    <Link
+      to={paths.server(org, incident.unit.id)}
+      className={cn(
+        "flex min-h-14 w-full items-center gap-3 border-b px-4 py-3 text-left focus-ring-inset transition-colors",
+        incident.tone === "danger"
+          ? "border-destructive/30 bg-destructive/12 text-destructive-foreground active:bg-destructive/20"
+          : "border-attention/30 bg-attention/12 text-attention active:bg-attention/20",
+      )}
+    >
+      <TriangleAlert aria-hidden className="size-4.5 shrink-0" />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm">
+          <span className="font-semibold">{incident.unit.name}</span>{" "}
+          <span className="font-normal opacity-90">{incident.detail}</span>
+        </div>
+        <div className="mt-0.5 truncate text-xs text-foreground/75">{incident.project.name}</div>
+      </div>
+      <span className="shrink-0 text-xs font-medium">Inspect</span>
+      <ChevronRight aria-hidden className="size-4 shrink-0" />
+    </Link>
   );
 }
 
@@ -150,10 +161,13 @@ function MeterTrack({
   label,
   used,
   held,
+  waiting,
 }: {
   readonly label: string;
   readonly used: number;
   readonly held: number;
+  /** Servers run but none has reported yet. */
+  readonly waiting: boolean;
 }) {
   const part = held > 0 ? used / held : 0;
   return (
@@ -161,7 +175,7 @@ function MeterTrack({
       <div className="flex items-center justify-between gap-1">
         <span className="text-muted-foreground">{label}</span>
         <span className={cn("font-mono", usageValueTone(part))}>
-          {held > 0 ? `${Math.round(part * 100)}%` : "Off"}
+          {waiting ? "–" : held > 0 ? `${Math.round(part * 100)}%` : "Off"}
         </span>
       </div>
       <Bar part={part} quiet className="h-1 bg-foreground/15" />
@@ -169,11 +183,18 @@ function MeterTrack({
   );
 }
 
+/** Each revealed row starts a moment after the one above it, up to a screenful. */
+const followAt = (index: number): CSSProperties & Readonly<Record<"--follow", number>> => ({
+  "--follow": Math.min(index, 8),
+});
+
 function FleetServer({
   org,
   unit,
   needle,
+  index,
 }: {
+  readonly index: number;
   readonly org: string;
   readonly unit: Unit;
   readonly needle: string;
@@ -186,9 +207,10 @@ function FleetServer({
     <Link
       to={paths.server(org, unit.id)}
       className={cn(
-        "flex min-h-13 items-center gap-3 py-2.5 pr-4 pl-6 focus-ring-inset active:bg-accent",
+        "flex min-h-13 follow-in items-center gap-3 py-2.5 pr-4 pl-6 focus-ring-inset active:bg-accent",
         STATUS_HIGHLIGHT[view.tone],
       )}
+      style={followAt(index)}
     >
       <KindTile
         unit={unit}
@@ -241,19 +263,22 @@ function MobileProjectRow({
   const { project, units, pulse } = summary;
   const attention = units.some(needsAttention);
   const panelId = `project-panel-${project.id}`;
+  const row = useRef<HTMLDivElement>(null);
   const visibleUnits = only === undefined ? units : units.filter((unit) => only.has(unit.id));
 
   return (
-    <div className="min-w-0">
-      <div className={cn("transition-colors", expanded && "bg-card")}>
+    <Collapsible.Root
+      ref={row}
+      open={expanded}
+      onOpenChange={(open) => {
+        onToggle();
+        if (open && row.current !== null) followGrowth(row.current);
+      }}
+      className="min-w-0"
+    >
+      <div className={cn("transition-colors duration-200", expanded && "bg-card")}>
         <div className="relative">
-          <button
-            type="button"
-            aria-expanded={expanded}
-            aria-controls={expanded ? panelId : undefined}
-            onClick={onToggle}
-            className="block w-full min-w-0 px-4 py-3 text-left focus-ring-inset active:bg-accent/40"
-          >
+          <Collapsible.Trigger className="block w-full min-w-0 px-4 py-3 text-left focus-ring-inset transition-colors active:bg-accent/40">
             <div className="flex items-center gap-2.5 pr-9">
               <ProjectIcon look={look} className="size-8.5 rounded-lg [&_svg]:size-4.5" />
               <span className="min-w-0 flex-1 truncate text-base font-semibold tracking-heading">
@@ -280,14 +305,16 @@ function MobileProjectRow({
                   {summary.running} / {units.length}
                 </span>
               ) : null}
-              {expanded ? (
-                <ChevronUp aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              ) : (
-                <ChevronDown aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              )}
+              <ChevronDown
+                aria-hidden
+                className={cn(
+                  "size-4 shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none",
+                  expanded && "rotate-180",
+                )}
+              />
             </div>
             <ProjectHealth summary={summary} only={only} />
-          </button>
+          </Collapsible.Trigger>
           <ProjectMenu
             org={org}
             project={project}
@@ -315,20 +342,144 @@ function MobileProjectRow({
           </div>
         )}
       </div>
-      {expanded ? (
-        <div id={panelId} className="divide-y border-t bg-background">
+      <Collapsible.Panel id={panelId} className="collapsible-panel bg-background">
+        <div className="divide-y border-t">
           <Link
             to={paths.project(org, project.id)}
-            className="flex min-h-11 items-center justify-between gap-2 py-2.5 pr-4 pl-6 text-xs font-medium text-muted-foreground focus-ring-inset hover:text-foreground active:bg-accent"
+            style={followAt(0)}
+            className="flex min-h-11 follow-in items-center justify-between gap-2 py-2.5 pr-4 pl-6 text-xs font-medium text-muted-foreground focus-ring-inset hover:text-foreground active:bg-accent"
           >
             <span className="truncate">Open {project.name}</span>
             <ArrowRight aria-hidden className="size-3.5 shrink-0" />
           </Link>
-          {visibleUnits.map((unit) => (
-            <FleetServer key={unit.id} org={org} unit={unit} needle={needle} />
+          {visibleUnits.map((unit, index) => (
+            <FleetServer key={unit.id} org={org} unit={unit} needle={needle} index={index + 1} />
           ))}
         </div>
-      ) : null}
+      </Collapsible.Panel>
+    </Collapsible.Root>
+  );
+}
+
+function FleetHeader({
+  name,
+  bell,
+  counts,
+}: {
+  readonly name: string | undefined;
+  readonly bell: ReactNode;
+  readonly counts: ReactNode;
+}) {
+  return (
+    <header className="border-b lake-header px-4 pt-3.5 pb-4">
+      <div className="flex min-h-10 items-center gap-2">
+        <SidebarTrigger className="-ml-1.5 size-10 shrink-0 rounded-lg bg-background/40 text-foreground backdrop-blur-xs hover:bg-background/60" />
+        <ScreenHeading className="min-w-0 flex-1 truncate text-2xl font-bold tracking-tight text-shadow-background text-shadow-sm">
+          {name ?? (
+            <>
+              <span className="sr-only">Home</span>
+              <Skeleton className="my-1 h-6 w-36 bg-foreground/15" />
+            </>
+          )}
+        </ScreenHeading>
+        <div className="size-10 shrink-0 rounded-lg bg-background/45 backdrop-blur-xs">{bell}</div>
+      </div>
+      <div className="mt-1.5 flex min-h-5 flex-wrap items-center gap-x-3 gap-y-0.5 text-sm font-medium text-foreground/90 tabular-nums text-shadow-background text-shadow-sm">
+        {counts ?? <Skeleton className="h-3.5 w-28 bg-foreground/15" />}
+      </div>
+    </header>
+  );
+}
+
+const PLACEHOLDERS = [0, 1, 2, 3, 4, 5, 6];
+
+/**
+ * Everything below the header, the size it usually ends up. Whether servers need attention decides
+ * where the rest starts, so nothing to read or press shows before that is known.
+ */
+function FleetPlaceholder() {
+  return (
+    <div role="status">
+      <span className="sr-only">Loading servers…</span>
+      <div className="flex h-15 items-center px-4 pt-3 pb-2">
+        <Skeleton className="h-4 w-20" />
+      </div>
+      <div className="px-4 pb-3">
+        <Skeleton className="h-10" />
+      </div>
+      <div className="divide-y border-y">
+        {PLACEHOLDERS.map((row) => (
+          <div key={row} className="px-4 py-3">
+            <div className="flex items-center gap-2.5">
+              <Skeleton className="size-8.5 rounded-lg" />
+              <Skeleton className={cn("h-4", row % 3 === 1 ? "w-32" : "w-24")} />
+            </div>
+            <HealthPlaceholder />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** The same screen before there is an organisation to read it from. */
+export function FleetLanding() {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col pb-8">
+      <FleetHeader name={undefined} bell={null} counts={undefined} />
+      <FleetPlaceholder />
+    </div>
+  );
+}
+
+/** Mounted once the servers are known, so the one that needs attention starts open and stays put. */
+function FleetProjects({
+  org,
+  shown,
+  needle,
+  pins,
+  person,
+}: {
+  readonly org: string;
+  readonly shown: ReadonlyArray<ShownProject>;
+  readonly needle: string;
+  readonly pins: ReadonlyArray<string>;
+  readonly person: string;
+}) {
+  const looks = useLooks();
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => {
+    const urgent = shown.find(({ summary }) => summary.units.some(needsAttention));
+    return new Set(urgent === undefined ? [] : [urgent.summary.project.id]);
+  });
+  // A search opens the projects it matched a server in. Closing one lasts until the search changes.
+  const [closed, setClosed] = useState<{ readonly needle: string; readonly ids: Set<string> }>({
+    needle,
+    ids: new Set(),
+  });
+  const closedIds = closed.needle === needle ? closed.ids : new Set<string>();
+  return (
+    <div className="divide-y border-y empty:hidden">
+      {shown.map(({ summary, only }) => {
+        const id = summary.project.id;
+        const matched = needle !== "" && only !== undefined;
+        return (
+          <MobileProjectRow
+            key={id}
+            org={org}
+            summary={summary}
+            needle={needle}
+            only={only}
+            look={lookOf(looks, id)}
+            pinned={pins.includes(id)}
+            expanded={matched ? !closedIds.has(id) : opened.has(id)}
+            onToggle={() => {
+              if (matched) setClosed({ needle, ids: closedIds.symmetricDifference(new Set([id])) });
+              else setOpened(opened.symmetricDifference(new Set([id])));
+            }}
+            onTogglePin={() => togglePin(person, id)}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -338,6 +489,7 @@ export function MobileFleet({
   orgName,
   projects,
   projectsRead,
+  revealed,
   all,
   summaries,
   shown,
@@ -352,9 +504,11 @@ export function MobileFleet({
   newServer,
 }: {
   readonly org: string;
-  readonly orgName: string;
+  readonly orgName: string | undefined;
   readonly projects: UseQueryResult<{ readonly projects: ReadonlyArray<Schemas["Project"]> }>;
   readonly projectsRead: RemoteData<ReadonlyArray<Schemas["Project"]>>;
+  /** Whether the servers are known, or have been waited for long enough. */
+  readonly revealed: boolean;
   readonly all: ReadonlyArray<Summary>;
   readonly summaries: ReadonlyArray<Summary>;
   readonly shown: ReadonlyArray<ShownProject>;
@@ -368,141 +522,124 @@ export function MobileFleet({
   readonly onCreateProject: () => void;
   readonly newServer: ReactNode;
 }) {
-  const looks = useLooks();
-  const [expandedId, setExpandedId] = useState<string | null | undefined>(undefined);
-  const [collapsedMatches, setCollapsedMatches] = useState<ReadonlySet<string>>(new Set());
-  const incidents = incidentsOf(all);
-  const defaultExpanded =
-    shown.find(({ summary }) => summary.units.some(needsAttention))?.summary.project.id ?? null;
-  const activeExpanded = expandedId === undefined ? defaultExpanded : expandedId;
-
+  // Coming back to a list already read shows it at once. Only a wait ends in a fade.
+  const [waited] = useState(!revealed);
+  if (!revealed) {
+    return (
+      <div className="flex min-w-0 flex-1 flex-col pb-8">
+        <FleetHeader name={orgName} bell={<AlertsBell org={org} />} counts={undefined} />
+        <FleetPlaceholder />
+      </div>
+    );
+  }
   return (
     <div className="flex min-w-0 flex-1 flex-col pb-8">
-      <header className="border-b lake-header px-4 pt-3.5 pb-4">
-        <div className="flex items-center gap-2">
-          <SidebarTrigger className="-ml-1.5 size-10 shrink-0 rounded-lg bg-background/40 text-foreground backdrop-blur-xs hover:bg-background/60" />
-          <ScreenHeading className="min-w-0 flex-1 truncate text-2xl font-bold tracking-tight text-shadow-background text-shadow-sm">
-            {orgName}
-          </ScreenHeading>
-          <div className="shrink-0 rounded-lg bg-background/45 backdrop-blur-xs">
-            <AlertsBell org={org} />
-          </div>
-        </div>
-        {answered(projectsRead) ? (
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-sm font-medium text-foreground/90 tabular-nums text-shadow-background text-shadow-sm">
-            <BannerCounts summaries={all} />
-          </div>
-        ) : null}
-      </header>
+      <FleetHeader
+        name={orgName}
+        bell={<AlertsBell org={org} />}
+        counts={answered(projectsRead) ? <BannerCounts summaries={all} /> : null}
+      />
+      <div className={cn(waited && "animate-in duration-300 fade-in motion-reduce:animate-none")}>
+        <IncidentStrip key={org} org={org} incidents={incidentsOf(all)} />
 
-      <IncidentStrip org={org} incidents={incidents} />
-
-      <section className="flex min-w-0 flex-col" aria-label="Projects">
-        <div className="flex items-center gap-1.5 px-4 pt-3 pb-2">
-          <h2 className="mr-auto flex items-center gap-2 text-base font-heading tracking-heading">
-            Projects
-            {summaries.length > 0 ? (
-              <span className="text-xs font-normal text-muted-foreground tabular-nums">
-                {shown.length}
-              </span>
+        <section className="flex min-w-0 flex-col" aria-label="Projects">
+          <div className="flex min-h-15 items-center gap-1.5 px-4 pt-3 pb-2">
+            <h2 className="mr-auto flex items-center gap-2 text-base font-heading tracking-heading">
+              Projects
+              {summaries.length > 0 ? (
+                <span className="text-xs font-normal text-muted-foreground tabular-nums">
+                  {shown.length}
+                </span>
+              ) : null}
+            </h2>
+            {canCreateProject && projectsRead.state !== "empty" ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="New project"
+                className="size-10 text-muted-foreground hover:text-foreground"
+                onClick={onCreateProject}
+              >
+                <FolderPlus />
+              </Button>
             ) : null}
-          </h2>
-          {canCreateProject && projectsRead.state !== "empty" ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="New project"
-              className="size-10 text-muted-foreground hover:text-foreground"
-              onClick={onCreateProject}
-            >
-              <FolderPlus />
-            </Button>
-          ) : null}
-          {newServer}
-        </div>
-
-        {summaries.length > 0 ? (
-          <div className="px-4 pb-3">
-            <QuickFilter
-              label="Filter projects and servers"
-              className="h-10 [&_button]:size-9"
-              value={query}
-              onChange={(value) => {
-                setCollapsedMatches(new Set());
-                onQueryChange(value);
-              }}
-              onOpenFirst={onOpenFirst}
-            />
+            {newServer}
           </div>
-        ) : null}
 
-        <Loaded query={projects} className="m-4">
-          {() =>
-            shown.length > 0 ? (
-              <div className="divide-y border-y">
-                {shown.map(({ summary, only }) => {
-                  const id = summary.project.id;
-                  const matched = needle !== "" && only !== undefined;
-                  const expanded = matched ? !collapsedMatches.has(id) : activeExpanded === id;
-                  const toggle = () => {
-                    if (!matched) return setExpandedId(expanded ? null : id);
-                    const next = new Set(collapsedMatches);
-                    if (expanded) next.add(id);
-                    else next.delete(id);
-                    setCollapsedMatches(next);
-                  };
-                  return (
-                    <MobileProjectRow
-                      key={id}
-                      org={org}
-                      summary={summary}
-                      needle={needle}
-                      only={only}
-                      look={lookOf(looks, id)}
-                      pinned={pins.includes(id)}
-                      expanded={expanded}
-                      onToggle={toggle}
-                      onTogglePin={() => togglePin(person, id)}
-                    />
-                  );
-                })}
-              </div>
-            ) : summaries.length > 0 ? (
-              <p className="px-4 py-8 text-center text-sm wrap-anywhere text-muted-foreground">
-                No projects or servers match “{query.trim()}”.
-              </p>
-            ) : (
-              <Empty className="px-4 py-10">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <Folder />
-                  </EmptyMedia>
-                  <EmptyTitle>No projects yet</EmptyTitle>
-                </EmptyHeader>
-                {canCreateProject ? (
-                  <Button variant="outline" onClick={onCreateProject}>
-                    <Plus />
-                    New project
-                  </Button>
-                ) : null}
-              </Empty>
-            )
-          }
-        </Loaded>
-      </section>
+          {summaries.length > 0 ? (
+            <div className="px-4 pb-3">
+              <QuickFilter
+                label="Filter projects and servers"
+                className="h-10 [&_button]:size-9"
+                value={query}
+                onChange={onQueryChange}
+                onOpenFirst={onOpenFirst}
+              />
+            </div>
+          ) : null}
+
+          <Loaded query={projects} className="m-4">
+            {() => (
+              <>
+                <FleetProjects
+                  key={org}
+                  org={org}
+                  shown={shown}
+                  needle={needle}
+                  pins={pins}
+                  person={person}
+                />
+                {shown.length > 0 ? null : summaries.length > 0 ? (
+                  <p className="px-4 py-8 text-center text-sm wrap-anywhere text-muted-foreground">
+                    No projects or servers match “{query.trim()}”.
+                  </p>
+                ) : (
+                  <Empty className="px-4 py-10">
+                    <EmptyHeader>
+                      <EmptyMedia variant="icon">
+                        <Folder />
+                      </EmptyMedia>
+                      <EmptyTitle>No projects yet</EmptyTitle>
+                    </EmptyHeader>
+                    {canCreateProject ? (
+                      <Button variant="outline" onClick={onCreateProject}>
+                        <Plus />
+                        New project
+                      </Button>
+                    ) : null}
+                  </Empty>
+                )}
+              </>
+            )}
+          </Loaded>
+        </section>
+      </div>
     </div>
+  );
+}
+
+const METERS = "mt-2 grid grid-cols-2 gap-4";
+
+/** As tall as a project's health bar and meters. */
+function HealthPlaceholder() {
+  return (
+    <>
+      <Skeleton className="mt-2.5 h-1.5 rounded-full" />
+      <div className={METERS}>
+        <Skeleton className="h-6" />
+        <Skeleton className="h-6" />
+      </div>
+    </>
   );
 }
 
 function ProjectHealth({ summary, only }: ShownProject) {
   const { units, pulse } = summary;
+  const waiting = pulse.active > 0 && pulse.reporting === 0;
   return (
     <>
       {summary.read === "loading" ? (
-        <div className="mt-2.5 flex items-center gap-2 text-xs text-muted-foreground">
-          <Spinner className="size-3.5" />
-          Loading servers…
-        </div>
+        <HealthPlaceholder />
       ) : units.length > 0 ? (
         <>
           <div aria-hidden className="mt-2.5 flex gap-1">
@@ -520,14 +657,10 @@ function ProjectHealth({ summary, only }: ShownProject) {
               );
             })}
           </div>
-          {pulse.active > 0 && pulse.reporting === 0 ? (
-            <p className="mt-2 text-xs text-muted-foreground">Waiting for metrics…</p>
-          ) : (
-            <div className="mt-2 grid grid-cols-2 gap-4">
-              <MeterTrack label="CPU" used={pulse.cpu.used} held={pulse.cpu.held} />
-              <MeterTrack label="Memory" used={pulse.memory.used} held={pulse.memory.held} />
-            </div>
-          )}
+          <div className={METERS}>
+            <MeterTrack label="CPU" {...pulse.cpu} waiting={waiting} />
+            <MeterTrack label="Memory" {...pulse.memory} waiting={waiting} />
+          </div>
         </>
       ) : summary.failure === null ? (
         <p className="mt-1.5 text-xs text-muted-foreground">No servers</p>

@@ -3,7 +3,7 @@ import { Activity, ChevronLeft, CodeXml, Globe, Pin, Plus, Users } from "lucide-
 import { useState, type ReactNode } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
-import { orgQuery, projectQuery, unitsQuery } from "../api/catalog.ts";
+import { orgQuery, unitsQuery, useProject } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { operationsQuery } from "../api/operations.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
@@ -432,7 +432,14 @@ function ProjectView({
           navigation={navigation}
         />
       )}
-      <div className={mobile ? "flex min-w-0 flex-1 flex-col gap-2" : "contents"}>
+      <div
+        key={moreOpen ? "more" : tab}
+        className={
+          mobile
+            ? "flex min-w-0 flex-1 animate-in flex-col gap-2 duration-200 fade-in motion-reduce:animate-none"
+            : "contents"
+        }
+      >
         {moreOpen ? (
           <MobileSectionList
             label="More project sections"
@@ -458,7 +465,7 @@ export function ProjectPage({
   readonly project: string;
   readonly tab: ProjectTab;
 }) {
-  const snapshot = useQuery(projectQuery(project));
+  const snapshot = useProject(org, project);
   return (
     <Loaded query={snapshot} className="m-8">
       {({ project: loaded }) => <ProjectView org={org} project={loaded} tab={tab} />}

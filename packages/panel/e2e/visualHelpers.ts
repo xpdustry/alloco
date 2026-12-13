@@ -118,7 +118,10 @@ export const waitUntilSettled = async (page: Page) => {
   await page.evaluate(async () => {
     await document.fonts.ready;
   });
-  await expect(page.locator('main [data-slot="spinner"]')).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.locator('main [data-slot="spinner"], main [data-slot="skeleton"]')).toHaveCount(
+    0,
+    { timeout: 15_000 },
+  );
   await page.evaluate(
     () =>
       new Promise<void>((resolve) => {

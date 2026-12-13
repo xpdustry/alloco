@@ -1,3 +1,4 @@
+import { Collapsible } from "@base-ui/react/collapsible";
 import { useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import {
@@ -8,6 +9,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   type ReactNode,
 } from "react";
 
@@ -18,6 +20,7 @@ import { useAwaitedStream, useLiveness } from "../api/events.ts";
 import { refused } from "../api/problem.ts";
 import { whileFailing } from "../api/queryClient.ts";
 import { Home } from "../home/Home.tsx";
+import { FleetLanding } from "../home/MobileFleet.tsx";
 import { ORG_TAB_LABELS } from "../org/tabs.ts";
 import { ProjectPage } from "../projects/ProjectPage.tsx";
 import { AllocoLogo } from "../ui/AllocoLogo.tsx";
@@ -126,8 +129,11 @@ function OrgStream({ org }: { readonly org: string }) {
 }
 
 function Root({ org }: { readonly org: string | null }) {
+  const orgs = useQuery(orgsQuery);
+  const mobile = useIsMobile();
+  if (mobile && orgs.isPending) return org === null ? <FleetLanding /> : <Home org={org} />;
   return (
-    <Loaded query={useQuery(orgsQuery)} className="m-6">
+    <Loaded query={orgs} className="m-6">
       {() =>
         org === null ? (
           <EmptyState icon="folder" title="You're not in an organisation yet" className="py-24">
@@ -226,6 +232,21 @@ const screenKey = (route: Route) =>
     .filter(([key]) => key !== "tab")
     .join("|");
 
+/** How far down Fleet, project, server a screen sits. */
+const depthOf = (key: string) => ["project|", "server|"].findIndex((at) => key.startsWith(at)) + 1;
+
+/** Going deeper slides a phone's new screen in from the right, coming back from the left. */
+const enterScreen = (screen: HTMLElement, direction: number) => {
+  if (globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  screen.animate(
+    [
+      { opacity: 0, translate: `${direction * 1.5}rem 0` },
+      { opacity: 1, translate: "0 0" },
+    ],
+    { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+  );
+};
+
 const PENDING_LINE = (
   <div
     aria-hidden
@@ -270,6 +291,33 @@ function LiveNotice() {
   return <LivePill state={live.state} since={live.since} />;
 }
 
+/** A stream that opens within this needs no notice. */
+const QUICK_MS = 1_000;
+
+/** The phone's strip takes a line of its own, so it waits out a quick reconnect before opening. */
+function MobileLiveNotice() {
+  const live = useLiveness();
+  const cut = live.state !== "live" && !(live.state === "connecting" && live.since === null);
+  const [shown, setShown] = useState(false);
+  if (!cut && shown) setShown(false);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- times how long the connection has been cut, which nothing else on the page re-renders for.
+  useEffect(() => {
+    if (!cut) return;
+    const timer = setTimeout(() => setShown(true), QUICK_MS);
+    return () => clearTimeout(timer);
+  }, [cut]);
+  // Keeps its last words while it slides shut.
+  const [last, setLast] = useState(live);
+  if (cut && last !== live) setLast(live);
+  return (
+    <Collapsible.Root open={cut && shown} className="shrink-0">
+      <Collapsible.Panel className="collapsible-panel">
+        {last.state === "live" ? null : <LivePill state={last.state} since={last.since} />}
+      </Collapsible.Panel>
+    </Collapsible.Root>
+  );
+}
+
 function CrumbLabel({ crumb, last }: { readonly crumb: Crumb; readonly last: boolean }) {
   if (last) return <BreadcrumbPage className="truncate">{crumb.label}</BreadcrumbPage>;
   return crumb.to === undefined ? (
@@ -284,12 +332,15 @@ function CrumbLabel({ crumb, last }: { readonly crumb: Crumb; readonly last: boo
 function MobileTopBar({
   route,
   org,
+  locating,
   name,
   current,
   pending,
 }: {
   readonly route: Route;
   readonly org: string | null;
+  /** Whether the list of organisations is still out, so `org` may yet be found. */
+  readonly locating: boolean;
   readonly name: string | undefined;
   readonly current: string;
   readonly pending: boolean;
@@ -299,14 +350,14 @@ function MobileTopBar({
     route.page === "recipe" ||
     route.page === "new-server" ||
     route.page === "home" ||
-    (route.page === "root" && org !== null) ||
+    (route.page === "root" && (org !== null || locating)) ||
     route.page === "project" ||
     route.page === "server"
   ) {
     return (
       <>
         <title>{`${current} - alloco`}</title>
-        <LiveNotice />
+        <MobileLiveNotice />
         {pending ? <div className="relative">{PENDING_LINE}</div> : null}
       </>
     );
@@ -339,7 +390,7 @@ function MobileTopBar({
         {org === null ? null : <AlertsBell org={org} />}
         {pending ? PENDING_LINE : null}
       </header>
-      <LiveNotice />
+      <MobileLiveNotice />
     </>
   );
 }
@@ -359,7 +410,16 @@ function TopBar({
   const name = orgs.data?.organisations.find((each) => each.id === org)?.name;
   const current = place.at(-1)?.label ?? sectionOf(route.page, route);
   if (mobile)
-    return <MobileTopBar route={route} org={org} name={name} current={current} pending={pending} />;
+    return (
+      <MobileTopBar
+        route={route}
+        org={org}
+        locating={orgs.isPending}
+        name={name}
+        current={current}
+        pending={pending}
+      />
+    );
   return (
     <header className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur md:rounded-t-xl">
       <title>{`${current} - alloco`}</title>
@@ -458,7 +518,9 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
   const route = parseRoute(path);
   const shown = parseRoute(shownPath);
   const orgs = useQuery(orgsQuery);
-  const fallback = orgOr(orgs.data?.organisations, useLastOrg());
+  const last = useLastOrg();
+  // Start from the organisation visited last rather than waiting for the list to confirm it.
+  const fallback = orgs.isPending ? last : orgOr(orgs.data?.organisations, last);
   const org = "org" in route ? route.org : fallback;
   const shownOrg = "org" in shown ? shown.org : fallback;
   const visited = "org" in route ? route.org : null;
@@ -485,9 +547,11 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- hands focus to the new screen's heading once it commits, never on first load.
   useLayoutEffect(() => {
     if (focusedKey.current === shownKey || screen.current === null) return;
+    const deeper = depthOf(shownKey) - depthOf(focusedKey.current);
     focusedKey.current = shownKey;
     focusPageHeading(screen.current);
-  }, [shownKey, focusedKey]);
+    if (mobile) enterScreen(screen.current, Math.sign(deeper));
+  }, [shownKey, focusedKey, mobile]);
   return (
     <MeContext value={me}>
       <SidebarProvider defaultOpen={sidebarOpenAtLoad()} className="h-dvh overflow-hidden">
@@ -515,7 +579,9 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
                 </div>
               </ScrollArea>
             </main>
-            {mobile && shownOrg !== null ? <MobileNavigation route={shown} org={shownOrg} /> : null}
+            {mobile && (shownOrg !== null || (orgs.isPending && shown.page === "root")) ? (
+              <MobileNavigation route={shown} org={shownOrg} />
+            ) : null}
           </SidebarInset>
         </ServerJump>
         <Palette org={org} />

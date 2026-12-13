@@ -363,7 +363,8 @@ function Transfer({
   );
 }
 
-const CHART = "h-8 @xl:h-10";
+/** On a phone, tall enough for a finger. */
+const CHART = "h-11 md:h-8 md:@xl:h-10";
 
 /** What a card's chart area says while it has nothing to draw. */
 function Quiet({ children }: { readonly children: ReactNode }) {
@@ -728,6 +729,7 @@ export function Overview({
   unit,
   range,
   consoleAllowed,
+  consolePending = false,
   mobile = false,
   backupsShown = false,
   backupsAllowed = false,
@@ -737,6 +739,8 @@ export function Overview({
   readonly unit: Unit;
   readonly range: Range;
   readonly consoleAllowed: boolean;
+  /** Whether that is still being checked: the phone's preview keeps its place meanwhile. */
+  readonly consolePending?: boolean;
   readonly mobile?: boolean;
   readonly backupsShown?: boolean;
   readonly backupsAllowed?: boolean;
@@ -761,8 +765,8 @@ export function Overview({
           {alerts}
         </div>
         <Usage unit={unit} range={range} flat />
-        {consoleAllowed && pinned ? (
-          <MobileConsolePreview key={unit.id} org={org} unit={unit} />
+        {(consoleAllowed || consolePending) && pinned ? (
+          <MobileConsolePreview key={unit.id} org={org} unit={unit} pending={consolePending} />
         ) : null}
         <MobileOverviewLinks
           org={org}

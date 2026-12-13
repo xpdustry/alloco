@@ -141,6 +141,105 @@ test(
   },
 );
 
+test("lands on Fleet in one step, however late each read answers @mobile", async ({ page }) => {
+  test.skip(!isCompactViewport(page), "the desktop home keeps its tiles");
+  await page.addInitScript(() => {
+    const shifts: Array<number> = [];
+    Object.assign(window, { shifts });
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) if ("value" in entry) shifts.push(Number(entry.value));
+    }).observe({ type: "layout-shift", buffered: true });
+  });
+  let reads = 0;
+  await page.route("**/v1/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname.includes("events")) return route.continue();
+    reads += 1;
+    const late = 100 + ((reads * 137) % 300);
+    const answer = await route.fetch();
+    // A server that needs attention adds an incident and opens its project: the worst case.
+    const body = pathname.endsWith("/units")
+      ? (await answer.text()).replace('"observedState":"running"', '"observedState":"halted"')
+      : await answer.body();
+    await new Promise((resolve) => setTimeout(resolve, late));
+    await route.fulfill({ response: answer, body });
+  });
+  await page.goto("/");
+  const incidents = page.getByRole("region", { name: "Incidents" });
+  await expect(incidents.getByRole("link")).toHaveCount(1);
+  await expect(page.getByRole("link", { name: "Open survival", exact: true })).toBeVisible();
+  await waitUntilSettled(page);
+  const moved = await page.evaluate(() =>
+    (window as unknown as { shifts: ReadonlyArray<number> }).shifts.reduce((a, b) => a + b, 0),
+  );
+  expect(moved, "cumulative layout shift").toBeLessThan(0.01);
+  await page.unrouteAll({ behavior: "wait" });
+});
+
+test("scrolls a project's servers into view as they open @mobile", async ({ page }) => {
+  test.skip(!isCompactViewport(page), "desktop projects do not unfold");
+  await page.setViewportSize({ width: 390, height: 420 });
+  await page.goto("/");
+  const project = page.getByRole("main").getByRole("button", { name: /^survival\b/u });
+  await waitUntilSettled(page);
+  if ((await project.getAttribute("aria-expanded")) === "true") await project.click();
+  await expect(project).toHaveAttribute("aria-expanded", "false");
+  await project.click();
+  await expect(page.getByRole("link", { name: /^paper\b/u })).toBeInViewport({ ratio: 1 });
+  await expect(project).toBeInViewport();
+});
+
+test("keeps a chart's reading where a finger left it @mobile", async ({ page }) => {
+  test.skip(!isCompactViewport(page), "a mouse hovers instead");
+  const places = await seededPlaces(page);
+  const paper = await page.evaluate(async (project) => {
+    const response = await fetch(`/v1/projects/${project}/units`);
+    const { units } = (await response.json()) as {
+      readonly units: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+    };
+    return units.find((unit) => unit.name === "paper")!.id;
+  }, places.projectPath.split("/").at(-1));
+  await page.goto(`${places.orgPath}/servers/${paper}`);
+  const chart = page.getByRole("img", { name: /^CPU usage/u });
+  const tip = page.locator("[data-slot=chart-tip]");
+  const session = await page.context().newCDPSession(page);
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
+    session.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+    });
+
+  // Both an hour at rest and a live minute, whose clock never stops.
+  for (const range of ["1h", "1m"]) {
+    await page.getByRole("combobox").first().click();
+    await page.getByRole("option", { name: range, exact: true }).click();
+    await expect(chart).toBeVisible({ timeout: 15_000 });
+    const box = await boxOf(chart);
+    const y = box.y + box.height / 2;
+    await touch("touchStart", box.x + box.width - 60, y);
+    await touch("touchMove", box.x + box.width - 30, y);
+    await touch("touchMove", box.x + box.width - 4, y - 60);
+    await touch("touchEnd");
+    await expect(tip).toHaveCount(1);
+    const at = await tip.locator("div").first().textContent();
+    const shown = await boxOf(tip);
+    expect(shown.y + shown.height, "the reading clears the finger").toBeLessThan(box.y);
+    expect(shown.x).toBeGreaterThanOrEqual(0);
+    expect(shown.x + shown.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+
+    if (range === "1m") {
+      // The picked sample moves left with the line rather than sliding along it.
+      const marker = chart.locator(":scope > div").last();
+      const left = () => marker.evaluate((node: HTMLElement) => Number.parseFloat(node.style.left));
+      const from = await left();
+      await expect.poll(left).toBeLessThan(from);
+    }
+    await expect(tip.locator("div").first()).toHaveText(at ?? "");
+    await page.getByRole("main").getByRole("heading", { level: 1 }).tap();
+    await expect(tip).toHaveCount(0);
+  }
+});
+
 test(
   "honours reduced motion and keeps small vector brand visuals stable",
   { tag: "@mobile" },

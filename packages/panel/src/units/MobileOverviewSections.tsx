@@ -13,6 +13,7 @@ import { interactive } from "../console/LogView.tsx";
 import { summarize } from "../history/timeline.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
+import { cn } from "../ui/cn.ts";
 import { Time } from "../ui/Time.tsx";
 import { isActive } from "./UnitState.tsx";
 
@@ -37,11 +38,22 @@ const useLatestSavedRun = (unit: string, enabled: boolean) => {
   return first.runs.find((run) => run.exitedAt !== null && run.hasLogs);
 };
 
-/** Compact flat console/logs preview for mobile Overview (mount only when console.read is granted). */
-export function MobileConsolePreview({ org, unit }: { readonly org: string; readonly unit: Unit }) {
+/**
+ * Compact flat console/logs preview for mobile Overview. Mount it only when console.read is granted
+ * or `pending`, when it holds the preview's place without reading anything.
+ */
+export function MobileConsolePreview({
+  org,
+  unit,
+  pending,
+}: {
+  readonly org: string;
+  readonly unit: Unit;
+  readonly pending: boolean;
+}) {
   const active = isActive(unit.observedState);
   const title = active ? (interactive(unit) ? "Console" : "Logs") : "Last run";
-  const saved = useLatestSavedRun(unit.id, !active);
+  const saved = useLatestSavedRun(unit.id, !active && !pending);
   if (!active && !saved) return null;
   const path = paths.server(org, unit.id, "console");
   return (
@@ -56,16 +68,23 @@ export function MobileConsolePreview({ org, unit }: { readonly org: string; read
           <ArrowUpRight className="size-3.5" aria-hidden />
         </Link>
       </div>
-      {active ? <LivePreview unit={unit.id} /> : null}
+      {!active ? null : pending ? (
+        <div className={cn(PREVIEW, "text-muted-foreground")}>Connecting…</div>
+      ) : (
+        <LivePreview unit={unit.id} />
+      )}
     </section>
   );
 }
+
+/** As tall empty as full, so the rows below stay where they are while lines come in. */
+const PREVIEW = "h-33.5 px-4 pb-3.5 text-xs";
 
 function LivePreview({ unit }: { readonly unit: string }) {
   const { lines, holes, status, notice } = useConsole(unit);
   const rows = rowsOf(lines, holes).slice(-PREVIEW_LINES);
   return (
-    <div className="flex flex-col gap-1 px-4 pb-3.5 font-mono text-xs leading-relaxed">
+    <div className={cn(PREVIEW, "flex flex-col gap-1 font-mono leading-relaxed")}>
       {status.kind === "closed" ? (
         <p role="status" className="font-sans text-xs text-warning-foreground">
           {CLOSED_REASON[status.reason]}
@@ -75,7 +94,7 @@ function LivePreview({ unit }: { readonly unit: string }) {
           <p>{status.kind === "connecting" ? "Connecting…" : "No output yet"}</p>
         </div>
       ) : (
-        <div className="flex max-h-30 flex-col justify-end overflow-hidden [&>*]:shrink-0">
+        <div className="flex min-h-0 flex-1 animate-in flex-col justify-end overflow-hidden duration-200 fade-in motion-reduce:animate-none [&>*]:shrink-0">
           {rows.map((row) =>
             row.kind === "line" ? (
               <ConsoleLineRow key={row.line.seq} line={row.line} wrap stamps />

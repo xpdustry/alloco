@@ -177,13 +177,27 @@ export function ServerJump({
 const slot =
   "flex min-h-11 flex-1 flex-col items-center justify-center gap-1 text-xs font-medium text-muted-foreground focus-ring-inset aria-[current=page]:text-brand [&_svg]:size-5";
 
-export function MobileNavigation({ org, route }: Location) {
+export function MobileNavigation({
+  org,
+  route,
+}: Omit<Location, "org"> & {
+  /** `null` until the first visit finds an organisation: the bar shows, its links wait. */
+  readonly org: string | null;
+}) {
   const jump = useServerJump();
   const home = route.page === "root" || route.page === "home" || route.page === "project";
   if (!home && route.page !== "history" && route.page !== "recipes") return null;
   return (
-    <nav aria-label="Main" className="flex shrink-0 border-t bg-card px-1 mobile-dock">
-      <Link className={slot} aria-current={home ? "page" : undefined} to={paths.home(org)}>
+    <nav
+      aria-label="Main"
+      inert={org === null}
+      className="flex shrink-0 border-t bg-card px-1 mobile-dock"
+    >
+      <Link
+        className={slot}
+        aria-current={home ? "page" : undefined}
+        to={org === null ? "/" : paths.home(org)}
+      >
         <Layers />
         Fleet
       </Link>
@@ -198,7 +212,7 @@ export function MobileNavigation({ org, route }: Location) {
       <Link
         className={slot}
         aria-current={route.page === "history" ? "page" : undefined}
-        to={paths.history(org)}
+        to={org === null ? "/" : paths.history(org)}
       >
         <Activity />
         Activity

@@ -1,9 +1,15 @@
-import { infiniteQueryOptions, queryOptions, useQuery } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 
 import { showing } from "../navigation/router.ts";
 import { toast } from "../ui/Toaster.tsx";
 import { useCapability } from "./capabilities.ts";
 import { api, dropListed, read, send, useAction, type Schemas } from "./client.ts";
+import { readsGone } from "./gone.ts";
 import { keys, roots } from "./keys.ts";
 import type { Based, SeenRevision } from "./seen.ts";
 
@@ -76,6 +82,20 @@ export const projectQuery = (project: string) =>
       ),
   });
 
+/** Shows the project as the organisation's list last had it until its own read answers. */
+export const useProject = (org: string, project: string) => {
+  const client = useQueryClient();
+  return useQuery({
+    ...projectQuery(project),
+    placeholderData: () => {
+      if (readsGone(client, keys.project(project))) return undefined;
+      const list = client.getQueryData(projectsQuery(org).queryKey);
+      const found = list?.projects.find((each) => each.id === project);
+      return list && found && { cursor: list.cursor, project: found };
+    },
+  });
+};
+
 export const useCreateProject = (org: string) =>
   useAction(
     (name: string) =>
@@ -126,6 +146,23 @@ export const unitQuery = (unit: string) =>
     queryFn: ({ signal }) =>
       read(api.GET("/v1/units/{unitId}", { params: { path: { unitId: unit } }, signal })),
   });
+
+/** Shows the server as its project's list last had it until its own read answers. */
+export const useUnit = (unit: string) => {
+  const client = useQueryClient();
+  return useQuery({
+    ...unitQuery(unit),
+    placeholderData: () => {
+      if (readsGone(client, keys.unit(unit))) return undefined;
+      const lists = client.getQueriesData<Schemas["UnitList"]>({ queryKey: roots.unitLists });
+      for (const [, list] of lists) {
+        const found = list?.units.find((each) => each.id === unit);
+        if (list && found) return { cursor: list.cursor, unit: found };
+      }
+      return undefined;
+    },
+  });
+};
 
 export const useCreateUnit = (project: string) =>
   useAction(

@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { Folder, FolderPlus, Plus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useCapabilities, useCapability } from "../api/capabilities.ts";
-import { orgQuery } from "../api/catalog.ts";
+import { orgQuery, orgsQuery } from "../api/catalog.ts";
 import { useSampleHistories } from "../api/events.ts";
 import { answered } from "../api/remote.ts";
 import { useMe } from "../navigation/me.ts";
@@ -86,22 +86,20 @@ function FirstServer({ org }: { readonly org: string }) {
 
 function NewServer({
   org,
-  rows,
-  loaded,
+  allowed,
+  first,
   compact = false,
 }: {
   readonly org: string;
-  readonly rows: ReadonlyArray<ProjectUnits>;
-  readonly loaded: boolean;
+  /** The projects this person may create a server in. */
+  readonly allowed: ReadonlyArray<ProjectUnits>;
+  /** Whether there is no project yet to put a server in. */
+  readonly first: boolean;
   readonly compact?: boolean;
 }) {
   const looks = useLooks();
-  const gates = useCapabilities(
-    rows.map((row) => ({ action: "unit.create", targets: { project: row.project.id } })),
-  );
-  const allowed = rows.filter((_, index) => gates[index]?.allowed === true);
   const [only] = allowed;
-  if (loaded && rows.length === 0) return <FirstServer org={org} />;
+  if (first) return <FirstServer org={org} />;
   if (only === undefined) return null;
   const triggerProps = compact
     ? ({
@@ -207,13 +205,68 @@ function Tiles({
   );
 }
 
-export function Home({ org }: { readonly org: string }) {
-  const mobile = useIsMobile();
-  const organisation = useQuery(orgQuery(org));
-  const person = useMe().person.id;
-  const pins = usePins(person);
+/** How long the page waits for its last reads before showing what it has. */
+const PATIENCE_MS = 2_500;
+
+/**
+ * Whether to show `org`'s servers rather than their placeholder: once every read has answered, so
+ * the page settles in one step, or `PATIENCE_MS` after the projects did. It never goes back, so a
+ * project added later loads in its own row.
+ */
+const useRevealed = (org: string, listed: boolean, settled: boolean) => {
+  const [revealed, setRevealed] = useState(settled ? org : null);
+  if (settled && revealed !== org) setRevealed(org);
+  const waiting = listed && revealed !== org;
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- one slow project must not hold back the others for long.
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setRevealed(org), PATIENCE_MS);
+    return () => clearTimeout(timer);
+  }, [org, waiting]);
+  return revealed === org;
+};
+
+/** `org`'s projects and servers, where this person may add to them, and whether to show them yet. */
+const useFleet = (org: string) => {
   const { projects, projectsRead, rows } = useOrgUnits(org);
   const createProject = useCapability({ action: "project.create", targets: { org } });
+  const gates = useCapabilities(
+    rows.map((row) => ({ action: "unit.create", targets: { project: row.project.id } })),
+  );
+  const listed = projectsRead.state !== "loading";
+  const revealed = useRevealed(
+    org,
+    listed,
+    listed &&
+      rows.every((row) => row.read.state !== "loading") &&
+      [createProject, ...gates].every((gate) => gate.state !== "checking"),
+  );
+  return {
+    projects,
+    projectsRead,
+    rows,
+    createProject,
+    allowed: rows.filter((_, index) => gates[index]?.allowed === true),
+    revealed,
+  };
+};
+
+/** The list of organisations has usually answered before the organisation itself, and names it too. */
+const useOrgName = (org: string) => {
+  const organisation = useQuery(orgQuery(org));
+  const orgs = useQuery(orgsQuery);
+  return (
+    organisation.data?.organisation.name ??
+    orgs.data?.organisations.find((each) => each.id === org)?.name
+  );
+};
+
+export function Home({ org }: { readonly org: string }) {
+  const mobile = useIsMobile();
+  const orgName = useOrgName(org);
+  const person = useMe().person.id;
+  const pins = usePins(person);
+  const { projects, projectsRead, rows, createProject, allowed, revealed } = useFleet(org);
   const [addingProject, setAddingProject] = useState(false);
   const samples = useSampleHistories();
   const all = rows.map((row) => summarise(row.project, row.read, samples));
@@ -221,7 +274,7 @@ export function Home({ org }: { readonly org: string }) {
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
   const shown = filter(summaries, needle);
-  const orgName = organisation.data?.organisation.name ?? "Home";
+  const first = projects.data !== undefined && rows.length === 0;
 
   const openFirst = () => {
     const [first] = shown;
@@ -240,6 +293,7 @@ export function Home({ org }: { readonly org: string }) {
       orgName={orgName}
       projects={projects}
       projectsRead={projectsRead}
+      revealed={revealed}
       all={all}
       summaries={summaries}
       shown={shown}
@@ -251,16 +305,18 @@ export function Home({ org }: { readonly org: string }) {
       person={person}
       canCreateProject={createProject.allowed}
       onCreateProject={() => setAddingProject(true)}
-      newServer={<NewServer org={org} rows={rows} loaded={projects.data !== undefined} compact />}
+      newServer={<NewServer org={org} allowed={allowed} first={first} compact />}
     />
   ) : (
     <Page
       headerClassName="lake-header min-h-18 justify-center sm:min-h-22 rounded-xl px-4 py-2 ring-1 ring-foreground/10 sm:justify-start sm:px-5"
-      title={<span className="text-2xl font-bold tracking-tight sm:text-3xl">{orgName}</span>}
+      title={
+        <span className="text-2xl font-bold tracking-tight sm:text-3xl">{orgName ?? "Home"}</span>
+      }
       description={
-        answered(projectsRead) ? (
+        projectsRead.state !== "failed" ? (
           <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-medium text-foreground text-shadow-background text-shadow-sm sm:text-sm">
-            <ServerCounts summaries={all} />
+            {answered(projectsRead) ? <ServerCounts summaries={all} /> : "Loading servers…"}
           </span>
         ) : undefined
       }
@@ -292,7 +348,7 @@ export function Home({ org }: { readonly org: string }) {
               <span className="hidden @min-[22rem]:inline">New project</span>
             </Button>
           ) : null}
-          <NewServer org={org} rows={rows} loaded={projects.data !== undefined} />
+          <NewServer org={org} allowed={allowed} first={first} />
         </div>
         <Loaded query={projects}>
           {() => (

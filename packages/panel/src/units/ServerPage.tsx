@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Clock3, MoreHorizontal, Pencil } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -9,7 +9,7 @@ import {
   deniedBecause,
   useCapability,
 } from "../api/capabilities.ts";
-import { unitQuery } from "../api/catalog.ts";
+import { useUnit } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { deleted } from "../api/gone.ts";
 import { ServerBackups } from "../backups/ServerBackups.tsx";
@@ -365,7 +365,7 @@ function ServerPane({
       <div
         className={
           mobile
-            ? "@container flex min-w-0 flex-1 flex-col"
+            ? "@container flex min-w-0 flex-1 animate-in flex-col duration-200 fade-in motion-reduce:animate-none"
             : "@container -mt-2 flex min-w-0 flex-col gap-3"
         }
       >
@@ -380,6 +380,7 @@ function ServerPane({
           unit={unit}
           range={range}
           consoleAllowed={gates.console.allowed}
+          consolePending={gates.console.state === "checking"}
           backupsShown={shown(gates.backups)}
           backupsAllowed={gates.backups.allowed}
           settingsShown={shown(gates.settings)}
@@ -394,8 +395,8 @@ function ServerPane({
           !mobile
             ? "contents"
             : tab === "console" || tab === "files"
-              ? "flex h-0 min-h-0 grow flex-col"
-              : "@container flex min-w-0 flex-1 flex-col gap-2"
+              ? "flex h-0 min-h-0 grow animate-in flex-col duration-200 fade-in motion-reduce:animate-none"
+              : "@container flex min-w-0 flex-1 animate-in flex-col gap-2 duration-200 fade-in motion-reduce:animate-none"
         }
       >
         {TABS[tab]({ org, unit })}
@@ -483,6 +484,7 @@ function ServerView({
         </div>
       ) : null}
       <ServerPane
+        key={moreOpen ? "more" : tab}
         org={org}
         unit={unit}
         tab={tab}
@@ -514,7 +516,7 @@ export function ServerPage({
   readonly tab: ServerTab;
 }) {
   const client = useQueryClient();
-  const snapshot = useQuery(unitQuery(unit));
+  const snapshot = useUnit(unit);
   const mobile = useIsMobile();
   const last = snapshot.data?.unit;
   const gone = (

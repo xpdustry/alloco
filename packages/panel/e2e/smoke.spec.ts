@@ -373,6 +373,8 @@ test("keeps long server statuses on one line inside their column", async ({ page
   }
   await table.getByRole("link", { name: "map", exact: true }).click();
   await expect(main.getByRole("alert").getByText(cause)).toBeVisible();
+  // The page shows what the list knew before its own read answers: let that read finish.
+  await page.unrouteAll({ behavior: "wait" });
 });
 
 test("aligns server metrics with their labels as the table collapses", async ({ page }) => {

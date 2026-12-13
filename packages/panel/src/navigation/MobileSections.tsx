@@ -44,11 +44,11 @@ export function MobileSections<Id extends string>({
             aria-current={active ? "page" : undefined}
             onClick={() => onChange(item.id)}
             className={cn(
-              "relative flex min-h-11 min-w-0 flex-1 items-center justify-center gap-0.5 text-xs font-medium whitespace-nowrap focus-ring-inset transition-colors @[340px]/header:text-sm",
+              "relative flex min-h-11 min-w-0 flex-1 items-center justify-center gap-0.5 text-xs font-medium whitespace-nowrap focus-ring-inset transition-colors after:absolute after:inset-x-1.5 after:-bottom-px after:h-0.5 after:bg-brand after:transition-transform after:duration-200 after:ease-out motion-reduce:after:transition-none @[340px]/header:text-sm",
               current && "min-w-fit",
               active
-                ? "text-foreground after:absolute after:inset-x-1.5 after:-bottom-px after:h-0.5 after:bg-brand"
-                : "text-muted-foreground hover:text-foreground",
+                ? "text-foreground"
+                : "text-muted-foreground after:scale-x-0 hover:text-foreground",
             )}
           >
             <span className="truncate">{current ?? item.label}</span>
