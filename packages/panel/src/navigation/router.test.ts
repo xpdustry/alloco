@@ -347,6 +347,12 @@ describe("organisation page routes", () => {
     expect(parseRoute("/account/tokens/tok_1/extra")).toEqual({ page: "not-found" });
   });
 
+  it("opens the page that connects an agent, and nothing deeper", () => {
+    expect(paths.connect).toBe("/account/connect");
+    expect(parseRoute(paths.connect)).toEqual({ page: "connect" });
+    expect(parseRoute("/account/connect/BCDF-GHJK")).toEqual({ page: "not-found" });
+  });
+
   it("reads a malformed percent-encoding as a page that does not exist", () => {
     expect(parseRoute("/%E0%A4%A")).toEqual({ page: "not-found" });
     expect(parseRoute("/%ZZ")).toEqual({ page: "not-found" });

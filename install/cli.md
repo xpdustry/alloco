@@ -34,6 +34,20 @@ alloco --server https://alloco.example.com health
 alloco --help
 ```
 
+## Connect an MCP agent
+
+On the machine that runs the agent, start setup.
+
+```sh
+alloco mcp setup --url https://alloco.example.com
+```
+
+Open the printed link, sign in and enter the code within 10 minutes. Check the request, choose the scopes and expiry, then approve. Only approve a setup you started. The command replaces the local CLI login when it collects the token. If the node restarts before approval, run setup again.
+
+Configure your MCP client to launch `alloco` with the argument `mcp` over stdio. Check the active identity with `alloco auth whoami`. Node health needs Node read, which you can add during setup. Tokens minted with `alloco token mint` default to 30 days. Use `--never` only when you intend to manage revocation yourself.
+
+For managed files, use `alloco_managed_files_list` to find the file, `alloco_managed_file_get` to read the stored template and `alloco_managed_files_edit` to create, update or delete it. Updates and deletes require the revision you read. If it changed, read the file again before editing. Alloco writes the template when the server starts.
+
 ## Update
 
 ```sh

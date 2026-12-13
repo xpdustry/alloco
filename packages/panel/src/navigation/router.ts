@@ -12,6 +12,7 @@
  *   /o/:org/shared                        what it shares and what is shared with it
  *   /account                              the person's own page
  *   /account/tokens/:token[?add=…]        one of their tokens, or a link asking to extend it
+ *   /account/connect                      where an agent's setup code is approved
  *   /orgs                                 every organisation the person sees
  *   /node[/:tab]                          the node's page: health, people, roles, logs, history
  *   /recipes                              the node's recipes
@@ -87,6 +88,7 @@ export type Route =
   | { readonly page: "shared"; readonly org: string }
   | { readonly page: "account" }
   | { readonly page: "token"; readonly token: string }
+  | { readonly page: "connect" }
   | { readonly page: "orgs" }
   | { readonly page: "node"; readonly tab: NodeTab }
   | { readonly page: "recipes" }
@@ -168,6 +170,7 @@ const parseNode = ([tab = "health", ...extra]: Parts): Route => {
 
 const parseAccount = ([section, token, ...extra]: Parts): Route => {
   if (section === undefined) return { page: "account" };
+  if (section === "connect" && token === undefined) return { page: "connect" };
   return section === "tokens" && token !== undefined && extra.length === 0
     ? { page: "token", token }
     : NOT_FOUND;
@@ -218,6 +221,7 @@ export const paths = {
   shared: (org: string) => `/o/${segment(org)}/shared`,
   account: "/account",
   token: (token: string) => `/account/tokens/${segment(token)}`,
+  connect: "/account/connect",
   orgs: "/orgs",
   node: (tab: NodeTab = "health") => (tab === "health" ? "/node" : `/node/${tab}`),
   recipes: "/recipes",

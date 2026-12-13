@@ -34,6 +34,8 @@ ssh -L 4180:127.0.0.1:4180 root@<host>
 
 [Install the standalone Linux CLI](install/cli.md) to manage your node from another machine. Run `alloco self-update --check` to check for a newer CLI.
 
+To [connect an MCP agent](install/cli.md#connect-an-mcp-agent), run `alloco mcp setup --url https://alloco.example.com` and approve its code in the panel.
+
 ## Build
 
 Requires Node 26 and pnpm (`packageManager` in `package.json`).

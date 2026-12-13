@@ -137,6 +137,26 @@ export const useRevokeToken = () =>
     { inline: true, success: "Token revoked", invalidates: () => [keys.tokens] },
   );
 
+/** Reads what shows `code`; nothing is granted by looking. */
+export const usePreviewPairing = () =>
+  useAction((code: string) => read(api.POST("/v1/me/pairings/preview", { body: { code } })), {
+    inline: true,
+  });
+
+/** Mints the token for the CLI showing the code. Its secret goes to that CLI, never here. */
+export const useApprovePairing = () =>
+  useAction(
+    (approval: Schemas["PairingApproval"]) =>
+      read(api.POST("/v1/me/pairings/approve", { body: approval })),
+    { inline: true, invalidates: () => [keys.tokens] },
+  );
+
+export const useDenyPairing = () =>
+  useAction((code: string) => send(api.POST("/v1/me/pairings/deny", { body: { code } })), {
+    inline: true,
+    success: "Request denied",
+  });
+
 /** An organisation's roles, or with `"node"` the node's own. */
 export const rolesQuery = (home: string) =>
   queryOptions({

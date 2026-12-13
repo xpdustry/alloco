@@ -245,9 +245,9 @@ const requestLogLevel = (method: string, path: string, status: number): LogLevel
   ) {
     return "trace";
   }
-  if (method === "GET" || method === "HEAD" || method === "OPTIONS" || path === "/v1/checks") {
-    return "debug";
-  }
+  // A waiting CLI claims its pairing every second.
+  const asks = path === "/v1/checks" || path === "/v1/auth/pairings/claim";
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS" || asks) return "debug";
   return "info";
 };
 

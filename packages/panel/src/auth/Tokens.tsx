@@ -4,7 +4,7 @@ import { useState } from "react";
 import { tokensQuery, useRevokeToken } from "../api/auth.ts";
 import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
-import { paths } from "../navigation/router.ts";
+import { navigate, paths } from "../navigation/router.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
@@ -176,15 +176,15 @@ export function Tokens({ org }: { readonly org: string | null }) {
           count={tokens.data?.tokens.length}
           actions={
             directory.places.length === 0 && directory.failure === null ? undefined : (
-              <Button
-                size="sm"
-                variant="brand"
-                className="pointer-coarse:h-10"
-                onClick={() => setMinting(true)}
-              >
-                <Icon name="plus" />
-                New token
-              </Button>
+              <span className="inline-flex gap-1.5 pointer-coarse:[&_button]:h-10">
+                <Button size="sm" onClick={() => navigate(paths.connect)}>
+                  Connect agent
+                </Button>
+                <Button size="sm" variant="brand" onClick={() => setMinting(true)}>
+                  <Icon name="plus" />
+                  New token
+                </Button>
+              </span>
             )
           }
         />

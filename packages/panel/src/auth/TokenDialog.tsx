@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { useMintToken, useUpdateToken } from "../api/auth.ts";
 import { type Capability, useCapabilities, useCapability } from "../api/capabilities.ts";
@@ -466,13 +466,15 @@ const TONES: Readonly<Record<Status["tone"], string>> = {
 };
 
 function TokenFooter({
-  creating,
+  save,
+  cancel,
   pending,
   status,
   onClose,
   onSave,
 }: {
-  readonly creating: boolean;
+  readonly save: string;
+  readonly cancel: string;
   readonly pending: boolean;
   readonly status: Status;
   readonly onClose: () => void;
@@ -491,10 +493,10 @@ function TokenFooter({
       </div>
       <div className="ml-auto flex items-center gap-2 max-sm:w-full max-sm:[&_button]:flex-1 pointer-coarse:[&_button]:h-10">
         <Button variant="ghost" disabled={pending} onClick={onClose}>
-          Cancel
+          {cancel}
         </Button>
         <Button variant="default" loading={pending} disabled={!status.ready} onClick={onSave}>
-          {creating ? "Create token" : "Save changes"}
+          {save}
         </Button>
       </div>
     </>
@@ -508,8 +510,31 @@ const formCheckOf = (
 ): Schemas["Check"] =>
   tokenId !== null && !regranted ? checkOf(tokenId) : checkOf(tokenId, grants);
 
-function TokenForm({
+/** An agent's request the new token answers: what it says, and how to refuse it. */
+interface Asked {
+  readonly title: string;
+  readonly notice: ReactNode;
+  readonly onDeny: () => void;
+}
+
+const wordsOf = (token: Token | null, asked: Asked | undefined) => {
+  if (asked !== undefined) return { title: asked.title, save: "Approve", cancel: "Deny" };
+  return token === null
+    ? { title: "New token", save: "Create token", cancel: "Cancel" }
+    : { title: `Edit ${token.name}`, save: "Save changes", cancel: "Cancel" };
+};
+
+/** What a new token starts as: read-only on `org`, or on the node without one. */
+export const useNewToken = (org: string | null, name = "") => {
+  const directory = useGrantDirectory();
+  const onNode = useMe().node.node !== "none";
+  const drafts = startDrafts(org ?? directory.orgs[0]?.id ?? null, onNode);
+  return { directory, start: { name, drafts, kept: [] } };
+};
+
+export function TokenForm({
   token,
+  asked,
   start,
   directory,
   pending,
@@ -519,6 +544,7 @@ function TokenForm({
 }: {
   /** The token being edited; `null` while minting a new one. */
   readonly token: Token | null;
+  readonly asked?: Asked;
   readonly start: Start;
   readonly directory: GrantDirectory;
   readonly pending: boolean;
@@ -532,6 +558,7 @@ function TokenForm({
   readonly onClose: () => void;
 }) {
   const now = useNow();
+  const words = wordsOf(token, asked);
   // The form starts from what the token held when it opened, however the directory loads after.
   const [origin] = useState(start);
   const [name, setName] = useState(origin.name);
@@ -556,19 +583,21 @@ function TokenForm({
       open
       side="wide"
       onClose={onClose}
-      title={token === null ? "New token" : `Edit ${token.name}`}
+      title={words.title}
       dismissible={!pending}
       footer={
         <TokenFooter
-          creating={token === null}
+          save={words.save}
+          cancel={words.cancel}
           pending={pending}
           status={status}
-          onClose={onClose}
+          onClose={asked?.onDeny ?? onClose}
           onSave={() => onSubmit({ name: name.trim(), grants, expiresAt, regranted })}
         />
       }
     >
       <div className="grid grid-cols-1 gap-3 pb-2 md:gap-4">
+        {asked?.notice}
         <TokenBasics
           token={token}
           name={name}
@@ -669,17 +698,12 @@ function MintForm({
   readonly onMinted: (secret: string | null) => void;
   readonly onClose: () => void;
 }) {
-  const directory = useGrantDirectory();
+  const { directory, start } = useNewToken(org);
   const mint = useMintToken();
-  const onNode = useMe().node.node !== "none";
   return (
     <TokenForm
       token={null}
-      start={{
-        name: "",
-        drafts: startDrafts(org ?? directory.orgs[0]?.id ?? null, onNode),
-        kept: [],
-      }}
+      start={start}
       directory={directory}
       pending={mint.isPending}
       error={mint.error}

@@ -42,6 +42,10 @@ export const NAMED = {
     "body.additionalScopes[]": "target",
     "body.roleId": "target",
   },
+  "auth.approvePairing": {
+    "body.token.grants[].scope": "target",
+    "body.token.grants[].roleId": "target",
+  },
   "access.mintToken": { "body.grants[].scope": "target", "body.grants[].roleId": "target" },
   "access.updateToken": { "body.grants[].scope": "target", "body.grants[].roleId": "target" },
   "access.createShare": { "body.scope": "target", "body.receivingOrgId": "target" },

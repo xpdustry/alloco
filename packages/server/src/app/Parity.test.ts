@@ -24,6 +24,7 @@ const ACCESS = not("People decide who may do what: agents manage no accounts, ro
 const TOKENS = not(
   "Only a signed-in person lists, mints or changes tokens: an agent asks for more with alloco_token_extend_url.",
 );
+const PAIRING = not("A person decides in the panel what an agent asking for a token gets.");
 const PROBE = not("An unauthenticated probe; alloco_node_health reports the node's checks.");
 const BINARY = not("Binary transfers stay in the CLI.");
 const SETUP = not("First-run and sign-up flows belong to the panel.");
@@ -50,6 +51,11 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "auth.login": { cli: "auth login", mcp: ACCOUNT },
   "auth.previewInvite": { cli: "invite preview", mcp: ACCOUNT },
   "auth.signUp": { cli: SETUP, mcp: SETUP },
+  "auth.startPairing": { cli: "mcp setup", mcp: ACCOUNT },
+  "auth.claimPairing": { cli: "mcp setup", mcp: ACCOUNT },
+  "auth.previewPairing": { cli: PAIRING, mcp: PAIRING },
+  "auth.approvePairing": { cli: PAIRING, mcp: PAIRING },
+  "auth.denyPairing": { cli: PAIRING, mcp: PAIRING },
 
   "access.listOrganisations": { cli: "org list", mcp: "alloco_overview" },
   "access.createOrganisation": { cli: "org create", mcp: "alloco_org_create" },

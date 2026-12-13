@@ -201,6 +201,26 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "health.healthz": { ...PUBLIC, refused: null },
   "health.readyz": { ...PUBLIC, refused: null },
   "health.nodeStatus": ANY_NODE,
+  "auth.startPairing": { ...PUBLIC, request: body({ name: "agent" }), refused: null },
+  "auth.claimPairing": {
+    ...PUBLIC,
+    request: body({ pollKey: "missing" }),
+    refused: by("anonymous", 404),
+  },
+  "auth.previewPairing": { ...MINE, request: body({ code: "BCDF-GHJK" }) },
+  "auth.denyPairing": { ...MINE, request: body({ code: "BCDF-GHJK" }) },
+  "auth.approvePairing": {
+    ...MINE,
+    request: (ids) => ({
+      json: {
+        code: "BCDF-GHJK",
+        token: {
+          name: "agent",
+          grants: [{ scope: `org:${ids.orgId}`, roleId: Access.VIEWER_ROLE_ID }],
+        },
+      },
+    }),
+  },
   "auth.logout": MINE,
   "auth.me": OWN,
   "auth.listSessions": OWN,

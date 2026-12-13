@@ -34,3 +34,7 @@ export const randomBase64Url = (bytes: number): string =>
 
 export const equalDigest = (expected: Uint8Array, candidate: Uint8Array): boolean =>
   expected.length === candidate.length && NodeCrypto.timingSafeEqual(expected, candidate);
+
+/** `length` characters picked evenly from `alphabet`. */
+export const randomText = (alphabet: string, length: number): string =>
+  Array.from({ length }, () => alphabet.charAt(NodeCrypto.randomInt(alphabet.length))).join("");

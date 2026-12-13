@@ -55,6 +55,11 @@ const READS = { none: "reads, or checks, and changes nothing a person edits" };
 const REVISION = { base: ["body.revision"] };
 
 const TABLE: Readonly<Record<string, Precondition>> = {
+  "auth.startPairing": { none: "issues a new one-time code" },
+  "auth.claimPairing": { none: "the private poll key collects the result once" },
+  "auth.previewPairing": { none: "looks up the request without changing it" },
+  "auth.approvePairing": { none: "the first decision consumes the code" },
+  "auth.denyPairing": { none: "the first decision consumes the code" },
   "auth.logout": OWN,
   "auth.revokeSession": OWN,
   "auth.acceptInvite": CREATES,

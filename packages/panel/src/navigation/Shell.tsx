@@ -64,6 +64,9 @@ import { Stream } from "./Stream.tsx";
 const Account = lazy(() =>
   import("../auth/Account.tsx").then((module) => ({ default: module.Account })),
 );
+const ConnectPage = lazy(() =>
+  import("../auth/ConnectPage.tsx").then((module) => ({ default: module.ConnectPage })),
+);
 const TokenPage = lazy(() =>
   import("../auth/TokenPage.tsx").then((module) => ({ default: module.TokenPage })),
 );
@@ -174,6 +177,7 @@ const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame
   shared: (route) => <SharedPage key={route.org} org={route.org} />,
   account: (_route, { me, org }) => <Account me={me} org={org} />,
   token: (route) => <TokenPage key={route.token} token={route.token} />,
+  connect: (_route, { org }) => <ConnectPage org={org} />,
   orgs: (_route, { org }) => <OrgsPage current={org} />,
   recipes: (_route, { me, org }) => <RecipesPage me={me} org={org} />,
   recipe: (route, { me, org }) => (
@@ -204,6 +208,7 @@ const SECTIONS: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => string }
   shared: () => "Shared",
   account: () => "Account",
   token: () => "Account",
+  connect: () => "Connect an agent",
   orgs: () => "Organisations",
   recipes: () => "Recipes",
   recipe: () => "Recipe",

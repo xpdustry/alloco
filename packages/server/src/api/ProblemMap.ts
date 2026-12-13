@@ -59,6 +59,8 @@ export type Known =
   | LifecycleErrors.BackupDestinationInvalid
   | LifecycleErrors.UploadTooLarge
   | SystemErrors.LoginThrottled
+  | SystemErrors.PairingInvalid
+  | SystemErrors.PairingsFull
   | SystemErrors.SystemBackupFailed
   | SystemErrors.UpdaterUnavailable
   | StoreErrors.StoreError
@@ -133,6 +135,9 @@ const problemOf = (error: Known): Problem | Outage | undefined =>
         refused.extendUrl,
       ),
     InviteInvalid: () => notFound("invite"),
+    PairingInvalid: () => notFound("pairing"),
+    PairingsFull: (full) =>
+      Errors.TooManyRequests.make({ retryAfterSeconds: full.retryAfterSeconds }),
     BootstrapAlreadyCompleted: () =>
       conflict("bootstrap_completed", "This node is already set up."),
     LoginThrottled: (throttled) =>
