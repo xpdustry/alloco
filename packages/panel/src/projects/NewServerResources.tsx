@@ -39,6 +39,8 @@ function PathField({
     <Field label="Mount path" className="min-w-0 @sm/form:flex-1">
       {(id) => (
         <Input
+          autoCapitalize="none"
+          autoCorrect="off"
           id={id}
           className="font-mono"
           placeholder="/data"
@@ -80,6 +82,8 @@ function NewVolumeFields({
         >
           {(id, note) => (
             <Input
+              autoCapitalize="none"
+              autoCorrect="off"
               id={id}
               aria-describedby={note}
               aria-invalid={clashes || undefined}

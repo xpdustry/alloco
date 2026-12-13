@@ -53,13 +53,14 @@ export type Deploy = ReturnType<typeof useDeploy>;
 export function DeployNotice({ deploy }: { readonly deploy: Deploy }) {
   if (deploy.org === null)
     return (
-      <Link className="text-sm underline" to={paths.orgs}>
+      <Link className="text-sm underline max-md:px-4 max-md:py-2" to={paths.orgs}>
         Choose an organisation to deploy a recipe
       </Link>
     );
   if (!deploy.retry) return null;
   return (
     <ProblemBanner
+      className="max-md:mx-4"
       title="Could not check deployment access"
       error={deploy.error}
       onRetry={deploy.retry}
@@ -127,13 +128,17 @@ function Action({
       <DropdownMenuTrigger render={<Button {...props} />}>
         Deploy <Icon name="chevronDown" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-auto max-w-72 min-w-48">
+      <DropdownMenuContent align="end" className="w-auto max-w-72 min-w-48 max-md:min-w-64">
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="wrap-anywhere">
+          <DropdownMenuLabel className="wrap-anywhere max-md:px-3 max-md:py-2">
             {name ? `Deploy in ${name}` : "Choose a project"}
           </DropdownMenuLabel>
           {projects.map((project) => (
-            <DropdownMenuItem key={project.id} onClick={() => pick(project.id)}>
+            <DropdownMenuItem
+              className="max-md:min-h-11 max-md:px-3"
+              key={project.id}
+              onClick={() => pick(project.id)}
+            >
               <Icon name="folder" />
               <span className="min-w-0 wrap-anywhere">{project.name}</span>
             </DropdownMenuItem>
@@ -156,7 +161,7 @@ export function DeployButton({
   readonly blocked?: string | null;
 }) {
   return (
-    <span className="inline-flex min-h-7 max-w-full items-center text-xs text-muted-foreground">
+    <span className="inline-flex min-h-7 max-w-full min-w-0 items-center text-xs text-muted-foreground">
       <Action recipe={recipe} deploy={deploy} primary={primary} blocked={blocked} />
     </span>
   );

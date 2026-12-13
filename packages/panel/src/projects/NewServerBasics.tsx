@@ -134,6 +134,8 @@ function Process({
         <Field label="Image" className="sm:col-span-3 sm:@xl/form:col-span-2">
           {(id) => (
             <Input
+              autoCapitalize="none"
+              autoCorrect="off"
               id={id}
               className="font-mono"
               placeholder="ghcr.io/acme/web:1"
@@ -208,6 +210,8 @@ export function BasicsStep({
       <Field label="Name" className={game ? "sm:col-span-3" : "@max-xl/form:sm:col-span-3"}>
         {(id) => (
           <Input
+            autoCapitalize="none"
+            autoCorrect="off"
             id={id}
             placeholder={game ? "survival" : "web"}
             value={draft.name}

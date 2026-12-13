@@ -64,7 +64,7 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
   return (
     <li
       className={cn(
-        "group relative grid grid-cols-build items-center gap-x-2 px-3 py-2 text-xs text-muted-foreground transition-colors @md:gap-x-3 @md:px-4 @2xl:grid-cols-build-medium @4xl:grid-cols-build-wide",
+        "group relative grid grid-cols-build items-center gap-x-2 px-3 py-2 text-xs text-muted-foreground transition-colors max-md:px-4 max-md:py-2.5 @md:gap-x-3 @md:px-4 @2xl:grid-cols-build-medium @4xl:grid-cols-build-wide",
         highlight ?? "hover:bg-accent/40 has-focus-visible:bg-accent/40",
       )}
     >
@@ -80,7 +80,7 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
           </span>
         </Tooltip>
       </button>
-      <div className="min-w-0 truncate text-sm font-medium text-foreground @max-4xl:col-start-2 @max-4xl:row-start-1">
+      <div className="min-w-0 truncate text-sm font-medium text-foreground max-md:font-semibold @max-4xl:col-start-2 @max-4xl:row-start-1">
         {sourceName(build.repository)}
         {path !== "Dockerfile" ? (
           <span className="ml-2 hidden font-mono text-xs font-normal text-muted-foreground @2xl:inline">
@@ -95,8 +95,8 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
         </span>
         {build.commit !== null ? (
           <>
-            <span className="shrink-0 @sm:hidden">{shortCommit(build.commit)}</span>
-            <span className="relative z-10 hidden shrink-0 @sm:inline-flex">
+            <span className="shrink-0 md:@sm:hidden">{shortCommit(build.commit)}</span>
+            <span className="relative z-10 hidden shrink-0 md:@sm:inline-flex">
               <CopyableValue
                 className="pointer-coarse:min-h-9"
                 truncate
@@ -199,6 +199,7 @@ export function BuildsTab({ org, project }: { readonly org: string; readonly pro
     (list?.length ?? 0) > 5 || query !== "" ? (
       <QuickFilter
         label="Filter builds"
+        placeholder={list ? `Filter ${list.length} builds` : "Filter builds"}
         className="h-8 min-w-0 flex-1 @md/builds:w-44 @md/builds:flex-none @xl/builds:w-56 pointer-coarse:h-10 pointer-coarse:[&_button]:size-10"
         {...(query.trim() && first ? { onOpenFirst: () => onLog(first.id) } : {})}
         value={query}

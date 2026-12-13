@@ -13,6 +13,7 @@ import {
 } from "../api/orgAdmin.ts";
 import { usePinned } from "../api/seen.ts";
 import { Gone } from "../navigation/Gone.tsx";
+import { Link } from "../navigation/Link.tsx";
 import { holdsOnNode } from "../navigation/me.ts";
 import {
   navigate,
@@ -34,9 +35,10 @@ import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { LoadMore } from "../ui/LoadMore.tsx";
 import { Menu } from "../ui/Menu.tsx";
-import { Page } from "../ui/Page.tsx";
+import { Page, ScreenHeading } from "../ui/Page.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tabs } from "../ui/Tabs.tsx";
 import { Time } from "../ui/Time.tsx";
 import { CreateRecipeDialog } from "./CreateRecipe.tsx";
@@ -162,17 +164,27 @@ function YamlActions({
   );
 }
 
-function YamlCard({
-  recipe,
-  edit,
-  gate,
-  onEdit,
-}: {
+interface YamlProps {
   readonly recipe: Recipe;
   readonly edit: YamlEdit;
   readonly gate: Capability;
   readonly onEdit: Dispatch<SetStateAction<YamlEdit>>;
-}) {
+}
+
+// Keep a dirty editor mounted when the user checks another tab.
+function RecipeYaml({ active, ...props }: { readonly active: boolean } & YamlProps) {
+  if (!active && props.edit === null) return null;
+  return (
+    <div
+      hidden={!active}
+      className={active ? "max-md:flex max-md:grow max-md:flex-col" : undefined}
+    >
+      <YamlCard {...props} />
+    </div>
+  );
+}
+
+function YamlCard({ recipe, edit, gate, onEdit }: YamlProps) {
   const update = useUpdateRecipe();
   const yaml = yamlOf(edit, recipe);
   const behind = isBehind(edit, recipe);
@@ -193,7 +205,7 @@ function YamlCard({
     );
   };
   return (
-    <Card>
+    <Card className="max-md:grow">
       <CardHeader
         title="Recipe YAML"
         description={gate.allowed ? "Use Edit details to change the catalogue name." : undefined}
@@ -216,7 +228,7 @@ function YamlCard({
         }
       />
       <div
-        className="flex min-w-0 flex-col"
+        className="flex min-w-0 flex-col max-md:grow"
         onKeyDown={(event) => {
           if (!isSaveShortcut(event)) return;
           event.preventDefault();
@@ -243,7 +255,7 @@ function YamlCard({
         )}
         <ProblemBanner error={update.error} />
         <CodeArea
-          className="h-112 rounded-none border-0 md:h-136 dark:bg-transparent"
+          className="h-80 rounded-none border-0 max-md:grow md:h-136 dark:bg-transparent"
           label={`YAML of ${recipe.name}`}
           filename="recipe.yaml"
           text={yaml}
@@ -408,6 +420,7 @@ function RevisionHeader({
             <GatedButton
               gate={gate}
               size="sm"
+              className="pointer-coarse:h-10"
               disabled={onRevert === null}
               onClick={onRevert ?? undefined}
             >
@@ -790,6 +803,9 @@ function AskDialog({
 
 type Tab = "overview" | "yaml" | "revisions";
 
+const tabOf = (view: string | null): Tab =>
+  view === "yaml" || view === "revisions" ? view : "overview";
+
 function Actions({
   recipe,
   gate,
@@ -877,6 +893,18 @@ const deploymentBlocker = (edit: YamlEdit, shown: Summary | undefined, recipe: R
   return null;
 };
 
+function BackToRecipes() {
+  return (
+    <Link
+      to={paths.recipes}
+      aria-label="Back to recipes"
+      className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground focus-ring active:bg-accent"
+    >
+      <Icon name="chevronLeft" className="size-5" />
+    </Link>
+  );
+}
+
 function RecipeDetail({
   org,
   recipe,
@@ -890,8 +918,8 @@ function RecipeDetail({
 }) {
   const gate = useCapability(RECIPE_WRITE);
   const deploy = useDeploy(org);
-  const view = useSearchParam("tab");
-  const tab = view === "yaml" || view === "revisions" ? view : "overview";
+  const mobile = useIsMobile();
+  const tab = tabOf(useSearchParam("tab"));
   const revisions = useInfiniteQuery(recipeRevisionsQuery(recipe.id));
   const [edit, setEdit] = useState<YamlEdit>(null);
   const [picked, setPicked] = useState<string | null>(null);
@@ -904,6 +932,41 @@ function RecipeDetail({
   const leave = useLeaveGuard(edit !== null);
   const list = revisions.data?.pages.flatMap((page) => page.revisions) ?? [];
   const shown = list.find((revision) => revision.id === picked);
+  const actions = (
+    <>
+      <DeployButton
+        primary
+        recipe={recipe}
+        deploy={deploy}
+        blocked={deploymentBlocker(edit, tab === "revisions" ? shown : undefined, recipe)}
+      />
+      {holdsOnNode(me, "node", "write") ? (
+        <Actions recipe={recipe} gate={gate} ask={setAsking} dirty={edit !== null} />
+      ) : null}
+    </>
+  );
+  const revisionView = () =>
+    shown === undefined ? (
+      <Card>
+        <CardHeader title="Revisions" count={recipe.latestRevision.number} />
+        <Loaded query={revisions} className="m-4">
+          {() => (
+            <RevisionList returnTo={returnTo} recipe={recipe} revisions={list} onPick={setPicked} />
+          )}
+        </Loaded>
+        <LoadMore query={revisions} />
+      </Card>
+    ) : (
+      <RevisionCard
+        key={shown.id}
+        recipe={recipe}
+        revisions={list}
+        picked={shown}
+        gate={gate}
+        onRevert={(revision) => setAsking({ kind: "revert", revision })}
+        onClose={closeRevision}
+      />
+    );
   return (
     <Page
       headerClassName="flex-row flex-wrap items-center justify-between gap-2 -mb-3 max-sm:[&>div:first-child]:gap-2 max-sm:[&>div:last-child]:gap-0 max-sm:[&>div:last-child]:max-w-full"
@@ -915,64 +978,46 @@ function RecipeDetail({
           <Time className="text-xs" at={recipe.latestRevision.createdAt} />
         </>
       }
-      actions={
-        <>
-          <DeployButton
-            primary
-            recipe={recipe}
-            deploy={deploy}
-            blocked={deploymentBlocker(edit, tab === "revisions" ? shown : undefined, recipe)}
-          />
-          {holdsOnNode(me, "node", "write") ? (
-            <Actions recipe={recipe} gate={gate} ask={setAsking} dirty={edit !== null} />
-          ) : null}
-        </>
+      actions={actions}
+      compactHeader={
+        mobile && (
+          <header className="flex min-h-13 items-center gap-1.5 px-1.5 pt-1">
+            <BackToRecipes />
+            <div className="min-w-0 flex-1">
+              <div className="flex gap-2 text-2xs text-muted-foreground">
+                <span className="shrink-0">Revision {recipe.latestRevision.number}</span>
+                <Time className="truncate" at={recipe.latestRevision.createdAt} />
+              </div>
+              <ScreenHeading className="text-base leading-5 font-semibold wrap-anywhere">
+                {recipe.name}
+              </ScreenHeading>
+            </div>
+            <div className="flex max-w-1/2 shrink-0 items-center">{actions}</div>
+          </header>
+        )
       }
     >
       <NodeStream me={me} cursor={cursor} />
-      <RecipeTabs
-        tab={tab}
-        dirty={edit !== null}
-        onChange={(next) => {
-          setReturnTo(null);
-          replaceView("tab", next === "overview" ? null : next);
-        }}
-      />
+      <div className="max-md:px-2.5 max-md:rule-below md:contents max-md:[&_[data-slot=tabs-list]]:h-11 max-md:[&_[data-slot=tabs-list]]:w-full max-md:[&_[role=tab]]:flex-1 max-md:[&_[role=tab]]:after:bg-brand">
+        <RecipeTabs
+          tab={tab}
+          dirty={edit !== null}
+          onChange={(next) => {
+            setReturnTo(null);
+            replaceView("tab", next === "overview" ? null : next);
+          }}
+        />
+      </div>
       <DeployNotice deploy={deploy} />
       {tab === "overview" ? <Overview recipe={recipe} /> : null}
-      {tab === "yaml" || edit !== null ? (
-        <div hidden={tab !== "yaml"}>
-          <YamlCard recipe={recipe} edit={edit} gate={gate} onEdit={setEdit} />
-        </div>
-      ) : null}
-      {tab === "revisions" ? (
-        shown === undefined ? (
-          <Card>
-            <CardHeader title="Revisions" count={recipe.latestRevision.number} />
-            <Loaded query={revisions} className="m-4">
-              {() => (
-                <RevisionList
-                  returnTo={returnTo}
-                  recipe={recipe}
-                  revisions={list}
-                  onPick={setPicked}
-                />
-              )}
-            </Loaded>
-            <LoadMore query={revisions} />
-          </Card>
-        ) : (
-          <RevisionCard
-            key={shown.id}
-            recipe={recipe}
-            revisions={list}
-            picked={shown}
-            gate={gate}
-            onRevert={(revision) => setAsking({ kind: "revert", revision })}
-            onClose={closeRevision}
-          />
-        )
-      ) : null}
+      <RecipeYaml
+        active={tab === "yaml"}
+        recipe={recipe}
+        edit={edit}
+        gate={gate}
+        onEdit={setEdit}
+      />
+      {tab === "revisions" ? revisionView() : null}
       {asking === null ? null : (
         <AskDialog
           asking={asking}
@@ -1017,8 +1062,15 @@ export function RecipeDetailPage({
   // Short-circuit when this client deleted the recipe so the page renders Gone instead of loading forever.
   if (deleted(client, recipe)) return gone;
   return (
-    <Loaded query={snapshot} gone={gone} className="m-6">
-      {(data) => <RecipeDetail org={org} recipe={data.recipe} cursor={data.cursor} me={me} />}
-    </Loaded>
+    <>
+      {!snapshot.data ? (
+        <div className="p-1.5 md:hidden">
+          <BackToRecipes />
+        </div>
+      ) : null}
+      <Loaded query={snapshot} gone={gone} className="m-6">
+        {(data) => <RecipeDetail org={org} recipe={data.recipe} cursor={data.cursor} me={me} />}
+      </Loaded>
+    </>
   );
 }

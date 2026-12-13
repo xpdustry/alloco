@@ -168,6 +168,8 @@ function VariableLine({
   return (
     <li className="grid min-w-0 grid-cols-label-value items-center gap-x-3 gap-y-1 @max-xl/form:py-2 @max-xl/form:first:pt-0 @max-xl/form:last:pb-0 @max-xs/form:gap-x-1 @xl/form:flex @xl/form:gap-2 @max-xs/form:[&_input]:px-1.5">
       <Input
+        autoCapitalize="none"
+        autoCorrect="off"
         aria-label="Name"
         className="min-w-0 font-mono @xl/form:w-52 @xl/form:flex-none"
         placeholder="NAME"
@@ -179,6 +181,8 @@ function VariableLine({
       <div className="col-start-1 row-start-2 min-w-0 @xl/form:flex-1 pointer-coarse:[&_button]:size-9">
         {row.secret ? (
           <PasswordInput
+            autoCapitalize="none"
+            autoCorrect="off"
             aria-label={`Value of ${label}`}
             toggleSubject={label}
             copyable
@@ -187,6 +191,8 @@ function VariableLine({
           />
         ) : (
           <Input
+            autoCapitalize="none"
+            autoCorrect="off"
             aria-label={`Value of ${label}`}
             className="font-mono"
             placeholder="value"
@@ -397,6 +403,8 @@ function StartsAfter({
         >
           <div className="flex flex-col gap-3">
             <Input
+              autoCapitalize="none"
+              autoCorrect="off"
               type="search"
               data-autofocus
               aria-label="Find a server or project"

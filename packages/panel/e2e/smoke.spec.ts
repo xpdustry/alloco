@@ -2467,8 +2467,24 @@ test(
       const path = `/o/${node.org}/projects/${node.project}/new`;
       const next = page.getByRole("button", { name: "Next", exact: true });
       if (isMobile) {
+        // A visible recipe must not seed its default port before the allocations arrive.
+        const ports = Promise.withResolvers<void>();
+        await page.route(
+          `**/v1/orgs/${node.org}`,
+          async (route) => {
+            await ports.promise;
+            await route.continue();
+          },
+          { times: 1 },
+        );
         await page.goto(path);
-        await page.getByRole("radio", { name: new RegExp(`Quick ${stamp}`, "u") }).click();
+        const choice = page.getByRole("radio", { name: new RegExp(`Quick ${stamp}`, "u") });
+        try {
+          await expect(choice).toBeDisabled();
+        } finally {
+          ports.resolve();
+        }
+        await choice.click();
         await next.click();
       } else {
         const ready = Promise.withResolvers<void>();

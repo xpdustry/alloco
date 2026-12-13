@@ -1,4 +1,4 @@
-import { Box, Database, Gamepad2, GitBranch, Globe, Layers, Plus } from "lucide-react";
+import { Box, Database, GitBranch, Globe, Layers, Plus } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { isActive, isDeployable } from "../api/builds.ts";
@@ -7,7 +7,9 @@ import type { Schemas } from "../api/client.ts";
 import { dataOf, type RemoteData } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
-import { matchesRecipe } from "../recipes/catalogue.ts";
+import { matchesRecipe, profileOf } from "../recipes/catalogue.ts";
+import { RecipeIcon } from "../recipes/RecipeIcon.tsx";
+import { RecipeResources } from "../recipes/RecipeResources.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
@@ -23,10 +25,9 @@ import { BUILD_STATES, sourceName, shortCommit } from "./buildView.ts";
 import { NewBuildDialog } from "./NewBuildDialog.tsx";
 import type { Draft } from "./newServerDraft.ts";
 
-type Tone = "game" | AppPreset["tone"] | "build";
+type Tone = AppPreset["tone"] | "build";
 
 const TILES: Readonly<Record<Tone, { readonly icon: ReactNode; readonly className: string }>> = {
-  game: { icon: <Gamepad2 />, className: "bg-tone-game/12 text-tone-game" },
   database: { icon: <Database />, className: "bg-tone-database/12 text-tone-database" },
   web: { icon: <Globe />, className: "bg-tone-web/12 text-tone-web" },
   service: { icon: <Layers />, className: "bg-tone-service/12 text-tone-service" },
@@ -35,6 +36,7 @@ const TILES: Readonly<Record<Tone, { readonly icon: ReactNode; readonly classNam
 
 function Choice({
   tone,
+  recipe,
   title,
   detail,
   picked,
@@ -42,16 +44,17 @@ function Choice({
   badge,
   onPick,
 }: {
-  readonly tone: Tone;
   readonly title: string;
   readonly detail: ReactNode;
   readonly picked: boolean;
   readonly disabled?: boolean;
   readonly badge?: ReactNode;
   readonly onPick: () => void;
-}) {
-  const tile = TILES[tone];
-  const compact = tone !== "build" && tone !== "game";
+} & (
+  | { readonly tone: Tone; readonly recipe?: never }
+  | { readonly recipe: Schemas["Recipe"]; readonly tone?: never }
+)) {
+  const compact = tone !== undefined && tone !== "build";
   return (
     <Tooltip
       className="min-w-0"
@@ -77,14 +80,18 @@ function Choice({
           onChange={onPick}
           className="absolute inset-0 size-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
         />
-        <span
-          className={cn(
-            "flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-4",
-            tile.className,
-          )}
-        >
-          {picked && compact ? <Icon name="check" className="text-brand" /> : tile.icon}
-        </span>
+        {recipe ? (
+          <RecipeIcon recipe={recipe} />
+        ) : (
+          <span
+            className={cn(
+              "flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-4",
+              TILES[tone].className,
+            )}
+          >
+            {picked && compact ? <Icon name="check" className="text-brand" /> : TILES[tone].icon}
+          </span>
+        )}
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2">
             <span className="truncate text-sm font-medium">{title}</span>
@@ -385,6 +392,7 @@ export function SourceStep({
   org,
   project,
   filter,
+  portsReady,
   recipesOnly,
   admin,
   draft,
@@ -396,6 +404,7 @@ export function SourceStep({
   readonly filter: ReturnType<typeof useSourceFilter>;
   readonly org: string;
   readonly project: string;
+  readonly portsReady: boolean;
   /** The organisation's policy only runs recipes. */
   readonly recipesOnly: boolean;
   readonly admin: boolean;
@@ -422,14 +431,21 @@ export function SourceStep({
       {games.length ? (
         <Group
           title="Game servers"
-          hint={recipesOnly ? "This organisation only runs recipes" : undefined}
+          hint={
+            !portsReady
+              ? "Checking available ports…"
+              : recipesOnly
+                ? "This organisation only runs recipes"
+                : undefined
+          }
         >
           {games.map((recipe) => (
             <Choice
               key={recipe.id}
-              tone="game"
+              recipe={recipe}
+              disabled={!portsReady}
               title={recipe.name}
-              detail={"Revision " + recipe.latestRevision.number}
+              detail={<RecipeResources profile={profileOf(recipe.latestRevision)} />}
               picked={draft.source === "recipe" && draft.recipe === recipe.latestRevision.id}
               onPick={() => onRecipe(recipe)}
             />

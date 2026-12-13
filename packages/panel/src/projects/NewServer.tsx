@@ -16,6 +16,7 @@ import { ProblemError } from "../api/problem.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { useSessionDraft } from "../drafts/sessionDraft.ts";
+import { Link } from "../navigation/Link.tsx";
 import { useHoldsOnNode } from "../navigation/me.ts";
 import { navigate, paths, useSearchParam } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
@@ -26,8 +27,9 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { denialOf } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { Page } from "../ui/Page.tsx";
+import { Page, ScreenHeading } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { presetOf } from "./AppPresets.ts";
@@ -88,6 +90,29 @@ function StepBar({
   readonly reachable: number;
   readonly onPick: (step: number) => void;
 }) {
+  if (useIsMobile()) {
+    return (
+      <nav aria-label="Steps" className="flex items-center border-b px-2">
+        {steps.map((step, index) => (
+          <button
+            key={step.id}
+            type="button"
+            disabled={index > reachable || index === current}
+            aria-current={index === current ? "step" : undefined}
+            onClick={() => onPick(index)}
+            className={cn(
+              "relative min-h-11 min-w-0 flex-auto px-1 text-xs font-medium wrap-anywhere focus-ring-inset @sm/wizard:text-sm",
+              index === current
+                ? "text-foreground after:absolute after:inset-x-1 after:-bottom-px after:h-0.5 after:bg-brand"
+                : "text-muted-foreground enabled:active:bg-accent disabled:opacity-60",
+            )}
+          >
+            {step.title}
+          </button>
+        ))}
+      </nav>
+    );
+  }
   return (
     <nav
       aria-label="Steps"
@@ -153,7 +178,7 @@ function ResetForm({ onReset }: { readonly onReset: () => void }) {
         aria-label="Reset form"
         onClick={() => setResetting(true)}
       >
-        <Icon name="restart" /> Reset
+        <Icon name="restart" className="max-md:hidden" /> Reset
       </Button>
       {resetting ? (
         <ConfirmDialog
@@ -237,11 +262,11 @@ function Footer({
 }) {
   const blocker = problem ?? (last ? denialOf(gate) : null);
   return (
-    <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-2 border-t bg-card px-3 py-2.5 shadow-sm @md/wizard:px-5">
+    <div className="sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-x-3 gap-y-2 border-t bg-card px-4 shadow-sm max-md:mobile-dock md:px-3 md:py-2.5 md:@md/wizard:px-5">
       {step === 0 ? null : (
         <Button
           variant="ghost"
-          className="-ml-2 pointer-coarse:h-10"
+          className="-ml-2 max-md:min-h-11 pointer-coarse:h-10"
           disabled={creating}
           onClick={onBack}
         >
@@ -259,7 +284,7 @@ function Footer({
         </span>
       ) : null}
       <Button
-        className="ml-auto pointer-coarse:h-10"
+        className="ml-auto max-md:min-h-11 max-md:flex-1 pointer-coarse:h-10"
         variant={last ? "brand" : "default"}
         disabled={blocker !== null}
         loading={last && creating}
@@ -367,7 +392,8 @@ const useWizard = (org: string, project: string, custom: Capability) => {
 
 type Wizard = ReturnType<typeof useWizard>;
 
-const sourceOf = ({ draft, recipe, build }: Wizard) => {
+const sourceOf = ({ draft, recipe, build, step }: Wizard, custom: Capability) => {
+  if (step === 0) return custom.state === "denied" ? "From a recipe" : undefined;
   switch (draft.source) {
     case "recipe":
       return recipe?.name ?? "Recipe";
@@ -417,6 +443,7 @@ function StepBody({
         org={org}
         project={project}
         filter={wizard.filter}
+        portsReady={wizard.ports.ready}
         recipesOnly={recipesOnly}
         admin={admin}
         draft={draft}
@@ -527,6 +554,45 @@ function Creating({
   );
 }
 
+function MobileWizardHeader({
+  org,
+  project,
+  source,
+  actions,
+}: {
+  readonly org: string;
+  readonly project: string;
+  readonly source?: string | undefined;
+  readonly actions?: ReactNode;
+}) {
+  return (
+    <header className="flex min-h-13 items-center gap-1.5 px-1.5 pt-1">
+      <Link
+        to={paths.project(org, project)}
+        aria-label="Back to project"
+        className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground focus-ring active:bg-accent"
+      >
+        <Icon name="chevronLeft" className="size-5" />
+      </Link>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+          <span className="truncate">
+            <ProjectCrumb org={org} project={project} />
+          </span>
+          {source ? (
+            <>
+              <span aria-hidden>/</span>
+              <span className="truncate">{source}</span>
+            </>
+          ) : null}
+        </div>
+        <ScreenHeading className="text-base leading-5 font-semibold">New server</ScreenHeading>
+      </div>
+      {actions}
+    </header>
+  );
+}
+
 function LoadingSource({
   wizard,
   org,
@@ -538,9 +604,13 @@ function LoadingSource({
 }) {
   const read = wizard.catalog.recipesRead;
   return (
-    <Page title="New server" eyebrow={<ProjectCrumb org={org} project={project} />}>
+    <Page
+      title="New server"
+      eyebrow={<ProjectCrumb org={org} project={project} />}
+      compactHeader={useIsMobile() && <MobileWizardHeader org={org} project={project} />}
+    >
       {wizard.missing ? (
-        <div className="flex flex-col items-start gap-3">
+        <div className="flex flex-col items-start gap-3 max-md:p-4">
           {read.state === "failed" ? (
             <ProblemBanner title="Could not load recipes" error={read.error} onRetry={read.retry} />
           ) : (
@@ -556,7 +626,10 @@ function LoadingSource({
           </Button>
         </div>
       ) : (
-        <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+        <span
+          role="status"
+          className="flex items-center gap-2 text-sm text-muted-foreground max-md:p-4"
+        >
           <Spinner />
           Loading source…
         </span>
@@ -565,30 +638,14 @@ function LoadingSource({
   );
 }
 
-export function NewServer({ org, project }: { readonly org: string; readonly project: string }) {
-  const gate = useCapability({ action: "unit.create", targets: { project } });
-  const custom = useCapability({ action: "unit.custom", targets: { project } });
-  const { usage } = useOrgUsageIfReadable(org);
-  const orgUnits = useOrgUnits(org);
-  const wizard = useWizard(org, project, custom);
-  const { draft, change, context, step, setStep, steps } = wizard;
+const useServerCreation = (
+  org: string,
+  project: string,
+  body: ReturnType<typeof createOf>,
+  gate: Capability,
+) => {
   const create = useCreateUnit(project);
   const [made, setMade] = useState<Made | null>(null);
-  const current = steps[step] ?? STEPS[0];
-  const body = createOf(draft, context);
-  const heading = useRef<HTMLHeadingElement>(null);
-  const headed = useRef(current.id);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- moves focus to the new step's heading, so keyboard and screen reader users start reading there.
-  useEffect(() => {
-    if (headed.current === current.id) return;
-    headed.current = current.id;
-    heading.current?.focus({ preventScroll: true });
-    heading.current?.scrollIntoView({ block: "start" });
-  }, [current.id]);
-  const customize = () => {
-    change((previous) => ({ ...previous, customize: true }));
-    setStep(STEPS.findIndex((each) => each.id === "resources"));
-  };
   const submit = () => {
     if (typeof body === "string" || create.isPending || !gate.allowed) return;
     create.mutate(body, {
@@ -604,35 +661,67 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
       },
     });
   };
+  return { create, made, setMade, submit };
+};
+
+export function NewServer({ org, project }: { readonly org: string; readonly project: string }) {
+  const mobile = useIsMobile();
+  const gate = useCapability({ action: "unit.create", targets: { project } });
+  const custom = useCapability({ action: "unit.custom", targets: { project } });
+  const { usage } = useOrgUsageIfReadable(org);
+  const orgUnits = useOrgUnits(org);
+  const wizard = useWizard(org, project, custom);
+  const { draft, change, context, step, setStep, steps } = wizard;
+  const body = createOf(draft, context);
+  const { create, made, setMade, submit } = useServerCreation(org, project, body, gate);
+  const current = steps[step] ?? STEPS[0];
+  const heading = useRef<HTMLHeadingElement>(null);
+  const headed = useRef(current.id);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- moves focus to the new step's heading, so keyboard and screen reader users start reading there.
+  useEffect(() => {
+    if (headed.current === current.id) return;
+    headed.current = current.id;
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView({ block: "start" });
+  }, [current.id]);
+  const customize = () => {
+    change((previous) => ({ ...previous, customize: true }));
+    setStep(STEPS.findIndex((each) => each.id === "resources"));
+  };
   if (wizard.loading) return <LoadingSource wizard={wizard} org={org} project={project} />;
-  const source =
-    step === 0 ? (custom.state === "denied" ? "From a recipe" : undefined) : sourceOf(wizard);
+  const source = sourceOf(wizard, custom);
   const names = namesOf(wizard.catalog, orgUnits.rows);
+  const actions = (
+    <>
+      <span className="text-xs text-muted-foreground tabular-nums max-md:last:pr-2">
+        Step {step + 1} of {steps.length}
+      </span>
+      {isModified(draft) && !create.isPending ? (
+        <ResetForm
+          onReset={() => {
+            if (step === 0) heading.current?.focus();
+            wizard.filter.setQuery("");
+            change(() => EMPTY);
+            setStep(0);
+          }}
+        />
+      ) : null}
+    </>
+  );
   return (
     <Page
       eyebrow={<ProjectCrumb org={org} project={project} />}
       title="New server"
       headerClassName="flex-row flex-wrap items-center justify-between gap-2"
       description={step === 1 && draft.source === "build" ? undefined : source}
-      actions={
-        <>
-          <span className="text-xs text-muted-foreground tabular-nums">
-            Step {step + 1} of {steps.length}
-          </span>
-          {isModified(draft) && !create.isPending ? (
-            <ResetForm
-              onReset={() => {
-                if (step === 0) heading.current?.focus();
-                wizard.filter.setQuery("");
-                change(() => EMPTY);
-                setStep(0);
-              }}
-            />
-          ) : null}
-        </>
+      actions={actions}
+      compactHeader={
+        mobile && (
+          <MobileWizardHeader org={org} project={project} source={source} actions={actions} />
+        )
       }
     >
-      <Card className="@container/wizard relative">
+      <Card className="@container/wizard relative max-md:grow">
         <StepBar
           steps={steps}
           current={step}
@@ -643,7 +732,7 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
           }}
         />
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="@container/form relative min-w-0 p-3 @md/wizard:p-5">
+          <div className="@container/form relative min-w-0 p-4 md:p-3 md:@md/wizard:p-5 max-md:[&_:focus]:scroll-mb-28 max-md:[&_[data-slot=input-group]]:min-h-10 max-md:[&_[data-slot=input]]:min-h-10 max-md:[&_textarea]:text-base">
             <h2 ref={heading} tabIndex={-1} className="sr-only scroll-mt-48 outline-none">
               {current.title}
             </h2>

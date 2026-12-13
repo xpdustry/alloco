@@ -344,7 +344,10 @@ export function BuildLogSheet({
         </ScrollArea>
         {open ? <BuildLog key={build.id} build={build} /> : null}
         {open ? (
-          <SheetFooter key={build.id} className="flex-row flex-wrap justify-end border-t py-3">
+          <SheetFooter
+            key={build.id}
+            className="flex-row flex-wrap justify-end border-t max-md:mobile-dock md:py-3 max-md:[&_button]:min-h-11"
+          >
             {isActive(build.state) ? (
               <CancelBuild build={build} />
             ) : (
