@@ -2656,6 +2656,33 @@ test(
 );
 
 test(
+  "creates one invite for two servers without granting the project",
+  { tag: "@mobile" },
+  async ({ page, request }) => {
+    const node = await other(request);
+    await openHome(page);
+    await page.goto(`/o/${node.org}/members`);
+    await page.getByRole("main").getByRole("button", { name: "Invite", exact: true }).click();
+    const form = page.getByRole("dialog", { name: "Create invite link" });
+    await form.getByText("Projects & servers", { exact: true }).click();
+    for (const server of ["paper", "lobby"]) {
+      await form.getByRole("checkbox", { name: `survival › ${server}` }).click();
+    }
+    const response = page.waitForResponse(
+      (res) => pathOf(res.url()) === "/v1/invites" && res.request().method() === "POST",
+    );
+    await form.getByRole("button", { name: "Create invite link", exact: true }).click();
+    const { invite }: components["schemas"]["InviteCreated"] = await (await response).json();
+    expect(invite.scope).toBe(`unit:${node.paper}`);
+    expect(invite.additionalScopes).toEqual([expect.stringMatching(/^unit:/u)]);
+    const created = page.getByRole("dialog", { name: "Invite link created" });
+    await expect(created).toContainText("survival › paper");
+    await expect(created).toContainText("survival › lobby");
+    await created.getByRole("button", { name: "Done" }).click();
+  },
+);
+
+test(
   "creates and withdraws a Viewer invite for one server",
   { tag: "@mobile" },
   async ({ page, request }) => {

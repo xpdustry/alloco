@@ -64,6 +64,28 @@ describe("access", () => {
     ]);
   });
 
+  it("matches pending multi-scope invites on primary and additional scopes", () => {
+    const now = Date.parse("2026-03-06T10:00:00Z");
+    const multi: Schemas["Invite"] = {
+      id: "inv_multi",
+      createdBy: "sam",
+      organisationId: "o",
+      scope: "project:p1",
+      additionalScopes: ["project:p2", "unit:u1"],
+      roleId: local.roleId,
+      createdAt: local.createdAt,
+      expiresAt: "2026-03-08T10:00:00Z",
+      state: "pending",
+    };
+    const used: Schemas["Invite"] = { ...multi, id: "inv_used", state: "used" };
+    const listWithMulti: ReadonlyArray<Schemas["Invite"]> = [used, multi];
+    expect(visibleInvites(listWithMulti, "project:p1", now)).toEqual([multi]);
+    expect(visibleInvites(listWithMulti, "project:p2", now)).toEqual([multi]);
+    expect(visibleInvites(listWithMulti, "unit:u1", now)).toEqual([multi]);
+    expect(visibleInvites(listWithMulti, "unit:u2", now)).toEqual([]);
+    expect(visibleInvites(listWithMulti, undefined, now)).toEqual([multi, used]);
+  });
+
   it("defaults to each home's Viewer even when the first option is Owner", () => {
     expect(viewerRoleOf("o")).toBe(BuiltInRoles.VIEWER_ROLE_ID);
     expect(viewerRoleOf("node")).toBe(BuiltInRoles.NODE_VIEWER_ROLE_ID);

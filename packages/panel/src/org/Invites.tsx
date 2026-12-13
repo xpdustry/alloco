@@ -1,9 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
-import { Box, ChevronDown, Folder, Link2, Server } from "lucide-react";
-import { useState } from "react";
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { Box, ChevronDown, Folder, Link2, Server, X } from "lucide-react";
+import { useId, useState } from "react";
 
 import { rolesQuery } from "../api/auth.ts";
-import { useCapability } from "../api/capabilities.ts";
+import {
+  ALLOWED,
+  CHECKING,
+  type Capability,
+  useCapabilities,
+  useCapability,
+} from "../api/capabilities.ts";
+import { projectsQuery, unitQuery, unitsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import {
   invitesQuery,
@@ -16,6 +23,7 @@ import { useHoldsOnNode, useMe } from "../navigation/me.ts";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
+import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue, CopyField } from "../ui/CopyButton.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
@@ -23,34 +31,204 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
+import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { QuickFilter } from "../ui/QuickFilter.tsx";
+import { Checkbox } from "../ui/shadcn/checkbox.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { FormDialog } from "./FormDialog.tsx";
 import {
   builtInRolesOf,
   homeScope,
-  viewerRoleOf,
-  roleSummaryOf,
   homeTargets,
   NODE_HOME,
   type RoleHome,
   roleNameOf,
+  roleSummaryOf,
+  viewerRoleOf,
 } from "./grid.ts";
-import { visibleInvites, inviteLinkOf } from "./members.ts";
+import {
+  buildInvitePayload,
+  combineInviteGates,
+  inviteScopesOf,
+  MAX_INVITE_SCOPES,
+  previewScopeKindOf,
+  setInviteScope,
+  toggleInviteScope,
+} from "./invites.ts";
+import { inviteLinkOf, visibleInvites } from "./members.ts";
 import { RoleDetails, RoleIcon } from "./RoleAccess.tsx";
-import { PlaceAndRole, roleOptions } from "./RoleFields.tsx";
+import { roleOptions } from "./RoleFields.tsx";
 import { ScopeName } from "./ScopeName.tsx";
 
 type Invite = Schemas["Invite"];
 type Role = Schemas["Role"];
+type ScopeMode = "org" | "specific";
+
+const SCOPE_MODES: ReadonlyArray<{ readonly value: ScopeMode; readonly label: string }> = [
+  { value: "org", label: "Entire organisation" },
+  { value: "specific", label: "Projects & servers" },
+];
+
+const SEARCH_THRESHOLD = 6;
+
+interface ScopeChoice {
+  readonly scope: string;
+  readonly kind: "project" | "unit";
+  /** Full readable name used in chips, accessible labels, and search. */
+  readonly label: string;
+  /** Short name shown under its group header. */
+  readonly display: string;
+}
+
+interface ScopeChoiceGroup {
+  readonly heading: string;
+  readonly items: ReadonlyArray<ScopeChoice>;
+}
+
+interface OrgScopeChoices {
+  readonly groups: ReadonlyArray<ScopeChoiceGroup>;
+  readonly all: ReadonlyArray<ScopeChoice>;
+  readonly labels: ReadonlyMap<string, string>;
+  readonly loading: boolean;
+  readonly projectsLoading: boolean;
+  readonly unitsLoading: boolean;
+  readonly error: unknown;
+  readonly retry: () => void;
+}
+
+const useOrgScopeChoices = (org: string, enabled: boolean): OrgScopeChoices => {
+  const projectsQueryResult = useQuery({ ...projectsQuery(org), enabled });
+  const projects = enabled ? projectsQueryResult.data?.projects : undefined;
+  const unitQueries = useQueries({
+    queries: (projects ?? []).map((project) => ({ ...unitsQuery(project.id), enabled })),
+  });
+  const groups: ScopeChoiceGroup[] = [];
+  const all: ScopeChoice[] = [];
+  const labels = new Map<string, string>([[`org:${org}`, "Entire organisation"]]);
+  if (projects !== undefined && projects.length > 0) {
+    const projectItems: ScopeChoice[] = projects.map((project) => {
+      const scope = `project:${project.id}`;
+      labels.set(scope, project.name);
+      return { scope, kind: "project", label: project.name, display: project.name };
+    });
+    groups.push({ heading: "Projects", items: projectItems });
+    all.push(...projectItems);
+    projects.forEach((project, index) => {
+      const units = unitQueries[index]?.data?.units;
+      if (units === undefined || units.length === 0) return;
+      const serverItems: ScopeChoice[] = units.map((unit) => {
+        const scope = `unit:${unit.id}`;
+        const label = `${project.name} › ${unit.name}`;
+        labels.set(scope, label);
+        return { scope, kind: "unit", label, display: unit.name };
+      });
+      groups.push({ heading: `Servers in ${project.name}`, items: serverItems });
+      all.push(...serverItems);
+    });
+  }
+  const projectsLoading = enabled && projectsQueryResult.isPending;
+  const unitsLoading =
+    enabled && projects !== undefined && unitQueries.some((query) => query.isPending);
+  return {
+    groups,
+    all,
+    labels,
+    loading: projectsLoading || unitsLoading,
+    projectsLoading,
+    unitsLoading,
+    error: enabled
+      ? (projectsQueryResult.error ?? unitQueries.find((query) => query.isError)?.error ?? null)
+      : null,
+    retry: () => {
+      if (projectsQueryResult.isError) void projectsQueryResult.refetch();
+      for (const query of unitQueries) if (query.isError) void query.refetch();
+    },
+  };
+};
+
+/**
+ * Allows opening the org invite dialog when the user can invite to the whole organisation or to
+ * any visible project or server inside it. Keeps the org denial reason when none are allowed.
+ */
+export const useOrgInviteGate = (org: string): Capability => {
+  const orgGate = useCapability({ action: "invite.create", targets: { scope: `org:${org}` } });
+  const fallback = orgGate.state === "denied";
+  const choices = useOrgScopeChoices(org, fallback);
+  const checks: ReadonlyArray<Schemas["Check"]> = fallback
+    ? choices.all.map(({ scope }) => ({ action: "invite.create", targets: { scope } }))
+    : [];
+  const scopeGates = useCapabilities(checks);
+  if (!fallback) return orgGate;
+  if (scopeGates.some((gate) => gate.allowed)) return ALLOWED;
+  if (choices.loading || scopeGates.some((gate) => gate.state === "checking")) return CHECKING;
+  if (choices.error !== null)
+    return {
+      state: "failed",
+      allowed: false,
+      reason: "Could not load projects and servers.",
+      error: choices.error,
+      retry: choices.retry,
+    };
+  return scopeGates.find((gate) => gate.state === "failed") ?? orgGate;
+};
+
+function UnitScopeLabel({ org, unit }: { readonly org: string; readonly unit: string }) {
+  const snapshot = useQuery({ ...unitQuery(unit), retry: false });
+  const projects = useQuery({ ...projectsQuery(org), enabled: org !== NODE_HOME });
+  const found = snapshot.data?.unit;
+  if (found === undefined) return <span className="font-mono text-2xs">{unit}</span>;
+  const projectName = projects.data?.projects.find((each) => each.id === found.projectId)?.name;
+  return projectName === undefined ? found.name : `${projectName} › ${found.name}`;
+}
+
+function InviteScopeChip({ home, scope }: { readonly home: RoleHome; readonly scope: string }) {
+  const isUnit = scope.startsWith("unit:");
+  const Glyph = scope === NODE_HOME ? Server : isUnit ? Box : Folder;
+  return (
+    <Badge
+      tone="outline"
+      className="h-auto max-w-full gap-1 py-0.5 text-xs font-normal wrap-anywhere whitespace-normal"
+    >
+      <Glyph aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+      {isUnit ? (
+        <UnitScopeLabel org={home} unit={scope.slice("unit:".length)} />
+      ) : (
+        <ScopeName org={home} scope={scope} plain wrap />
+      )}
+    </Badge>
+  );
+}
+
+function InviteScopeList({
+  home,
+  scopes,
+  className,
+}: {
+  readonly home: RoleHome;
+  readonly scopes: ReadonlyArray<string>;
+  readonly className?: string;
+}) {
+  return (
+    <ul aria-label="Affected scopes" className={cn("flex flex-wrap gap-1.5", className)}>
+      {scopes.map((scope) => (
+        <li key={scope} className="max-w-full">
+          <InviteScopeChip home={home} scope={scope} />
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 function InviteLink({
   home,
   made,
+  roles,
   onClose,
 }: {
   readonly home: RoleHome;
   readonly made: Schemas["InviteCreated"];
+  readonly roles: ReadonlyArray<Role> | undefined;
   readonly onClose: () => void;
 }) {
   const list = useCapability({ action: "invite.list", targets: homeTargets(home) });
@@ -59,6 +237,7 @@ function InviteLink({
     targets: { resource: made.invite.id },
   });
   const [confirming, setConfirming] = useState(false);
+  const scopes = inviteScopesOf(made.invite);
   if (confirming)
     return (
       <WithdrawDialog
@@ -85,6 +264,23 @@ function InviteLink({
         </>
       }
     >
+      <div className="mb-3 rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5 text-sm">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+          <RoleIcon id={made.invite.roleId} className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="font-medium">{roleNameOf(roles, made.invite.roleId)}</span>
+          {scopes.length === 1 ? (
+            <>
+              <span className="text-muted-foreground">{" on "}</span>
+              <ScopeName org={home} scope={made.invite.scope} plain wrap />
+            </>
+          ) : (
+            <span className="text-muted-foreground">on {scopes.length} scopes</span>
+          )}
+        </div>
+        {scopes.length > 1 ? (
+          <InviteScopeList home={home} scopes={scopes} className="mt-2 max-h-36 overflow-y-auto" />
+        ) : null}
+      </div>
       <CopyField text={inviteLinkOf(globalThis.location.origin, made.code)} what="Invite link" />
       {list.state === "denied" ? (
         <p className="mt-3 text-xs text-muted-foreground">
@@ -116,11 +312,12 @@ function FixedRole({
         <PlaceIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         {scope === NODE_HOME ? "Node (all organisations)" : <ScopeName org={home} scope={scope} />}
       </div>
-      <Field label="Role" hint={roleSummaryOf(roleId, scope)}>
+      <Field label="Role" hint={roleSummaryOf(roleId, scope) ?? undefined}>
         {(id, hint) => (
           <Select
             id={id}
             aria-describedby={hint}
+            className="pointer-coarse:min-h-10"
             value={roleId}
             options={roleOptions(roles, home)}
             onValueChange={onRole}
@@ -131,71 +328,334 @@ function FixedRole({
   );
 }
 
-function InviteForm({
-  home,
-  fixedScope,
-  onMade,
-  onClose,
+function SelectedScopeChips({
+  selected,
+  labels,
+  deniedScopes,
+  onRemove,
+  onClear,
 }: {
-  readonly home: RoleHome;
-  readonly fixedScope?: string;
-  readonly onMade: (made: Schemas["InviteCreated"] | undefined) => void;
-  readonly onClose: () => void;
+  readonly selected: ReadonlyArray<string>;
+  readonly labels: ReadonlyMap<string, string>;
+  readonly deniedScopes: ReadonlySet<string>;
+  readonly onRemove: (scope: string) => void;
+  readonly onClear: () => void;
 }) {
-  const roleGate = useCapability({ action: "role.list", targets: homeTargets(home) });
-  const listed = useQuery({ ...rolesQuery(home), enabled: roleGate.allowed });
-  const roles = (roleGate.allowed ? listed.data?.roles : undefined) ?? builtInRolesOf(home);
-  const create = useCreateInvite(home);
-  // A node role is held on the node alone: there is no place to pick.
-  const fixed = home === NODE_HOME ? NODE_HOME : fixedScope;
-  const [scope, setScope] = useState(fixed ?? homeScope(home));
-  const [roleId, setRole] = useState<string>(() => viewerRoleOf(home));
-  const current = roles.find((role) => role.id === roleId);
-  const grant = useCapability({ action: "invite.create", targets: { scope, role: roleId } });
+  const atLimit = selected.length >= MAX_INVITE_SCOPES;
   return (
-    <FormDialog
-      title={home === NODE_HOME ? "Invite to this node" : "Create invite link"}
-      description="One person can use this link within 7 days. It replaces any role they already have on that scope."
-      submitLabel="Create invite link"
-      pending={create.isPending}
-      ready={current !== undefined && !create.isPending}
-      gate={grant}
-      error={create.error}
-      onSubmit={() => create.mutate({ scope, roleId }, { onSuccess: onMade })}
-      onClose={onClose}
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span className="tabular-nums">
+          {selected.length === 0
+            ? `Choose up to ${MAX_INVITE_SCOPES} projects or servers`
+            : `${selected.length} of ${MAX_INVITE_SCOPES} selected${atLimit ? " (limit reached)" : ""}`}
+        </span>
+        {selected.length > 0 ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="h-6 px-2 text-xs text-muted-foreground pointer-coarse:min-h-9"
+            onClick={onClear}
+          >
+            Clear
+          </Button>
+        ) : null}
+      </div>
+      {selected.length > 0 ? (
+        <ul aria-label="Selected scopes" className="flex flex-wrap gap-1.5">
+          {selected.map((scope) => {
+            const label = labels.get(scope) ?? scope;
+            const Glyph = scope.startsWith("unit:") ? Box : Folder;
+            const denied = deniedScopes.has(scope);
+            return (
+              <li key={scope} className="max-w-full">
+                <Badge
+                  tone="outline"
+                  className={cn(
+                    "h-auto max-w-full gap-1 py-0.5 pr-1 text-xs font-normal wrap-anywhere whitespace-normal",
+                    denied && "border-destructive/60 text-destructive",
+                  )}
+                >
+                  <Glyph
+                    aria-hidden
+                    className={cn(
+                      "size-3 shrink-0",
+                      denied ? "text-destructive" : "text-muted-foreground",
+                    )}
+                  />
+                  <span>{label}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${label}`}
+                    className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground focus-ring hover:bg-muted hover:text-foreground pointer-coarse:size-8"
+                    onClick={() => onRemove(scope)}
+                  >
+                    <X aria-hidden className="size-3" />
+                  </button>
+                </Badge>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+function ScopeChecklist({
+  groups,
+  selected,
+  deniedScopes,
+  onSet,
+}: {
+  readonly groups: ReadonlyArray<ScopeChoiceGroup>;
+  readonly selected: ReadonlyArray<string>;
+  readonly deniedScopes: ReadonlySet<string>;
+  readonly onSet: (scope: string, checked: boolean) => void;
+}) {
+  const listId = useId();
+  const selectedSet = new Set(selected);
+  const atLimit = selected.length >= MAX_INVITE_SCOPES;
+  return (
+    <div
+      role="group"
+      aria-label="Projects and servers"
+      className="max-h-48 divide-y divide-border/50 overflow-y-auto rounded-lg border border-border/70"
     >
-      {fixed === undefined ? (
-        <PlaceAndRole
-          org={home}
-          roles={roles}
-          scope={scope}
-          roleId={roleId}
-          onScope={setScope}
-          onRole={setRole}
-        />
+      {groups.length === 0 ? (
+        <p className="px-3 py-4 text-center text-xs text-muted-foreground">
+          No matching projects or servers.
+        </p>
       ) : (
-        <FixedRole home={home} scope={scope} roleId={roleId} roles={roles} onRole={setRole} />
+        groups.map((group) => (
+          <div key={group.heading}>
+            <div className="bg-muted/30 px-3 py-1.5 text-2xs font-medium text-muted-foreground">
+              {group.heading}
+            </div>
+            <div className="divide-y divide-border/40">
+              {group.items.map((item) => {
+                const checked = selectedSet.has(item.scope);
+                const disabled = !checked && atLimit;
+                const denied = deniedScopes.has(item.scope);
+                const Glyph = item.kind === "unit" ? Box : Folder;
+                const itemId = `${listId}-${item.scope}`;
+                return (
+                  <div
+                    key={item.scope}
+                    className="flex items-center gap-2.5 px-3 text-sm hover:bg-muted/40 has-disabled:opacity-50"
+                  >
+                    <Checkbox
+                      id={itemId}
+                      checked={checked}
+                      disabled={disabled}
+                      aria-label={item.label}
+                      onCheckedChange={(next) => onSet(item.scope, next === true)}
+                    />
+                    <label
+                      htmlFor={itemId}
+                      className={cn(
+                        "flex min-w-0 flex-1 items-center gap-2 py-2 pointer-coarse:min-h-11",
+                        disabled ? "cursor-not-allowed" : "cursor-pointer",
+                      )}
+                    >
+                      <Glyph aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate">{item.display}</span>
+                      {denied ? (
+                        <span className="shrink-0 text-xs text-destructive">Not allowed</span>
+                      ) : null}
+                    </label>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))
       )}
-      {roleGate.allowed && listed.isError ? (
-        <ProblemBanner
-          error={listed.error}
-          title="Could not refresh roles"
-          onRetry={() => void listed.refetch()}
+    </div>
+  );
+}
+
+function ScopeOptions({
+  choices,
+  selected,
+  deniedScopes,
+  onSet,
+}: {
+  readonly choices: OrgScopeChoices;
+  readonly selected: ReadonlyArray<string>;
+  readonly deniedScopes: ReadonlySet<string>;
+  readonly onSet: (scope: string, checked: boolean) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
+  const filteredGroups =
+    query === ""
+      ? choices.groups
+      : choices.groups
+          .map((group) => ({
+            ...group,
+            items: group.items.filter(
+              (item) =>
+                item.label.toLowerCase().includes(query) ||
+                group.heading.toLowerCase().includes(query),
+            ),
+          }))
+          .filter((group) => group.items.length > 0);
+
+  if (choices.error !== null)
+    return (
+      <ProblemBanner
+        error={choices.error}
+        title="Could not load projects and servers"
+        onRetry={choices.retry}
+      />
+    );
+  if (choices.projectsLoading)
+    return <p className="text-xs text-muted-foreground">Loading projects and servers…</p>;
+  if (choices.all.length === 0)
+    return (
+      <p className="text-xs text-muted-foreground">
+        No projects or servers in this organisation yet.
+      </p>
+    );
+  return (
+    <>
+      {" "}
+      {choices.all.length > SEARCH_THRESHOLD ? (
+        <QuickFilter
+          label="Filter projects or servers"
+          placeholder="Filter projects or servers…"
+          className="pointer-coarse:min-h-10"
+          value={search}
+          onChange={setSearch}
         />
+      ) : null}
+      <ScopeChecklist
+        groups={filteredGroups}
+        selected={selected}
+        deniedScopes={deniedScopes}
+        onSet={onSet}
+      />
+      {choices.unitsLoading ? (
+        <p className="text-xs text-muted-foreground">Loading servers…</p>
+      ) : null}
+    </>
+  );
+}
+
+function OrgInviteScopePicker({
+  mode,
+  orgDisabled,
+  selected,
+  deniedScopes,
+  choices,
+  onMode,
+  onSet,
+  onRemove,
+  onClear,
+}: {
+  readonly mode: ScopeMode;
+  readonly orgDisabled: boolean;
+  readonly selected: ReadonlyArray<string>;
+  readonly deniedScopes: ReadonlySet<string>;
+  readonly choices: OrgScopeChoices;
+  readonly onMode: (mode: ScopeMode) => void;
+  readonly onSet: (scope: string, checked: boolean) => void;
+  readonly onRemove: (scope: string) => void;
+  readonly onClear: () => void;
+}) {
+  const modeChoices = SCOPE_MODES.map((choice) =>
+    choice.value === "org" ? { ...choice, disabled: orgDisabled } : choice,
+  );
+  return (
+    <div className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-1.5 pointer-coarse:[&_button]:min-h-10">
+        <span className="text-xs text-muted-foreground">Scope</span>
+        <Pills label="Scope" value={mode} choices={modeChoices} onChange={onMode} />
+      </div>
+      {mode === "org" ? (
+        <p className="text-xs text-muted-foreground">
+          Grants this role across the entire organisation.
+        </p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          <SelectedScopeChips
+            selected={selected}
+            labels={choices.labels}
+            deniedScopes={deniedScopes}
+            onRemove={onRemove}
+            onClear={onClear}
+          />
+          <ScopeOptions
+            choices={choices}
+            selected={selected}
+            deniedScopes={deniedScopes}
+            onSet={onSet}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+const useInviteChecks = (
+  activeScopes: ReadonlyArray<string>,
+  current: Pick<Role, "id"> | undefined,
+  choices: OrgScopeChoices,
+) => {
+  const checks: ReadonlyArray<Schemas["Check"]> =
+    current === undefined
+      ? []
+      : activeScopes.map((targetScope) => ({
+          action: "invite.create",
+          targets: { scope: targetScope, role: current.id },
+        }));
+  const scopeGates = useCapabilities(checks);
+  const activeLabels = activeScopes.map(
+    (targetScope) => choices.labels.get(targetScope) ?? targetScope,
+  );
+  const grant = combineInviteGates(scopeGates, activeLabels);
+  const deniedScopes = new Set(
+    activeScopes.filter((_, index) => scopeGates[index]?.state === "denied"),
+  );
+  return { grant, deniedScopes };
+};
+
+function InvitePermissions({
+  rolesError,
+  onRetryRoles,
+  roleGate,
+  current,
+  previewScope,
+  grant,
+}: {
+  readonly rolesError: unknown;
+  readonly onRetryRoles: () => void;
+  readonly roleGate: Capability;
+  readonly current: Pick<Role, "levels"> | undefined;
+  readonly previewScope: string;
+  readonly grant: Capability;
+}) {
+  return (
+    <>
+      {" "}
+      {rolesError !== null ? (
+        <ProblemBanner error={rolesError} title="Could not refresh roles" onRetry={onRetryRoles} />
       ) : null}
       {roleGate.state === "failed" ? (
         <ProblemBanner error={roleGate.error} onRetry={roleGate.retry} />
       ) : null}
       {current ? (
         <details className="group rounded-lg border px-3">
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-2.5 text-sm font-medium focus-ring group-open:border-b [&::-webkit-details-marker]:hidden">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-2.5 text-sm font-medium focus-ring group-open:border-b pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
             Permissions
             <ChevronDown
               aria-hidden
               className="size-4 text-muted-foreground group-open:rotate-180"
             />
           </summary>
-          <RoleDetails levels={current.levels} scope={scope} />
+          <RoleDetails levels={current.levels} scope={previewScope} />
         </details>
       ) : (
         <p role="alert" className="text-sm text-destructive">
@@ -210,6 +670,132 @@ function InviteForm({
       {grant.state === "failed" ? (
         <ProblemBanner error={grant.error} onRetry={grant.retry} />
       ) : null}
+    </>
+  );
+}
+
+const useInviteSelection = (home: RoleHome, fixedScope: string | undefined) => {
+  // A node role is held on the node alone: there is no place to pick.
+  const fixed = home === NODE_HOME ? NODE_HOME : fixedScope;
+  const orgBaseGate = useCapability(
+    fixed === undefined ? { action: "invite.create", targets: { scope: homeScope(home) } } : null,
+  );
+  const choices = useOrgScopeChoices(home, fixed === undefined);
+  const [modeChoice, setModeChoice] = useState<ScopeMode>("org");
+  const [pickedScopes, setPickedScopes] = useState<ReadonlyArray<string>>([]);
+  const [roleId, setRole] = useState<string>(() => viewerRoleOf(home));
+  const mode: ScopeMode =
+    orgBaseGate.state === "denied" || pickedScopes.length > 0 ? "specific" : modeChoice;
+  const activeScopes =
+    fixed !== undefined ? [fixed] : mode === "org" ? [homeScope(home)] : pickedScopes;
+  return {
+    fixed,
+    orgBaseGate,
+    choices,
+    setModeChoice,
+    pickedScopes,
+    setPickedScopes,
+    roleId,
+    setRole,
+    mode,
+    activeScopes,
+  };
+};
+
+function InviteForm({
+  home,
+  fixedScope,
+  roles,
+  roleGate,
+  rolesError,
+  onRetryRoles,
+  onMade,
+  onClose,
+}: {
+  readonly home: RoleHome;
+  readonly fixedScope?: string;
+  readonly roles: ReadonlyArray<Pick<Role, "id" | "name" | "levels">>;
+  readonly roleGate: Capability;
+  readonly rolesError: unknown;
+  readonly onRetryRoles: () => void;
+  readonly onMade: (made: Schemas["InviteCreated"] | undefined) => void;
+  readonly onClose: () => void;
+}) {
+  const create = useCreateInvite(home);
+  const {
+    fixed,
+    orgBaseGate,
+    choices,
+    setModeChoice,
+    pickedScopes,
+    setPickedScopes,
+    roleId,
+    setRole,
+    mode,
+    activeScopes,
+  } = useInviteSelection(home, fixedScope);
+  const current = roles.find((role) => role.id === roleId);
+  const previewScope = previewScopeKindOf(activeScopes, homeScope(home));
+  const { grant, deniedScopes } = useInviteChecks(activeScopes, current, choices);
+  const payload = buildInvitePayload(activeScopes, roleId);
+  const blocked = activeScopes.length === 0 ? "Select at least one project or server." : null;
+  return (
+    <FormDialog
+      title={home === NODE_HOME ? "Invite to this node" : "Create invite link"}
+      description="One use within 7 days. Replaces existing roles on the selected scopes."
+      submitLabel="Create invite link"
+      pending={create.isPending}
+      ready={current !== undefined && payload !== null && !create.isPending}
+      gate={grant}
+      blocked={blocked}
+      error={create.error}
+      onSubmit={() => {
+        if (payload !== null) create.mutate(payload, { onSuccess: onMade });
+      }}
+      onClose={onClose}
+    >
+      {fixed === undefined ? (
+        <>
+          <Field label="Role" hint={roleSummaryOf(roleId, previewScope) ?? undefined}>
+            {(id, hint) => (
+              <Select
+                id={id}
+                aria-describedby={hint}
+                className="pointer-coarse:min-h-10"
+                value={roleId}
+                options={roleOptions(roles, home)}
+                onValueChange={setRole}
+              />
+            )}
+          </Field>
+          <OrgInviteScopePicker
+            mode={mode}
+            orgDisabled={orgBaseGate.state === "denied"}
+            selected={pickedScopes}
+            deniedScopes={deniedScopes}
+            choices={choices}
+            onMode={(next) => {
+              if (next === "org") setPickedScopes([]);
+              setModeChoice(next);
+            }}
+            onSet={(scope, checked) =>
+              setPickedScopes((was) => setInviteScope(was, scope, checked))
+            }
+            onRemove={(scope) => setPickedScopes((was) => toggleInviteScope(was, scope))}
+            onClear={() => setPickedScopes([])}
+          />
+        </>
+      ) : (
+        <FixedRole home={home} scope={fixed} roleId={roleId} roles={roles} onRole={setRole} />
+      )}
+      <InvitePermissions
+        rolesError={rolesError}
+        onRetryRoles={onRetryRoles}
+        roleGate={roleGate}
+        current={current}
+        previewScope={previewScope}
+        grant={grant}
+      />
     </FormDialog>
   );
 }
@@ -224,16 +810,28 @@ export function InviteDialog({
   readonly fixedScope?: string;
   readonly onClose: () => void;
 }) {
+  const roleGate = useCapability({ action: "role.list", targets: homeTargets(home) });
+  const listed = useQuery({ ...rolesQuery(home), enabled: roleGate.allowed });
+  const roles = (roleGate.allowed ? listed.data?.roles : undefined) ?? builtInRolesOf(home);
   const [created, setCreated] = useState<Schemas["InviteCreated"] | null>(null);
   return created === null ? (
     <InviteForm
       home={home}
       {...(fixedScope === undefined ? {} : { fixedScope })}
+      roles={roles}
+      roleGate={roleGate}
+      rolesError={roleGate.allowed && listed.isError ? listed.error : null}
+      onRetryRoles={() => void listed.refetch()}
       onMade={(made) => (made === undefined ? onClose() : setCreated(made))}
       onClose={onClose}
     />
   ) : (
-    <InviteLink home={home} made={created} onClose={onClose} />
+    <InviteLink
+      home={home}
+      made={created}
+      roles={roleGate.allowed ? listed.data?.roles : undefined}
+      onClose={onClose}
+    />
   );
 }
 
@@ -276,15 +874,25 @@ function InviteRow({
   readonly onWithdraw: () => void;
 }) {
   const withdraw = useCapability({ action: "invite.withdraw", targets: { resource: invite.id } });
+  const scopes = inviteScopesOf(invite);
   return (
     <li className="grid grid-cols-label-value items-center gap-x-3 gap-y-1 px-4 py-2.5 @md:flex">
       <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
           <RoleIcon id={invite.roleId} className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 truncate font-medium">{roleNameOf(roles, invite.roleId)}</span>
-          <span className="shrink-0 text-muted-foreground">{" on "}</span>
-          <ScopeName org={home} scope={invite.scope} plain />
+          {scopes.length === 1 ? (
+            <>
+              <span className="shrink-0 text-muted-foreground">{" on "}</span>
+              <ScopeName org={home} scope={invite.scope} plain />
+            </>
+          ) : (
+            <span className="shrink-0 text-muted-foreground">on {scopes.length} scopes</span>
+          )}
         </div>
+        {scopes.length > 1 ? (
+          <InviteScopeList home={home} scopes={scopes} className="mt-1.5" />
+        ) : null}
         <div className="mt-1 flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
           Created by{" "}
           {author === undefined ? (

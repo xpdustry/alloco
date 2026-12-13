@@ -20,7 +20,7 @@ import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { FormDialog } from "./FormDialog.tsx";
 import { viewerRoleOf } from "./grid.ts";
-import { InviteDialog, InvitesCard } from "./Invites.tsx";
+import { InviteDialog, InvitesCard, useOrgInviteGate } from "./Invites.tsx";
 import { MemberRow, RemoveMemberDialog } from "./MemberRow.tsx";
 import { holdersOf, peopleWithAccess, type Holder } from "./members.ts";
 import { PlaceAndRole, roleOptions, useRoles } from "./RoleFields.tsx";
@@ -125,7 +125,7 @@ function MembersActions({
   readonly onOpen: (dialog: "invite" | "add") => void;
 }) {
   const scope = `org:${org}`;
-  const invite = useCapability({ action: "invite.create", targets: { scope } });
+  const invite = useOrgInviteGate(org);
   const grant = useCapability({ action: "member.grant", targets: { scope } });
   return (
     <>

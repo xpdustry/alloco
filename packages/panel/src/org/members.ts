@@ -1,4 +1,5 @@
 import type { Schemas } from "../api/client.ts";
+import { inviteCoversScope } from "./invites.ts";
 
 type Membership = Schemas["Membership"];
 type Invite = Schemas["Invite"];
@@ -43,11 +44,11 @@ export const peopleWithAccess = (memberships: ReadonlyArray<Membership>, scope: 
   );
 };
 
-export const visibleInvites = (
-  invites: ReadonlyArray<Invite>,
+export const visibleInvites = <T extends Invite>(
+  invites: ReadonlyArray<T>,
   scope: string | undefined,
   now: number,
-) =>
+): ReadonlyArray<T> =>
   invites
     .map((invite) =>
       invite.state === "pending" && Date.parse(invite.expiresAt) <= now
@@ -55,6 +56,7 @@ export const visibleInvites = (
         : invite,
     )
     .filter(
-      (invite) => scope === undefined || (invite.scope === scope && invite.state === "pending"),
+      (invite) =>
+        scope === undefined || (invite.state === "pending" && inviteCoversScope(invite, scope)),
     )
     .sort(byState);
