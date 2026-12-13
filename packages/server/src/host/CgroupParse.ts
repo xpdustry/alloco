@@ -74,21 +74,47 @@ export interface IoStat {
   readonly writeBytes: number;
 }
 
-/** Parses `io.stat` (`<major>:<minor> rbytes=… wbytes=…`), summing across devices. */
-export const ioStat = (text: string): IoStat =>
-  Arr.reduce(lines(text), { readBytes: 0, writeBytes: 0 }, (total, line) => {
-    const fields = Record.fromEntries(
-      Arr.flatMap(Arr.drop(Str.split(line, " "), 1), (pair) => {
-        const [key, value] = Str.split(pair, "=");
-        const parsed = integer(value);
-        return key === undefined || parsed === null ? [] : [[key, parsed] as const];
-      }),
-    );
-    return {
-      readBytes: total.readBytes + (fields["rbytes"] ?? 0),
-      writeBytes: total.writeBytes + (fields["wbytes"] ?? 0),
-    };
-  });
+/** Parses `io.stat` (`<major>:<minor> rbytes=… wbytes=…`) into each device's counters. */
+export const ioStat = (text: string): ReadonlyMap<string, IoStat> =>
+  new Map(
+    Arr.flatMap(lines(text), (line) => {
+      const [device, ...pairs] = Str.split(line, " ");
+      const fields = Record.fromEntries(
+        Arr.flatMap(pairs, (pair) => {
+          const [key, value] = Str.split(pair, "=");
+          const parsed = integer(value);
+          return key === undefined || parsed === null ? [] : [[key, parsed] as const];
+        }),
+      );
+      return device === undefined
+        ? []
+        : [[device, { readBytes: fields["rbytes"] ?? 0, writeBytes: fields["wbytes"] ?? 0 }]];
+    }),
+  );
+
+/**
+ * Sums devices, skipping the disks under another listed device. The kernel counts one write to a
+ * RAID1 array on the array and again on each of its disks.
+ */
+export const totalIo = (
+  devices: ReadonlyMap<string, IoStat>,
+  disksUnder: (device: string) => Iterable<string>,
+): IoStat => {
+  const covered = new Set(
+    Arr.flatMap(Arr.fromIterable(devices.keys()), (d) => Arr.fromIterable(disksUnder(d))),
+  );
+  return Arr.reduce(
+    Arr.fromIterable(devices),
+    { readBytes: 0, writeBytes: 0 },
+    (total, [device, io]) =>
+      covered.has(device)
+        ? total
+        : {
+            readBytes: total.readBytes + io.readBytes,
+            writeBytes: total.writeBytes + io.writeBytes,
+          },
+  );
+};
 
 export const controllers = (text: string): ReadonlyArray<string> =>
   Arr.filter(Str.split(Str.trim(text), " "), Str.isNonEmpty);
