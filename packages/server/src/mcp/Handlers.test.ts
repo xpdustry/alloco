@@ -65,6 +65,8 @@ const BACKUP = "bak_01m83gn9e8ef7bz15dxksj99sv";
 const RUN = "run_01m83gn9e8ef7bz15dxksj99sv";
 const RECIPE = "rcp_01m83gn9e8ef7bz15dxksj99sv";
 const REVISION = "rcv_01m83gn9e8ef7bz15dxksj99sv";
+const MANAGED_FILE = "mfl_01m83gn9e8ef7bz15dxksj99sv";
+const OTHER_MANAGED_FILE = "mfl_01m83gn9e8ef7bz15dxksj99sw";
 const FILE_HEADERS = { etag: '"v2"', "x-alloco-file-mode": "0644" };
 
 const recipe = (yaml: string) => ({
@@ -1728,6 +1730,334 @@ describe("mcp/Handlers", () => {
       assert.include(tools.tools.alloco_unit_get.description, "readinessProbe");
       assert.include(tools.tools.alloco_unit_get.description, "Waiting for its turn");
       assert.include(tools.tools.alloco_overview.description, "alloco_alerts_list");
+    });
+  });
+
+  describe("managed files", () => {
+    const managedFile = (
+      overrides: Readonly<Record<string, unknown>> = {},
+    ): Record<string, unknown> => {
+      const content =
+        typeof overrides["content"] === "string"
+          ? overrides["content"]
+          : "rcon.password={{RCON_PASSWORD}}\n";
+      const bytes =
+        typeof overrides["bytes"] === "number"
+          ? overrides["bytes"]
+          : new TextEncoder().encode(content).length;
+      return {
+        id: MANAGED_FILE,
+        unitId: UNIT,
+        target: "/data/server.properties",
+        executable: false,
+        templated: true,
+        content,
+        bytes,
+        large: bytes > 1024 * 1024,
+        revision: 2,
+        createdAt: AT,
+        ...overrides,
+      };
+    };
+
+    const summaryOf = (file: Record<string, unknown>) => {
+      const { content: _content, ...summary } = file;
+      return summary;
+    };
+
+    it.effect("lists managed files without content, and reads one bounded to MAX_TEXT_CHARS", () =>
+      Effect.gen(function* () {
+        const small = managedFile();
+        const hugeContent = "x".repeat(MAX_TEXT_CHARS + 1);
+        const huge = managedFile({
+          id: OTHER_MANAGED_FILE,
+          target: "/data/huge.conf",
+          templated: false,
+          content: hugeContent,
+          bytes: hugeContent.length,
+        });
+        const node = over({
+          [`GET /v1/units/${UNIT}/managed-files`]: [
+            200,
+            { cursor: "boot1:7", files: [small, huge] },
+          ],
+        });
+
+        const [listed] = yield* node.handle("alloco_managed_files_list", { unitId: UNIT });
+        assert.deepStrictEqual(listed, { files: [summaryOf(small), summaryOf(huge)] });
+        const listedText = yield* encodeJson(listed);
+        assert.notInclude(listedText, "RCON_PASSWORD");
+        assert.notInclude(listedText, "xxxx");
+
+        const [got] = yield* node.handle("alloco_managed_file_get", {
+          unitId: UNIT,
+          fileId: MANAGED_FILE,
+        });
+        assert.deepStrictEqual(got, small);
+
+        const tooLarge = yield* node
+          .handle("alloco_managed_file_get", { unitId: UNIT, fileId: OTHER_MANAGED_FILE })
+          .pipe(Effect.flip, Effect.flatMap(refusal));
+        assert.strictEqual(tooLarge.status, 413);
+        assert.include(String(tooLarge.problem["detail"]), String(MAX_TEXT_CHARS));
+
+        const missing = yield* node
+          .handle("alloco_managed_file_get", {
+            unitId: UNIT,
+            fileId: "mfl_01m83gn9e8ef7bz15dxksj99sz",
+          })
+          .pipe(Effect.flip, Effect.flatMap(refusal));
+        assert.strictEqual(missing.status, 404);
+        assert.strictEqual(missing.problem["id"], "mfl_01m83gn9e8ef7bz15dxksj99sz");
+      }),
+    );
+
+    it.effect(
+      "creates, updates, and deletes managed files with deliberate revisions and bounded output",
+      () =>
+        Effect.gen(function* () {
+          const created = managedFile({ revision: 1 });
+          const hugeContent = "a".repeat(MAX_TEXT_CHARS + 50);
+          const updated = managedFile({
+            executable: true,
+            content: hugeContent,
+            bytes: hugeContent.length,
+            revision: 2,
+          });
+          const node = over({
+            [`POST /v1/units/${UNIT}/managed-files`]: [201, created],
+            [`PATCH /v1/units/${UNIT}/managed-files/${MANAGED_FILE}`]: [200, updated],
+            [`DELETE /v1/units/${UNIT}/managed-files/${MANAGED_FILE}?revision=2`]: [204, null],
+          });
+
+          const added = yield* node.handle("alloco_managed_files_edit", {
+            unitId: UNIT,
+            edit: {
+              op: "create",
+              target: "/data/server.properties",
+              content: "rcon.password={{RCON_PASSWORD}}\n",
+              templated: true,
+            },
+          });
+          assert.deepStrictEqual(added, [{ result: summaryOf(created) }]);
+
+          const edited = yield* node.handle("alloco_managed_files_edit", {
+            unitId: UNIT,
+            edit: { op: "update", fileId: MANAGED_FILE, executable: true, revision: 1 },
+          });
+          assert.deepStrictEqual(edited, [{ result: summaryOf(updated) }]);
+          const editedText = yield* encodeJson(edited);
+          assert.notInclude(editedText, "aaaa");
+
+          const noop = yield* node
+            .handle("alloco_managed_files_edit", {
+              unitId: UNIT,
+              edit: { op: "update", fileId: MANAGED_FILE, revision: 2 },
+            })
+            .pipe(Effect.flip, Effect.flatMap(refusal));
+          assert.strictEqual(noop.status, 400);
+          assert.strictEqual(node.sent.length, 2, "a no-op update sends nothing");
+
+          const removed = yield* node.handle("alloco_managed_files_edit", {
+            unitId: UNIT,
+            edit: { op: "delete", fileId: MANAGED_FILE, revision: 2 },
+          });
+          assert.deepStrictEqual(removed, [{ result: null }]);
+
+          assert.deepStrictEqual(
+            Arr.map(node.sent, ({ route, body }) => [route, body]),
+            [
+              [
+                `POST /v1/units/${UNIT}/managed-files`,
+                {
+                  target: "/data/server.properties",
+                  content: "rcon.password={{RCON_PASSWORD}}\n",
+                  templated: true,
+                },
+              ],
+              [
+                `PATCH /v1/units/${UNIT}/managed-files/${MANAGED_FILE}`,
+                { executable: true, revision: 1 },
+              ],
+              [`DELETE /v1/units/${UNIT}/managed-files/${MANAGED_FILE}?revision=2`, undefined],
+            ],
+          );
+
+          const decodeEdit = Schema.decodeUnknownExit(
+            tools.tools.alloco_managed_files_edit.parametersSchema,
+          );
+          const decodeGet = Schema.decodeUnknownExit(
+            tools.tools.alloco_managed_file_get.parametersSchema,
+          );
+          assert.isTrue(
+            Exit.isFailure(
+              decodeEdit({
+                unitId: UNIT,
+                edit: { op: "update", fileId: MANAGED_FILE, content: "x" },
+              }),
+            ),
+          );
+          assert.isTrue(
+            Exit.isFailure(
+              decodeEdit({ unitId: UNIT, edit: { op: "delete", fileId: MANAGED_FILE } }),
+            ),
+          );
+          assert.isTrue(
+            Exit.isFailure(
+              decodeEdit({
+                unitId: UNIT,
+                edit: { op: "delete", fileId: MANAGED_FILE, revision: 0 },
+              }),
+            ),
+          );
+          assert.isTrue(
+            Exit.isFailure(
+              decodeEdit({
+                unitId: UNIT,
+                edit: { op: "create", target: "", content: "x" },
+              }),
+            ),
+          );
+          assert.isTrue(Exit.isFailure(decodeGet({ unitId: UNIT, fileId: VOLUME })));
+        }),
+    );
+
+    it.effect(
+      "guides stale revision conflicts to re-read, and preserves target, template, and permission refusals",
+      () =>
+        Effect.gen(function* () {
+          const configWrite = {
+            kind: "level",
+            category: "config",
+            level: "write",
+            scope: `unit:${UNIT}`,
+          } as const;
+          const configExtend = `${ORIGIN}/account/tokens/${TOKEN}?add=config%3Awrite%3A${UNIT}`;
+          const node = over({
+            [`PATCH /v1/units/${UNIT}/managed-files/${MANAGED_FILE}`]: [
+              409,
+              {
+                type: "https://alloco.dev/problems/conflict",
+                title: "Request conflicts with the current state",
+                status: 409,
+                code: "stale_revision",
+                detail:
+                  "/data/server.properties: The file changed (revision 3, requested 2). Reload and retry.",
+              },
+            ],
+            [`DELETE /v1/units/${UNIT}/managed-files/${MANAGED_FILE}?revision=2`]: [
+              409,
+              {
+                type: "https://alloco.dev/problems/conflict",
+                title: "Request conflicts with the current state",
+                status: 409,
+                code: "stale_revision",
+                detail:
+                  "/data/server.properties: The file changed (revision 3, requested 2). Reload and retry.",
+              },
+            ],
+            [`POST /v1/units/${UNIT}/managed-files`]: [
+              409,
+              {
+                type: "https://alloco.dev/problems/conflict",
+                title: "Request conflicts with the current state",
+                status: 409,
+                code: "managed_file_conflict",
+                detail: "/data/server.properties: Another managed file has this target.",
+              },
+            ],
+          });
+
+          const staleUpdate = yield* node
+            .handle("alloco_managed_files_edit", {
+              unitId: UNIT,
+              edit: { op: "update", fileId: MANAGED_FILE, content: "next", revision: 2 },
+            })
+            .pipe(Effect.flip, Effect.flatMap(refusal));
+          assert.strictEqual(staleUpdate.status, 409);
+          assert.include(staleUpdate.hint, "Read it again");
+          assert.include(staleUpdate.hint, "review your change before retrying");
+
+          const staleDelete = yield* node
+            .handle("alloco_managed_files_edit", {
+              unitId: UNIT,
+              edit: { op: "delete", fileId: MANAGED_FILE, revision: 2 },
+            })
+            .pipe(Effect.flip, Effect.flatMap(refusal));
+          assert.strictEqual(staleDelete.status, 409);
+          assert.include(staleDelete.hint, "Read it again");
+
+          const clash = yield* node
+            .handle("alloco_managed_files_edit", {
+              unitId: UNIT,
+              edit: { op: "create", target: "/data/server.properties", content: "x" },
+            })
+            .pipe(Effect.flip, Effect.flatMap(refusal));
+          assert.strictEqual(clash.status, 409);
+          assert.notInclude(clash.hint, "changed since you read it");
+          assert.strictEqual(node.sent.length, 3, "no edit is retried automatically");
+
+          const badTemplate = yield* over({
+            [`POST /v1/units/${UNIT}/managed-files`]: [
+              422,
+              {
+                type: "https://alloco.dev/problems/validation",
+                title: "Invalid request values",
+                status: 422,
+                code: "template_error",
+                detail: "A {{ is never closed; write {{{{ for a literal {{.",
+              },
+            ],
+          })
+            .handle("alloco_managed_files_edit", {
+              unitId: UNIT,
+              edit: {
+                op: "create",
+                target: "/data/bad.conf",
+                content: "a={{UNCLOSED",
+                templated: true,
+              },
+            })
+            .pipe(Effect.flip, Effect.flatMap(refusal));
+          assert.strictEqual(badTemplate.status, 422);
+          assert.strictEqual(badTemplate.problem["code"], "template_error");
+
+          const denied = yield* over({
+            [`POST /v1/units/${UNIT}/managed-files`]: [403, forbidden([configWrite], configExtend)],
+          })
+            .handle("alloco_managed_files_edit", {
+              unitId: UNIT,
+              edit: { op: "create", target: "/etc/motd", content: "hi" },
+            })
+            .pipe(Effect.flip, Effect.flatMap(refusal));
+          assert.strictEqual(denied.status, 403);
+          assert.deepStrictEqual(denied.missing, [configWrite]);
+          assert.strictEqual(denied.extendUrl, configExtend);
+          assert.include(denied.hint, "extendUrl");
+        }),
+    );
+
+    it("distinguishes managed files from live volume files and avoids forbidden wording", () => {
+      assert.include(tools.tools.alloco_managed_files_list.description, "alloco_files_list");
+      assert.include(tools.tools.alloco_managed_file_get.description, "alloco_files_read");
+      assert.include(tools.tools.alloco_managed_file_get.description, "never a rendering");
+      assert.include(tools.tools.alloco_managed_files_edit.description, "alloco_files_write");
+      assert.include(tools.tools.alloco_managed_files_edit.description, "{{NAME}}");
+      assert.include(tools.tools.alloco_files_list.description, "alloco_managed_files_list");
+      assert.include(tools.tools.alloco_files_read.description, "alloco_managed_file_get");
+      assert.include(tools.tools.alloco_files_write.description, "alloco_managed_files_edit");
+      assert.include(tools.tools.alloco_files_edit.description, "alloco_managed_files_edit");
+      for (const name of [
+        "alloco_managed_files_list",
+        "alloco_managed_file_get",
+        "alloco_managed_files_edit",
+        "alloco_files_list",
+        "alloco_files_read",
+        "alloco_files_write",
+        "alloco_files_edit",
+      ] as const) {
+        assert.isFalse(/\bapproval/iu.test(tools.tools[name].description ?? ""), name);
+      }
     });
   });
 });

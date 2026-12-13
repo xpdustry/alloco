@@ -105,6 +105,9 @@ const PortId = Ids.PortId.annotate({ description: "Port ID (prt_...) from alloco
 const DomainId = Ids.DomainClaimId.annotate({
   description: "Domain ID (dom_...) from alloco_unit_get.",
 });
+const ManagedFileId = Ids.ManagedFileId.annotate({
+  description: "Managed file ID (mfl_...) from alloco_managed_files_list.",
+});
 
 const UnitParams = { unitId: UnitId };
 
@@ -351,7 +354,7 @@ const PathParams = { ...UnitParams, path: Files.FilePath };
 
 const filesList = Tool.make("alloco_files_list", {
   description:
-    "List entries in a directory inside a unit's volumes. `path` must be absolute inside the container.",
+    "List entries in a directory inside a unit's volumes (live data on disk, not managed-file definitions). `path` must be absolute inside the container. Entries with `managed` (`readable` or `hidden`) are written by alloco from the unit's managed files before every start: inspect or change their definitions with alloco_managed_files_list, alloco_managed_file_get and alloco_managed_files_edit.",
   parameters: Schema.Struct(PathParams),
   success: Files.FileListing,
   failure: Refused,
@@ -370,14 +373,14 @@ const FileText = Schema.Struct({
 });
 
 const filesRead = Tool.make("alloco_files_read", {
-  description: `Read a file of up to ${MAX_TEXT_CHARS} bytes from a server's volumes, including its octal mode. Returns UTF-8 text or base64 for binary files; see \`encoding\`. Files marked \`managed\` are written from the server's settings. Templates may contain secrets and cannot be read with a token.`,
+  description: `Read a live file of up to ${MAX_TEXT_CHARS} bytes from a server's volumes, including its octal mode. Returns UTF-8 text or base64 for binary files; see \`encoding\`. For entries marked \`managed\`, this reads the rendered file on disk (literal files need Config read; templated files need Config write / \`secret.reveal\` and may hold rendered secrets). To read a managed file's stored template or literal source without secrets, use alloco_managed_file_get.`,
   parameters: Schema.Struct(PathParams),
   success: FileText,
   failure: Refused,
 }).annotateMerge(READS);
 
 const filesWrite = Tool.make("alloco_files_write", {
-  description: `Write or overwrite a file in a unit's volumes. \`encoding\` defaults to \`utf8\` (use \`base64\` for binary). Refused (\`stale_revision\`) when the file changed since the read whose \`version\` it passes: read it again and redo the change. Returns the new \`version\`.`,
+  description: `Write or overwrite a live file in a unit's volumes (for declarative files alloco should write before every start, use alloco_managed_files_edit instead; volume edits to a managed path require Config write and are overwritten on the next start). \`encoding\` defaults to \`utf8\` (use \`base64\` for binary). Refused (\`stale_revision\`) when the file changed since the read whose \`version\` it passes: read it again and redo the change. Returns the new \`version\`.`,
   parameters: Schema.Struct({
     ...PathParams,
     version: Files.FileVersion.annotate({
@@ -412,9 +415,55 @@ const FilesEdit = Schema.Union([
 });
 
 const filesEdit = Tool.make("alloco_files_edit", {
-  description: `Manage files in a unit's volumes, one \`edit\` per call: mkdir, rename, delete, extract or compress (paths absolute inside the container). mkdir answers \`null\` once done; the others run as an operation and return its \`operationId\`: ${WAITS} Its \`problem\` says why a refused one failed (\`already_exists\` with \`entries\`: retry with \`replace\`). Write contents with alloco_files_write.`,
+  description: `Manage live files in a unit's volumes, one \`edit\` per call: mkdir, rename, delete, extract or compress (paths absolute inside the container). mkdir answers \`null\` once done; the others run as an operation and return its \`operationId\`: ${WAITS} Its \`problem\` says why a refused one failed (\`already_exists\` with \`entries\`: retry with \`replace\`). Write contents with alloco_files_write; manage declarative config files written before every start with alloco_managed_files_edit (archives exclude managed paths, and moving or deleting a managed path in a volume requires Config write).`,
   parameters: awaitable({ ...UnitParams, edit: FilesEdit }),
   success: started(Schema.NullOr(Backups.OperationAccepted)),
+  failure: Refused,
+}).annotateMerge(CHANGES);
+
+const ManagedFileSummary = Schema.Struct({
+  id: Runtime.ManagedFile.fields.id,
+  unitId: Runtime.ManagedFile.fields.unitId,
+  target: Runtime.ManagedFile.fields.target,
+  executable: Runtime.ManagedFile.fields.executable,
+  templated: Runtime.ManagedFile.fields.templated,
+  bytes: Runtime.ManagedFile.fields.bytes,
+  large: Runtime.ManagedFile.fields.large,
+  revision: Runtime.ManagedFile.fields.revision,
+  createdAt: Runtime.ManagedFile.fields.createdAt,
+});
+
+const managedFilesList = Tool.make("alloco_managed_files_list", {
+  description:
+    "List a unit's managed files without their `content`: declarative files stored in unit configuration that alloco writes into the container before every start (distinct from live volume files in alloco_files_list). Targets inside a mounted writable volume are written there before every start (and excluded from backups unless the volume enables `includeManagedFiles`); targets outside every volume are bind-mounted read-only. Returns each file's `id`, `target`, `executable`, `templated`, `bytes`, `large`, and `revision`. Read one file's stored template or literal text with alloco_managed_file_get; create, update or delete with alloco_managed_files_edit. Needs Config read (`config:read`) on the unit.",
+  parameters: Schema.Struct(UnitParams),
+  success: Schema.Struct({ files: Schema.Array(ManagedFileSummary) }),
+  failure: Refused,
+}).annotateMerge(READS);
+
+const managedFileGet = Tool.make("alloco_managed_file_get", {
+  description: `Get one managed file of a unit with its stored \`content\` (up to ${MAX_TEXT_CHARS} bytes; larger files are refused 413 so edits never write back truncated content — use the CLI or panel for larger ones). \`content\` is always the stored template or literal text, never a rendering, so secret variable values never appear in it. Distinct from alloco_files_read, which reads live bytes from a mounted volume. Returns the \`revision\` alloco_managed_files_edit takes. Needs Config read (\`config:read\`) on the unit.`,
+  parameters: Schema.Struct({ ...UnitParams, fileId: ManagedFileId }),
+  success: Runtime.ManagedFile,
+  failure: Refused,
+}).annotateMerge(READS);
+
+const ManagedFilesEdit = Schema.Union([
+  op("create", Runtime.ManagedFileCreate.fields),
+  op("update", { fileId: ManagedFileId, ...Runtime.ManagedFileUpdate.fields }),
+  op("delete", {
+    fileId: ManagedFileId,
+    revision: Runtime.ManagedFileUpdate.fields.revision,
+  }),
+]).annotate({
+  description:
+    "`create` adds a managed file at an absolute, normalized `target` (default `executable`: false, `templated`: false; refused `managed_file_conflict` if taken by another managed file, a key patch, a reserved volume name, or another unit in a shared volume). `update` changes `content`, `executable`, and/or `templated` of `fileId` (send at least one; fields left out stay; `target` cannot be changed) with the `revision` you read. `delete` stops managing `fileId` with the `revision` you read (if its rendered file in a volume held a secret, alloco redacts it in place; a plain or never-rendered volume file stays on disk; a bind-mounted file outside volumes is unmounted on the next container replacement).",
+});
+
+const managedFilesEdit = Tool.make("alloco_managed_files_edit", {
+  description: `Create, update or delete one of a unit's managed files per call (declarative config files alloco writes before every start, distinct from live volume writes in alloco_files_write). Returns file metadata without \`content\` (null on delete), including the new \`revision\`. Changes take effect on the unit's next start (restart a running unit with alloco_unit_power). Never put secret values directly in \`content\`: store secrets with alloco_variables_edit (\`kind: "secret"\`) and reference them as \`{{NAME}}\` with \`templated: true\`. When \`templated\` is true, \`{{NAME}}\` fills unit variables, project variables, or built-ins (\`ALLOCO_SERVER\`, \`ALLOCO_PROJECT\`, \`ALLOCO_DOMAIN\`, \`ALLOCO_URL\`, \`ALLOCO_PORT_<NAME>\`), \`{{{{\` escapes a literal \`{{\`, and syntax is checked on save (\`template_error\`); multi-line values only fit a \`{{NAME}}\` on its own line, and variable resolution plus the 4 MiB rendered limit are checked on start. Mode is \`0644\` (\`0755\` when \`executable\`), tightened to \`0400\`/\`0500\` when a rendered template uses a secret (group-accessible in shared volumes). Both \`update\` and \`delete\` require the \`revision\` you read and fail \`stale_revision\` if it moved: read again and review before retrying. Needs Config write (\`config:write\`) on the unit.`,
+  parameters: Schema.Struct({ ...UnitParams, edit: ManagedFilesEdit }),
+  success: changed(Schema.NullOr(ManagedFileSummary)),
   failure: Refused,
 }).annotateMerge(CHANGES);
 
@@ -894,6 +943,9 @@ export const tools = Toolkit.make(
   filesRead,
   filesWrite,
   filesEdit,
+  managedFilesList,
+  managedFileGet,
+  managedFilesEdit,
   unitCreate,
   unitEdit,
   unitDelete,

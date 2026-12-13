@@ -664,7 +664,7 @@ const STALE: Readonly<
   ) {
     const { url, revision, read } = yield* managedFile(stage, "/data/motd-update.txt");
     const request: Request = { method: "PATCH", json: { content: "mine", revision } };
-    return { read, url, request, code: "managed_file_conflict" } satisfies Stale;
+    return { read, url, request, code: "stale_revision" } satisfies Stale;
   }),
   "storage.deleteManagedFile": Effect.fn("Preconditions.staleDeleteManagedFile")(function* (
     stage: Stage,
@@ -674,7 +674,7 @@ const STALE: Readonly<
       read,
       url: `${url}?revision=${revision}`,
       request: { method: "DELETE" },
-      code: "managed_file_conflict",
+      code: "stale_revision",
     } satisfies Stale;
   }),
   "storage.setKeyPatch": Effect.fn("Preconditions.staleSetKeyPatch")(function* (stage: Stage) {

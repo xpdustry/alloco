@@ -588,6 +588,75 @@ const editVariables = (api: V1, scope: Scope, payload: Catalog.VariableEdits) =>
     withoutSecrets,
   );
 
+const managedFileSummary = (file: Runtime.ManagedFile) => Struct.omit(file, ["content"]);
+
+const managedFileGet = Effect.fn("Handlers.managedFileGet")(function* (
+  api: V1,
+  unitId: Ids.UnitId,
+  fileId: Ids.ManagedFileId,
+) {
+  const list = yield* call(api.storage.listManagedFiles({ params: { unitId } }));
+  const file = Arr.findFirst(list.files, (one) => one.id === fileId);
+  if (Option.isNone(file)) {
+    return yield* Effect.fail(refused(404, "Resource not found", { id: fileId }));
+  }
+  if (file.value.bytes > MAX_TEXT_CHARS || file.value.content.length > MAX_TEXT_CHARS) {
+    return yield* Effect.fail(
+      refused(413, "Managed file too large to read through a tool.", {
+        detail: `${file.value.target} (${file.value.id}) holds ${file.value.bytes} bytes; at most ${MAX_TEXT_CHARS} are read through a tool. Use the CLI or panel to read larger managed files.`,
+      }),
+    );
+  }
+  return file.value;
+});
+
+const managedFilesEdit = (
+  api: V1,
+  unitId: Ids.UnitId,
+  edit: Params<"alloco_managed_files_edit">["edit"],
+) => {
+  switch (edit.op) {
+    case "create":
+      return change(
+        Effect.map(
+          api.storage.createManagedFile({
+            params: { unitId },
+            payload: Struct.omit(edit, ["op"]),
+          }),
+          managedFileSummary,
+        ),
+      );
+    case "update":
+      if (
+        edit.content === undefined &&
+        edit.executable === undefined &&
+        edit.templated === undefined
+      ) {
+        return Effect.fail(
+          refused(400, "Pass at least one of `content`, `executable`, or `templated`.", {}),
+        );
+      }
+      return change(
+        Effect.map(
+          api.storage.updateManagedFile({
+            params: { unitId, fileId: edit.fileId },
+            payload: Struct.omit(edit, ["op", "fileId"]),
+          }),
+          managedFileSummary,
+        ),
+      );
+    case "delete":
+      return change(
+        emptied(
+          api.storage.deleteManagedFile({
+            params: { unitId, fileId: edit.fileId },
+            query: { revision: edit.revision },
+          }),
+        ),
+      );
+  }
+};
+
 const filesEdit = (
   api: V1,
   unitId: Ids.UnitId,
@@ -866,6 +935,14 @@ export const layer = (api: V1, origin: string) =>
       ),
     alloco_files_edit: ({ unitId, edit, waitMs }) =>
       awaited(api, waitMs, filesEdit(api, unitId, edit)),
+    alloco_managed_files_list: ({ unitId }) =>
+      call(
+        Effect.map(api.storage.listManagedFiles({ params: { unitId } }), (list) => ({
+          files: Arr.map(list.files, managedFileSummary),
+        })),
+      ),
+    alloco_managed_file_get: ({ unitId, fileId }) => managedFileGet(api, unitId, fileId),
+    alloco_managed_files_edit: ({ unitId, edit }) => managedFilesEdit(api, unitId, edit),
     alloco_unit_create: ({ projectId, waitMs, ...payload }) =>
       awaited(api, waitMs, api.catalog.createUnit({ params: { projectId }, payload }), {
         reread: unitAfter(api),
