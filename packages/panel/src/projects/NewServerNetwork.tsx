@@ -166,7 +166,7 @@ function VariableLine({
 }) {
   const label = row.key.trim() === "" ? "variable" : row.key.trim();
   return (
-    <li className="grid min-w-0 grid-cols-label-value items-center gap-x-3 gap-y-1 @max-xl/form:py-2 @max-xl/form:first:pt-0 @max-xl/form:last:pb-0 @xl/form:flex @xl/form:gap-2">
+    <li className="grid min-w-0 grid-cols-label-value items-center gap-x-3 gap-y-1 @max-xl/form:py-2 @max-xl/form:first:pt-0 @max-xl/form:last:pb-0 @max-xs/form:gap-x-1 @xl/form:flex @xl/form:gap-2 @max-xs/form:[&_input]:px-1.5">
       <Input
         aria-label="Name"
         className="min-w-0 font-mono @xl/form:w-52 @xl/form:flex-none"
@@ -201,7 +201,7 @@ function VariableLine({
         checked={row.secret}
         onCheckedChange={(secret) => onChange({ ...row, secret })}
       />
-      <div className="flex w-20 shrink-0 items-center justify-end gap-1">
+      <div className="flex w-20 shrink-0 items-center justify-end gap-1 pointer-coarse:gap-0">
         {row.secret ? (
           <Tooltip content="Generate a random value">
             <Button

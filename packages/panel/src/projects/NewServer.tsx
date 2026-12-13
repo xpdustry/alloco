@@ -20,6 +20,7 @@ import { useHoldsOnNode } from "../navigation/me.ts";
 import { navigate, paths, useSearchParam } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
@@ -88,8 +89,11 @@ function StepBar({
   readonly onPick: (step: number) => void;
 }) {
   return (
-    <nav aria-label="Steps" className="border-b pb-2">
-      <ol className="-mx-1 flex items-center @sm/wizard:-mx-2">
+    <nav
+      aria-label="Steps"
+      className="border-b bg-muted/25 px-2 py-1 @sm/wizard:px-4 @sm/wizard:py-2"
+    >
+      <ol className="flex items-center">
         {steps.map((step, index) => {
           const active = index === current;
           const done = index < current;
@@ -233,7 +237,7 @@ function Footer({
 }) {
   const blocker = problem ?? (last ? denialOf(gate) : null);
   return (
-    <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-2 border-t bg-background py-3">
+    <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-2 border-t bg-card px-3 py-2.5 shadow-sm @md/wizard:px-5">
       {step === 0 ? null : (
         <Button
           variant="ghost"
@@ -628,7 +632,7 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
         </>
       }
     >
-      <div className="@container/wizard -mt-2 flex min-w-0 flex-col text-sm">
+      <Card className="@container/wizard relative">
         <StepBar
           steps={steps}
           current={step}
@@ -639,7 +643,7 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
           }}
         />
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="@container/form relative min-w-0 py-5">
+          <div className="@container/form relative min-w-0 p-3 @md/wizard:p-5">
             <h2 ref={heading} tabIndex={-1} className="sr-only scroll-mt-48 outline-none">
               {current.title}
             </h2>
@@ -672,7 +676,7 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
             onCreate={submit}
           />
         </div>
-      </div>
+      </Card>
       {made === null ? null : (
         <Creating
           org={org}

@@ -25,11 +25,11 @@ import type { Draft } from "./newServerDraft.ts";
 type Tone = "game" | AppPreset["tone"] | "build";
 
 const TILES: Readonly<Record<Tone, { readonly icon: ReactNode; readonly className: string }>> = {
-  game: { icon: <Gamepad2 />, className: "text-tone-game" },
-  database: { icon: <Database />, className: "text-tone-database" },
-  web: { icon: <Globe />, className: "text-tone-web" },
-  service: { icon: <Layers />, className: "text-tone-service" },
-  build: { icon: <GitBranch />, className: "text-muted-foreground" },
+  game: { icon: <Gamepad2 />, className: "bg-tone-game/12 text-tone-game" },
+  database: { icon: <Database />, className: "bg-tone-database/12 text-tone-database" },
+  web: { icon: <Globe />, className: "bg-tone-web/12 text-tone-web" },
+  service: { icon: <Layers />, className: "bg-tone-service/12 text-tone-service" },
+  build: { icon: <GitBranch />, className: "bg-muted text-muted-foreground" },
 };
 
 function Choice({
@@ -78,7 +78,7 @@ function Choice({
         />
         <span
           className={cn(
-            "flex size-5 shrink-0 items-center justify-center [&_svg]:size-4.5",
+            "flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-4",
             tile.className,
           )}
         >
