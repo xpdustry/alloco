@@ -59,16 +59,16 @@ function Notices() {
         const count = item.data?.count ?? 1;
         return (
           <Toast.Root key={item.id} toast={item} swipeDirection="right" className="toast-root">
-            <Toast.Content className="toast-content flex items-start gap-3 p-3 pr-2">
+            <Toast.Content className="toast-content flex items-center gap-3 p-3 pr-2">
               <span
                 className={cn(
-                  "mt-px grid size-6 shrink-0 place-items-center rounded-full [&_svg]:size-3.5",
+                  "grid size-6 shrink-0 place-items-center rounded-full [&_svg]:size-3.5",
                   TONES[tone],
                 )}
               >
                 <Icon name={ICONS[tone]} />
               </span>
-              <div className="min-w-0 flex-1 py-0.5">
+              <div className="min-w-0 flex-1">
                 <Toast.Title className="text-sm leading-5 font-medium wrap-anywhere">
                   {item.title}
                   {count > 1 ? (
