@@ -62,6 +62,7 @@
       "allowUnmatched": ["*.config.ts", "packages/*/*.config.ts"],
     },
     "zones": [
+      { "name": "ci", "patterns": [".github/scripts/**"] },
       { "name": "observability", "patterns": ["packages/server/src/observability/**"] },
       { "name": "locks", "patterns": ["packages/server/src/locks/**"] },
       { "name": "crypto", "patterns": ["packages/server/src/crypto/**"] },

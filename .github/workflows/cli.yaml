@@ -1,0 +1,115 @@
+name: CLI
+
+# Builds and verifies native standalone `alloco` CLI binaries and `.sha256` sidecars.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit SHA or ref to build
+        required: false
+        type: string
+        default: ""
+      version:
+        description: Release version without leading v (computed from git when empty)
+        required: false
+        type: string
+        default: ""
+      upload:
+        description: Upload built binaries and checksums as workflow artifacts
+        required: false
+        type: boolean
+        default: false
+      artifact-prefix:
+        description: Artifact name prefix when upload is enabled
+        required: false
+        type: string
+        default: cli
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: CLI (${{ matrix.target }})
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runs-on: ubuntu-latest
+          - target: linux-arm64
+            runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+
+      - name: Find pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Resolve version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ -n $INPUT_VERSION ]]; then
+            version=$INPUT_VERSION
+          else
+            version=$(node packages/server/src/app/PrintVersion.ts)
+          fi
+          [[ -n $version && $version != v* ]] || {
+            echo "::error::Invalid CLI version (expected X.Y.Z without leading v): $version"
+            exit 1
+          }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build standalone CLI
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          DIR: dist/cli
+        run: node packages/server/src/app/BuildCli.ts --version "$VERSION" --out-dir "$DIR"
+
+      - name: Smoke and verify CLI artifact
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          cd dist/cli
+          binary="alloco-$TARGET"
+          sha256sum "$binary" | diff -u "$binary.sha256" -
+          "./$binary" --help >/dev/null
+          test "$("./$binary" --version)" = "alloco v$VERSION"
+
+      - name: Upload CLI artifact
+        if: inputs.upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.artifact-prefix }}-${{ matrix.target }}
+          path: |
+            dist/cli/alloco-${{ matrix.target }}
+            dist/cli/alloco-${{ matrix.target }}.sha256
+          if-no-files-found: error
+          retention-days: 1

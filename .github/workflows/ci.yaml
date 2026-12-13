@@ -6,25 +6,70 @@ on:
     paths-ignore:
       - "**.md"
   pull_request:
-    paths-ignore:
-      - "**.md"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit SHA or ref to verify
+        required: false
+        type: string
+        default: ""
+      mode:
+        description: Execution mode (full or release)
+        required: false
+        type: string
+        default: full
+      version:
+        description: Optional explicit version (without leading v) for image builds
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ inputs.ref && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ inputs.mode != 'release' }}
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      check_mode: ${{ steps.plan.outputs.check_mode }}
+      deep: ${{ steps.plan.outputs.deep }}
+      panel_build: ${{ steps.plan.outputs.panel_build }}
+      root: ${{ steps.plan.outputs.root }}
+      smoke: ${{ steps.plan.outputs.smoke }}
+      image_alloco: ${{ steps.plan.outputs.image_alloco }}
+      image_gateway: ${{ steps.plan.outputs.image_gateway }}
+      cli: ${{ steps.plan.outputs.cli }}
+      docker: ${{ steps.plan.outputs.docker }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Plan test execution
+        id: plan
+        env:
+          PR_BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+        run: node .github/scripts/plan-ci.mjs
+
   check:
     name: Check
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -42,29 +87,43 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-
+          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: CI helper and workflow tests
+        run: node --test .github/scripts/*.test.mjs
+
+      - name: Format check (docs-only PR)
+        if: needs.plan.outputs.check_mode == 'format'
+        run: pnpm format:check
+
       - name: Check
+        if: needs.plan.outputs.check_mode == 'full'
         run: pnpm check
 
       - name: Deep tests
+        if: needs.plan.outputs.deep == 'true'
         run: pnpm test:deep
 
       - name: Build panel
+        if: needs.plan.outputs.panel_build == 'true'
         run: pnpm build:panel
 
   # The root-only unit tests: real loop-mounted XFS quotas, immutable files and other users' files.
   root:
     name: Root
+    needs: plan
+    if: needs.plan.outputs.root == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -82,8 +141,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-
+          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -97,11 +156,15 @@ jobs:
 
   smoke:
     name: Smoke
+    needs: plan
+    if: needs.plan.outputs.smoke == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -119,8 +182,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-
+          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -142,36 +205,51 @@ jobs:
 
   image:
     name: Image (${{ matrix.image }})
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         image: [alloco, gateway]
+    env:
+      BUILD_IMAGE: ${{ needs.plan.outputs[format('image_{0}', matrix.image)] }}
     steps:
       - name: Checkout
+        if: env.BUILD_IMAGE == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
           fetch-tags: true
 
       - name: Setup Node.js 26
+        if: env.BUILD_IMAGE == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "26"
 
       # Computes the dev version from HEAD's fixed commit timestamp (UTC) and nearest v* tag.
       - name: Calculate version
+        if: env.BUILD_IMAGE == 'true'
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          version=$(node packages/server/src/app/PrintVersion.ts)
+          if [[ -n $INPUT_VERSION ]]; then
+            version=$INPUT_VERSION
+          else
+            version=$(node packages/server/src/app/PrintVersion.ts)
+          fi
           [ -n "$version" ]
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Setup Buildx
+        if: env.BUILD_IMAGE == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build
+        if: env.BUILD_IMAGE == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -181,15 +259,18 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
-  # Live Docker labs (too slow for every PR).
+  # Live Docker labs (too slow for every PR; always run on master pushes, manual runs, and releases).
   docker:
     name: Docker labs
-    if: github.event_name != 'pull_request'
+    needs: plan
+    if: needs.plan.outputs.docker == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -198,6 +279,17 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "26"
+
+      - name: Find pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -238,3 +330,13 @@ jobs:
           ALLOCO_LAB_WORKER_IMAGE: alloco-lab/alloco:checkout
           ALLOCO_LAB_GATEWAY_IMAGE: alloco-lab/alloco-gateway:checkout
         run: pnpm test:docker --jobs 4
+
+  # Standalone CLI smoke build on native Linux x64 and arm64 (releases invoke cli.yaml directly with upload=true).
+  cli:
+    name: CLI
+    needs: plan
+    if: inputs.mode != 'release' && needs.plan.outputs.cli == 'true'
+    uses: ./.github/workflows/cli.yaml
+    with:
+      ref: ${{ inputs.ref }}
+      upload: false

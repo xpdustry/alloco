@@ -18,10 +18,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check:
-    name: Check
+  prepare:
+    name: Prepare
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
@@ -33,16 +33,13 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
       - name: Setup Node.js 26
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "26"
 
       # Compute version once from HEAD's fixed commit timestamp (UTC) or the explicit SemVer/CalVer
-      # tag, and pass version + tag + sha unchanged to every downstream job.
+      # tag, and pass version + tag + sha unchanged to every downstream verification and publish job.
       - name: Calculate and validate version
         id: version
         env:
@@ -65,6 +62,10 @@ jobs:
           args=(--release)
           [[ -n $explicit_tag ]] && args+=(--tag "$explicit_tag")
           version=$(node packages/server/src/app/PrintVersion.ts "${args[@]}")
+          [[ -n $version && $version != v* ]] || {
+            echo "::error::Invalid computed version: $version"
+            exit 1
+          }
           tag="v$version"
 
           if existing=$(git rev-parse -q --verify "refs/tags/$tag^{commit}" 2>/dev/null); then
@@ -86,40 +87,79 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Releasing $tag at $sha"
 
-      - name: Find pnpm store
-        id: pnpm-store
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+  # Full CI verification on the exact released commit (check, deep, panel build, root, browser smoke,
+  # image builds, and Docker labs).
+  verify:
+    name: Verify
+    needs: prepare
+    uses: ./.github/workflows/ci.yaml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+      mode: release
+      version: ${{ needs.prepare.outputs.version }}
 
-      - name: Restore pnpm store
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-
+  # Shipped recipes verified against live upstreams on the exact released commit.
+  recipes:
+    name: Recipes
+    needs: prepare
+    uses: ./.github/workflows/recipes.yaml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Check
-        run: pnpm check
+  # Native standalone Linux x64 and arm64 CLI binaries built, smoked, and checksummed on the exact
+  # released commit.
+  cli:
+    name: CLI
+    needs: prepare
+    uses: ./.github/workflows/cli.yaml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+      version: ${{ needs.prepare.outputs.version }}
+      upload: true
+      artifact-prefix: release-cli
 
   release:
     name: Publish
-    needs: check
+    needs: [prepare, verify, recipes, cli]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: write
       packages: write
     env:
-      VERSION: ${{ needs.check.outputs.version }}
-      TAG: ${{ needs.check.outputs.tag }}
-      RELEASE_SHA: ${{ needs.check.outputs.sha }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.check.outputs.sha }}
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+
+      - name: Download linux-x64 CLI artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-cli-linux-x64
+          path: release/cli
+
+      - name: Download linux-arm64 CLI artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-cli-linux-arm64
+          path: release/cli
+
+      - name: Verify standalone CLI artifacts and SHA256s
+        run: |
+          cd release/cli
+          for binary in alloco-linux-x64 alloco-linux-arm64; do
+            sha256sum "$binary" | diff -u "$binary.sha256" -
+            chmod +x "$binary"
+          done
 
       # GHCR repository names are lowercase.
       - name: Name images
@@ -148,8 +188,8 @@ jobs:
           context: .
           file: docker/alloco.Dockerfile
           platforms: linux/amd64
-          build-args: ALLOCO_VERSION=${{ needs.check.outputs.version }}
-          tags: ${{ steps.names.outputs.alloco }}:${{ needs.check.outputs.version }}
+          build-args: ALLOCO_VERSION=${{ needs.prepare.outputs.version }}
+          tags: ${{ steps.names.outputs.alloco }}:${{ needs.prepare.outputs.version }}
           push: true
           cache-from: type=gha,scope=alloco
 
@@ -160,7 +200,7 @@ jobs:
           context: .
           file: docker/gateway.Dockerfile
           platforms: linux/amd64
-          tags: ${{ steps.names.outputs.gateway }}:${{ needs.check.outputs.version }}
+          tags: ${{ steps.names.outputs.gateway }}:${{ needs.prepare.outputs.version }}
           push: true
           cache-from: type=gha,scope=gateway
 
@@ -185,7 +225,7 @@ jobs:
         env:
           ALLOCO: ${{ steps.names.outputs.alloco }}@${{ steps.alloco.outputs.digest }}
         run: |
-          mkdir release
+          mkdir -p release
           install/stamp.sh manifest.json "$ALLOCO" > release/install.sh
           bash -n release/install.sh
           grep -F "release_image='$ALLOCO' " release/install.sh
@@ -221,8 +261,8 @@ jobs:
             }
           done
 
-      # Pass assets to `gh release create` so it creates a draft, uploads both files, and publishes
-      # in one flow, keeping compatibility with GitHub Immutable Releases.
+      # Pass all assets to `gh release create` so it creates a draft, uploads every file, and
+      # publishes in one flow, keeping compatibility with GitHub Immutable Releases.
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -234,4 +274,6 @@ jobs:
             --title "$TAG" \
             --generate-notes \
             "${extra[@]}" \
-            manifest.json release/install.sh
+            manifest.json release/install.sh \
+            release/cli/alloco-linux-x64 release/cli/alloco-linux-x64.sha256 \
+            release/cli/alloco-linux-arm64 release/cli/alloco-linux-arm64.sha256
