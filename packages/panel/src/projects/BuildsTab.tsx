@@ -34,7 +34,6 @@ import {
   BUILD_STATES,
   buildLabel,
   dockerfileLabel,
-  failureReason,
   filteredBuilds,
   shortCommit,
   sourceName,
@@ -55,13 +54,12 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
   const state = BUILD_STATES[build.state];
   const [Glyph, color, highlight] = MARKS[build.state];
   const path = dockerfileLabel(build);
-  const attention = build.state === "needs_attention";
-  const issue = (build.state === "failed" || attention) && build.error;
-  const tone = attention
-    ? "text-warning-foreground"
-    : build.state === "failed"
-      ? "text-destructive-foreground"
-      : undefined;
+  const tone =
+    build.state === "needs_attention"
+      ? "text-warning-foreground"
+      : build.state === "failed"
+        ? "text-destructive-foreground"
+        : undefined;
   const pruned = build.state === "succeeded" && !build.imageAvailable;
   return (
     <li
@@ -135,17 +133,8 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
         name="chevronRight"
         className="size-4 group-hover:text-foreground @max-4xl:row-span-2"
       />
-      {issue ? (
-        <span
-          className={cn(
-            "col-span-2 col-start-2 truncate pt-0.5 @2xl:col-span-4 @2xl:col-start-2 @4xl:col-span-5 @4xl:col-start-2",
-            tone,
-          )}
-        >
-          {failureReason(issue)}
-        </span>
-      ) : pruned || build.state !== "succeeded" ? (
-        <span className={cn("col-span-2 col-start-2 @2xl:hidden", tone)}>
+      {pruned || build.state === "running" || build.state === "cancelled" ? (
+        <span className="col-span-2 col-start-2 @2xl:hidden">
           {pruned ? "Image pruned" : state.label}
         </span>
       ) : null}
