@@ -12,8 +12,10 @@ import { paths } from "../navigation/router.ts";
 import { useOrgUnits } from "../projects/orgUnits.ts";
 import { sharedServers } from "../shares/shares.ts";
 import { Badge } from "../ui/Badge.tsx";
+import { cn } from "../ui/cn.ts";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { useScrollEdges } from "../ui/scrollEdges.ts";
 import { StartOrderDialog } from "./ChangeDialogs.tsx";
 import { EditSetting, Setting, SettingsCard } from "./Setting.tsx";
 import { outsideOrder, outsideLabel, startsBefore, type OrderedServer } from "./startOrder.ts";
@@ -62,6 +64,7 @@ function ServerLinks({
   servers,
   outsideNames,
   shared,
+  home,
   label,
 }: {
   readonly org: string;
@@ -69,11 +72,19 @@ function ServerLinks({
   readonly servers: ReadonlyMap<string, OrderedServer>;
   readonly outsideNames: ReadonlyMap<string, string>;
   readonly shared: ReadonlySet<string>;
+  /** The project named by the page already, so only the others are. */
+  readonly home: string | undefined;
   readonly label: string;
 }) {
+  const edges = useScrollEdges("y");
   if (ids.length === 0) return <span className="text-muted-foreground">None</span>;
   return (
-    <ul aria-label={label} className="flex max-h-32 min-w-0 flex-wrap gap-1 overflow-y-auto">
+    <ul
+      ref={edges.watch}
+      onScroll={edges.onScroll}
+      aria-label={label}
+      className={cn("flex max-h-32 min-w-0 flex-wrap gap-1 overflow-y-auto", edges.fade)}
+    >
       {ids.map((id) => {
         const server = servers.get(id);
         return (
@@ -89,11 +100,13 @@ function ServerLinks({
             ) : (
               <Link
                 to={paths.server(org, id, "settings")}
-                className="inline-flex min-h-6 min-w-0 items-center gap-1.5 rounded-md border px-1.5 text-xs focus-ring-inset hover:bg-muted max-md:min-h-9"
+                className="inline-flex min-h-6 min-w-0 items-center gap-1.5 rounded-md border px-1.5 text-xs focus-ring-inset hover:bg-muted max-md:min-h-8"
               >
                 <Icon name="server" className="size-3 shrink-0 text-muted-foreground" />
                 <span className="truncate">{server.name}</span>
-                <span className="truncate text-2xs text-muted-foreground">{server.project}</span>
+                {server.project === home ? null : (
+                  <span className="truncate text-2xs text-muted-foreground">{server.project}</span>
+                )}
               </Link>
             )}
           </li>
@@ -114,7 +127,8 @@ export function StartOrderCard({ org, unit }: { readonly org: string; readonly u
   const unknown = outsideOrder(servers, unit).filter((id) => !shared.has(id));
   const readNames = useOutsideNames(loading || failure !== null ? [] : unknown);
   const outsideNames = new Map([...readNames, ...sharedNames]);
-  const links = { org, servers: byId, outsideNames, shared };
+  const home = byId.get(unit.id)?.project;
+  const links = { org, servers: byId, outsideNames, shared, home };
   return (
     <SettingsCard
       title="Start order"

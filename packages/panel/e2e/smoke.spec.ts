@@ -335,6 +335,79 @@ test(
   },
 );
 
+test("cuts a long command to one line and shows all of it on hover", async ({ page }) => {
+  const java = ["java", "-Xmx2g", "-XX:+ExitOnOutOfMemoryError", "-jar", "paper.jar", "-motd=a b"];
+  const cmd = [
+    ...java,
+    ...Array.from({ length: 20 }, (_, index) => `--add-plugin=plugin-${index}`),
+  ];
+  await page.route(/\/v1\/(?:projects\/[^/]+\/units|units\/[^/]+)$/u, async (route) => {
+    const response = await route.fetch();
+    const body: {
+      units?: Array<components["schemas"]["Unit"]>;
+      unit?: components["schemas"]["Unit"];
+    } = await response.json();
+    for (const unit of body.unit === undefined ? (body.units ?? []) : [body.unit])
+      if (unit.name === "paper" && unit.config?.process) unit.config.process.cmd = cmd;
+    await route.fulfill({ response, json: body });
+  });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openHome(page);
+  await openPaper(page);
+  await tab(page, "Settings");
+  const command = page.getByRole("button", { name: "Copy command" });
+  await expect(command).toContainText("java -Xmx2g");
+  expect((await command.boundingBox())?.height).toBe(24);
+  await command.hover();
+  const hint = page.locator("[data-slot=tooltip-content]");
+  await expect(hint).toBeVisible();
+  expect((await hint.innerText()).trim().split("\n")).toEqual(
+    cmd.map((arg) => (arg.includes(" ") ? JSON.stringify(arg) : arg)),
+  );
+  await command.click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(cmd.join("\n"));
+  await page.unrouteAll({ behavior: "wait" });
+});
+
+test("keeps a server's settings in place while its addresses and start order load", async ({
+  page,
+}) => {
+  const held = Promise.withResolvers<void>();
+  await openHome(page);
+  await openPaper(page);
+  await tab(page, "Settings");
+  await page.route(/\/v1\/units\/[^/]+\/ports$/u, async (route) => {
+    const response = await route.fetch();
+    const body: { ports: Array<components["schemas"]["UnitPort"]> } = await response.json();
+    const [port] = body.ports;
+    if (port !== undefined)
+      body.ports.push({ ...port, id: `${port.id}2`, containerPort: 9000, hostPort: null });
+    await held.promise;
+    await route.fulfill({ response, json: body });
+  });
+  await page.route(/\/v1\/projects\/[^/]+\/units$/u, async (route) => {
+    await held.promise;
+    await route.continue();
+  });
+  await page.reload();
+  const order = page.locator("dl", { hasText: "Starts before" });
+  await expect(order).toContainText("Loading…");
+  await atRest(page);
+  const places = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("main [role=tablist], main h2")]
+        .filter((each) => each.textContent !== "Maintenance")
+        .map((each) => `${each.textContent} ${each.getBoundingClientRect().top}`),
+    );
+  const before = await places();
+  expect(before.length).toBeGreaterThan(4);
+  held.resolve();
+  await expect(page.getByRole("button", { name: "All addresses" })).toBeVisible();
+  await expect(order).not.toContainText("Loading…");
+  expect(await places()).toEqual(before);
+  await page.unrouteAll({ behavior: "wait" });
+});
+
 test("keeps long server statuses on one line inside their column", async ({ page }) => {
   const cause = "Disk limit exceeded while writing a world backup.";
   const stopMap = (unit: components["schemas"]["Unit"]) => {

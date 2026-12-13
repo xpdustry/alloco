@@ -153,17 +153,19 @@ export function CopyField({
   );
 }
 
-/** Display a short label when needed, but always copy the entire value. */
+/** Display a short label when needed, but always copy the entire value. `hint` is its tooltip's. */
 export function CopyableValue({
   text,
   what,
   shown = text,
+  hint,
   truncate = false,
   className,
 }: {
   readonly text: string;
   readonly what: string;
   readonly shown?: ReactNode;
+  readonly hint?: ReactNode;
   readonly truncate?: boolean;
   readonly className?: string;
 }) {
@@ -178,7 +180,9 @@ export function CopyableValue({
   return (
     <Tooltip
       content={
-        copied ? "Copied" : truncate && text.length <= 256 ? text : `Copy ${inSentence(what)}`
+        copied
+          ? "Copied"
+          : (hint ?? (truncate && text.length <= 256 ? text : `Copy ${inSentence(what)}`))
       }
       className="max-w-full min-w-0"
     >

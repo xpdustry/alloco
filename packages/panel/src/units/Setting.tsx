@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 
 import type { Capability } from "../api/capabilities.ts";
 import { Card } from "../ui/Card.tsx";
-import { cn } from "../ui/cn.ts";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 
@@ -72,30 +71,17 @@ export function SettingsCard({
 
 export function Setting({
   label,
-  wide = false,
   children,
 }: {
   readonly label: string;
-  readonly wide?: boolean;
   readonly children: ReactNode;
 }) {
   return (
-    <div
-      className={cn(
-        "flex min-h-8 min-w-0 items-start gap-2 py-1 text-xs max-md:min-h-10 max-md:items-center max-md:[&_.copy-value]:min-h-8",
-        wide &&
-          "@max-md/settings:relative @max-md/settings:flex-col @max-md/settings:items-stretch @max-md/settings:gap-1 @max-md/settings:pb-2",
-      )}
-    >
+    <div className="flex min-h-8 min-w-0 items-start gap-2 py-1 text-xs max-md:min-h-10 max-md:items-center max-md:[&_.copy-value]:min-h-8">
       <dt className="w-24 shrink-0 py-1 leading-4 text-muted-foreground @sm/settings:w-32">
         {label}
       </dt>
-      <dd
-        className={cn(
-          "flex min-h-6 min-w-0 flex-1 items-center wrap-anywhere tabular-nums",
-          wide && "@max-md/settings:grid",
-        )}
-      >
+      <dd className="flex min-h-6 min-w-0 flex-1 items-center wrap-anywhere tabular-nums">
         {children}
       </dd>
     </div>

@@ -170,7 +170,7 @@ function AddressesMenu({
     <Popover>
       <PopoverTrigger
         aria-label="All addresses"
-        className="h-6 shrink-0 rounded-md border px-1.5 text-xs focus-ring hover:bg-muted"
+        className="relative h-5 shrink-0 rounded-md border px-1.5 text-xs leading-none focus-ring after:absolute after:-inset-2 hover:bg-muted"
       >
         {failure === null ? `+${addresses.length - 1}` : "Addresses"}
       </PopoverTrigger>

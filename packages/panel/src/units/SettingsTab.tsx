@@ -12,6 +12,7 @@ import { Card, Detail } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
+import { useScrollEdges } from "../ui/scrollEdges.ts";
 import { Time } from "../ui/Time.tsx";
 import { cores } from "../ui/Usage.tsx";
 import { LimitsDialog, ProcessDialog } from "./ChangeDialogs.tsx";
@@ -90,6 +91,8 @@ function Default({ children }: { readonly children: string }) {
   return <span className="text-muted-foreground">{children}</span>;
 }
 
+const shownArg = (arg: string) => (arg === "" || /[\s"\\]/u.test(arg) ? JSON.stringify(arg) : arg);
+
 function Arguments({
   label,
   args,
@@ -99,29 +102,14 @@ function Arguments({
 }) {
   if (args === null) return <Default>Image default</Default>;
   if (args.length === 0) return <Default>None</Default>;
+  const shown = args.map(shownArg);
   return (
     <CopyableValue
       what={label}
       text={args.join("\n")}
-      className="@max-md/settings:w-full @max-md/settings:bg-background @max-md/settings:px-2.5 @max-md/settings:py-2 max-md:@max-md/settings:bg-muted/40 @max-md/settings:[&_svg]:absolute @max-md/settings:[&_svg]:top-0.5 @max-md/settings:[&_svg]:-right-1.5 @max-md/settings:[&_svg]:size-7 @max-md/settings:[&_svg]:p-1.5"
-      shown={
-        <span className="block max-h-40 overflow-y-auto leading-5 break-normal @max-md/settings:text-balance">
-          {args.map((arg, index) => (
-            // oxlint-disable-next-line react/no-array-index-key -- arguments are positional and can repeat.
-            <span key={index}>
-              {index === 0 ? null : " "}
-              <span
-                className={cn(
-                  "inline-block max-w-full align-top break-all",
-                  arg.startsWith("-") && "@max-md/settings:text-chart-2",
-                )}
-              >
-                {arg === "" || /[\s"\\]/u.test(arg) ? JSON.stringify(arg) : arg}
-              </span>
-            </span>
-          ))}
-        </span>
-      }
+      shown={shown.join(" ")}
+      hint={<span className="font-mono whitespace-pre-line">{shown.join("\n")}</span>}
+      truncate
     />
   );
 }
@@ -156,7 +144,7 @@ function Readiness({ check }: { readonly check: Schemas["UnitReadiness"] }) {
 
 function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }) {
   return (
-    <dl className="divide-y divide-border/60 px-3 py-1 max-md:px-4 @sm/settings:*:py-1.5">
+    <dl className="divide-y divide-border/60 px-3 py-1 max-md:px-4 max-md:*:min-h-11 md:@sm/settings:*:py-1.5">
       <Setting label="Image">
         <CopyableValue text={process.image} what="Image" truncate />
       </Setting>
@@ -173,10 +161,10 @@ function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }
           truncate
         />
       </Setting>
-      <Setting label="Command" wide={!!process.cmd?.length}>
+      <Setting label="Command">
         <Arguments label="Command" args={process.cmd} />
       </Setting>
-      <Setting label="Entrypoint" wide={!!process.entrypoint?.length}>
+      <Setting label="Entrypoint">
         <Arguments label="Entrypoint" args={process.entrypoint} />
       </Setting>
       <Setting label="Workdir">
@@ -275,6 +263,7 @@ function Mounts({
     action: "config.read",
     targets: { scope: `project:${unit.projectId}` },
   });
+  const edges = useScrollEdges("y");
   return (
     <SettingsCard
       title="Mounts"
@@ -294,7 +283,14 @@ function Mounts({
       {mounts.length === 0 ? (
         <p className="px-3 py-3 text-xs text-muted-foreground max-md:px-4">No volumes mounted</p>
       ) : (
-        <ul className="max-h-56 divide-y divide-border/60 overflow-y-auto px-3 py-1 max-md:px-4">
+        <ul
+          ref={edges.watch}
+          onScroll={edges.onScroll}
+          className={cn(
+            "max-h-56 divide-y divide-border/60 overflow-y-auto px-3 py-1 max-md:px-4",
+            edges.fade,
+          )}
+        >
           {mounts.map((mount) => (
             <li key={mount.volumeId} className="flex min-w-0 items-center gap-2 py-1 text-xs">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
@@ -339,11 +335,12 @@ export function SettingsTab({ org, unit }: { readonly org: string; readonly unit
           {process ? null : <Runtime unit={unit} />}
         </div>
         <div className="flex min-w-0 flex-col gap-3 max-md:gap-0 @4xl:col-span-2">
-          <StartOrderCard org={org} unit={unit} />
+          {/* From the steadiest to the one that grows as it loads, so none pushes another down. */}
+          {process ? <Runtime unit={unit} /> : null}
           {unit.config === null ? null : (
             <Mounts org={org} unit={unit} mounts={unit.config.mounts} />
           )}
-          {process ? <Runtime unit={unit} /> : null}
+          <StartOrderCard org={org} unit={unit} />
         </div>
       </div>
       <Maintenance org={org} unit={unit} />
