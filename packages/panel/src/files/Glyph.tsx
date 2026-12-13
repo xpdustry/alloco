@@ -40,11 +40,13 @@ export function EntryGlyph({
   shape,
   name,
   open = false,
+  className,
 }: {
   readonly shape: Shape;
   readonly name: string;
   readonly open?: boolean;
+  readonly className?: string;
 }) {
   const look = LOOKS[glyphOf(shape, name, open)];
-  return <look.icon aria-hidden className={cn("size-4 shrink-0", look.tone)} />;
+  return <look.icon aria-hidden className={cn("size-4 shrink-0", look.tone, className)} />;
 }

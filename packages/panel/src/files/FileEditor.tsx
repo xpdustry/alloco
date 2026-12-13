@@ -34,7 +34,7 @@ import { SaveAsDialog } from "./BrowserDialogs.tsx";
 import { DiscardDialog } from "./DiscardDialog.tsx";
 import { downloadAs, nameOf } from "./download.ts";
 import { FileCode } from "./FileCode.tsx";
-import { FilePath } from "./FilePath.tsx";
+import { FileHeader } from "./FilePath.tsx";
 import { TextDiff } from "./TextDiff.tsx";
 import { parentOf } from "./workspace.ts";
 
@@ -259,7 +259,7 @@ function EditorActions({
 }) {
   const saving = savingOf(action);
   return (
-    <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-end gap-1.5 border-t px-2 py-2">
+    <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-end gap-1.5 border-t px-2 py-2 max-md:[&_button]:h-10 max-md:[&_button]:px-3">
       {dirty ? (
         <span
           role="status"
@@ -416,6 +416,7 @@ function EditorDialogs({
   comparing,
   savingAs,
   leave,
+  clearDraft,
   onCompared,
   onSavedAs,
   onOpen,
@@ -427,6 +428,7 @@ function EditorDialogs({
   readonly comparing: boolean;
   readonly savingAs: boolean;
   readonly leave: ReturnType<typeof useLeaveGuard>;
+  readonly clearDraft: () => void;
   readonly onCompared: () => void;
   readonly onSavedAs: () => void;
   readonly onOpen: (path: string, size: number) => void;
@@ -443,13 +445,21 @@ function EditorDialogs({
           content={encodeFile(view.encoding, view.text)}
           onClose={onSavedAs}
           onSaved={(saved, size) => {
+            clearDraft();
             leave.release();
             onOpen(saved, size);
           }}
         />
       ) : null}
       {leave.asking ? (
-        <DiscardDialog path={path} onKeep={leave.keep} onDiscard={leave.discard} />
+        <DiscardDialog
+          path={path}
+          onKeep={leave.keep}
+          onDiscard={() => {
+            clearDraft();
+            leave.discard();
+          }}
+        />
       ) : null}
     </>
   );
@@ -463,6 +473,7 @@ function Editor({
   draft,
   recheck,
   onDraft,
+  clearDraft,
   onClose,
   onOpen,
 }: {
@@ -472,6 +483,7 @@ function Editor({
   readonly unshown: NonTextVersion | null;
   readonly draft: EditorDraft | null;
   readonly recheck: { readonly error: unknown; readonly retry: () => void } | null;
+  readonly clearDraft: () => void;
   readonly onDraft: (update: (current: EditorDraft | null) => EditorDraft | null) => void;
   readonly onClose: () => void;
   readonly onOpen: (path: string, size: number) => void;
@@ -540,6 +552,7 @@ function Editor({
         comparing={comparing}
         savingAs={savingAs}
         leave={leave}
+        clearDraft={clearDraft}
         onCompared={() => setComparing(false)}
         onSavedAs={() => setSavingAs(false)}
         onOpen={onOpen}
@@ -596,27 +609,17 @@ export function FileEditor({
   const content = useQuery({ ...fileContentQuery(unit, path), enabled: editable });
   // Store the draft above the editor so a non-text read cannot discard it, and persist it in sessionStorage across 401 re-logins.
   const person = useQuery(meQuery).data?.person.id;
-  const [draft, setDraft] = useKeptDraft(person, unit, path);
+  const [draft, setDraft, clearDraft] = useKeptDraft(person, unit, path);
   const loaded = content.data;
   const kept = loaded === undefined ? null : keptOf(loaded, draft);
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="@container flex min-h-11 shrink-0 items-center gap-1 border-b px-2">
-        {back}
-        <FilePath path={path} />
-        <span className="mr-2 hidden text-xs text-muted-foreground @sm:inline-flex">
+      <FileHeader path={path} back={back} onClose={() => guarded(onClose)}>
+        <span className="mr-2 hidden text-xs text-muted-foreground md:@sm:inline-flex">
           <DataSize bytes={size} />
         </span>
         {actions}
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="Close file"
-          onClick={() => guarded(onClose)}
-        >
-          <Icon name="close" />
-        </Button>
-      </div>
+      </FileHeader>
       {!editable ? (
         <DownloadInstead
           unit={unit}
@@ -646,6 +649,7 @@ export function FileEditor({
             content.isError ? { error: content.error, retry: () => void content.refetch() } : null
           }
           onDraft={setDraft}
+          clearDraft={clearDraft}
           onClose={onClose}
           onOpen={onOpen}
         />

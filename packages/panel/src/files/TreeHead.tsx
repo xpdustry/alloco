@@ -35,7 +35,7 @@ export function Filters({
                 variant={filter === each ? "secondary" : "ghost"}
                 aria-pressed={filter === each}
                 aria-label={`Show only ${FILTER_LOOKS[each].label} (${counts[each]})`}
-                className="px-1 font-mono tabular-nums"
+                className="px-1 font-mono tabular-nums max-md:min-h-10 max-md:min-w-10"
                 onClick={() => onFilter(filter === each ? "all" : each)}
               />
             }
@@ -73,7 +73,7 @@ export function TreeHead({
 }) {
   return (
     <>
-      <div className="flex h-11 shrink-0 items-center gap-1.5 border-b px-2">
+      <div className="flex h-11 shrink-0 items-center gap-1.5 border-b px-2 max-md:h-14 max-md:px-1 max-md:[&_button]:size-10">
         <Button
           size="icon-sm"
           variant="ghost"
@@ -86,13 +86,13 @@ export function TreeHead({
         <QuickFilter
           label="Find a file in open folders"
           placeholder="Find a file"
-          className="h-7 min-w-0 flex-1"
+          className="h-7 min-w-0 flex-1 max-md:h-10"
           value={needle}
           onChange={onNeedle}
         />
         {actions}
       </div>
-      <div className="flex h-9 shrink-0 items-center gap-1 border-b pr-2 pl-3 text-xs text-muted-foreground">
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b pr-2 pl-3 text-xs text-muted-foreground max-md:h-11 max-md:pr-1 max-md:pl-4 max-md:[&>button]:size-10">
         <span className="truncate font-medium">Explorer</span>
         {filters}
         <Tooltip>

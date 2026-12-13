@@ -126,7 +126,7 @@ function Chevron({
         event.stopPropagation();
         onToggle();
       }}
-      className="relative flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground"
+      className="relative flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground max-md:after:absolute max-md:after:-inset-2.5"
     >
       <ChevronRight
         className={cn(
@@ -283,7 +283,7 @@ function TreeRow({
       onBlur={intent.cancel}
       style={{ paddingLeft: indentOf(row.level) }}
       className={cn(
-        "group/row relative mx-1 flex h-8 cursor-pointer items-center gap-1.5 rounded-md pr-2 text-sm focus-ring-inset hover:bg-muted/50 max-md:h-10",
+        "group/row relative mx-1 flex h-8 cursor-pointer items-center gap-1.5 rounded-md pr-2 text-sm focus-ring-inset hover:bg-muted/50 max-md:h-11",
         selected &&
           "bg-muted font-medium before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-brand hover:bg-muted",
       )}

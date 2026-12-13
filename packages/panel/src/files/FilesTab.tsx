@@ -6,13 +6,16 @@ import type { Schemas } from "../api/client.ts";
 import { fileRootsQuery, filesQuery } from "../api/files.ts";
 import { dataOf, remoteOf, type QueryResult, type RemoteData } from "../api/remote.ts";
 import { keyPatchesQuery, managedFilesQuery, volumesQuery } from "../api/storage.ts";
+import { useMobileKeyboard } from "../console/mobileKeyboard.ts";
 import { useMe } from "../navigation/me.ts";
 import { guarded, navigate, useRoutePath, useSearchParam } from "../navigation/router.ts";
 import { togglePin, usePins } from "../pins/pins.ts";
 import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
+import { FolderViews } from "./FolderEntries.tsx";
 import { Asked, ManageMenu, NoVolumes } from "./Manage.tsx";
 import {
   managedConfigStateOf,
@@ -316,13 +319,13 @@ function Workspace({
   return (
     <Card
       className={cn(
-        "grid min-h-0 overflow-hidden md:h-files md:min-h-96 md:grid-rows-1",
+        "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden md:min-h-96",
         tree.shown ? "@xl/files:grid-cols-files" : "grid-cols-1",
       )}
     >
       <div
         className={cn(
-          "flex min-h-80 min-w-0 flex-col md:min-h-0 @xl/files:border-r",
+          "flex min-h-0 min-w-0 flex-col @xl/files:border-r",
           nav.paned && "@max-xl/files:hidden",
           !tree.shown && "@xl/files:hidden",
         )}
@@ -359,9 +362,14 @@ function Workspace({
       </div>
       <div
         ref={nav.paneRef}
-        className={cn("flex min-w-0 flex-col md:min-h-0", !nav.paned && "@max-xl/files:hidden")}
+        className={cn(
+          "flex min-h-0 min-w-0 flex-col overflow-y-auto",
+          !nav.paned && "@max-xl/files:hidden",
+        )}
       >
-        <VolumePane {...pane} />
+        <FolderViews>
+          <VolumePane {...pane} />
+        </FolderViews>
       </div>
     </Card>
   );
@@ -445,6 +453,10 @@ const mountsOf = (
     : { state: "loaded", data: [] };
 
 export function FilesTab({ unit }: { readonly unit: Schemas["Unit"] }) {
+  const mobile = useIsMobile();
+  const workspace = useRef<HTMLDivElement>(null);
+  const [focused, setFocused] = useState(false);
+  const { inset } = useMobileKeyboard(mobile, workspace, focused);
   const files = useCapability({ action: "files.read", targets: { unit: unit.id } });
   const browsable = asksFor(files);
   const roots = mountsOf(useQuery({ ...fileRootsQuery(unit.id), enabled: browsable }), browsable);
@@ -462,7 +474,15 @@ export function FilesTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const [asking, setAsking] = useState<ManagePrompt>(null);
   const link: FileLink = { path: useSearchParam("path"), file: useSearchParam("file") };
   return (
-    <div className="@container/files flex min-w-0 flex-col gap-3">
+    <div
+      ref={workspace}
+      className="@container/files flex min-h-0 min-w-0 flex-1 flex-col gap-3 md:-mb-7"
+      style={inset ? { paddingBottom: inset } : undefined}
+      onFocus={(event) =>
+        setFocused(event.target.isContentEditable || event.target instanceof HTMLInputElement)
+      }
+      onBlur={() => setFocused(false)}
+    >
       <Unread kept={notable.kept} />
       {roots.state === "failed" ? (
         <ProblemBanner

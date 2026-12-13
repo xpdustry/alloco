@@ -948,6 +948,36 @@ test("opens a file, edits it and saves it", { tag: "@mobile" }, async ({ page })
   await expect(page.getByText(line)).toBeVisible();
 });
 
+test(
+  "returns to the sorted folder without reviving discarded edits",
+  { tag: "@mobile" },
+  async ({ page }) => {
+    await openHome(page);
+    await openPaper(page);
+    await tab(page, "Files");
+    const table = page.getByRole("table");
+    const size = table.getByRole("button", { name: "Size" });
+    await size.click();
+    const file = table.getByRole("button", { name: "server.properties", exact: true });
+    await file.click();
+    const editor = page.getByRole("textbox", { name: "Contents of /data/server.properties" });
+    await editor.focus();
+    await page.keyboard.press("ControlOrMeta+End");
+    await page.keyboard.insertText("\ndiscarded=yes");
+    await expect(page.getByText("Unsaved changes")).toBeVisible();
+    await page.getByRole("button", { name: "Close file" }).click();
+    await page.getByRole("button", { name: "Discard changes" }).click();
+    await expect(table.getByRole("columnheader", { name: "Size" })).toHaveAttribute(
+      "aria-sort",
+      "ascending",
+    );
+    await file.click();
+    await expect(editor).toBeVisible();
+    await expect(editor).not.toContainText("discarded=yes");
+    await expect(page.getByText("Unsaved changes")).toBeHidden();
+  },
+);
+
 /**
  * The second caller of the flows below: another person, an agent token or the server itself,
  * acting on the same thing while the person in the browser works on it.

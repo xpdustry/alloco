@@ -108,7 +108,7 @@ function FileDialog({
               label="Contents"
               filename={draft.target}
               templated={draft.templated}
-              className="h-80"
+              className="h-80 max-md:[&_.cm-editor]:text-base! max-md:[&_.cm-scroller]:leading-6!"
               text={draft.content}
               readOnly={false}
               onChange={(content) => setDraft({ ...draft, content })}

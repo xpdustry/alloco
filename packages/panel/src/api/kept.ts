@@ -46,10 +46,5 @@ const keptDrafts = sessionDrafts(keptFamily);
 export const forgetKept = () => keptDrafts.clear();
 
 export const useKeptDraft = (person: string | undefined, unit: string, path: string) => {
-  const [draft, setDraft] = useSessionDraft(
-    keptDrafts,
-    person === undefined ? null : keyOf(person, unit, path),
-    null,
-  );
-  return [draft, setDraft] as const;
+  return useSessionDraft(keptDrafts, person === undefined ? null : keyOf(person, unit, path), null);
 };

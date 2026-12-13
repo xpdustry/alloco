@@ -1,3 +1,4 @@
+import { cn } from "../ui/cn.ts";
 import { CodeArea } from "../ui/CodeArea.tsx";
 
 export function FileCode({
@@ -17,7 +18,12 @@ export function FileCode({
       label={`Contents of ${path}`}
       filename={path}
       templated={templated}
-      className="h-96 rounded-none border-0 focus-within:ring-1 focus-within:ring-inset md:h-auto md:flex-1 md:resize-none"
+      className={cn(
+        "h-auto flex-1 resize-none rounded-none border-0 focus-within:ring-1 focus-within:ring-inset",
+        onChange === undefined
+          ? "max-md:[&_.cm-editor]:text-sm! max-md:[&_.cm-scroller]:leading-5!"
+          : "max-md:[&_.cm-editor]:text-base! max-md:[&_.cm-scroller]:leading-6!",
+      )}
       text={text}
       readOnly={onChange === undefined}
       onChange={onChange ?? (() => undefined)}

@@ -2,14 +2,12 @@ import type { ReactNode } from "react";
 
 import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
-import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { Icon } from "../ui/Icons.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { Browser } from "./Browser.tsx";
 import { FileEditor } from "./FileEditor.tsx";
-import { FilePath } from "./FilePath.tsx";
+import { FileHeader } from "./FilePath.tsx";
 import { KeysAside, ManagedInspector, PinButton } from "./Inspectors.tsx";
 import { managedEntries, OffVolume } from "./Manage.tsx";
 import type { Notable } from "./notable.ts";
@@ -30,14 +28,9 @@ function Unreadable({
 }) {
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-col">
-      <div className="flex min-h-11 shrink-0 items-center gap-1 border-b px-2">
-        {back}
-        <FilePath path={path} />
+      <FileHeader path={path} back={back} onClose={onClose}>
         {pin}
-        <Button size="icon-sm" variant="ghost" aria-label="Close file" onClick={onClose}>
-          <Icon name="close" />
-        </Button>
-      </div>
+      </FileHeader>
       {managed ? (
         <EmptyState icon="lock" title="Managed by alloco">
           You don't have permission to read this managed file. Ask your admin for access.
@@ -76,7 +69,7 @@ function EditorWithKeys({
     <div
       className={cn(
         "grid min-h-0 min-w-0 flex-1",
-        patch === null ? "md:grid-rows-1" : "md:grid-rows-keys xl:grid-cols-keys xl:grid-rows-1",
+        patch === null ? "grid-rows-1" : "grid-rows-keys xl:grid-cols-keys xl:grid-rows-1",
       )}
     >
       {browsable && shown.hidden !== true ? (

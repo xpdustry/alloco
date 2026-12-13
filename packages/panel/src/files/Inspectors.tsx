@@ -14,7 +14,7 @@ import { Button } from "../ui/shadcn/button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { FileCode } from "./FileCode.tsx";
-import { FilePath } from "./FilePath.tsx";
+import { FileHeader } from "./FilePath.tsx";
 import { PatchDialog, PatchEntries } from "./KeyPatches.tsx";
 import { EditFile, RemoveFile } from "./ManagedFiles.tsx";
 
@@ -172,9 +172,7 @@ export function ManagedInspector({
       aria-label={file.target}
       className="@container flex min-h-0 min-w-0 flex-1 flex-col"
     >
-      <div className="flex min-h-11 shrink-0 items-center gap-1 border-b px-2">
-        {back}
-        <FilePath path={file.target} />
+      <FileHeader path={file.target} back={back} onClose={onClose}>
         {actions}
         <GatedButton
           gate={write}
@@ -184,7 +182,7 @@ export function ManagedInspector({
           onClick={() => setAsking("edit")}
         >
           <Icon name="edit" />
-          <span className="@max-xs:sr-only">Edit</span>
+          <span className="max-md:sr-only @max-xs:sr-only">Edit</span>
         </GatedButton>
         <GatedButton
           gate={write}
@@ -195,10 +193,7 @@ export function ManagedInspector({
         >
           <Icon name="trash" />
         </GatedButton>
-        <Button size="icon-sm" variant="ghost" aria-label="Close file" onClick={onClose}>
-          <Icon name="close" />
-        </Button>
-      </div>
+      </FileHeader>
       <ManagedFacts file={file} volume={volume} />
       <ManagedContent file={file} />
       <InspectorDialog

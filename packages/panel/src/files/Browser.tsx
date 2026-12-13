@@ -21,6 +21,7 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Time } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -240,11 +241,16 @@ function UploadButton({
           size="sm"
           disabled={uploads.busy}
           aria-label="Upload"
-          className={nested ? "@max-md:size-7 @max-md:px-0" : "@max-xs:size-7 @max-xs:px-0"}
+          className={cn(
+            "max-md:size-10 max-md:px-0",
+            nested ? "md:@max-md:size-7 md:@max-md:px-0" : "md:@max-xs:size-7 md:@max-xs:px-0",
+          )}
           onClick={() => picker.current?.click()}
         >
           <Icon name="upload" />
-          <span className={nested ? "@max-md:sr-only" : "@max-xs:sr-only"}>Upload</span>
+          <span className={cn("max-md:sr-only", nested ? "@max-md:sr-only" : "@max-xs:sr-only")}>
+            Upload
+          </span>
         </GatedButton>
       </Tooltip>
       <input
@@ -299,10 +305,11 @@ export function Browser({
     entry.type === "directory"
       ? onNavigate(joinPath(path, entry.name))
       : onOpenFile(joinPath(path, entry.name), entry.size, entry.managed === "hidden");
+  const mobile = useIsMobile();
   return (
     <section
       aria-label={path}
-      className="@container relative flex min-h-72 min-w-0 flex-1 flex-col md:min-h-0"
+      className="@container relative flex min-h-0 min-w-0 flex-1 flex-col"
       onDragOver={(event) => {
         if (!accepts(event)) return;
         event.preventDefault();
@@ -319,14 +326,14 @@ export function Browser({
         if (!uploads.busy) uploads.run([...event.dataTransfer.files]);
       }}
     >
-      <div className="flex min-h-11 shrink-0 items-center gap-1 border-b px-2">
-        {back}
-        <FolderPath root={root} path={path} onOpen={onNavigate} />
+      <div className="flex min-h-11 shrink-0 items-center gap-1 border-b px-2 max-md:min-h-13 max-md:px-1">
+        <FolderPath back={mobile ? null : back} root={root} path={path} onOpen={onNavigate} />
         <Tooltip content="Refresh folder">
           <Button
             size="icon-sm"
             variant="ghost"
             aria-label="Refresh"
+            className="max-md:size-10"
             aria-busy={listing.isFetching}
             onClick={() => void listing.refetch()}
           >
@@ -341,13 +348,17 @@ export function Browser({
           align="end"
           className={cn(
             "inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-lg border px-2 text-xs font-medium hover:bg-muted aria-expanded:bg-muted",
-            path !== root && "@max-md:size-7 @max-md:px-0",
+            "max-md:size-10 max-md:px-0",
+            path !== root && "md:@max-md:size-7 md:@max-md:px-0",
           )}
           trigger={
             <>
               <Icon name="plus" className="size-3.5" />
               <span
-                className={cn("inline-flex items-center gap-1", path !== root && "@max-md:hidden")}
+                className={cn(
+                  "inline-flex items-center gap-1 max-md:hidden",
+                  path !== root && "@max-md:hidden",
+                )}
               >
                 New
                 <Icon name="chevronDown" className="size-3.5" />
@@ -375,6 +386,7 @@ export function Browser({
           ]}
         />
         <UploadButton uploads={uploads} gate={write} nested={path !== root} />
+        {mobile ? back : null}
       </div>
       {uploads.busy && uploads.progress !== null ? (
         <p role="status" className="truncate border-b px-3 py-1.5 text-xs tabular-nums">
@@ -384,6 +396,7 @@ export function Browser({
       <Loaded query={listing} className="m-3">
         {(data) => (
           <FolderEntries
+            key={path}
             unit={unit}
             directory={path}
             listing={data}

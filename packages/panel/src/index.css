@@ -366,22 +366,22 @@
     @apply sticky top-0 z-10 block;
   }
   & > thead > tr {
-    @apply flex items-center border-b bg-card;
+    @apply flex items-center border-b bg-card max-md:justify-between max-md:px-2;
   }
   & > thead > tr::before {
-    @apply pl-3 text-xs text-muted-foreground;
+    @apply pl-3 text-xs text-muted-foreground max-md:hidden;
     content: "Sort by";
   }
   & th {
     @apply flex w-auto items-center px-2 after:hidden;
   }
+  & th,
+  & th button {
+    @apply max-md:h-10;
+  }
   & th button {
     flex-direction: row;
   }
-}
-/* The Files card from md up: the screen less the shell's frame and a server page's header, tabs and padding. */
-@utility h-files {
-  height: calc(100dvh - 17rem);
 }
 /* A rule under a scrolling strip, drawn inside its box: the strip clips at its padding edge, and what sits on the rule (a tab's indicator) must cover it there, which a border would not allow. */
 @utility rule-below {
