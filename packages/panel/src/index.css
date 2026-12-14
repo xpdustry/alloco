@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "./styles/shadcn.css";
 @import "@fontsource-variable/figtree";
+@import "./styles/budget.css";
 
 @font-face {
   font-family: "Paper Mono";

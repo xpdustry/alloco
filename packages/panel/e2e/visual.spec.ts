@@ -3,7 +3,7 @@
  * Covers overflow, alignment, surface consistency, layout stability, accessible reduced motion,
  * and small stable vector visual round-trips without brittle full-page OS font snapshots.
  */
-import { expect } from "@playwright/test";
+import { expect, type CDPSession } from "@playwright/test";
 
 import {
   assertCleanLayout,
@@ -217,6 +217,126 @@ test("spans the page with the lost connection, below which it moves as one @mobi
   await expect(strip).toHaveCount(0);
 });
 
+test("aligns budget amounts with the rail and centres Unlimited below @mobile", async ({
+  page,
+}) => {
+  const places = await seededPlaces(page);
+  if (isCompactViewport(page)) await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto(places.orgPath + "/budget");
+  await page.getByRole("button", { name: "Edit budget", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit budget" });
+  await expect(dialog).toBeVisible();
+  await waitUntilSettled(page);
+  for (const name of ["CPU", "Memory", "Disk"]) {
+    const row = dialog.getByRole("group", { name, exact: true });
+    const bounds = await boxOf(row);
+    const rail = await boxOf(row.locator('[data-slot="resource-rail"]'));
+    const amount = await boxOf(row.getByRole("spinbutton"));
+    const choice = await boxOf(row.locator("label").filter({ hasText: "Unlimited" }));
+    expect(Math.abs(rail.y + rail.height / 2 - amount.y - amount.height / 2)).toBeLessThan(1);
+    expect(choice.y).toBeGreaterThanOrEqual(amount.y + amount.height);
+    expect(Math.abs(choice.x + choice.width / 2 - bounds.x - bounds.width / 2)).toBeLessThan(1);
+  }
+});
+
+test("centres resource labels on their ticks @mobile", async ({ page }) => {
+  const places = await seededPlaces(page);
+  if (isCompactViewport(page)) await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(places.orgPath + "/budget");
+  await page.getByRole("button", { name: "Edit budget", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit budget" });
+  const ticks = dialog.locator('[data-slot="resource-tick"]');
+  const stops = dialog.locator('[data-slot="resource-stops"] button');
+  await expect(stops.first()).toBeVisible();
+  await expect(stops).toHaveCount(await ticks.count());
+  for (const [index, stop] of (await stops.all()).entries()) {
+    if (!(await stop.isVisible())) continue;
+    const label = await boxOf(stop);
+    const tick = await boxOf(ticks.nth(index));
+    expect(
+      Math.abs(label.x + label.width / 2 - (tick.x + tick.width / 2)),
+      await stop.innerText(),
+    ).toBeLessThan(0.5);
+  }
+});
+
+test("Unlimited keeps a precise limit visible and restores it @mobile", async ({ page }) => {
+  const places = await seededPlaces(page);
+  if (isCompactViewport(page)) await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(places.orgPath + "/budget");
+  await page.getByRole("button", { name: "Edit budget", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit budget" });
+  const cpu = dialog.getByRole("spinbutton", { name: "CPU" });
+  const slider = dialog.getByRole("slider", { name: "CPU" });
+  const toggle = dialog.getByRole("checkbox", { name: "Unlimited" }).first();
+  await toggle.uncheck();
+  await cpu.fill("3.25");
+  await cpu.blur();
+  await waitUntilSettled(page);
+  const position = await boxOf(cpu);
+  const thumb = dialog.locator('[data-slot="resource-thumb"]').first();
+  const x = (await boxOf(thumb)).x;
+  await toggle.check();
+  await expect(cpu).toBeVisible();
+  await expect(cpu).toBeDisabled();
+  await expect(cpu).toHaveValue("3.25");
+  await expect(slider).toHaveAttribute("aria-valuetext", "Unlimited");
+  await waitUntilSettled(page);
+  expect((await boxOf(cpu)).x).toBeCloseTo(position.x);
+  expect((await boxOf(thumb)).x).toBeCloseTo(x);
+  await toggle.uncheck();
+  await expect(cpu).toBeEnabled();
+  await expect(cpu).toHaveValue("3.25");
+  await expect(slider).toHaveAttribute("aria-valuetext", "3.25 cores");
+});
+
+const touchOn =
+  (session: CDPSession) =>
+  (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
+    session.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+    });
+
+test("scrolling over the CPU slider preserves the budget @mobile", async ({ page }) => {
+  test.skip(!isCompactViewport(page), "requires touch input");
+  const places = await seededPlaces(page);
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.goto(places.orgPath + "/budget");
+  await page.getByRole("button", { name: "Edit budget", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit budget" });
+  const range = dialog.getByRole("slider", { name: "CPU" });
+  const amount = dialog.getByRole("spinbutton", { name: "CPU" });
+  const unlimited = dialog.getByRole("checkbox", { name: "Unlimited" }).first();
+  const viewport = dialog.locator("[data-slot=scroll-area-viewport]").first();
+  const session = await page.context().newCDPSession(page);
+  const touch = touchOn(session);
+  try {
+    await unlimited.uncheck();
+    for (const value of ["2", "3", "Unlimited"]) {
+      if (value === "Unlimited") await unlimited.check();
+      else await amount.fill(value);
+      await viewport.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      const box = await boxOf(range);
+      const x = box.x + box.width * 0.25;
+      const y = box.y + box.height / 2;
+      await touch("touchStart", x, y);
+      for (const up of [10, 25, 40, 55, 70]) await touch("touchMove", x, y - up);
+      await touch("touchEnd");
+      await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      if (value === "Unlimited") await expect(unlimited).toBeChecked();
+      else await expect(amount).toHaveValue(value);
+    }
+    await range.tap({ position: { x: 8, y: 16 } });
+    await expect(unlimited).not.toBeChecked();
+    await expect(amount).toHaveValue("0.25");
+  } finally {
+    await session.detach();
+  }
+});
+
 test.describe("in motion", () => {
   test.use({ reducedMotion: "no-preference" });
 
@@ -269,11 +389,7 @@ test.describe("in motion", () => {
     const tip = page.locator("[data-slot=chart-tip]");
     const stamp = tip.locator("div").first();
     const session = await page.context().newCDPSession(page);
-    const touch = (type: "touchStart" | "touchMove" | "touchEnd", x = 0, y = 0) =>
-      session.send("Input.dispatchTouchEvent", {
-        type,
-        touchPoints: type === "touchEnd" ? [] : [{ x, y }],
-      });
+    const touch = touchOn(session);
 
     // Both an hour at rest and a live minute, whose clock never stops.
     for (const range of ["1h", "1m"]) {

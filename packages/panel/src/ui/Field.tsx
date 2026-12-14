@@ -122,9 +122,12 @@ export function Checkbox({
 }: Omit<ComponentProps<typeof CheckboxPrimitive>, "children"> & { readonly label: ReactNode }) {
   return (
     <label
-      className={cn("inline-flex items-start gap-2 text-sm has-disabled:opacity-50", className)}
+      className={cn(
+        "inline-flex cursor-pointer items-center gap-2 text-sm has-disabled:cursor-not-allowed has-disabled:opacity-50",
+        className,
+      )}
     >
-      <CheckboxPrimitive {...props} className="mt-0.5" />
+      <CheckboxPrimitive {...props} className="border-foreground/25" />
       {label}
     </label>
   );

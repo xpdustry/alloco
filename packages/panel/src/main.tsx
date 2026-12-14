@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { createQueryClient } from "./api/queryClient.ts";
 import { App } from "./App.tsx";
 
-import "./index.css";
+import "./panel.css";
 
 const root = document.querySelector("#root");
 if (root === null) {

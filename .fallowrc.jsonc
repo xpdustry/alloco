@@ -3,6 +3,8 @@
   // Run by node: `pnpm --filter @alloco/server serve`, `cli`, `pnpm serve:fake`, `pnpm dev`,
   // `pnpm build:image` and the contained worker.
   "entry": [
+    // Development-only panel entry served by Vite at /design.html.
+    "packages/panel/src/design/main.tsx",
     "packages/server/src/app/Boot.ts",
     "packages/server/src/app/Cli.ts",
     "packages/server/src/app/Launch.ts",

@@ -12,7 +12,7 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ComponentType } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { announce } from "../ui/Announcer.tsx";
@@ -82,15 +82,17 @@ const lookOf = (unit: Unit): Look => kindOf(unit).tone;
 
 export function KindTile({
   unit,
+  glyphs,
   size = "default",
   className,
 }: {
   readonly unit: Unit;
   readonly size?: "sm" | "default" | "lg";
+  readonly glyphs?: Partial<Record<Look, ComponentType>>;
   readonly className?: string;
 }) {
   const look = lookOf(unit);
-  const Glyph = LOOK_ICON[look];
+  const Glyph = glyphs?.[look] ?? LOOK_ICON[look];
   return (
     <span
       aria-hidden

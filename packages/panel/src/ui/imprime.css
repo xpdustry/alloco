@@ -1,0 +1,58 @@
+/* Warm Obsidian and Braise share the same print inks. A header can be
+   mounted without opting the rest of the document into a palette. */
+:root {
+  --print-ink: #21130e;
+  --print-light: #ffdf94;
+  --print-mid: #ffaf45;
+  --print-deep: #ee5921;
+  --print-shade: #933619;
+  --print-stripes: repeating-linear-gradient(135deg, #ffffff0b 0 1px, transparent 1px 4px);
+}
+
+[data-slot="imprime"] {
+  container: imprime / inline-size;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--sidebar);
+}
+
+[data-slot="imprime"] > svg {
+  position: absolute;
+  pointer-events: none;
+  z-index: -2;
+  right: -3%;
+  top: 50%;
+  width: min(100%, max(68%, 24rem));
+  height: 145%;
+  transform: translateY(-50%) rotate(-5deg);
+}
+
+[data-slot="imprime"]::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  background: var(--print-stripes), linear-gradient(90deg, var(--sidebar) 26%, transparent 76%);
+}
+
+@container imprime (width < 48rem) {
+  [data-slot="imprime"]::after {
+    background:
+      var(--print-stripes),
+      linear-gradient(
+        90deg,
+        var(--sidebar) 20%,
+        color-mix(in srgb, var(--sidebar) 85%, transparent) 57%,
+        transparent var(--print-end, 112%)
+      );
+  }
+}
+
+@media (forced-colors: active) {
+  [data-slot="imprime"] > svg,
+  [data-slot="imprime"]::after {
+    display: none;
+  }
+}
