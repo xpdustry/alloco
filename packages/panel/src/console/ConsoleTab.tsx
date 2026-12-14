@@ -56,16 +56,10 @@ import {
   type CommandChip,
 } from "./composerState.ts";
 import { ConsoleLineRow, HoleRow, RunMarkRow } from "./ConsoleLine.tsx";
+import { interactive } from "./interactive.ts";
 import { useLogSearch, useLogViewport, type LogSearch } from "./LogFind.tsx";
 import { LogTools } from "./LogTools.tsx";
-import {
-  interactive,
-  LogArea,
-  LogToggles,
-  useConsolePin,
-  useLogLook,
-  ViewToggle,
-} from "./LogView.tsx";
+import { LogArea, LogToggles, useConsolePin, useLogLook, ViewToggle } from "./LogView.tsx";
 import { useMobileKeyboard } from "./mobileKeyboard.ts";
 import { repliesTo } from "./replies.ts";
 import { withRunMarks } from "./runMarks.ts";
@@ -126,7 +120,7 @@ function RunPicker({
           <Button
             size="sm"
             variant="ghost"
-            className="shrink-0 gap-1 px-1.5 @xs/log:gap-2 @xs/log:px-2 pointer-coarse:h-10"
+            className="shrink-0 gap-1 px-1.5 @xs/log:gap-2 @xs/log:px-2 pointer-coarse:tap-target pointer-coarse:h-8"
           />
         }
       >
@@ -223,6 +217,14 @@ function Output({
       }
       className={compact ? "h-44 bg-background/50 sm:h-60" : "flex-1 bg-background"}
     >
+      {connecting && !compact && lines.length + holes.length === 0 ? (
+        <p
+          role="status"
+          className="animate-grace-in font-sans text-muted-foreground opacity-0 motion-reduce:opacity-100"
+        >
+          Connecting…
+        </p>
+      ) : null}
       {lines.length + holes.length === 0 && !connecting ? (
         <div className="flex flex-col items-start gap-2">
           <p className="text-muted-foreground">No output yet</p>
@@ -597,19 +599,6 @@ function Announcements({
   );
 }
 
-const viewOf = (status: ConsoleStatus, running: boolean): StatusView => {
-  switch (status.kind) {
-    case "connecting":
-      return { tone: "busy", label: "Connecting" };
-    case "retrying":
-      return { tone: "warn", label: "Retrying" };
-    case "closed":
-      return { tone: "danger", label: "Offline" };
-    case "live":
-      return running ? { tone: "ok", label: "Live" } : { tone: "idle", label: "Latest" };
-  }
-};
-
 interface Opened {
   readonly run: RunSummary;
   readonly view: RunDescription;
@@ -772,6 +761,7 @@ export function ConsolePreview({
 
 const consoleNotice = (status: ConsoleStatus, notice: string | null, missing: boolean) => {
   if (status.kind === "closed") return CLOSED[status.reason];
+  if (status.kind === "retrying") return `Reconnecting (attempt ${status.attempt})`;
   if (notice !== null) return notice;
   return missing ? "No saved logs found for that crash." : null;
 };
@@ -792,7 +782,7 @@ const useConsoleLayout = (unit: Schemas["Unit"], canType: boolean, live: boolean
   const mobileStyle =
     keyboard.inset > 0
       ? { paddingBottom: `${keyboard.inset}px` }
-      : !canType || !live
+      : canType && !live
         ? { paddingBottom: "env(safe-area-inset-bottom, 0px)" }
         : undefined;
   return {
@@ -821,7 +811,6 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const look = useLogLook();
   const search = useLogSearch(logs.opened === null ? shown : []);
   const [pinned, togglePin] = useConsolePin(unit);
-  const view = viewOf(status, running);
   const picker = <RunPicker runs={logs.past} saved={logs.opened?.run.id} onOpen={logs.open} />;
   const message = consoleNotice(status, notice, logs.missing);
   const canType = interactive(unit);
@@ -872,9 +861,6 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
               },
             }}
           >
-            <span className="inline-flex min-w-0 items-center gap-1.5 pl-1 text-xs font-medium @xs/log:pr-2 @xs/log:text-sm">
-              <StatusDot tone={view.tone} /> <span className="truncate">{view.label}</span>
-            </span>
             {picker}
           </LogTools>
           {message === null ? null : (

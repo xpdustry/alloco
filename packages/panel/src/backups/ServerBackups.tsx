@@ -37,6 +37,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
+import { TOOLBAR_ACTION } from "../ui/toolbar.ts";
 import { BackupFilter, filterBackups, type BackupSelection } from "./BackupFilter.tsx";
 import { BackupTable } from "./BackupTable.tsx";
 import { destinationOf } from "./Policies.tsx";
@@ -565,7 +566,7 @@ function BackUpNow({
       <GatedButton
         gate={create}
         size="sm"
-        className="max-md:h-10"
+        className={TOOLBAR_ACTION}
         loading={backUp.isPending}
         onClick={() => backUp.mutate(only.id)}
       >
@@ -576,7 +577,7 @@ function BackUpNow({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        render={<Button size="sm" className="max-md:h-10" loading={backUp.isPending} />}
+        render={<Button size="sm" className={TOOLBAR_ACTION} loading={backUp.isPending} />}
       >
         <Icon name="archive" className="@max-sm:hidden" />
         Back up now

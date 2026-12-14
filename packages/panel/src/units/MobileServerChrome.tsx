@@ -21,11 +21,12 @@ import { useState } from "react";
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import { useProject } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
-import { interactive } from "../console/LogView.tsx";
+import { interactive } from "../console/interactive.ts";
 import { Link } from "../navigation/Link.tsx";
 import { MobileSections, MobileSectionList } from "../navigation/MobileSections.tsx";
 import { paths, type ServerTab } from "../navigation/router.ts";
 import { useServerJump } from "../navigation/ServerJump.tsx";
+import { cn } from "../ui/cn.ts";
 import { ScreenHeading } from "../ui/Page.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { MobilePowerSheet } from "./MobilePowerSheet.tsx";
@@ -69,6 +70,7 @@ export function MobileServerHeader({
   tab,
   moreOpen,
   gates,
+  composer,
   onSelectPrimary,
 }: {
   readonly org: string;
@@ -76,6 +78,7 @@ export function MobileServerHeader({
   readonly tab: ServerTab;
   readonly moreOpen: boolean;
   readonly gates: Readonly<Record<ServerTab, Capability>>;
+  readonly composer: boolean;
   readonly onSelectPrimary: (next: PrimaryMobileTab) => void;
 }) {
   const jump = useServerJump();
@@ -120,11 +123,8 @@ export function MobileServerHeader({
             </span>
           </button>
         </ScreenHeading>
-        {tab === "console" && !moreOpen ? (
-          <MobilePowerButton unit={unit} status />
-        ) : (
-          <StatePill unit={unit} />
-        )}
+        <StatePill unit={unit} />
+        {composer ? <MobilePowerButton unit={unit} header /> : null}
       </div>
       <MobileSections
         label="Server sections"
@@ -196,37 +196,31 @@ export function MobileMorePane({
 
 function MobilePowerButton({
   unit,
-  status = false,
+  header = false,
 }: {
   readonly unit: Unit;
-  readonly status?: boolean;
+  readonly header?: boolean;
 }) {
   const [powerOpen, setPowerOpen] = useState(false);
   const busy = usePowerLock(unit.id) !== undefined;
   return (
     <>
-      {status ? (
-        <button
-          type="button"
-          aria-haspopup="dialog"
-          aria-label={`Power actions, ${unit.name}`}
-          onClick={() => setPowerOpen(true)}
-          className="flex h-11 shrink-0 items-center gap-1 rounded-lg focus-ring"
-        >
-          <StatePill unit={unit} />
-          <Power aria-hidden className="size-4 text-muted-foreground" />
-        </button>
-      ) : (
-        <button
-          type="button"
-          onClick={() => setPowerOpen(true)}
-          aria-label="Power actions"
-          aria-haspopup="dialog"
-          className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl bg-secondary text-foreground focus-ring hover:bg-accent active:bg-accent"
-        >
-          {busy ? <Spinner className="size-4.5" /> : <Power className="size-5" aria-hidden />}
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={() => setPowerOpen(true)}
+        aria-label={header ? `Power actions, ${unit.name}` : "Power actions"}
+        aria-haspopup="dialog"
+        className={cn(
+          "inline-flex shrink-0 items-center justify-center bg-secondary text-foreground focus-ring hover:bg-accent active:bg-accent",
+          header ? "tap-target ml-2 size-8 rounded-full" : "size-11 rounded-xl",
+        )}
+      >
+        {busy ? (
+          <Spinner className="size-4.5" />
+        ) : (
+          <Power className={header ? "size-4" : "size-5"} aria-hidden />
+        )}
+      </button>
       <MobilePowerSheet unit={unit} open={powerOpen} onOpenChange={setPowerOpen} />
     </>
   );

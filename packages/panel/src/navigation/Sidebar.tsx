@@ -187,6 +187,14 @@ function ProjectItem({
             />
           ) : null}
         </span>
+        {units === undefined ? null : (
+          <span
+            aria-hidden
+            className="shrink-0 text-xs tabular-nums group-data-[collapsible=icon]:hidden"
+          >
+            {units}
+          </span>
+        )}
       </SidebarMenuButton>
       <ProjectMenu
         org={org}
@@ -205,12 +213,6 @@ function ProjectItem({
           />
         }
       />
-      {/* ! overrides shadcn's md:opacity-0 regardless of Tailwind output order. */}
-      {units === undefined ? null : (
-        <SidebarMenuBadge className="max-md:right-8 md:group-focus-within/menu-item:opacity-0! md:group-hover/menu-item:opacity-0! md:group-has-[[aria-expanded=true]]/menu-item:opacity-0!">
-          {units}
-        </SidebarMenuBadge>
-      )}
     </SidebarMenuItem>
   );
 }
@@ -226,7 +228,7 @@ function Unread({ what, retry }: { readonly what: string; readonly retry: () => 
   );
 }
 
-function ProjectNav({
+function OrganisationNav({
   org,
   person,
   route,
@@ -247,42 +249,48 @@ function ProjectNav({
   const [adding, setAdding] = useState(false);
   const current = projectOf(route);
   return (
-    <SidebarGroup className={DIVIDED}>
-      <SidebarGroupLabel>Projects</SidebarGroupLabel>
-      {create.allowed ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={<SidebarGroupAction aria-label="New project" onClick={() => setAdding(true)} />}
-          >
-            <Plus />
-          </TooltipTrigger>
-          <TooltipContent side="right">New project</TooltipContent>
-        </Tooltip>
-      ) : null}
-      <SidebarGroupContent>
-        <SidebarMenu>
-          {projects.map((project, index) => (
-            <ProjectItem
-              key={project.id}
-              org={org}
-              project={project}
-              units={counts[index]}
-              active={current === project.id}
-              look={lookOf(looks, project.id)}
-              pinned={pins.includes(project.id)}
-              onTogglePin={() => togglePin(person, project.id)}
-            />
-          ))}
-          {read.state === "empty" ? (
-            <p className="px-2 py-1.5 text-xs text-sidebar-foreground/60 group-data-[collapsible=icon]:hidden">
-              No projects yet
-            </p>
-          ) : null}
-          {read.state === "failed" ? <Unread what="projects" retry={read.retry} /> : null}
-        </SidebarMenu>
-      </SidebarGroupContent>
-      {adding ? <NewProjectDialog org={org} onClose={() => setAdding(false)} /> : null}
-    </SidebarGroup>
+    <>
+      <SidebarGroup className={DIVIDED}>
+        <SidebarGroupLabel>Projects</SidebarGroupLabel>
+        {create.allowed ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <SidebarGroupAction aria-label="New project" onClick={() => setAdding(true)} />
+              }
+            >
+              <Plus />
+            </TooltipTrigger>
+            <TooltipContent side="right">New project</TooltipContent>
+          </Tooltip>
+        ) : null}
+        <SidebarGroupContent>
+          <SidebarMenu>
+            {projects.map((project, index) => (
+              <ProjectItem
+                key={project.id}
+                org={org}
+                project={project}
+                units={counts[index]}
+                active={current === project.id}
+                look={lookOf(looks, project.id, project.name)}
+                pinned={pins.includes(project.id)}
+                onTogglePin={() => togglePin(person, project.id)}
+              />
+            ))}
+            {read.state === "empty" ? (
+              <p className="px-2 py-1.5 text-xs text-sidebar-foreground/60 group-data-[collapsible=icon]:hidden">
+                No projects yet
+              </p>
+            ) : null}
+            {read.state === "failed" ? <Unread what="projects" retry={read.retry} /> : null}
+          </SidebarMenu>
+        </SidebarGroupContent>
+        {adding ? <NewProjectDialog org={org} onClose={() => setAdding(false)} /> : null}
+      </SidebarGroup>
+      {/* The project list determines the position of every organisation link. */}
+      {read.state === "loading" ? null : <OrgNav org={org} route={route} />}
+    </>
   );
 }
 
@@ -541,7 +549,7 @@ export function Sidebar({
                 <NavItem
                   to={paths.home(org)}
                   icon={Layers}
-                  label="Home"
+                  label="Fleet"
                   active={route.page === "home" || route.page === "root"}
                 />
               )}
@@ -562,8 +570,7 @@ export function Sidebar({
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-        {org === null ? null : <ProjectNav org={org} person={me.person.id} route={route} />}
-        {org === null ? null : <OrgNav org={org} route={route} />}
+        {org === null ? null : <OrganisationNav org={org} person={me.person.id} route={route} />}
       </NavScroll>
       <SidebarFooter>
         {holdsOnNode(me, "node", "full") ? <UpdateLink /> : null}

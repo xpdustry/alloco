@@ -32,10 +32,16 @@ describe("the log view toggles", () => {
       throw new DOMException("full", "QuotaExceededError");
     });
     await mount();
+    expect(look?.wrap).toBe(false);
+    await act(async () => look?.toggleWrap());
     expect(look?.wrap).toBe(true);
     await act(async () => look?.toggleWrap());
     expect(look?.wrap).toBe(false);
-    await act(async () => look?.toggleWrap());
+  });
+
+  it("honours an explicit wrap preference", async () => {
+    localStorage.setItem("alloco:console:wrap", "on");
+    await mount();
     expect(look?.wrap).toBe(true);
   });
 

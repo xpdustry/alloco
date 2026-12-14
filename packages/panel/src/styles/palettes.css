@@ -44,11 +44,6 @@
   --sidebar-accent: color-mix(in srgb, var(--sidebar) 90%, var(--brand));
 }
 
-/* Keep the strong red for fills and the brighter ink for text on tinted surfaces. */
-:root[data-imprime] :is(.text-destructive, .dark\:text-destructive) {
-  color: var(--destructive-foreground);
-}
-
 /* SVG fills on the wordmark need an explicit system colour in high contrast. */
 @media (forced-colors: active) {
   :root,

@@ -12,6 +12,8 @@ import { Icon } from "../ui/Icons.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { Clock } from "../ui/Time.tsx";
+import { TOOLBAR_ICON } from "../ui/toolbar.ts";
+import { interactive } from "./interactive.ts";
 
 const KEYS = {
   wrap: "alloco:console:wrap",
@@ -66,9 +68,6 @@ const useFlag = (key: string, fallback: boolean) => {
   return [on, () => store(key, !on)] as const;
 };
 
-export const interactive = (unit: Schemas["Unit"]) =>
-  unit.runtime.console ?? unit.config?.process?.console ?? unit.kind === "game";
-
 export const useConsolePin = (unit: Schemas["Unit"]) =>
   useFlag(`alloco:console:overview:${unit.id}`, interactive(unit));
 
@@ -79,9 +78,9 @@ export interface LogLook {
   readonly toggleStamps: () => void;
 }
 
-/** Long lines wrap and timestamps show unless turned off, in every log view at once. */
+/** Start with unwrapped lines and visible timestamps. Explicit preferences apply across log views. */
 export const useLogLook = (): LogLook => {
-  const [wrap, toggleWrap] = useFlag(KEYS.wrap, true);
+  const [wrap, toggleWrap] = useFlag(KEYS.wrap, false);
   const [stamps, toggleStamps] = useFlag(KEYS.stamps, true);
   return { wrap, stamps, toggleWrap, toggleStamps };
 };
@@ -103,7 +102,7 @@ export function ViewToggle({
         render={
           <Button
             size="icon-sm"
-            className="pointer-coarse:size-10"
+            className={TOOLBAR_ICON}
             variant={pressed ? "secondary" : "ghost"}
             aria-label={label}
             aria-pressed={pressed}

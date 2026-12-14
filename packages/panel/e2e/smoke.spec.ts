@@ -9,6 +9,7 @@ import {
   test as base,
   type APIRequestContext,
   type BrowserContextOptions,
+  type Locator,
   type Page,
 } from "@playwright/test";
 
@@ -207,7 +208,33 @@ test("filters projects and opens a matching server from Home @mobile", async ({ 
   await expect(page.getByRole("heading", { name: "paper", level: 1 })).toBeVisible();
 });
 
-test("keeps Fleet gutters and project and server navigation aligned @mobile", async ({ page }) => {
+test("keeps the Fleet filter across widths and leaves card view on desktop", async ({ page }) => {
+  await openHome(page);
+  const main = page.getByRole("main");
+  const layout = main.getByRole("group", { name: "Project view" });
+  await layout.getByRole("button", { name: "List view" }).click();
+  await main.getByRole("button", { name: "Filter by state: All states" }).click();
+  await page.getByRole("menuitem", { name: "Running", exact: true }).click();
+  const search = main.getByRole("textbox", { name: "Filter projects and servers" });
+  await search.fill("paper");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("navigation", { name: "Main", exact: true })).toBeVisible();
+  await expect(layout).toHaveCount(0);
+  await expect(main.getByRole("button", { name: /^(Grid|Card) view$/u })).toHaveCount(0);
+  await expect(search).toHaveValue("paper");
+  await expect(main.getByRole("button", { name: "Filter by state: Running" })).toBeVisible();
+  await expect(main.getByRole("link", { name: /^paper\b/u })).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(layout.getByRole("button", { name: "List view" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(main.getByRole("button", { name: "Filter by state: Running" })).toBeVisible();
+});
+
+test("keeps Fleet gutters and swaps the project dock for server actions @mobile", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 320, height: 710 });
   await openHome(page);
   const main = page.getByRole("main");
@@ -215,16 +242,33 @@ test("keeps Fleet gutters and project and server navigation aligned @mobile", as
   await expect(project.getByText("CPU", { exact: true })).toBeVisible({ timeout: 12000 });
   const gutters = await project.evaluate((button) => {
     const { left, right } = button.getBoundingClientRect();
-    const row = button.querySelector(':scope > [aria-hidden="true"]');
-    const box = row?.getBoundingClientRect();
-    return box && [left, box.left, window.innerWidth - box.right, window.innerWidth - right];
+    const icon = button.firstElementChild?.getBoundingClientRect();
+    const chevron = button.lastElementChild?.getBoundingClientRect();
+    return (
+      icon &&
+      chevron && [left, icon.left, window.innerWidth - chevron.right, window.innerWidth - right]
+    );
   });
   expect(gutters).toEqual([0, 16, 16, 0]);
   const dock = page.getByRole("navigation", { name: "Main", exact: true });
-  const height = await dock.evaluate((el) => el.clientHeight);
+  const destinations = dock.getByRole("link");
+  await expect(destinations).toHaveText(["Fleet", "Activity"]);
+  await expect(destinations.first()).toHaveAttribute("aria-current", "page");
+  const jump = dock.getByRole("button", { name: "Jump to server" });
+  const last = await destinations.last().boundingBox();
+  const search = await jump.boundingBox();
+  expect(search?.x).toBeGreaterThan((last?.x ?? 0) + (last?.width ?? 0));
   await openSurvival(page);
   const tabs = main.getByRole("navigation", { name: "Project sections" });
+  await atRest(page);
+  await expect(tabs).toBeInViewport({ ratio: 1 });
+  await expect(tabs.getByRole("button", { name: "Jump to server" })).toBeVisible();
+  await expect(tabs.getByRole("button", { name: "Servers" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
   const projectBar = await tabs.boundingBox();
+  expect(projectBar?.y).toBeGreaterThan((page.viewportSize()?.height ?? 0) * 0.75);
   await tabs.getByRole("button", { name: "More" }).click();
   const extra = main.getByRole("list", { name: "More project sections" });
   await extra.getByRole("button", { name: "Network" }).click();
@@ -242,9 +286,53 @@ test("keeps Fleet gutters and project and server navigation aligned @mobile", as
   const serverBar = main.getByRole("navigation", { name: "Server sections" });
   await expect(serverBar).toBeVisible();
   await atRest(page);
-  expect(await serverBar.boundingBox()).toEqual(projectBar);
+  await expect(serverBar).toBeInViewport({ ratio: 1 });
+  await expect(tabs).toHaveCount(0);
   const actions = main.getByRole("region", { name: "Server actions" });
-  expect(await actions.evaluate((el) => el.clientHeight)).toBe(height);
+  await expect(actions).toBeInViewport({ ratio: 1 });
+  await expect(dock).toHaveCount(0);
+});
+
+test("keeps a path to Fleet if the project disappears @mobile", async ({ page, refusals }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openHome(page);
+  await openSurvival(page);
+  await page.route(/\/v1\/projects\/[^/]+$/u, async (route) => {
+    refusals.push({ method: "GET", path: pathOf(route.request().url()), status: 404 });
+    await route.fulfill({
+      status: 404,
+      json: { type: "about:blank", title: "Not found", status: 404 },
+    });
+  });
+  await page.reload();
+  await expect(page.getByRole("main").getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Project sections" })).toHaveCount(0);
+  await page
+    .getByRole("navigation", { name: "Main", exact: true })
+    .getByRole("link", { name: "Fleet" })
+    .click();
+  await expect(page.getByRole("main").getByRole("button", { name: /^survival\b/u })).toBeVisible();
+});
+
+test("filters project servers by state and opens the matching console @mobile", async ({
+  page,
+}) => {
+  await openHome(page);
+  await openSurvival(page);
+  const servers = page.getByRole("region", { name: "Servers" });
+  await servers.getByRole("button", { name: "Filter by state: All states" }).click();
+  await page.getByRole("menuitem", { name: "Running", exact: true }).click();
+  const field = servers.getByRole("textbox", { name: "Filter by name or status" });
+  await field.fill("paper");
+  const paper = servers.getByRole("link", { name: "paper", exact: true });
+  await expect(paper).toBeVisible();
+  await expect(servers.getByRole("link", { name: "map", exact: true })).toHaveCount(0);
+  const path = await paper.getAttribute("href");
+  const consoleLink = servers.getByRole("link", { name: "Console for paper" });
+  await expect(consoleLink).toHaveAttribute("href", path + "/console");
+  await consoleLink.click();
+  await expect(page.getByRole("heading", { name: "paper", level: 1 })).toBeVisible();
+  await expect(page).toHaveURL(/\/console$/u);
 });
 
 test("switches server views without losing the filter or sort", async ({ page }) => {
@@ -257,6 +345,8 @@ test("switches server views without losing the filter or sort", async ({ page })
   const sort = main
     .getByRole("group", { name: "Sort servers" })
     .getByRole("button", { name: /^Memory/u });
+  await expect(table).toBeVisible();
+  await cards.click();
   await expect(cards).toHaveAttribute("aria-pressed", "true");
   await sort.click();
   await page.keyboard.press("/");
@@ -302,9 +392,12 @@ test(
   "shows the copy hint on hover, keyboard focus and touch without moving the address",
   { tag: "@mobile" },
   async ({ page }, testInfo) => {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await openHome(page);
     const main = page.getByRole("main");
     await openSurvival(page);
+    if (testInfo.project.use.hasTouch)
+      await main.getByRole("button", { name: "Details for paper" }).tap();
     const address = main.getByRole("button", { name: "Copy paper:25565, private to project" });
     const icon = address.locator('[data-slot="copy-icon"]');
     await expect(address).toBeVisible();
@@ -313,8 +406,6 @@ test(
     if (testInfo.project.use.hasTouch) {
       await expect(icon).toHaveCSS("opacity", "1");
       await address.tap();
-      // A phone's own tap-to-look-up would select it. No engine here does that: check the cause.
-      await expect(address.locator("span").first()).toHaveCSS("user-select", "none");
     } else {
       await page.mouse.move(0, 0);
       await expect(icon).toHaveCSS("opacity", "0");
@@ -331,6 +422,13 @@ test(
     }
     await expect(address.locator('[data-slot="copy-check"]')).toHaveCSS("opacity", "1");
     expect(await address.boundingBox()).toEqual(before);
+    if (testInfo.project.use.hasTouch) {
+      // A phone's own tap-to-look-up would select it. No engine here does that: check the cause.
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toBe("paper:25565");
+      await expect(address.locator("span").first()).toHaveCSS("user-select", "none");
+    }
     await expect(icon).toHaveCSS("opacity", testInfo.project.use.hasTouch ? "1" : "0");
   },
 );
@@ -431,6 +529,7 @@ test("keeps long server statuses on one line inside their column", async ({ page
   await openHome(page);
   const main = page.getByRole("main");
   await main.getByRole("link", { name: "survival", exact: true }).click();
+  await main.getByRole("button", { name: "Card view" }).click();
   await expect(main.getByText("Unexpected stop")).toBeVisible();
   await expect(main.getByText(cause)).toHaveCount(0);
   await main.getByRole("button", { name: "Table view" }).click();
@@ -478,7 +577,20 @@ test("aligns server metrics with their labels as the table collapses", async ({ 
   await page.evaluate(() => document.fonts.ready);
   for (const width of [900, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    const labels = table.getByRole("columnheader").getByRole("button");
+    const headings = table.getByRole("columnheader");
+    const centers = await headings.evaluateAll((cells) =>
+      cells
+        .filter((cell) => cell.clientWidth > 1)
+        .map((cell) => {
+          const rect = cell.getBoundingClientRect();
+          return rect.top + rect.height / 2;
+        }),
+    );
+    expect(
+      Math.max(...centers) - Math.min(...centers),
+      `Header alignment at ${width}px`,
+    ).toBeLessThanOrEqual(1);
+    const labels = headings.getByRole("button");
     const values = paper.getByText(/^\d+%$/u).or(traffic);
     const leftEdges = (elements: Element[]) =>
       elements.map((el) => Math.round(el.getBoundingClientRect().left));
@@ -497,8 +609,9 @@ test("keeps power controls on the unit page and traffic details in both views @m
   await openSurvival(page);
   const servers = main.getByRole("region", { name: "Servers" });
   if (isMobile) await expect(servers.getByRole("group", { name: "Server view" })).toBeHidden();
-  for (const view of isMobile ? ["Card"] : ["Card", "Table"]) {
-    if (view === "Table") await servers.getByRole("button", { name: "Table view" }).click();
+  if (isMobile) await servers.getByRole("button", { name: "Details for paper" }).tap();
+  for (const view of isMobile ? ["List"] : ["Card", "Table"]) {
+    if (!isMobile) await servers.getByRole("button", { name: `${view} view` }).click();
     const traffic = servers.getByRole("button", { name: /^Network traffic for paper,/u });
     await expect(traffic).toBeVisible({ timeout: 12_000 });
     await expect(servers.getByRole("button", { name: /^(Start|Stop|Restart)\b/u })).toHaveCount(0);
@@ -555,7 +668,7 @@ test(
   { tag: "@mobile" },
   async ({ page }) => {
     await openHome(page);
-    await expect(page).toHaveTitle("Home - alloco");
+    await expect(page).toHaveTitle("Fleet - alloco");
     // A fresh load leaves focus alone, so the first Tab reaches the skip link before anything else.
     await page.reload();
     await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
@@ -778,6 +891,38 @@ test(
   },
 );
 
+/** Probe actual hit testing beyond the painted edge, including the side facing a sibling. */
+const expectCompactTarget = async (control: Locator) => {
+  await expect(control).toBeVisible();
+  const hits = await control.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + rect.height / 2;
+    const hit = (dx: number, dy: number) =>
+      element.contains(document.elementFromPoint(x + dx, y + dy));
+    return { height: rect.height, edges: [-21, 21].every((d) => hit(d, 0) && hit(0, d)) };
+  });
+  expect(hits).toEqual({ height: 32, edges: true });
+};
+
+test("keeps Fleet creation controls aligned and independently tappable @mobile", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(!isMobile, "phone toolbar");
+  await openHome(page);
+  const main = page.getByRole("main");
+  const project = main.getByRole("button", { name: "New project", exact: true });
+  const server = main.getByRole("button", { name: "New server", exact: true });
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await atRest(page);
+    await expectCompactTarget(project);
+    await expectCompactTarget(server);
+    expect((await project.boundingBox())?.y).toBe((await server.boundingBox())?.y);
+  }
+});
+
 test(
   "changes the overview time range and inspects network traffic",
   { tag: "@mobile" },
@@ -788,7 +933,12 @@ test(
     await expect(usage).toBeVisible();
     const range = page.getByRole("combobox", { name: "Time range" });
     if (await range.isVisible()) {
-      await range.click();
+      if (compact(page)) {
+        await expectCompactTarget(range);
+        const box = await range.boundingBox();
+        if (box === null) throw new Error("Missing range control");
+        await page.touchscreen.tap(box.x + box.width / 2, box.y - 4);
+      } else await range.click();
       await page.getByRole("option", { name: "24h" }).click();
       await expect(range).toHaveText("24h");
     } else {
@@ -812,6 +962,11 @@ test("opens the console and sends it a command", { tag: "@mobile" }, async ({ pa
   await tab(page, "Console");
   const command = page.getByRole("textbox", { name: "Command", exact: true });
   await expect(command).toBeEnabled({ timeout: 20_000 });
+  await expect(page.getByRole("main").getByText("Live", { exact: true })).toHaveCount(0);
+  if (compact(page)) {
+    await expectCompactTarget(page.getByRole("button", { name: "Power actions, paper" }));
+    await expect(page.getByRole("region", { name: "Server actions" })).toHaveCount(0);
+  }
   await command.fill("say hello from the smoke");
   await command.press("Enter");
   await expect(command).toHaveValue("");
@@ -974,6 +1129,25 @@ test(
   },
 );
 
+test("keeps Activity selected while Jump opens and closes @mobile", async ({ page }) => {
+  test.skip(!compact(page), "the dock is mobile only");
+  await openHome(page);
+  const dock = page.getByRole("navigation", { name: "Main", exact: true });
+  const activity = dock.getByRole("link", { name: "Activity" });
+  const jump = dock.getByRole("button", { name: "Jump to server" });
+  await activity.click();
+  await expect(activity).toHaveAttribute("aria-current", "page");
+  await jump.click();
+  const sheet = page.getByRole("dialog", { name: "Jump to server" });
+  await expect(sheet).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await expect(jump).toBeFocused();
+  await expect(activity).toHaveAttribute("aria-current", "page");
+  await dock.getByRole("link", { name: "Fleet" }).click();
+  await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+});
+
 test("jumps between servers on a phone without carrying over the last run @mobile", async ({
   page,
 }) => {
@@ -1030,6 +1204,23 @@ test("shows logs without an input for a service", { tag: "@mobile" }, async ({ p
   await page.getByRole("link", { name: "map", exact: true }).first().click();
   await tab(page, "Logs");
   await expect(page.getByRole("log")).toBeVisible();
+  if (compact(page)) {
+    const dock = page.getByRole("region", { name: "Server actions" });
+    await expect(dock).toBeInViewport({ ratio: 1 });
+    await expect(dock.getByRole("button", { name: "Switch" })).toBeVisible();
+    await expect(dock.getByRole("button", { name: "Power actions" })).toBeVisible();
+    await expect(dock.getByRole("button", { name: "Logs" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Log options" }).click();
+    await expect(page.getByText("Wrap long lines", { exact: true })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+  } else {
+    await expect(page.getByRole("button", { name: "Wrap long lines" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  }
   await expect(page.getByRole("textbox", { name: "Command", exact: true })).toHaveCount(0);
 });
 

@@ -255,6 +255,19 @@ describe("ServerPage mobile Switchboard", () => {
     expect(consoleParent?.className).not.toMatch(/\b(p-|px-|py-|gap-|-m)/u);
   });
 
+  it("keeps Switch and Power below read-only logs without duplicating them in the header", async () => {
+    const { host } = await mountServer({
+      unit: makeUnit({ kind: "app" }),
+      mobile: true,
+      tab: "console",
+    });
+    const dock = host.querySelector('[role="region"][aria-label="Server actions"]');
+    expect(dock?.textContent).toContain("Switch");
+    expect(dock?.querySelector('button[aria-label="Power actions"]')).not.toBeNull();
+    expect(dock?.querySelector('button[aria-label="Logs"]')).toBeNull();
+    expect(host.querySelector('header button[aria-label^="Power actions"]')).toBeNull();
+  });
+
   it("requires explicit confirmation before running destructive Stop or Restart in Power sheet", async () => {
     const { host, powerCalls } = await mountServer({ mobile: true, tab: "overview" });
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Power actions"]');

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { Folder, FolderPlus, Plus } from "lucide-react";
-import { useEffect, useState } from "react";
+import { FolderPlus, LayoutGrid, List, Plus, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 import { useCapabilities, useCapability } from "../api/capabilities.ts";
 import { orgQuery, orgsQuery } from "../api/catalog.ts";
@@ -13,8 +13,12 @@ import { lookOf, useLooks } from "../projects/look.ts";
 import { useOrgUnits, type ProjectUnits } from "../projects/orgUnits.ts";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
+import { Card } from "../ui/Card.tsx";
+import { cn } from "../ui/cn.ts";
+import { EmptyState } from "../ui/EmptyState.tsx";
+import { Imprime } from "../ui/Imprime.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { Page } from "../ui/Page.tsx";
+import { ScreenHeading } from "../ui/Page.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import {
@@ -25,12 +29,50 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
-import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
-import { StatusDot } from "../ui/StatusDot.tsx";
+import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
+import { TOOLBAR_ACTION } from "../ui/toolbar.ts";
+import { Tooltip } from "../ui/Tooltip.tsx";
 import { unitView } from "../units/UnitState.tsx";
-import { MobileFleet, type ShownProject } from "./MobileFleet.tsx";
-import { ProjectTile, summarise, type Summary } from "./ProjectTile.tsx";
+import { type ShownProject, type StateFilter, narrow } from "./fleetFilter.ts";
+import { MobileFleet } from "./MobileFleet.tsx";
+import { ProjectRow, ProjectTile, summarise, type Summary } from "./ProjectTile.tsx";
+import { StateMenu } from "./StateMenu.tsx";
+
+const LAYOUTS = [
+  { id: "cards", title: "Card view", Icon: LayoutGrid },
+  { id: "list", title: "List view", Icon: List },
+] as const;
+type Layout = (typeof LAYOUTS)[number]["id"];
+
+const VIEW_KEY = "alloco:desktop-fleet-view";
+
+const storedLayout = (): Layout => {
+  try {
+    return globalThis.localStorage.getItem(VIEW_KEY) === "list" ? "list" : "cards";
+  } catch {
+    return "cards";
+  }
+};
+
+const useDesktopLayout = () => {
+  const [layout, setLayout] = useState<Layout>(storedLayout);
+  const select = (next: Layout) => {
+    setLayout(next);
+    try {
+      globalThis.localStorage.setItem(VIEW_KEY, next);
+    } catch {}
+  };
+  return [layout, select] as const;
+};
+
+const TONE_ORDER: Readonly<Record<DotTone, number>> = {
+  ok: 0,
+  danger: 1,
+  warn: 2,
+  busy: 3,
+  idle: 4,
+};
 
 function ServerCounts({ summaries }: { readonly summaries: ReadonlyArray<Summary> }) {
   if (summaries.some((summary) => summary.read === "loading")) return "Loading servers…";
@@ -47,7 +89,9 @@ function ServerCounts({ summaries }: { readonly summaries: ReadonlyArray<Summary
         </span>
       ) : null}
       {[...counts]
-        .toSorted(([a], [b]) => Number(b === "running") - Number(a === "running"))
+        .toSorted(
+          ([, a], [, b]) => TONE_ORDER[a[0]?.tone ?? "idle"] - TONE_ORDER[b[0]?.tone ?? "idle"],
+        )
         .map(([state, units]) => (
           <span key={state} className="inline-flex items-center gap-1.5">
             <StatusDot tone={units[0]?.tone ?? "idle"} className="size-1.5" />
@@ -105,7 +149,7 @@ function NewServer({
     ? ({
         variant: "ghost",
         size: "sm",
-        className: "h-9 text-muted-foreground hover:text-foreground",
+        className: cn(TOOLBAR_ACTION, "text-muted-foreground hover:text-foreground"),
       } as const)
     : ({ variant: "brand" } as const);
   if (allowed.length === 1) {
@@ -130,7 +174,7 @@ function NewServer({
               key={row.project.id}
               onClick={() => navigate(paths.newServer(org, row.project.id))}
             >
-              <ProjectGlyph look={lookOf(looks, row.project.id)} />
+              <ProjectGlyph look={lookOf(looks, row.project.id, row.project.name)} />
               <span className="truncate">{row.project.name}</span>
             </DropdownMenuItem>
           ))}
@@ -140,68 +184,116 @@ function NewServer({
   );
 }
 
+function NoMatches({
+  query,
+  state,
+  onClearFilters,
+}: {
+  readonly query: string;
+  readonly state: StateFilter | null;
+  readonly onClearFilters: () => void;
+}) {
+  const trimmed = query.trim();
+  const both = trimmed !== "" && state !== null;
+  return (
+    <EmptyState
+      icon="search"
+      title={trimmed === "" && state !== null ? state.none : "No matching projects or servers"}
+      className="py-8"
+      action={
+        <Button variant="outline" onClick={onClearFilters}>
+          {both ? "Clear filters" : "Clear filter"}
+        </Button>
+      }
+    >
+      {trimmed !== "" ? (
+        <>
+          No projects or servers match “{trimmed}”{state === null ? "." : ` under ${state.label}.`}
+        </>
+      ) : undefined}
+    </EmptyState>
+  );
+}
+
 function Tiles({
   org,
   shown,
   needle,
   query,
+  state,
+  layout,
   total,
   pins,
   person,
   canCreateProject,
   onCreateProject,
+  onClearFilters,
 }: {
   readonly org: string;
   readonly shown: ReadonlyArray<ShownProject>;
   readonly needle: string;
   readonly query: string;
+  readonly state: StateFilter | null;
+  readonly layout: Layout;
   readonly total: number;
   readonly pins: ReadonlyArray<string>;
   readonly person: string;
   readonly canCreateProject: boolean;
   readonly onCreateProject: () => void;
+  readonly onClearFilters: () => void;
 }) {
   const looks = useLooks();
   if (shown.length > 0) {
-    return (
+    const Item = layout === "list" ? ProjectRow : ProjectTile;
+    const items = shown.map(({ summary, only }) => (
+      <Item
+        key={summary.project.id}
+        org={org}
+        summary={summary}
+        needle={needle}
+        only={only}
+        look={lookOf(looks, summary.project.id, summary.project.name)}
+        pinned={pins.includes(summary.project.id)}
+        onTogglePin={() => togglePin(person, summary.project.id)}
+      />
+    ));
+    return layout === "list" ? (
+      <Card className="divide-y">
+        <div className="flex items-center gap-3 bg-card px-4 py-2 text-xs font-medium text-muted-foreground">
+          <span className="min-w-0 flex-1">Project</span>
+          <span className="hidden w-40 shrink-0 @xl:block @3xl:w-56">Servers</span>
+          <span className="w-16 shrink-0 text-right">Up</span>
+          <div className="hidden w-32 shrink-0 grid-cols-2 gap-2 text-right @2xl:grid">
+            <span>CPU</span>
+            <span>RAM</span>
+          </div>
+          <span aria-hidden className="w-7 shrink-0" />
+        </div>
+        {items}
+      </Card>
+    ) : (
       <div className="grid gap-3 @xl:grid-cols-2 @min-[58rem]:grid-cols-3 @min-[82rem]:grid-cols-4">
-        {shown.map(({ summary, only }) => (
-          <ProjectTile
-            key={summary.project.id}
-            org={org}
-            summary={summary}
-            needle={needle}
-            only={only}
-            look={lookOf(looks, summary.project.id)}
-            pinned={pins.includes(summary.project.id)}
-            onTogglePin={() => togglePin(person, summary.project.id)}
-          />
-        ))}
+        {items}
       </div>
     );
   }
   if (total > 0) {
-    return (
-      <p className="py-6 text-center text-sm wrap-anywhere text-muted-foreground">
-        No projects or servers match “{query.trim()}”.
-      </p>
-    );
+    return <NoMatches query={query} state={state} onClearFilters={onClearFilters} />;
   }
   return (
-    <Empty className="py-10">
-      <EmptyHeader>
-        <EmptyMedia variant="icon">
-          <Folder />
-        </EmptyMedia>
-        <EmptyTitle>No projects yet</EmptyTitle>
-      </EmptyHeader>
-      {canCreateProject ? (
-        <Button variant="outline" onClick={onCreateProject}>
-          <Plus />
-          New project
-        </Button>
-      ) : null}
-    </Empty>
+    <EmptyState
+      icon="folder"
+      title="No projects yet"
+      className="py-10"
+      action={
+        canCreateProject ? (
+          <Button variant="outline" onClick={onCreateProject}>
+            <Plus />
+            New project
+          </Button>
+        ) : undefined
+      }
+    />
   );
 }
 
@@ -260,6 +352,112 @@ const useOrgName = (org: string) => {
   );
 };
 
+function ViewControls({
+  state,
+  onStateChange,
+  layout,
+  onLayoutChange,
+  onClear,
+}: {
+  readonly state: StateFilter | null;
+  readonly onStateChange: (state: StateFilter | null) => void;
+  readonly layout: Layout;
+  readonly onLayoutChange: (layout: Layout) => void;
+  readonly onClear: () => void;
+}) {
+  return (
+    <>
+      <StateMenu state={state} onStateChange={onStateChange} />
+      {state !== null ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-8 text-muted-foreground hover:text-foreground"
+          onClick={onClear}
+        >
+          <X />
+          Clear
+        </Button>
+      ) : null}
+      <div
+        role="group"
+        aria-label="Project view"
+        className="flex items-center gap-0.5 rounded-lg border bg-card p-0.5"
+      >
+        {LAYOUTS.map(({ id, title, Icon }) => (
+          <Tooltip key={id} content={title}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={title}
+              aria-pressed={layout === id}
+              className="rounded-md text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
+              onClick={() => onLayoutChange(id)}
+            >
+              <Icon />
+            </Button>
+          </Tooltip>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function FleetBanner({
+  orgName,
+  status,
+  all,
+}: {
+  readonly orgName: string | undefined;
+  readonly status: ReturnType<typeof useFleet>["projectsRead"]["state"];
+  readonly all: ReadonlyArray<Summary>;
+}) {
+  return (
+    <Imprime className="rounded-xl ring-1 ring-foreground/10">
+      <header className="flex min-h-18 flex-col justify-center gap-1 px-5 py-3.5 sm:min-h-22 sm:px-6 sm:py-4">
+        <ScreenHeading className="max-w-3/4 truncate text-2xl leading-tight sm:text-3xl">
+          {orgName ?? "Fleet"}
+        </ScreenHeading>
+        {status !== "failed" ? (
+          <div className="flex max-w-4/5 flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium text-foreground/90 tabular-nums text-shadow-sidebar text-shadow-sm sm:text-sm">
+            {status === "loaded" || status === "empty" ? (
+              <ServerCounts summaries={all} />
+            ) : (
+              "Loading servers…"
+            )}
+          </div>
+        ) : null}
+      </header>
+    </Imprime>
+  );
+}
+
+function ProjectCount({
+  total,
+  count,
+  filtered,
+}: {
+  readonly total: number;
+  readonly count: number;
+  readonly filtered: boolean;
+}) {
+  return (
+    <>
+      <h2 className="mr-auto flex items-center gap-2 text-lg font-heading tracking-heading">
+        Projects
+        {total > 0 ? (
+          <span className="text-sm font-normal text-muted-foreground tabular-nums">
+            {filtered ? `${count} of ${total}` : total}
+          </span>
+        ) : null}
+      </h2>
+      <span className="sr-only" role="status">
+        {filtered ? `${count} of ${total} projects` : ""}
+      </span>
+    </>
+  );
+}
+
 export function Home({ org }: { readonly org: string }) {
   const mobile = useIsMobile();
   const orgName = useOrgName(org);
@@ -271,19 +469,30 @@ export function Home({ org }: { readonly org: string }) {
   const all = rows.map((row) => summarise(row.project, row.read, samples));
   const summaries = pinnedFirst(all, pins, (each) => each.project.id);
   const [query, setQuery] = useState("");
+  const [state, setState] = useState<StateFilter | null>(null);
+  const [layout, setLayout] = useDesktopLayout();
+  const toolbar = useRef<HTMLDivElement>(null);
   const needle = query.trim().toLowerCase();
   const shown = filter(summaries, needle);
+  const visible = narrow(shown, state);
+  const filtered = needle !== "" || state !== null;
   const first = projects.data !== undefined && rows.length === 0;
 
-  const openFirst = () => {
-    const [first] = shown;
-    if (needle === "" || first === undefined) return;
-    const unit = first.summary.units.find((each) => first.only?.has(each.id) === true);
+  const openMatch = () => {
+    const match = visible.find(({ summary }) => state === null || summary.read === "loaded");
+    if (needle === "" || match === undefined) return;
+    const unit = match.summary.units.find((each) => match.only?.has(each.id) === true);
     navigate(
       unit === undefined
-        ? paths.project(org, first.summary.project.id)
+        ? paths.project(org, match.summary.project.id)
         : paths.server(org, unit.id),
     );
+  };
+
+  const clearFilters = () => {
+    setQuery("");
+    setState(null);
+    toolbar.current?.querySelector<HTMLInputElement>("input")?.focus();
   };
 
   const content = mobile ? (
@@ -295,11 +504,13 @@ export function Home({ org }: { readonly org: string }) {
       revealed={revealed}
       all={all}
       summaries={summaries}
-      shown={shown}
+      shown={visible}
+      state={state}
+      onStateChange={setState}
       query={query}
       needle={needle}
       onQueryChange={setQuery}
-      onOpenFirst={openFirst}
+      onOpenFirst={openMatch}
       pins={pins}
       person={person}
       canCreateProject={createProject.allowed}
@@ -307,36 +518,32 @@ export function Home({ org }: { readonly org: string }) {
       newServer={<NewServer org={org} allowed={allowed} first={first} compact />}
     />
   ) : (
-    <Page
-      headerClassName="lake-header min-h-18 justify-center sm:min-h-22 rounded-xl px-4 py-2 ring-1 ring-foreground/10 sm:justify-start sm:px-5"
-      title={
-        <span className="text-2xl font-bold tracking-tight sm:text-3xl">{orgName ?? "Home"}</span>
-      }
-      description={
-        projectsRead.state !== "failed" ? (
-          <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-medium text-foreground text-shadow-background text-shadow-sm sm:text-sm">
-            {answered(projectsRead) ? <ServerCounts summaries={all} /> : "Loading servers…"}
-          </span>
-        ) : undefined
-      }
+    <div
+      data-panel-page
+      className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col gap-5 px-4 pt-4 pb-8 md:gap-6 md:px-6 md:pt-6 md:pb-12"
     >
+      <FleetBanner orgName={orgName} status={projectsRead.state} all={all} />
       <section className="@container flex min-w-0 flex-col gap-3" aria-label="Projects">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="mr-auto flex items-center gap-2 text-lg font-heading tracking-heading">
-            Projects
+        <div ref={toolbar} className="flex flex-wrap items-center gap-2">
+          <ProjectCount total={summaries.length} count={visible.length} filtered={filtered} />
+          <div className="order-last flex w-full flex-wrap items-center gap-2 @min-[54rem]:order-none @min-[54rem]:w-auto">
+            <QuickFilter
+              label="Filter projects and servers"
+              className="min-w-48 flex-1 @min-[54rem]:w-64 @min-[54rem]:flex-none"
+              value={query}
+              onChange={setQuery}
+              onOpenFirst={openMatch}
+            />
             {summaries.length > 0 ? (
-              <span className="text-sm font-normal text-muted-foreground tabular-nums">
-                {shown.length}
-              </span>
+              <ViewControls
+                state={state}
+                onStateChange={setState}
+                layout={layout}
+                onLayoutChange={setLayout}
+                onClear={clearFilters}
+              />
             ) : null}
-          </h2>
-          <QuickFilter
-            label="Filter projects and servers"
-            className="order-last @2xl:order-none @2xl:w-64"
-            value={query}
-            onChange={setQuery}
-            onOpenFirst={openFirst}
-          />
+          </div>
           {createProject.allowed && projectsRead.state !== "empty" ? (
             <Button
               variant="outline"
@@ -353,19 +560,22 @@ export function Home({ org }: { readonly org: string }) {
           {() => (
             <Tiles
               org={org}
-              shown={shown}
+              shown={visible}
               needle={needle}
               query={query}
+              state={state}
+              layout={layout}
               total={summaries.length}
               pins={pins}
               person={person}
               canCreateProject={createProject.allowed}
               onCreateProject={() => setAddingProject(true)}
+              onClearFilters={clearFilters}
             />
           )}
         </Loaded>
       </section>
-    </Page>
+    </div>
   );
   return (
     <>

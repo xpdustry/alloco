@@ -16,6 +16,7 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { TOOLBAR_ACTION } from "../ui/toolbar.ts";
 import { type Pending, VariableDialogs } from "./VariableDialogs.tsx";
 import { type Filter, matchesFilter, VariableFilter } from "./VariableFilter.tsx";
 import { VariableTable, type VariableRow } from "./VariableTable.tsx";
@@ -154,7 +155,7 @@ export function VariablesPanel({
         <GatedButton
           gate={write}
           size="sm"
-          className="max-md:h-10"
+          className={TOOLBAR_ACTION}
           onClick={() => setPending({ kind: "add" })}
         >
           <Icon name="plus" />

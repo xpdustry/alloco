@@ -14,7 +14,7 @@ import type { Schemas } from "../api/client.ts";
 import { deleted } from "../api/gone.ts";
 import { ServerBackups } from "../backups/ServerBackups.tsx";
 import { ConsoleTab } from "../console/ConsoleTab.tsx";
-import { interactive } from "../console/LogView.tsx";
+import { interactive } from "../console/interactive.ts";
 import { FilesTab } from "../files/FilesTab.tsx";
 import { HistoryList } from "../history/HistoryList.tsx";
 import { Gone } from "../navigation/Gone.tsx";
@@ -170,7 +170,7 @@ function AddressesMenu({
     <Popover>
       <PopoverTrigger
         aria-label="All addresses"
-        className="relative h-5 shrink-0 rounded-md border px-1.5 text-xs leading-none focus-ring after:absolute after:-inset-2 hover:bg-muted"
+        className="relative h-5 shrink-0 rounded-md border px-1.5 text-xs leading-none focus-ring after:absolute after:-inset-x-1 after:-inset-y-2 hover:bg-muted"
       >
         {failure === null ? `+${addresses.length - 1}` : "Addresses"}
       </PopoverTrigger>
@@ -205,7 +205,7 @@ function Subtitle({ unit, network }: { readonly unit: Unit; readonly network: bo
       {loading ? (
         <span aria-hidden className="h-4 w-32 rounded-sm bg-muted" />
       ) : address === undefined && failure === null ? null : (
-        <div className="flex max-w-full min-w-0 shrink items-center gap-1">
+        <div className="flex max-w-full min-w-0 shrink items-center gap-2">
           {address === undefined ? null : <AddressLine address={address} />}
           {address?.certificate === "failed" ? (
             <span className="shrink-0 text-destructive-foreground">TLS failed</span>
@@ -289,7 +289,7 @@ function RangeSelect({
         aria-label="Time range"
         className={
           compact
-            ? "h-10 w-auto shrink-0 border-0 bg-transparent px-1.5 text-xs text-muted-foreground shadow-none hover:text-foreground dark:bg-transparent"
+            ? "tap-target h-8 w-auto shrink-0 border-0 bg-transparent px-1.5 text-xs text-muted-foreground shadow-none hover:text-foreground dark:bg-transparent"
             : "w-17 text-xs md:text-xs"
         }
       >
@@ -428,6 +428,7 @@ function ServerView({
     paths.server(org, unit.id, id),
   );
   const consoleOpen = !moreOpen && tab === "console" && shown(gates.console);
+  const composer = consoleOpen && interactive(unit);
   const items: ReadonlyArray<TabItem<ServerTab>> = SERVER_TABS.filter((id) => shown(gates[id])).map(
     (id) => ({ id, label: id === "console" && !interactive(unit) ? "Logs" : LABELS[id] }),
   );
@@ -441,6 +442,7 @@ function ServerView({
             tab={tab}
             moreOpen={moreOpen}
             gates={gates}
+            composer={composer}
             onSelectPrimary={select}
           />
         ) : null
@@ -495,10 +497,10 @@ function ServerView({
         moreOpen={moreOpen}
         select={select}
       />
-      {mobile && !consoleOpen ? (
+      {mobile && !composer ? (
         <MobileServerDock
           unit={unit}
-          consoleAllowed={shown(gates.console)}
+          consoleAllowed={!consoleOpen && shown(gates.console)}
           onConsole={() => select("console")}
         />
       ) : null}

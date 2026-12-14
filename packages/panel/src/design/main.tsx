@@ -1,5 +1,4 @@
 import "../index.css";
-import "../styles/palettes.css";
 import "./playground.css";
 import "./mobile.css";
 import { CSPProvider } from "@base-ui/react/csp-provider";

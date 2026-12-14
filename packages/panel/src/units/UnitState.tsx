@@ -1,9 +1,6 @@
 import {
-  Box,
   CircleDashed,
   CircleX,
-  Database,
-  Gamepad2,
   Globe,
   LoaderCircle,
   OctagonX,
@@ -12,7 +9,7 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useRef, type ComponentType } from "react";
+import { useEffect, useRef } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { announce } from "../ui/Announcer.tsx";
@@ -20,6 +17,7 @@ import { cn } from "../ui/cn.ts";
 import { Badge as ReuiBadge } from "../ui/reui/badge.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { Duration } from "../ui/Time.tsx";
+import { kindGlyphs } from "./KindGlyphs.tsx";
 
 type Unit = Schemas["Unit"];
 type UnitState = Schemas["UnitState"];
@@ -65,12 +63,7 @@ const kindOf = (unit: Unit): Kind =>
 export const isActive = (state: UnitState | null) =>
   state !== null && state !== "stopped" && state !== "halted" && state !== "new";
 
-const LOOK_ICON: Readonly<Record<Look, LucideIcon>> = {
-  game: Gamepad2,
-  web: Globe,
-  database: Database,
-  service: Box,
-};
+const LOOK_ICON = { ...kindGlyphs, web: Globe };
 const LOOK_CLASS: Readonly<Record<Look, string>> = {
   game: "bg-tone-game/12 text-tone-game ring-tone-game/25",
   web: "bg-tone-web/12 text-tone-web ring-tone-web/25",
@@ -82,17 +75,15 @@ const lookOf = (unit: Unit): Look => kindOf(unit).tone;
 
 export function KindTile({
   unit,
-  glyphs,
   size = "default",
   className,
 }: {
   readonly unit: Unit;
   readonly size?: "sm" | "default" | "lg";
-  readonly glyphs?: Partial<Record<Look, ComponentType>>;
   readonly className?: string;
 }) {
   const look = lookOf(unit);
-  const Glyph = glyphs?.[look] ?? LOOK_ICON[look];
+  const Glyph = LOOK_ICON[look];
   return (
     <span
       aria-hidden

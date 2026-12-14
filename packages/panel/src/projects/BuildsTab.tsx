@@ -27,6 +27,7 @@ import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { STATUS_HIGHLIGHT } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
+import { TOOLBAR_ACTION } from "../ui/toolbar.ts";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { BuildDuration } from "./BuildDuration.tsx";
 import { BuildLogSheet } from "./BuildLogSheet.tsx";
@@ -222,7 +223,7 @@ export function BuildsTab({ org, project }: { readonly org: string; readonly pro
             <GatedButton
               gate={create}
               size="sm"
-              className="pointer-coarse:h-10"
+              className={TOOLBAR_ACTION}
               onClick={() => setCreating(true)}
             >
               <Icon name="plus" />

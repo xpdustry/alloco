@@ -30,7 +30,7 @@ import {
   type Live,
   type Rate,
 } from "./telemetry.ts";
-import { isRunning, KindTile, StateBadge } from "./UnitState.tsx";
+import { isActive, isRunning, KindTile, StateBadge } from "./UnitState.tsx";
 
 type Unit = Schemas["Unit"];
 
@@ -58,30 +58,36 @@ export function Meter({
       : cpu
         ? `${cpuFigure(sample.cpuCores)} / ${cap}`
         : formatPair(Bytes.format(sample.memoryBytes), cap);
+  const value = part === undefined ? "–" : percent(part);
+  const tone = part === undefined ? "text-muted-foreground" : usageValueTone(part);
   return (
-    <div className={cn("pointer-events-none flex min-w-0 flex-col", compact ? "gap-0.5" : "gap-1")}>
-      <span
-        className={cn("flex text-xs", compact ? "leading-5" : "items-center justify-between gap-1")}
-      >
+    <div className="pointer-events-none flex min-w-0 flex-col gap-1">
+      <span className="flex items-center justify-between gap-1 text-xs">
         <span className={compact ? "sr-only" : "text-muted-foreground"}>{label}</span>
-        <span
-          className={cn(
-            "font-mono",
-            part === undefined ? "text-muted-foreground" : usageValueTone(part),
+        <span className={cn("shrink-0 font-mono", compact && "@4xl:min-w-7", tone)}>
+          {part === undefined && compact ? (
+            <>
+              <span aria-hidden>{value}</span>
+              <span className="sr-only">
+                {isActive(unit.observedState) ? "No reading yet" : "Off"}
+              </span>
+            </>
+          ) : (
+            value
           )}
-        >
-          {part === undefined ? "–" : percent(part)}
         </span>
+        {compact ? (
+          <span className="hidden min-w-0 flex-1 truncate text-right text-2xs text-muted-foreground tabular-nums @4xl:block">
+            {detail}
+          </span>
+        ) : null}
       </span>
-      <Bar part={part ?? 0} quiet={part !== undefined} className="h-1 bg-foreground/15" />
-      <span
-        className={cn(
-          "truncate text-2xs text-muted-foreground",
-          compact && "sr-only @2xl:not-sr-only",
-        )}
-      >
-        {detail}
-      </span>
+      <Bar
+        part={part ?? 0}
+        quiet={part !== undefined || !isActive(unit.observedState)}
+        className="h-1 bg-foreground/15"
+      />
+      {compact ? null : <span className="truncate text-2xs text-muted-foreground">{detail}</span>}
     </div>
   );
 }
@@ -200,7 +206,7 @@ export function ServerAddress({ org, unit }: { readonly org: string; readonly un
   const extra =
     addresses.filter((address) => first?.kind === "inside" || address.kind !== "inside").length - 1;
   return (
-    <div className="flex min-h-6 min-w-0 items-center gap-1 text-xs">
+    <div className="flex min-h-6 min-w-0 items-center gap-2 text-xs">
       {first === undefined ? null : <AddressLine key={first.text} address={first} />}
       {network.allowed && extra > 0 ? (
         <Tooltip content="View all addresses">
@@ -217,7 +223,7 @@ export function ServerAddress({ org, unit }: { readonly org: string; readonly un
   );
 }
 
-export function ServerName({ org, unit }: { readonly org: string; readonly unit: Unit }) {
+function ServerName({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   return (
     <div className="min-w-0 flex-1">
       <Link

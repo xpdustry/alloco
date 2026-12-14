@@ -1,4 +1,4 @@
-import { Activity, ArrowLeftRight, BookOpen, Check, Layers, Search } from "lucide-react";
+import { Activity, Check, Layers, Search } from "lucide-react";
 import { createContext, useContext, useState, type ReactNode } from "react";
 
 import { failureOf } from "../api/remote.ts";
@@ -9,7 +9,8 @@ import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "../ui/shadcn/sheet.tsx";
-import { KindTile, needsAttention, StateBadge } from "../units/UnitState.tsx";
+import { cardOf } from "../units/card.ts";
+import { KindTile, needsAttention, StatePill } from "../units/UnitState.tsx";
 import { Link } from "./Link.tsx";
 import { setPalette } from "./palette.ts";
 import { navigate, paths, type Route } from "./router.ts";
@@ -29,16 +30,26 @@ function JumpList({ org, route, close }: Location & { readonly close: () => void
   const failure = failureOf(reads);
   const loading = reads.some((read) => read.state === "loading");
   const needle = query.trim().toLowerCase();
-  const servers = rows
-    .flatMap(({ project, units }) =>
-      (units ?? [])
-        .filter(
-          (unit) =>
-            unit.name.toLowerCase().includes(needle) || project.name.toLowerCase().includes(needle),
-        )
-        .map((unit) => ({ unit, project })),
+  // Freeze each status at first sight for sorting only. A slower project can still
+  // contribute an incident, but a crash or recovery won't move a visible target.
+  const [priority, setPriority] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const all = rows.flatMap(({ project, units }) =>
+    (units ?? []).map((unit) => ({ unit, project })),
+  );
+  const arrivals = all.filter(({ unit }) => !priority.has(unit.id));
+  if (arrivals.length > 0) {
+    const next = new Map(priority);
+    for (const { unit } of arrivals) next.set(unit.id, needsAttention(unit));
+    setPriority(next);
+  }
+  const servers = all
+    .filter(
+      ({ unit, project }) =>
+        unit.name.toLowerCase().includes(needle) || project.name.toLowerCase().includes(needle),
     )
-    .sort((a, b) => Number(needsAttention(b.unit)) - Number(needsAttention(a.unit)));
+    .sort(
+      (a, b) => Number(priority.get(b.unit.id) === true) - Number(priority.get(a.unit.id) === true),
+    );
   // A run or file query belongs to the old server. Only take the section along.
   const destination = (id: string) =>
     paths.server(org, id, route.page === "server" ? route.tab : "overview");
@@ -84,7 +95,7 @@ function JumpList({ org, route, close }: Location & { readonly close: () => void
                   aria-current={current ? "page" : undefined}
                   className={cn(
                     "flex min-h-15 items-center gap-3 px-4 py-2 focus-ring-inset active:bg-accent",
-                    needsAttention(unit) && "bg-warning/5",
+                    cardOf(unit).highlight,
                   )}
                 >
                   <KindTile unit={unit} />
@@ -95,7 +106,7 @@ function JumpList({ org, route, close }: Location & { readonly close: () => void
                   {current ? (
                     <Check aria-label="Current server" className="size-4 shrink-0 text-brand" />
                   ) : null}
-                  <StateBadge unit={unit} />
+                  <StatePill unit={unit} />
                 </Link>
               </li>
             );
@@ -174,9 +185,6 @@ export function ServerJump({
   );
 }
 
-const slot =
-  "flex min-h-11 flex-1 flex-col items-center justify-center gap-1 text-xs font-medium text-muted-foreground focus-ring-inset aria-[current=page]:text-brand [&_svg]:size-5";
-
 export function MobileNavigation({
   org,
   route,
@@ -184,43 +192,56 @@ export function MobileNavigation({
   /** `null` until the first visit finds an organisation: the bar shows, its links wait. */
   readonly org: string | null;
 }) {
-  const jump = useServerJump();
-  const home = route.page === "root" || route.page === "home" || route.page === "project";
+  const home = route.page === "root" || route.page === "home";
   if (!home && route.page !== "history" && route.page !== "recipes") return null;
   return (
-    <nav
-      aria-label="Main"
-      inert={org === null}
-      className="flex shrink-0 border-t bg-card px-1 mobile-dock"
-    >
-      <Link
-        className={slot}
-        aria-current={home ? "page" : undefined}
-        to={org === null ? "/" : paths.home(org)}
-      >
-        <Layers />
-        Fleet
-      </Link>
-      <Link
-        className={slot}
-        aria-current={route.page === "recipes" ? "page" : undefined}
-        to={paths.recipes}
-      >
-        <BookOpen />
-        Recipes
-      </Link>
-      <Link
-        className={slot}
-        aria-current={route.page === "history" ? "page" : undefined}
-        to={org === null ? "/" : paths.history(org)}
-      >
-        <Activity />
-        Activity
-      </Link>
-      <button type="button" className={slot} onClick={jump} aria-haspopup="dialog">
-        <ArrowLeftRight />
-        Jump
-      </button>
+    <WorkspaceDock org={org} active={home ? "home" : route.page === "history" ? "history" : null} />
+  );
+}
+
+export function WorkspaceDock({
+  org,
+  active,
+}: {
+  readonly org: string | null;
+  readonly active: "home" | "history" | null;
+}) {
+  return (
+    <nav aria-label="Main" inert={org === null} data-phone-dock="">
+      <div data-destinations="">
+        <Link
+          className="focus-ring-inset"
+          aria-current={active === "home" ? "page" : undefined}
+          to={org === null ? "/" : paths.home(org)}
+        >
+          <Layers />
+          Fleet
+        </Link>
+        <Link
+          className="focus-ring-inset"
+          aria-current={active === "history" ? "page" : undefined}
+          to={org === null ? "/" : paths.history(org)}
+        >
+          <Activity />
+          Activity
+        </Link>
+      </div>
+      <JumpButton />
     </nav>
+  );
+}
+
+export function JumpButton() {
+  const jump = useServerJump();
+  return (
+    <button
+      type="button"
+      className="focus-ring"
+      aria-label="Jump to server"
+      onClick={jump}
+      aria-haspopup="dialog"
+    >
+      <Search />
+    </button>
   );
 }

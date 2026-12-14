@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { COLOURS, GLYPH_BY_ID, parseLooks, searchGlyphs } from "./look.ts";
+import { COLOURS, GLYPH_BY_ID, lookOf, parseLooks, searchGlyphs } from "./look.ts";
 
 describe("parseLooks", () => {
   it("keeps well-formed looks and drops the rest", () => {
@@ -46,4 +46,15 @@ describe("COLOURS", () => {
     expect(COLOURS.map((each) => each.id)).not.toContain("orange");
     expect(COLOURS.map((each) => each.id)).not.toContain("amber");
   });
+});
+
+it("suggests project looks from whole words and keeps saved choices through renames", () => {
+  const saved = new Map<string, { icon: string; color: string }>();
+  const first = lookOf(saved, "prj_1", "team-AUTH");
+  expect(first.icon).toBe("key");
+  expect(first.color).not.toBe("neutral");
+  expect(lookOf(saved, "prj_1", "mailbox")).toEqual({ icon: "folder", color: first.color });
+  const chosen = { icon: "folder", color: "neutral" };
+  saved.set("prj_1", chosen);
+  expect(lookOf(saved, "prj_1", "cloud")).toEqual(chosen);
 });

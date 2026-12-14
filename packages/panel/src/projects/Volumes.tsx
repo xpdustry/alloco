@@ -8,6 +8,7 @@ import { allOf } from "../org/gates.ts";
 import { Card } from "../ui/Card.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
+import { TOOLBAR_ACTION } from "../ui/toolbar.ts";
 import { mountableVolumes, mountGateOf, stuckOf, volumesGateOf } from "./mounts.ts";
 import { firstVolumeName } from "./newServerDraft.ts";
 import {
@@ -38,7 +39,7 @@ function ProjectVolumes({ org, project }: { readonly org: string; readonly proje
     <GatedButton
       gate={createGate}
       size="sm"
-      className="max-md:h-10"
+      className={TOOLBAR_ACTION}
       onClick={() => setCreating(true)}
     >
       <Icon name="plus" />
@@ -204,7 +205,7 @@ function ServerVolumes({
     setDialog("mount");
   };
   const action = (
-    <GatedButton gate={addGate} size="sm" className="max-md:h-10" onClick={openMount}>
+    <GatedButton gate={addGate} size="sm" className={TOOLBAR_ACTION} onClick={openMount}>
       <Icon name="plus" />
       Mount volume
     </GatedButton>

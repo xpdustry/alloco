@@ -212,7 +212,7 @@ describe("Mobile ProjectPage & Fleet", () => {
     const view = await mount();
     await until(() => {
       expect(view.host.textContent).toContain("mindustry");
-      expect(view.host.textContent).toContain("203.0.113.7:25565");
+      expect(view.host.querySelector('button[aria-label="Details for survival"]')).not.toBeNull();
     });
 
     const back = view.host.querySelector('a[aria-label="Back to Fleet"]');
@@ -223,6 +223,9 @@ describe("Mobile ProjectPage & Fleet", () => {
     expect(view.host.textContent).toContain("1 of 2 running");
     expect(view.host.textContent).not.toContain("Exited with code 137");
 
+    expect(view.host.querySelector('[aria-label="Server view"]')).toBeNull();
+    await press(view.host.querySelector('button[aria-label="Details for survival"]'));
+    await until(() => expect(view.host.textContent).toContain("203.0.113.7:25565"));
     // Address copy works without navigating
     const copy = view.host.querySelector('button[aria-label^="Copy 203.0.113.7:25565"]');
     expect(copy).not.toBeNull();
@@ -235,6 +238,9 @@ describe("Mobile ProjectPage & Fleet", () => {
     await press(urgent);
     expect(view.host.textContent).toContain("backend");
     expect(view.host.textContent).not.toContain("survival");
+    expect(urgent?.getAttribute("aria-pressed")).toBe("true");
+    await press(urgent);
+    expect(view.host.textContent).toContain("survival");
 
     await view.unmount();
   });

@@ -1,6 +1,6 @@
 import { Collapsible } from "@base-ui/react/collapsible";
 import { useQuery } from "@tanstack/react-query";
-import { Search } from "lucide-react";
+import { Command } from "lucide-react";
 import {
   Fragment,
   lazy,
@@ -22,6 +22,7 @@ import { whileFailing } from "../api/queryClient.ts";
 import { Home } from "../home/Home.tsx";
 import { FleetLanding } from "../home/MobileFleet.tsx";
 import { ORG_TAB_LABELS } from "../org/tabs.ts";
+import { ProjectDock } from "../projects/ProjectDock.tsx";
 import { ProjectPage } from "../projects/ProjectPage.tsx";
 import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { Announcer } from "../ui/Announcer.tsx";
@@ -203,8 +204,8 @@ const screenOf = <P extends keyof RouteOf>(page: P, route: RouteOf[P], frame: Fr
   SCREENS[page](route, frame);
 
 const SECTIONS: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => string } = {
-  root: () => "Home",
-  home: () => "Home",
+  root: () => "Fleet",
+  home: () => "Fleet",
   history: () => "Activity",
   project: () => "Projects",
   "new-server": () => "New server",
@@ -368,7 +369,7 @@ function MobileTopBar({
         <SidebarTrigger className="size-10" />
         <Link
           to={org === null ? "/" : paths.home(org)}
-          aria-label="Home"
+          aria-label="Fleet"
           className="mr-auto flex min-h-10 min-w-0 items-center rounded-md px-1 text-sm font-medium focus-ring"
         >
           {name && (route.page === "history" || route.page === "shared") ? (
@@ -381,10 +382,11 @@ function MobileTopBar({
           variant="ghost"
           size="icon"
           className="size-10"
-          aria-label="Search"
+          aria-label="Search all organisations"
+          aria-haspopup="dialog"
           onClick={() => setPalette(true)}
         >
-          <Search />
+          <Command />
         </Button>
         {org === null ? null : <AlertsBell org={org} />}
         {pending ? PENDING_LINE : null}
@@ -427,7 +429,9 @@ function TopBar({
         orientation="vertical"
         className="mr-1 data-vertical:h-4 data-vertical:self-center"
       />
-      <Breadcrumb className="min-w-0 flex-1">
+      <Breadcrumb
+        className={cn("min-w-0 flex-1", route.page === "project" && orgs.isPending && "invisible")}
+      >
         <BreadcrumbList className="flex-nowrap">
           {org === null || name === undefined || !("org" in route) ? null : (
             <>
@@ -462,11 +466,13 @@ function TopBar({
         variant="outline"
         size="sm"
         className="hidden gap-2 pr-1 text-muted-foreground md:inline-flex"
+        aria-haspopup="dialog"
+        aria-keyshortcuts="Control+k Meta+k"
         onClick={() => setPalette(true)}
       >
-        <Search />
-        Search
-        <Kbd className="ml-4">⌘K</Kbd>
+        <Command />
+        Search…
+        <Kbd className="ml-4">{/Mac|iPhone|iPad/u.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</Kbd>
       </Button>
       {org === null ? null : <AlertsBell org={org} />}
       {pending ? PENDING_LINE : null}
@@ -499,7 +505,7 @@ function ResolveLink({ path, link }: { readonly path: string; readonly link: Sho
     if (expanded !== null) resolvePath(path, expanded);
   }, [path, expanded]);
   return (
-    <Loaded query={query} className="m-6" gone={<NotFound org={null} />}>
+    <Loaded query={query} className="mx-6 py-6" gone={<NotFound org={null} />}>
       {() => LOADING_SCREEN}
     </Loaded>
   );
@@ -578,6 +584,7 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
               >
                 <div
                   ref={screen}
+                  data-screen=""
                   inert={leaving}
                   className={cn("flex min-w-0 flex-1 flex-col", leaving && "pointer-events-none")}
                 >
@@ -586,6 +593,9 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
                   </Suspense>
                 </div>
               </ScrollArea>
+              {mobile && shown.page === "project" ? (
+                <ProjectDock org={shown.org} project={shown.project} tab={shown.tab} />
+              ) : null}
             </main>
             {mobile && (shownOrg !== null || (orgs.isPending && shown.page === "root")) ? (
               <MobileNavigation route={shown} org={shownOrg} />

@@ -1,6 +1,6 @@
 /**
  * Each project's icon and colour, picked per browser and kept in localStorage like pins: a
- * project nobody picked for shows the folder in neutral.
+ * project without a saved choice gets a suggested glyph and a stable tint.
  */
 import {
   Activity,
@@ -80,7 +80,7 @@ interface Glyph {
 
 const GLYPHS: ReadonlyArray<Glyph> = [
   { id: "folder", glyph: Folder, aliases: "default project" },
-  { id: "gamepad", glyph: Gamepad2, aliases: "game play" },
+  { id: "gamepad", glyph: Gamepad2, aliases: "game play gaming mindustry" },
   { id: "pickaxe", glyph: Pickaxe, aliases: "mining minecraft" },
   { id: "swords", glyph: Swords, aliases: "pvp fight" },
   { id: "box", glyph: Box, aliases: "cube block" },
@@ -93,11 +93,11 @@ const GLYPHS: ReadonlyArray<Glyph> = [
   { id: "server", glyph: Server, aliases: "host machine" },
   { id: "database", glyph: Database, aliases: "db postgres mysql sql" },
   { id: "layers", glyph: Layers, aliases: "redis valkey cache queue" },
-  { id: "package", glyph: Package, aliases: "image container" },
+  { id: "package", glyph: Package, aliases: "image container packages maven registry" },
   { id: "key", glyph: KeyRound, aliases: "auth keycloak login" },
-  { id: "shield", glyph: Shield, aliases: "security protect" },
+  { id: "shield", glyph: Shield, aliases: "security protect moderation" },
   { id: "terminal", glyph: Terminal, aliases: "shell console cli" },
-  { id: "chart", glyph: ChartLine, aliases: "metrics stats monitor" },
+  { id: "chart", glyph: ChartLine, aliases: "metrics stats monitor observability" },
   { id: "radio", glyph: Radio, aliases: "stream broadcast" },
   { id: "music", glyph: Music, aliases: "audio sound" },
   { id: "chat", glyph: MessageSquare, aliases: "message discord bot" },
@@ -111,7 +111,7 @@ const GLYPHS: ReadonlyArray<Glyph> = [
   { id: "leaf", glyph: Leaf, aliases: "eco green nature" },
   { id: "anchor", glyph: Anchor, aliases: "port harbour" },
   { id: "bot", glyph: Bot, aliases: "agent robot" },
-  { id: "cloud", glyph: Cloud, aliases: "storage hosting weather" },
+  { id: "cloud", glyph: Cloud, aliases: "hosting weather" },
   { id: "hard drive", glyph: HardDrive, aliases: "disk storage nas files" },
   { id: "container", glyph: Container, aliases: "docker pod runtime" },
   { id: "git branch", glyph: GitBranch, aliases: "repo source version" },
@@ -229,8 +229,6 @@ export interface Look {
   readonly color: string;
 }
 
-export const DEFAULT_LOOK: Look = { icon: "folder", color: "neutral" };
-
 const [NEUTRAL] = COLOURS;
 
 /** Each glyph by id on a null-prototype lookup; an unknown or inherited key falls back to Folder. */
@@ -305,12 +303,34 @@ const subscribe = (listener: () => void) => {
 /** Every project's look, so a list reads them all from one subscription. */
 export const useLooks = () => useSyncExternalStore(subscribe, looks);
 
-export const lookOf = (all: ReadonlyMap<string, Look>, project: string): Look =>
-  all.get(project) ?? DEFAULT_LOOK;
+// Match whole words only. "mail" should suggest an envelope, "mailbox" should not.
+const suggestions = new Map<string, string>();
+const generic = new Set(["dev", "test", "default", "project"]);
+for (const { id, aliases } of GLYPHS) {
+  for (const word of aliases.split(" ")) {
+    if (!generic.has(word) && !suggestions.has(word)) suggestions.set(word, id);
+  }
+}
+for (const { id } of GLYPHS) suggestions.set(id, id);
+const tints = COLOURS.filter((colour) => colour.fg !== null);
 
-export const saveLook = (project: string, look: Look) => {
+export const suggestedLook = (id: string, name: string): Look => {
+  let hash = 0;
+  for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  const words = name.toLowerCase().split(/[^a-z0-9]+/u);
+  const icon = words.map((word) => suggestions.get(word)).find((value) => value !== undefined);
+  return {
+    icon: icon ?? "folder",
+    color: tints[hash % tints.length]?.id ?? "neutral",
+  };
+};
+
+export const lookOf = (all: ReadonlyMap<string, Look>, project: string, name: string): Look =>
+  all.get(project) ?? suggestedLook(project, name);
+
+export const saveLook = (project: string, look: Look | null) => {
   const next = new Map(looks());
-  if (look.icon === DEFAULT_LOOK.icon && look.color === DEFAULT_LOOK.color) next.delete(project);
+  if (look === null) next.delete(project);
   else next.set(project, look);
   cache = next;
   try {

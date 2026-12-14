@@ -151,7 +151,7 @@ describe("Sidebar (7C)", () => {
     document.body.innerHTML = "";
   });
 
-  it("shows Home, History and Recipes to everyone, and no Node outside the card", async () => {
+  it("shows Fleet, Activity and Recipes to everyone, and no Node outside the card", async () => {
     const sidebar = await mount(meWith({}));
     const header = sidebar.host.querySelector('[data-slot="sidebar-header"]');
     expect(header?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
@@ -160,7 +160,7 @@ describe("Sidebar (7C)", () => {
       "true",
     );
     const links = [...sidebar.host.querySelectorAll("a")].map((each) => each.textContent?.trim());
-    expect(links).toEqual(expect.arrayContaining(["Home", "Activity", "Recipes"]));
+    expect(links).toEqual(expect.arrayContaining(["Fleet", "Activity", "Recipes"]));
     expect(links).not.toContain("Node");
     await sidebar.unmount();
   });

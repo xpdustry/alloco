@@ -12,9 +12,8 @@ import { Meter } from "../ui/Meter.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { cardOf } from "../units/card.ts";
-import { StateBadge, StatePill, isRunning } from "../units/UnitState.tsx";
+import { KindTile, StateBadge, StatePill, isRunning } from "../units/UnitState.tsx";
 import { projects, type Project, type Sample } from "./samples.ts";
-import { ServerTile } from "./ServerTile.tsx";
 
 function Reading({ label, value }: { readonly label: string; readonly value: number }) {
   return (
@@ -99,7 +98,7 @@ function ServerRow({ sample, open }: { readonly sample: Sample; readonly open: (
         aria-haspopup="dialog"
         onClick={open}
       >
-        <ServerTile unit={unit} />
+        <KindTile unit={unit} />
         <span className="min-w-0 flex-1">
           <span className="block text-sm font-semibold wrap-anywhere">{unit.name}</span>
         </span>

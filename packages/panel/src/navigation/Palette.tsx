@@ -2,11 +2,9 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   Activity,
   Bot,
-  Box,
   Building2,
-  Gamepad2,
   History,
-  House,
+  Layers,
   Logs,
   ScrollText,
   Settings,
@@ -20,7 +18,6 @@ import { answered, type Failure, failureOf, type RemoteData, remoteOf } from "..
 import { ORG_TAB_LABELS, useOrgTabGates, visibleTabs } from "../org/tabs.ts";
 import { lookOf, useLooks } from "../projects/look.ts";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
-import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import {
   Command,
@@ -32,29 +29,10 @@ import {
   CommandList,
   CommandSeparator,
 } from "../ui/shadcn/command.tsx";
+import { KindTile } from "../units/UnitState.tsx";
 import { useHoldsOnNode } from "./me.ts";
 import { setPalette, togglePalette, usePaletteOpen } from "./palette.ts";
 import { navigate, paths } from "./router.ts";
-
-const KIND_LOOKS: Readonly<Record<Schemas["UnitKind"], string>> = {
-  game: "bg-tone-game/12 text-tone-game ring-tone-game/25",
-  app: "bg-tone-service/12 text-tone-service ring-tone-service/25",
-};
-
-function KindTile({ kind }: { readonly kind: Schemas["UnitKind"] }) {
-  const Glyph = kind === "game" ? Gamepad2 : Box;
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "inline-flex size-5 shrink-0 items-center justify-center rounded ring-1 ring-inset [&_svg]:size-3",
-        KIND_LOOKS[kind],
-      )}
-    >
-      <Glyph />
-    </span>
-  );
-}
 
 const go = (to: string) => () => {
   setPalette(false);
@@ -209,7 +187,7 @@ export function Palette({ org }: { readonly org: string | null }) {
                   value={`server ${unit.name} ${project} ${each.name} ${unit.id}`}
                   onSelect={go(paths.server(each.id, unit.id))}
                 >
-                  <KindTile kind={unit.kind} />
+                  <KindTile unit={unit} size="sm" />
                   <span className="min-w-0 flex-1 wrap-anywhere">
                     {unit.name}
                     <span className="flex gap-x-2 text-xs text-muted-foreground">
@@ -230,7 +208,7 @@ export function Palette({ org }: { readonly org: string | null }) {
                   value={`project ${project.name} ${each.name} ${project.id}`}
                   onSelect={go(paths.project(each.id, project.id))}
                 >
-                  <ProjectGlyph look={lookOf(looks, project.id)} />
+                  <ProjectGlyph look={lookOf(looks, project.id, project.name)} />
                   <span className="min-w-0 flex-1 wrap-anywhere">
                     {project.name}
                     {many ? (
@@ -246,8 +224,8 @@ export function Palette({ org }: { readonly org: string | null }) {
             {org === null ? null : (
               <>
                 <CommandItem value="page home fleet" onSelect={go(paths.home(org))}>
-                  <House />
-                  Home
+                  <Layers />
+                  Fleet
                 </CommandItem>
                 <CommandItem
                   value="page organisation activity history"

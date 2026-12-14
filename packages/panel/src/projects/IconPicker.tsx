@@ -5,7 +5,7 @@ import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
-import { COLOURS, DEFAULT_LOOK, type Look, saveLook, searchGlyphs } from "./look.ts";
+import { COLOURS, suggestedLook, type Look, saveLook, searchGlyphs } from "./look.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 
 /** Focus draws an outline so it sits outside the checked ring instead of replacing it. */
@@ -27,7 +27,9 @@ export function IconPicker({
   readonly look: Look;
   readonly onClose: () => void;
 }) {
-  const [draft, setDraft] = useState(look);
+  // Undefined leaves a suggestion automatic. Null explicitly resets a saved choice.
+  const [choice, setDraft] = useState<Look | null>();
+  const draft = choice === undefined ? look : (choice ?? suggestedLook(project, name));
   const [query, setQuery] = useState("");
   const group = useId();
   const found = searchGlyphs(query);
@@ -44,13 +46,13 @@ export function IconPicker({
       description="Saved in this browser."
       footer={
         <div className="flex w-full items-center justify-between gap-2">
-          <Button variant="ghost" className="mr-auto" onClick={() => setDraft(DEFAULT_LOOK)}>
+          <Button variant="ghost" className="mr-auto" onClick={() => setDraft(null)}>
             Reset
           </Button>
           <Button
             variant="default"
             onClick={() => {
-              saveLook(project, draft);
+              if (choice !== undefined) saveLook(project, choice);
               onClose();
             }}
           >

@@ -9,7 +9,8 @@ import { historyQuery } from "../api/operations.ts";
 import { backupsQuery } from "../api/storage.ts";
 import { isRestorePoint } from "../backups/BackupFilter.tsx";
 import { ConsoleLineRow, HoleRow } from "../console/ConsoleLine.tsx";
-import { interactive } from "../console/LogView.tsx";
+import { interactive } from "../console/interactive.ts";
+import { useLogLook } from "../console/LogView.tsx";
 import { summarize } from "../history/timeline.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
@@ -82,6 +83,7 @@ const PREVIEW = "h-33.5 px-4 pb-3.5 text-xs";
 
 function LivePreview({ unit }: { readonly unit: string }) {
   const { lines, holes, status, notice } = useConsole(unit);
+  const { wrap, stamps } = useLogLook();
   const rows = rowsOf(lines, holes).slice(-PREVIEW_LINES);
   return (
     <div className={cn(PREVIEW, "flex flex-col gap-1 font-mono leading-relaxed")}>
@@ -94,10 +96,10 @@ function LivePreview({ unit }: { readonly unit: string }) {
           <p>{status.kind === "connecting" ? "Connecting…" : "No output yet"}</p>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 animate-in flex-col justify-end overflow-hidden duration-200 fade-in motion-reduce:animate-none [&>*]:shrink-0">
+        <div className="flex min-h-0 flex-1 animate-in flex-col justify-end overflow-x-auto overflow-y-hidden duration-200 fade-in motion-reduce:animate-none [&>*]:shrink-0">
           {rows.map((row) =>
             row.kind === "line" ? (
-              <ConsoleLineRow key={row.line.seq} line={row.line} wrap stamps />
+              <ConsoleLineRow key={row.line.seq} line={row.line} wrap={wrap} stamps={stamps} />
             ) : (
               <HoleRow key={`hole-${row.hole.from}`} hole={row.hole} />
             ),

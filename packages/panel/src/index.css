@@ -3,6 +3,8 @@
 @import "./styles/shadcn.css";
 @import "@fontsource-variable/figtree";
 @import "./styles/budget.css";
+@import "./styles/dock.css";
+@import "./styles/palettes.css";
 
 @font-face {
   font-family: "Paper Mono";
@@ -147,6 +149,8 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  /* Use the brighter ink for every text variant, keeping fills and borders saturated. */
+  --text-color-destructive: var(--destructive-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
@@ -318,6 +322,10 @@
   gap: inherit;
 }
 
+@utility pt-safe-3 {
+  padding-top: calc(0.75rem + env(safe-area-inset-top));
+}
+
 /* Lac aux Caïmans, Yamoussoukro. Keep the reflection in view as the header narrows. */
 @utility lost-lake {
   image-rendering: pixelated;
@@ -343,13 +351,6 @@
 }
 @utility grid-cols-label-value {
   grid-template-columns: minmax(0, 1fr) auto;
-}
-/* Between phone and desktop, the address spans Server and Status on a second line. */
-@utility grid-servers {
-  display: grid;
-  grid-template-columns: minmax(10.5rem, 1fr) 8rem minmax(3rem, 0.4fr) minmax(4rem, 0.5fr) 5.5rem;
-  column-gap: 0.75rem;
-  padding-inline: 0.75rem;
 }
 /* Keep each server reachable, even when a project needs several rows. */
 @utility grid-health {
@@ -798,6 +799,23 @@
 @utility mobile-section {
   @apply rounded-none border-b bg-background ring-0 inset-shadow-none;
 }
+/* Compact toolbar controls can keep a 32px paint box. Reserve the rest of the
+   44px target in the row, including 6px on either side of square icons. */
+@utility tap-target {
+  position: relative;
+  &::before {
+    content: "";
+    position: absolute;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    width: 100%;
+    height: 100%;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+  }
+}
+
 @utility mobile-dock {
   padding-top: 0.5625rem;
   padding-bottom: max(0.625rem, env(safe-area-inset-bottom));

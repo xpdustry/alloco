@@ -278,7 +278,7 @@ function StopLabels({
             "absolute top-0 flex -translate-x-1/2 items-center justify-center font-mono text-2xs text-muted-foreground tabular-nums transition-colors hover:text-foreground pointer-coarse:size-11",
             span > 5 && index < span && (index % 2 === 1 || index === span - 1) && "max-sm:hidden",
             amount === stop && "text-foreground",
-            freeAmount !== null && stop > freeAmount && "text-destructive/70",
+            freeAmount !== null && stop > freeAmount && "text-destructive",
           )}
           style={{
             left: percent(index / span),

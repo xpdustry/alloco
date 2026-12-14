@@ -13,6 +13,8 @@ const CLOSING_MS = 70;
 export const followGrowth = (element: HTMLElement) => {
   const scroller = element.closest<HTMLElement>("[data-slot=scroll-area-viewport]");
   if (scroller === null) return;
+  // The floating dock overlays the scrollport. Respect the same inset as keyboard focus.
+  const inset = Number.parseFloat(getComputedStyle(scroller).scrollPaddingBottom) || 0;
   const heard = new AbortController();
   const stop = () => heard.abort();
   for (const type of ["pointerdown", "wheel", "keydown"])
@@ -30,7 +32,7 @@ export const followGrowth = (element: HTMLElement) => {
     }
     const row = element.getBoundingClientRect();
     const view = scroller.getBoundingClientRect();
-    const hidden = Math.min(row.bottom - view.bottom, row.top - view.top);
+    const hidden = Math.min(row.bottom - view.bottom + inset, row.top - view.top);
     if (hidden > 0) {
       if (Math.abs(top - scroller.scrollTop) > 1) top = scroller.scrollTop;
       top += still ? hidden : hidden * (1 - Math.exp((last - time) / CLOSING_MS));

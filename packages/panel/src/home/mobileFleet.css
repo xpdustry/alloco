@@ -1,0 +1,33 @@
+/* Fleet on a phone. The artwork and its inks live in ui/imprime.css. */
+[data-slot="imprime"]:has(> [data-fleet-mast]) {
+  --print-end: 87%;
+}
+[data-fleet-mast] {
+  padding: calc(1rem + env(safe-area-inset-top)) 1rem 1rem;
+}
+[data-fleet-mast] h1 {
+  font-size: clamp(1.375rem, 7vw, 1.75rem);
+  line-height: 1.15;
+}
+[data-fleet-readings] {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, 3.125rem);
+  text-align: right;
+}
+[data-fleet-readings] small {
+  display: block;
+  font-size: 0.625rem;
+  line-height: 1rem;
+  font-weight: 450;
+  letter-spacing: 0.04em;
+  color: var(--muted-foreground);
+}
+@media (width < 23rem) {
+  [data-fleet-mast] {
+    padding-inline: 0.75rem;
+  }
+  [data-fleet-readings] {
+    grid-template-columns: repeat(2, 2.5rem);
+  }
+}

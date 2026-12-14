@@ -28,6 +28,7 @@ import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
+import { TOOLBAR_ACTION } from "../ui/toolbar.ts";
 import { AddressLine } from "./Addresses.tsx";
 import { formatHostPort } from "./addressFormat.ts";
 import { useNodeAddresses } from "./DnsRecordList.tsx";
@@ -458,7 +459,7 @@ function Ports({
           <GatedButton
             gate={gate}
             size="sm"
-            className="max-md:h-10"
+            className={TOOLBAR_ACTION}
             onClick={() => setAdding(true)}
           >
             <Icon name="plus" />

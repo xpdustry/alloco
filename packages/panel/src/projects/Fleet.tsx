@@ -3,7 +3,10 @@ import { useState } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { useSampleHistories } from "../api/events.ts";
+import { ATTENTION, type StateFilter } from "../home/fleetFilter.ts";
+import { StateMenu } from "../home/StateMenu.tsx";
 import { navigate, paths } from "../navigation/router.ts";
+import { cn } from "../ui/cn.ts";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
@@ -12,7 +15,7 @@ import { useDisplayed } from "../ui/useDisplayed.ts";
 import { ServerCard } from "../units/ServerCard.tsx";
 import { ServerTable } from "../units/ServerTable.tsx";
 import { pulseOf, sortedBy, type SortKey } from "../units/telemetry.ts";
-import { needsAttention, unitView } from "../units/UnitState.tsx";
+import { unitView } from "../units/UnitState.tsx";
 import { MobileServerList } from "./MobileServerList.tsx";
 import { PulseStrip } from "./ProjectPulse.tsx";
 
@@ -26,9 +29,9 @@ const serverCount = (count: number) => `${count} ${count === 1 ? "server" : "ser
 
 const storedLayout = (key: string): Layout => {
   try {
-    return globalThis.localStorage.getItem(key) === "table" ? "table" : "cards";
+    return globalThis.localStorage.getItem(key) === "cards" ? "cards" : "table";
   } catch {
-    return "cards";
+    return "table";
   }
 };
 
@@ -40,11 +43,11 @@ interface Order {
 const visibleUnits = (
   units: ReadonlyArray<Schemas["Unit"]>,
   needle: string,
-  urgent: boolean,
+  state: StateFilter | null,
   order: Order | null,
 ) => {
   const matches = units.filter((unit) => {
-    if (urgent && !needsAttention(unit)) return false;
+    if (state !== null && !state.matches(unit)) return false;
     return (
       needle === "" ||
       unit.name.toLowerCase().includes(needle) ||
@@ -90,78 +93,70 @@ export function Fleet({
     );
   };
   const [query, setQuery] = useState("");
-  const [urgent, setUrgent] = useState(false);
-  const filter = (value: string, attentionOnly = urgent) => {
+  const [state, setState] = useState<StateFilter | null>(null);
+
+  const filter = (value: string, next = state) => {
     setQuery(value);
-    setUrgent(attentionOnly);
+    setState(next);
     rankBy(sort);
   };
   const needle = query.trim().toLowerCase();
-  const attention = units.filter(needsAttention).length;
-  const shown = visibleUnits(units, needle, urgent, order);
+  const attention = units.filter(ATTENTION.matches).length;
+  const shown = visibleUnits(units, needle, state, order);
   const openFirst = () => {
     const [unit] = shown;
     if (needle !== "" && unit !== undefined) navigate(paths.server(org, unit.id));
   };
 
   return (
-    <section
-      className="@container flex min-w-0 flex-col max-md:pb-8 md:-mt-2 md:gap-3"
-      aria-label="Servers"
-    >
+    <section className="@container flex min-w-0 flex-col md:gap-2" aria-label="Servers">
       <PulseStrip pulse={pulseOf(units, histories)} sort={sort} onSort={rankBy} />
-      <div className="flex items-center gap-2 max-md:border-b max-md:px-4 max-md:py-2.5 md:mt-1 md:@xl:mt-2">
-        <h2 className="mr-auto hidden items-center gap-2 text-lg font-heading tracking-heading md:@lg:flex">
-          Servers
-          <span className="text-sm font-normal text-muted-foreground tabular-nums">
-            {shown.length}
-          </span>
-        </h2>
-        <span className="sr-only" role="status">
-          {shown.length > 0 ? serverCount(shown.length) : ""}
-        </span>
+      <div className="flex items-center gap-2 max-md:border-b max-md:px-4 max-md:py-1.5 max-[23rem]:px-3">
+        <ServerCount count={shown.length} hasTools={state !== null || attention > 0} />
         <AttentionFilter
-          attention={attention}
-          urgent={urgent}
-          toggle={() => filter(query, !urgent)}
+          count={attention}
+          active={state === ATTENTION}
+          onChange={(next) => filter(query, next)}
         />
         <QuickFilter
           label="Filter by name or status"
-          className="flex-1 max-md:h-10 md:@lg:max-w-60 max-md:[&_button]:size-10"
+          placeholder={mobile ? "Filter" : "Filter by name or status"}
+          className="min-w-0 flex-1 max-md:h-10 md:@3xl:max-w-60 max-md:[&_button]:size-10"
           value={query}
           onChange={filter}
           onOpenFirst={openFirst}
         />
-        <div
-          ref={viewPicker.ref}
-          role="group"
-          aria-label="Server view"
-          className="hidden items-center gap-0.5 rounded-lg border bg-card p-0.5 md:@xl:flex"
-        >
-          {layouts.map(({ id, title, Icon }) => (
-            <Tooltip key={id} content={title}>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={title}
-                aria-pressed={layout === id}
-                className="rounded-md text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
-                onClick={() => select(id)}
-              >
-                <Icon />
-              </Button>
-            </Tooltip>
-          ))}
-        </div>
+        <StateMenu state={state} onStateChange={(next) => filter(query, next)} />
+        {!mobile && (
+          <div
+            ref={viewPicker.ref}
+            role="group"
+            aria-label="Server view"
+            className="hidden items-center gap-0.5 rounded-lg border bg-card p-0.5 md:@xl:flex"
+          >
+            {layouts.map(({ id, title, Icon }) => (
+              <Tooltip key={id} content={title}>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={title}
+                  aria-pressed={layout === id}
+                  className="rounded-md text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
+                  onClick={() => select(id)}
+                >
+                  <Icon />
+                </Button>
+              </Tooltip>
+            ))}
+          </div>
+        )}
       </div>
       {shown.length === 0 ? (
         <p
           role="status"
           className="px-4 py-6 text-center text-sm wrap-anywhere text-muted-foreground"
         >
-          {urgent && attention === 0
-            ? "No servers need attention."
-            : `No servers match “${query.trim()}”.`}
+          {state && !units.some(state.matches) ? state.none : `No servers match “${query.trim()}”.`}
         </p>
       ) : mobile ? (
         <MobileServerList org={org} units={shown} />
@@ -179,33 +174,43 @@ export function Fleet({
 }
 
 function AttentionFilter({
-  attention,
-  urgent,
-  toggle,
+  count,
+  active,
+  onChange,
 }: {
-  readonly attention: number;
-  readonly urgent: boolean;
-  readonly toggle: () => void;
+  readonly count: number;
+  readonly active: boolean;
+  readonly onChange: (next: StateFilter | null) => void;
 }) {
+  if (!active && count === 0) return null;
+  return (
+    <Button
+      variant="ghost"
+      aria-pressed={active}
+      className="gap-1 px-2 text-warning-foreground aria-pressed:bg-warning/15 max-md:h-10"
+      aria-label={`Needs attention, ${serverCount(count)}`}
+      onClick={() => onChange(active ? null : ATTENTION)}
+    >
+      <TriangleAlert /> {count}
+    </Button>
+  );
+}
+
+function ServerCount({ count, hasTools }: { readonly count: number; readonly hasTools: boolean }) {
   return (
     <>
-      {" "}
-      {attention > 0 || urgent ? (
-        <Tooltip content={urgent ? "Show all statuses" : "Show servers that need attention"}>
-          <Button
-            variant="ghost"
-            className="gap-1 px-2 text-warning-foreground aria-pressed:bg-warning/15 max-md:h-10"
-            aria-label={`Needs attention, ${serverCount(attention)}`}
-            aria-pressed={urgent}
-            onClick={toggle}
-          >
-            <TriangleAlert /> {attention}{" "}
-            <span className="hidden md:@2xl:inline">
-              need{attention === 1 ? "s" : ""} attention
-            </span>
-          </Button>
-        </Tooltip>
-      ) : null}
+      <h2
+        className={cn(
+          "mr-auto flex items-center gap-2 text-base font-heading tracking-heading max-[23rem]:sr-only md:text-lg md:@max-3xl:sr-only",
+          hasTools && "max-[28rem]:sr-only",
+        )}
+      >
+        Servers
+        <span className="text-sm font-normal text-muted-foreground tabular-nums">{count}</span>
+      </h2>
+      <span className="sr-only" role="status">
+        {count > 0 ? serverCount(count) : ""}
+      </span>
     </>
   );
 }

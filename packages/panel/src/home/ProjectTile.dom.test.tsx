@@ -5,8 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
-import { DEFAULT_LOOK, lookOf, useLooks } from "../projects/look.ts";
+import { MeContext } from "../navigation/me.ts";
+import { lookOf, useLooks } from "../projects/look.ts";
+import { SidebarProvider } from "../ui/shadcn/sidebar.tsx";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
+import { Home } from "./Home.tsx";
 import { ProjectTile, summarise } from "./ProjectTile.tsx";
 
 const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
@@ -87,7 +90,7 @@ function Tile({
       summary={summarise(project, { state: "loaded", data: UNITS }, new Map())}
       needle=""
       only={undefined}
-      look={lookOf(looks, PROJECT)}
+      look={lookOf(looks, PROJECT, project.name)}
       pinned={pinned}
       onTogglePin={onTogglePin}
     />
@@ -209,7 +212,7 @@ describe("ProjectTile", () => {
     await tile.unmount();
   });
 
-  it("forgets the look once reset to the folder in neutral", async () => {
+  it("returns to the suggested icon on reset", async () => {
     const tile = await mount();
     await tile.openMenu();
     await vi.waitFor(() => expect(tile.item("Change icon…")).toBeDefined());
@@ -220,8 +223,296 @@ describe("ProjectTile", () => {
       );
     await press(button("Reset"));
     await press(button("Done"));
-    expect(lookOf(new Map(), PROJECT)).toEqual(DEFAULT_LOOK);
+    expect(lookOf(new Map(), PROJECT, project.name).icon).toBe("gamepad");
     expect(JSON.parse(globalThis.localStorage.getItem("alloco:project-looks") ?? "{}")).toEqual({});
     await tile.unmount();
+  });
+});
+
+const PRJ_AUTH = "prj_01m83gn9e8ef7bz15dxksj99sw";
+const PRJ_OBS = "prj_01m83gn9e8ef7bz15dxksj99sx";
+
+const NONE: Schemas["Levels"] = {
+  console: "none",
+  power: "none",
+  data: "none",
+  config: "none",
+  network: "none",
+  access: "none",
+  node: "none",
+};
+
+const ME: Schemas["Me"] = {
+  cursor: "c1",
+  person: { id: "per_01m83gn9e8ef7bz15dxksj99sv", username: "phinner" },
+  sessionId: null,
+  tokenId: null,
+  node: NONE,
+};
+
+const FLEET_PROJECTS: ReadonlyArray<Schemas["Project"]> = [
+  project,
+  {
+    id: PRJ_AUTH,
+    organisationId: ORG,
+    name: "auth",
+    subnet: "10.42.2.0/24",
+    revision: 1,
+    createdAt: "2026-11-23T00:00:00Z",
+  },
+  {
+    id: PRJ_OBS,
+    organisationId: ORG,
+    name: "observability",
+    subnet: "10.42.3.0/24",
+    revision: 1,
+    createdAt: "2026-11-23T00:00:00Z",
+  },
+];
+
+const unitFor = (
+  projectId: string,
+  name: string,
+  observedState: Schemas["Unit"]["observedState"],
+  wantedState: Schemas["Unit"]["wantedState"] = observedState === "stopped" ? "stopped" : "running",
+): Schemas["Unit"] => ({
+  ...server(name, observedState),
+  projectId,
+  wantedState,
+});
+
+const mountDesktopHome = async ({
+  allowed = [],
+  projects = FLEET_PROJECTS,
+  unitsByProject = {
+    [PROJECT]: [
+      unitFor(PROJECT, "hub-eu-1", "halted"),
+      unitFor(PROJECT, "hub-us-1", "running"),
+      unitFor(PROJECT, "pvp", "stopped"),
+    ],
+    [PRJ_AUTH]: [],
+    [PRJ_OBS]: [unitFor(PRJ_OBS, "prometheus", "running")],
+  },
+  failUnits = [],
+}: {
+  readonly allowed?: ReadonlyArray<string>;
+  readonly projects?: ReadonlyArray<Schemas["Project"]>;
+  readonly unitsByProject?: Readonly<Record<string, ReadonlyArray<Schemas["Unit"]>>>;
+  readonly failUnits?: ReadonlyArray<string>;
+} = {}) => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }));
+  vi.stubGlobal("fetch", async (request: Request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/v1/checks") {
+      const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
+      return json({
+        cursor: "c1",
+        decisions: body.checks.map((check) =>
+          allowed.includes(check.action)
+            ? { status: "allow", reason: null, missing: [], extendUrl: null }
+            : { status: "deny", reason: "Not allowed.", missing: [], extendUrl: null },
+        ),
+      });
+    }
+    if (path === `/v1/orgs/${ORG}`) {
+      return json({ cursor: "c1", organisation: { id: ORG, name: "xpdustry" } });
+    }
+    if (path === `/v1/orgs/${ORG}/projects`) {
+      return json({ cursor: "c1", projects });
+    }
+    if (path.endsWith("/units")) {
+      const id = path.split("/").at(-2) ?? "";
+      if (failUnits.includes(id)) {
+        return new Response(JSON.stringify({ title: "Unavailable", status: 503 }), {
+          status: 503,
+          headers: { "content-type": "application/problem+json" },
+        });
+      }
+      return json({ cursor: "c1", units: unitsByProject[id] ?? [] });
+    }
+    return json({ cursor: "c1" });
+  });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
+        <MeContext value={ME}>
+          <TooltipProvider>
+            <SidebarProvider>
+              <Home org={ORG} />
+            </SidebarProvider>
+          </TooltipProvider>
+        </MeContext>
+      </QueryClientProvider>,
+    ),
+  );
+  const until = (check: () => void) =>
+    act(async () => {
+      await vi.waitFor(check, { timeout: 4_000 });
+    });
+  return {
+    host,
+    until,
+    unmount: () => act(async () => root.unmount()),
+  };
+};
+
+describe("Desktop Fleet Home", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    globalThis.localStorage.clear();
+    document.body.innerHTML = "";
+  });
+
+  it("renders the compact Imprime header instead of lake-header, tinted project icons, and card/list views", async () => {
+    const view = await mountDesktopHome({ allowed: ["project.create", "unit.create"] });
+    await view.until(() => {
+      expect(view.host.textContent).toContain("xpdustry");
+      expect(view.host.textContent).toContain("2 running");
+      expect(view.host.textContent).toContain("1 halted");
+    });
+
+    const imprime = view.host.querySelector('[data-slot="imprime"]');
+    expect(imprime).not.toBeNull();
+    expect(imprime?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(view.host.querySelector(".lake-header")).toBeNull();
+    expect(view.host.querySelector("h1[data-page-heading]")?.textContent).toBe("xpdustry");
+
+    // Suggested tinted project icons render without saved localStorage overrides
+    const tiles = view.host.querySelectorAll('[data-slot="card"]');
+    expect(tiles).toHaveLength(3);
+    const tintedIcons = view.host.querySelectorAll('span[aria-hidden][class*="ring-current/15"]');
+    expect(tintedIcons).toHaveLength(3);
+    expect([...tintedIcons].every((icon) => !icon.className.includes("bg-muted"))).toBe(true);
+
+    // Switch between dense card view and dense row view
+    const listButton = view.host.querySelector('button[aria-label="List view"]');
+    const cardButton = view.host.querySelector('button[aria-label="Card view"]');
+    expect(cardButton?.getAttribute("aria-pressed")).toBe("true");
+    await press(listButton);
+    expect(listButton?.getAttribute("aria-pressed")).toBe("true");
+    expect(view.host.querySelectorAll("[data-project-row]")).toHaveLength(3);
+    expect(view.host.querySelectorAll('[aria-label="Servers"] a')).toHaveLength(4);
+    expect(globalThis.localStorage.getItem("alloco:desktop-fleet-view")).toBe("list");
+
+    await press(cardButton);
+    expect(view.host.querySelectorAll("[data-project-row]")).toHaveLength(0);
+    expect(view.host.querySelectorAll('[data-slot="card"]')).toHaveLength(3);
+    await view.unmount();
+  });
+
+  it("focuses local filter on / only outside editable elements and open dialogs, and clears cleanly", async () => {
+    const view = await mountDesktopHome();
+    await view.until(() => expect(view.host.textContent).toContain("mindustry-hub"));
+
+    const filter = view.host.querySelector<HTMLInputElement>(
+      'input[aria-label="Filter projects and servers"]',
+    );
+    if (filter === null) throw new Error("missing desktop filter");
+
+    // Pressing / from body focuses the desktop filter
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(filter);
+
+    // Pressing / inside an editable input does NOT steal focus
+    const externalInput = document.body.appendChild(document.createElement("input"));
+    externalInput.focus();
+    const inputEvent = new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true });
+    await act(async () => {
+      externalInput.dispatchEvent(inputEvent);
+    });
+    expect(document.activeElement).toBe(externalInput);
+    expect(inputEvent.defaultPrevented).toBe(false);
+
+    // Pressing / while an alertdialog or dialog is open does NOT steal focus (even from body/button)
+    const dialog = document.body.appendChild(document.createElement("div"));
+    dialog.setAttribute("role", "alertdialog");
+    const cancelBtn = dialog.appendChild(document.createElement("button"));
+    cancelBtn.focus();
+    await act(async () => {
+      cancelBtn.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).toBe(cancelBtn);
+
+    cancelBtn.blur();
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(document.activeElement).not.toBe(filter);
+    dialog.remove();
+    externalInput.remove();
+
+    // Filter with no matches shows EmptyState with Clear filter action that returns focus
+    await typed(filter, "does-not-exist");
+    expect(view.host.textContent).toContain("0 of 3");
+    expect(view.host.textContent).toContain("No projects or servers match");
+    const clearInEmpty = [...view.host.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "Clear filter",
+    );
+    await press(clearInEmpty);
+    expect(filter.value).toBe("");
+    expect(document.activeElement).toBe(filter);
+    expect(view.host.querySelectorAll('[data-slot="card"]')).toHaveLength(3);
+
+    // State filter narrows projects, keeps failed projects visible, and toolbar Clear resets it
+    await press(view.host.querySelector('button[aria-label^="Filter by state"]'));
+    await view.until(() =>
+      expect(
+        [...document.body.querySelectorAll('[role="menuitem"]')].some(
+          (item) => item.textContent?.trim() === "Attention",
+        ),
+      ).toBe(true),
+    );
+    await press(
+      [...document.body.querySelectorAll('[role="menuitem"]')].find(
+        (item) => item.textContent?.trim() === "Attention",
+      ),
+    );
+    expect(view.host.textContent).toContain("1 of 3");
+    expect(view.host.querySelectorAll('[data-slot="card"]')).toHaveLength(1);
+    const toolbarClear = [...view.host.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "Clear",
+    );
+    await press(toolbarClear);
+    expect(view.host.querySelectorAll('[data-slot="card"]')).toHaveLength(3);
+    await view.unmount();
+  });
+
+  it("preserves permissions, empty org state, and project failure banners with retry", async () => {
+    const emptyView = await mountDesktopHome({ allowed: [], projects: [] });
+    await emptyView.until(() => expect(emptyView.host.textContent).toContain("No projects yet"));
+    expect(emptyView.host.textContent).toContain("No servers yet");
+    expect(emptyView.host.querySelector('button[aria-label="New project"]')).toBeNull();
+    expect(
+      [...emptyView.host.querySelectorAll("button")].some(
+        (btn) => btn.textContent?.trim() === "New server",
+      ),
+    ).toBe(false);
+    await emptyView.unmount();
+
+    const failedView = await mountDesktopHome({ failUnits: [PRJ_OBS] });
+    await failedView.until(() => {
+      expect(failedView.host.textContent).toContain("1 project failed to load");
+      expect(failedView.host.textContent).toContain("Could not load servers");
+    });
+    await failedView.unmount();
   });
 });

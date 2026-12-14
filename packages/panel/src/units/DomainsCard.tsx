@@ -15,6 +15,7 @@ import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { TOOLBAR_ACTION } from "../ui/toolbar.ts";
 import { ApprovalHint } from "./ApprovalHint.tsx";
 import {
   addressRecords,
@@ -577,7 +578,7 @@ export function DomainsCard({
         actions={
           <GatedButton
             id={claimId}
-            className="max-md:h-10"
+            className={TOOLBAR_ACTION}
             gate={canClaim}
             size="sm"
             disabled={targets.length === 0}

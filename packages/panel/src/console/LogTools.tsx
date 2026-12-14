@@ -22,6 +22,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
+import { TOOLBAR_ICON } from "../ui/toolbar.ts";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { useDisplayed } from "../ui/useDisplayed.ts";
 import { LogFind, type LogSearch } from "./LogFind.tsx";
@@ -59,7 +60,7 @@ function Options({
         <Button
           variant="ghost"
           size="icon-sm"
-          className="pointer-coarse:size-10"
+          className={TOOLBAR_ICON}
           aria-label="Copy logs"
           disabled={lines.length === 0}
           onClick={copyLogs}
@@ -76,7 +77,7 @@ function Options({
           <Button
             size="icon-sm"
             variant="ghost"
-            className="pointer-coarse:size-10"
+            className={TOOLBAR_ICON}
             aria-label="Log options"
           />
         }

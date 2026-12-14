@@ -117,9 +117,18 @@ const typed = (input: HTMLInputElement, value: string) =>
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
+const chooseState = async (host: HTMLElement, label: string) => {
+  await press(host.querySelector('button[aria-label^="Filter by state"]'));
+  const item = () =>
+    [...document.querySelectorAll('[role="menuitem"]')].find((each) => each.textContent === label);
+  await until(() => expect(item()).toBeDefined());
+  await press(item());
+};
+
 const mount = async ({
   mobile = true,
   allowed = [],
+  failing = [],
   projects = PROJECTS,
   unitsByProject = {
     [PRJ_WEBSITES]: [unit(PRJ_WEBSITES, "docs", "running")],
@@ -131,6 +140,8 @@ const mount = async ({
 }: {
   readonly mobile?: boolean;
   readonly allowed?: ReadonlyArray<string>;
+  /** The projects whose servers cannot be read. */
+  readonly failing?: ReadonlyArray<string>;
   readonly projects?: ReadonlyArray<Schemas["Project"]>;
   readonly unitsByProject?: Readonly<Record<string, ReadonlyArray<Schemas["Unit"]>>>;
 } = {}) => {
@@ -156,6 +167,7 @@ const mount = async ({
     }
     if (path.endsWith("/units")) {
       const id = path.split("/").at(-2) ?? "";
+      if (failing.includes(id)) return new Response("{}", { status: 500 });
       return json({ cursor: "c1", units: unitsByProject[id] ?? [] });
     }
     if (path.endsWith("/alerts")) return json({ cursor: "c1", alerts: [] });
@@ -191,7 +203,7 @@ describe("MobileFleet Home", () => {
     document.body.innerHTML = "";
   });
 
-  it("renders the lake banner with sidebar trigger, alerts bell, counts, honest incident link, and expandable projects", async () => {
+  it("renders the printed header with sidebar trigger, alerts bell, counts, honest incident link, and expandable projects", async () => {
     const view = await mount({ allowed: ["project.create", "unit.create"] });
     await until(() => {
       expect(view.host.textContent).toContain("xpdustry");
@@ -200,6 +212,7 @@ describe("MobileFleet Home", () => {
 
     expect(view.host.querySelector('[data-sidebar="trigger"]')).not.toBeNull();
     expect(view.host.querySelector('button[aria-label="Alerts"]')).not.toBeNull();
+    expect(view.host.querySelector("header")?.textContent).toContain("1 issue");
     expect(view.host.querySelector('button[aria-label="New project"]')).not.toBeNull();
 
     const incidents = view.host.querySelector('section[aria-label="Incidents"]');
@@ -217,6 +230,7 @@ describe("MobileFleet Home", () => {
     expect(mindustryToggle?.getAttribute("aria-expanded")).toBe("true");
     expect(view.host.textContent).toContain("survival");
     expect(view.host.textContent).toContain("Open mindustry");
+    expect(view.host.querySelector('button[aria-label="Actions for mindustry"]')).not.toBeNull();
 
     // Collapsing mindustry hides its inline servers, expanding websites reveals docs
     await press(mindustryToggle);
@@ -262,6 +276,91 @@ describe("MobileFleet Home", () => {
     expect(view.host.textContent).toContain("No projects or servers match");
 
     await view.unmount();
+  });
+
+  it("narrows by state, opens what the state matched and clears back to the full list", async () => {
+    const view = await mount({
+      unitsByProject: {
+        [PRJ_WEBSITES]: [unit(PRJ_WEBSITES, "docs", "running")],
+        [PRJ_MINDUSTRY]: [
+          unit(PRJ_MINDUSTRY, "survival", "running"),
+          unit(PRJ_MINDUSTRY, "backend", "halted", "Out of memory"),
+        ],
+      },
+    });
+    await until(() => expect(view.host.textContent).toContain("2 of 3 running"));
+    const projects = () => view.host.querySelector('section[aria-label="Projects"]')?.textContent;
+
+    await chooseState(view.host, "Attention");
+    expect(projects()).toContain("backend");
+    expect(projects()).not.toContain("survival");
+    expect(projects()).not.toContain("websites");
+
+    // Enter opens the first server left by the search and the state together.
+    const filter = view.host.querySelector<HTMLInputElement>(
+      'input[aria-label="Filter projects and servers"]',
+    );
+    if (filter === null) throw new Error("missing filter input");
+    await typed(filter, "mindustry");
+    await act(async () => {
+      filter.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(globalThis.location.pathname).toMatch(/\/servers\/unt_backend$/u);
+
+    await chooseState(view.host, "Stopped");
+    await typed(filter, "");
+    expect(projects()).toContain("No servers are stopped.");
+    await press(
+      [...view.host.querySelectorAll("button")].find(
+        (each) => each.textContent === "Clear filters",
+      ),
+    );
+    expect(projects()).toContain("websites");
+    expect(projects()).toContain("mindustry");
+    await view.unmount();
+  });
+
+  it("keeps a project that failed to load in sight under a state filter, with its retry", async () => {
+    const view = await mount({ failing: [PRJ_WEBSITES] });
+    await until(() => expect(view.host.textContent).toContain("1 project failed to load"));
+    await chooseState(view.host, "Running");
+    const failed = [...view.host.querySelectorAll("li")].find((each) =>
+      each.textContent?.includes("websites"),
+    );
+    expect(failed?.textContent).toContain("Could not load servers");
+    expect(failed?.textContent).toContain("Try again");
+    expect(failed?.textContent).not.toContain("No servers");
+    await view.unmount();
+  });
+
+  it("shows no reading rather than a made-up one", async () => {
+    const view = await mount({
+      unitsByProject: {
+        [PRJ_WEBSITES]: [unit(PRJ_WEBSITES, "docs", "stopped")],
+        [PRJ_MINDUSTRY]: [unit(PRJ_MINDUSTRY, "survival", "running")],
+      },
+    });
+    await until(() => expect(view.host.textContent).toContain("1 of 2 running"));
+    const row = (name: string) =>
+      [...view.host.querySelectorAll("li")].find((each) => each.textContent?.includes(name));
+    expect(row("mindustry")?.textContent).toContain("No reading yet");
+    expect(row("websites")?.textContent).toContain("Off");
+    expect(view.host.textContent).not.toContain("%");
+    await view.unmount();
+  });
+
+  it("always uses list rows on phones, even with an old grid preference", async () => {
+    localStorage.setItem("alloco:fleet-view", "grid");
+    const view = await mount();
+    try {
+      await until(() => expect(view.host.textContent).toContain("2 of 3 running"));
+      expect(view.host.querySelectorAll("li > div > button[aria-expanded]")).toHaveLength(2);
+      expect(view.host.querySelector('button[aria-label="Grid view"]')).toBeNull();
+      expect(view.host.querySelector('button[aria-label="List view"]')).toBeNull();
+    } finally {
+      await view.unmount();
+      localStorage.removeItem("alloco:fleet-view");
+    }
   });
 
   it("keeps desktop Home intact when not on mobile", async () => {

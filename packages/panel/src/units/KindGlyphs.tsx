@@ -1,9 +1,5 @@
-import type { ComponentProps } from "react";
-
-import { KindTile } from "../units/UnitState.tsx";
-
 // The 16px silhouettes use negative space for details and inherit the panel's kind tints.
-const glyphs = {
+export const kindGlyphs = {
   game: () => (
     <svg viewBox="0 0 16 16" fill="currentColor">
       <path
@@ -29,7 +25,3 @@ const glyphs = {
     </svg>
   ),
 };
-
-export function ServerTile(props: Omit<ComponentProps<typeof KindTile>, "glyphs">) {
-  return <KindTile {...props} glyphs={glyphs} />;
-}

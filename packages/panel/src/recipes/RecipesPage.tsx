@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Plus, Search } from "lucide-react";
+import { Command, Plus } from "lucide-react";
 import { useState } from "react";
 
 import { AlertsBell } from "../alerts/AlertsBell.tsx";
@@ -214,11 +214,12 @@ export function RecipesPage({
             <Button
               size="icon"
               variant="ghost"
-              aria-label="Search"
+              aria-label="Search all organisations"
+              aria-haspopup="dialog"
               className="size-10"
               onClick={() => setPalette(true)}
             >
-              <Search />
+              <Command />
             </Button>
             {org ? <AlertsBell org={org} /> : null}
           </header>

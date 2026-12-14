@@ -5,8 +5,6 @@ import {
   ChevronRight,
   Funnel,
   Layers,
-  LayoutGrid,
-  List,
   Search,
   SquareTerminal,
   Users,
@@ -25,10 +23,9 @@ import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { usageValueTone } from "../ui/Usage.tsx";
 import { cardOf } from "../units/card.ts";
-import { isRunning, needsAttention, StatePill, unitView } from "../units/UnitState.tsx";
+import { KindTile, isRunning, needsAttention, StatePill, unitView } from "../units/UnitState.tsx";
 import { Inspect } from "./Preview.tsx";
 import { projects, type Project, type Sample } from "./samples.ts";
-import { ServerTile } from "./ServerTile.tsx";
 
 const focusSearch = (el: HTMLDivElement | null) => {
   el?.querySelector("input")?.focus();
@@ -153,7 +150,7 @@ function UnitRow({
         aria-haspopup="dialog"
         onClick={() => open(false)}
       >
-        <ServerTile unit={unit} className="size-7.5 rounded-lg" />
+        <KindTile unit={unit} className="size-7.5 rounded-lg" />
         <span className="grid min-w-0 justify-items-start gap-0.5">
           <strong className="max-w-full truncate">{unit.name}</strong>
           <StatePill
@@ -187,7 +184,6 @@ function Directory({
   readonly inspect: (target: Target, consoleOpen: boolean) => void;
 }) {
   const [filter, setFilter] = useState<(typeof filters)[number]>(allStates);
-  const [grid, setGrid] = useState(false);
   const [search, setSearch] = useState(false);
   const tools = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
@@ -198,7 +194,6 @@ function Directory({
     (s) => filter.matches(s) && s.unit.name.includes(query.toLowerCase().trim()),
   );
   const count = servers?.length ?? visible.length;
-  const View = grid ? List : LayoutGrid;
   const first = servers?.[0];
   return (
     <>
@@ -224,14 +219,6 @@ function Directory({
             onSelect: () => setFilter(f),
           }))}
         />
-        <button
-          type="button"
-          aria-label={grid ? "List view" : "Grid view"}
-          className="focus-ring"
-          onClick={() => setGrid(!grid)}
-        >
-          <View />
-        </button>
         {project ? (
           <button
             type="button"
@@ -281,7 +268,7 @@ function Directory({
           }
         />
       ) : (
-        <ul data-phone-directory="" data-grid={grid}>
+        <ul data-phone-directory="">
           {project
             ? servers?.map((sample) => (
                 <UnitRow
@@ -358,7 +345,7 @@ function Dock({
 }) {
   return (
     <div data-phone-dock="">
-      <nav aria-label={project?.name ?? "Workspace"} data-page={page}>
+      <nav data-destinations="" aria-label={project?.name ?? "Workspace"}>
         {destinations.map(({ id, label, icon }) => {
           if (!project && id === "access") return null;
           const Glyph = project && id === "list" ? Box : icon;
@@ -430,7 +417,7 @@ function Jump({
               className="flex w-full scroll-mt-16 items-center gap-2 py-2 text-left text-sm focus-ring-inset"
               onClick={() => select(target)}
             >
-              <ServerTile unit={target.sample.unit} />
+              <KindTile unit={target.sample.unit} />
               <span className="min-w-0 flex-1 wrap-anywhere">
                 {target.sample.unit.name}
                 <small className="block text-muted-foreground">{target.project.name}</small>

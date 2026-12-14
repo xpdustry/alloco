@@ -42,16 +42,16 @@ function Kpi({
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "group flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2 py-2 text-left focus-ring transition-colors hover:bg-muted/50 max-md:rounded-none max-md:first:pl-4 max-md:last:pr-4 max-md:last:text-right md:@xl:px-4 md:@xl:py-3 max-md:last:[&>span:first-child]:justify-end",
+        "group flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2 py-2 text-left focus-ring transition-colors hover:bg-muted/50 max-md:rounded-none max-md:first:pl-4 max-md:last:pr-4 max-md:last:text-right max-[23rem]:py-1 max-[23rem]:first:pl-3 max-[23rem]:last:pr-3 md:@xl:px-4 md:@5xl:min-h-14 md:@5xl:flex-row md:@5xl:items-center md:@5xl:gap-3 max-md:last:[&>span:first-child]:justify-end",
         active && "bg-muted hover:bg-muted",
       )}
     >
-      <span className="flex w-full items-center gap-1.5 text-xs font-medium text-muted-foreground">
+      <span className="flex w-full items-center gap-1.5 text-xs font-medium text-muted-foreground md:@5xl:w-auto md:@5xl:shrink-0">
         {label}
         {coverage === null ? null : (
           <span className="text-2xs tabular-nums">
             {coverage}
-            <span className="hidden md:@lg:inline"> reporting</span>
+            <span className="hidden md:@lg:inline @5xl:hidden"> reporting</span>
           </span>
         )}
         <Arrow
@@ -65,18 +65,19 @@ function Kpi({
       </span>
       <span
         id={description}
-        className="flex w-full min-w-0 flex-col gap-x-2 tabular-nums @5xl:flex-row @5xl:items-baseline"
+        className="flex w-full min-w-0 flex-col gap-x-2 tabular-nums @5xl:flex-row @5xl:items-center"
       >
         {coverage === null ? null : <span className="sr-only">{coverage} reporting, </span>}
         <span
           className={cn(
             "shrink-0 text-xs font-semibold tracking-tight whitespace-nowrap md:@xs:text-sm @sm:text-sm md:@md:text-lg",
+            label === "Network" ? "@5xl:min-w-26" : "@5xl:min-w-12",
             valueClassName,
           )}
         >
           {value}
         </span>
-        <span className="sr-only text-2xs text-muted-foreground @2xl:not-sr-only @3xl:text-xs">
+        <span className="sr-only text-2xs text-muted-foreground @2xl:not-sr-only @3xl:text-xs @5xl:@max-6xl:text-2xs">
           {detail}
         </span>
       </span>
@@ -145,7 +146,7 @@ export function PulseStrip({
           off ? null : rate === null ? (
             "Awaiting samples"
           ) : (
-            <span className="flex flex-wrap gap-x-1.5 font-mono tabular-nums">
+            <span className="flex flex-wrap gap-x-1.5 font-mono whitespace-nowrap tabular-nums @5xl:flex-col">
               <span>
                 <span aria-hidden>↓ </span>
                 <span className="sr-only">In </span>

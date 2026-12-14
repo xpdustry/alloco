@@ -16,9 +16,8 @@ independent interactions until one of those choices changes. Check touch, safe a
 software keyboard on a mobile browser too.
 
 The playground is a separate Vite entry. Keep the product entry on [panel.css](src/panel.css)
-so Tailwind skips playground-only utilities. The shipped panel still uses Warm Obsidian.
-Imprimé is the direction for new work. The playground exercises its palettes and prints. The
-navigation and icon guidelines below describe the intended design as the panel adopts it.
+so Tailwind skips playground-only utilities. The panel and playground default to Bissap.
+Use the shared project icons, unit symbols and dock styles in both.
 
 ## Start with the task
 
@@ -47,8 +46,7 @@ their existing layers. The playground should import the same component as the pr
 
 - **Palette.** [The opt-in tokens](src/styles/palettes.css) cover surfaces, focus, brand accents and
   print inks. Set `data-imprime` to `bissap`, `braise` or `lagune` on the document root so portalled
-  dialogs inherit the palette. Bissap is the playground default. Select Warm Obsidian to remove the
-  override and compare the shipped panel colours. The [artwork](src/ui/imprime.css) keeps its own
+  dialogs inherit the palette. Select Warm Obsidian in the playground to compare the original colours. The [artwork](src/ui/imprime.css) keeps its own
   fallback inks. Project colours, state, attention and chart colours stay independent. Check
   warnings in every palette.
 - **Pattern.** [Imprime](src/ui/Imprime.tsx) uses four compositions of curved plantain cuts and
@@ -59,9 +57,8 @@ their existing layers. The playground should import the same component as the pr
   prose. Use Paper Mono for addresses, identifiers and commands, and tabular figures for readings.
   Start with 16 px card padding, 8 px between related controls and 16–24 px between groups.
   On narrow screens give the name room before hiding a secondary reading.
-- **Icons.** Use [Icon](src/ui/Icons.tsx) and the project and server helpers. The panel currently
-  uses Lucide. Solar controls and simplified solid unit symbols are candidates for the shared
-  icon layer. Judge a terminal action at 15–16 px and a navigation icon at 20 px. Avoid fine
+- **Icons.** Use [Icon](src/ui/Icons.tsx) and the project and server helpers. The panel uses Lucide for actions and shared solid symbols for games, services and databases.
+  Pass the project ID and name to `lookOf`. Saved choices take precedence over suggestions. Judge a terminal action at 15–16 px and a navigation icon at 20 px. Avoid fine
   detail that disappears at those sizes. Give icon-only buttons an accessible name.
 - **Motion.** Keep row order stable while a target is being selected. Use motion to explain a
   change of place or state. Honour reduced motion. Give translucent controls a readable fallback.
@@ -81,10 +78,35 @@ the same area that responds to a click.
 | ------------ | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | Destinations | Sidebar for Fleet, Activity, projects and pins                                                 | Floating pill for Fleet and Activity. Keep the selected destination visible.                                     |
 | Jump         | Header launcher for the [global palette](src/navigation/Palette.tsx), with Ctrl or Command + K | Separate search button to the right of the pill. Opening a dialog should leave the current destination selected. |
-| Local work   | Filter, sort and change view in the list toolbar                                               | Keep project-scoped search with the server list. Let the last row scroll clear of the floating controls.         |
+| Local work   | Filter, sort and change view in the list toolbar                                               | Use lists on phones. Keep search with the list and let the last row scroll clear of the dock.                    |
+
+On a project, keep Servers and Activity in the phone dock. More opens the remaining sections
+the person can access and shows the current section after selection. Mount the dock outside the
+scrolling content so an address or row underneath cannot take its taps. Fall back to the Fleet
+dock if the project disappears.
+
+For a dense project, check all 11 Mindustry servers at 390 × 844 and 1440 × 900. On phones,
+the name opens the server, the chevron reveals the address and traffic, and the terminal opens
+Console or Logs according to the server's command support. Keep the final expanded row above
+the dock. On desktop, default to the table where it fits and respect saved card preferences.
+Filter by state using the same definitions as Fleet. Keep the attention count visible and
+the sort order stable as readings arrive.
 
 Preserve the distinction between changing servers and going Back. Switching servers in Console
 keeps Console and drops the old run selection. Back can restore the exact prior URL.
+
+## Compact controls and console continuity
+
+Use [TOOLBAR_ACTION and TOOLBAR_ICON](src/ui/toolbar.ts) for adjacent compact actions.
+They share a 32 px visible height and reserve room for 44 px touch targets. For a custom
+control like Time range, use `tap-target` inside a row with room for its full hit area. Keep
+the hover, pressed and focus treatments on the visible control. Leave clear space between
+a copy button and the next action, even when the copy icon only appears on hover.
+
+Use [useLogLook](src/console/LogView.tsx) for output and previews. Lines start unwrapped.
+Keep a healthy connection quiet. Show connection problems and keep the way back from a saved
+run visible. On phones, keep Switch and Power available on Logs. An interactive Console uses
+the command bar in the footer and a separate Power button beside the header status.
 
 ## Verify the change
 
@@ -95,7 +117,12 @@ keeps Console and drops the old run selection. Back can restore the exact prior 
    viewport. Test focus return, wrapping, keyboard occlusion and any fixed controls.
 3. For product changes, follow the journey on the actual panel too. Exercise a restricted
    role and a failed request. The playground cannot establish server behaviour or permissions.
-4. Keep a regression test for the interaction. Include screenshots of the affected states
+4. Compare adjacent screens at the same width. For server changes, switch between Overview,
+   Console on a game and Logs on a service. Inspect a long line, a saved run and a reconnect.
+   Compare each control at rest, pressed and keyboard-focused. Tap outside the painted edge on
+   each side and confirm that the intended button receives the tap. The
+   [compact target check](e2e/smoke.spec.ts) exercises this in Chromium.
+5. Keep a regression test for the interaction. Include screenshots of the affected states
    and a short recording when motion matters. Run the existing panel checks from the root.
 
 ```sh

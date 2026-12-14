@@ -29,16 +29,24 @@ export function QuickFilter({
       if (
         event.key !== "/" ||
         event.defaultPrevented ||
+        event.isComposing ||
         event.ctrlKey ||
         event.altKey ||
         event.metaKey
+      )
+        return;
+      if (
+        input.current?.closest("[inert]") ||
+        document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]')
       )
         return;
       const target = event.target;
       if (
         target instanceof HTMLElement &&
         (target.isContentEditable ||
-          target.closest('input,textarea,select,[role="dialog"],[role="menu"],[role="combobox"]'))
+          target.closest(
+            'input,textarea,select,[role="textbox"],[role="searchbox"],[role="menu"],[role="combobox"]',
+          ))
       )
         return;
       event.preventDefault();

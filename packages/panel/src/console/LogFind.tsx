@@ -7,6 +7,7 @@ import { findKeyAction, formatMatches } from "../ui/codeSearch.ts";
 import { observeScrollArea } from "../ui/scrollEdges.ts";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
 import { Kbd } from "../ui/shadcn/kbd.tsx";
+import { TOOLBAR_ICON } from "../ui/toolbar.ts";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { findLogs, indexOfMatch, type LogEntry, type Match } from "./logSearch.ts";
 import { atBottom } from "./LogView.tsx";
@@ -103,8 +104,6 @@ export const useLogViewport = (
   return { viewportRef, onScroll, searching };
 };
 
-const CONTROL = "pointer-coarse:size-10";
-
 export function LogFind({ search }: { readonly search: LogSearch }) {
   const button = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -164,7 +163,7 @@ export function LogFind({ search }: { readonly search: LogSearch }) {
         size="icon-sm"
         className={cn(
           "text-muted-foreground @md/log:w-44 @md/log:justify-start @md/log:border-border @md/log:bg-background/50 @md/log:px-2 @md/log:text-xs @md/log:[&>span]:w-full @md/log:[&>span]:gap-2",
-          CONTROL,
+          TOOLBAR_ICON,
           open && "hidden",
         )}
         onClick={() => search.change("")}
@@ -216,7 +215,7 @@ export function LogFind({ search }: { readonly search: LogSearch }) {
               >
                 <Button
                   size="icon-sm"
-                  className={CONTROL}
+                  className={TOOLBAR_ICON}
                   variant="ghost"
                   aria-label={label}
                   disabled={!search.current}
@@ -231,7 +230,7 @@ export function LogFind({ search }: { readonly search: LogSearch }) {
           <Tooltip content="Close search (Esc)" className="ml-0.5">
             <Button
               size="icon-sm"
-              className={CONTROL}
+              className={TOOLBAR_ICON}
               variant="ghost"
               aria-label="Close search"
               onClick={close}

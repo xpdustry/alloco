@@ -3,8 +3,9 @@
  * Covers overflow, alignment, surface consistency, layout stability, accessible reduced motion,
  * and small stable vector visual round-trips without brittle full-page OS font snapshots.
  */
-import { expect, type CDPSession } from "@playwright/test";
+import { expect, type CDPSession, type Page } from "@playwright/test";
 
+import { panelHref } from "../src/navigation/links.ts";
 import {
   assertCleanLayout,
   assertSurfaceConsistency,
@@ -141,8 +142,42 @@ test(
   },
 );
 
-test("lands on Fleet in one step, however late each read answers @mobile", async ({ page }) => {
-  test.skip(!isCompactViewport(page), "the desktop home keeps its tiles");
+test("distinguishes dock focus from the selected page in forced colours @mobile", async ({
+  page,
+}) => {
+  test.skip(!isCompactViewport(page), "the dock is mobile only");
+  await page.goto("/");
+  const dock = page.getByRole("navigation", { name: "Main", exact: true });
+  const fleet = dock.getByRole("link", { name: "Fleet" });
+  const activity = dock.getByRole("link", { name: "Activity" });
+  await fleet.focus();
+  await page.keyboard.press("Tab");
+  await expect(activity).toBeFocused();
+  await expect(activity).toHaveCSS("outline-style", "solid");
+  await expect(activity).toHaveCSS("outline-width", "2px");
+  const gap = await dock.evaluate((nav) => {
+    const pill = nav.querySelector("[data-destinations]")?.getBoundingClientRect();
+    const jump = nav.querySelector("button")?.getBoundingClientRect();
+    if (!pill || !jump) return false;
+    const target = document.elementFromPoint(
+      (pill.right + jump.left) / 2,
+      jump.top + jump.height / 2,
+    );
+    return target !== null && !nav.contains(target);
+  });
+  expect(gap).toBe(true);
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect(activity).toHaveCSS("outline-style", "dashed");
+  await expect(fleet).toHaveAttribute("aria-current", "page");
+  await expect(fleet).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Tab");
+  await expect(dock.getByRole("button", { name: "Jump to server" })).toHaveCSS(
+    "outline-style",
+    "solid",
+  );
+});
+
+const watchLayout = async (page: Page) => {
   await page.addInitScript(() => {
     const shifts: Array<number> = [];
     Object.assign(window, { shifts });
@@ -150,6 +185,50 @@ test("lands on Fleet in one step, however late each read answers @mobile", async
       for (const entry of list.getEntries()) if ("value" in entry) shifts.push(Number(entry.value));
     }).observe({ type: "layout-shift", buffered: true });
   });
+};
+
+const expectStableLayout = async (page: Page) => {
+  const moved = await page.evaluate(() =>
+    (window as unknown as { shifts: ReadonlyArray<number> }).shifts.reduce((a, b) => a + b, 0),
+  );
+  expect(moved, "cumulative layout shift").toBeLessThan(0.01);
+};
+
+test("keeps a short project link stable while counts and readings arrive @mobile", async ({
+  page,
+}) => {
+  const { projectPath } = await seededPlaces(page);
+  await watchLayout(page);
+  await page.route("**/v1/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    const delay = pathname.endsWith("/projects")
+      ? 350
+      : pathname.endsWith("/units")
+        ? 550
+        : pathname.endsWith("/volumes")
+          ? 750
+          : 0;
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    await route.continue();
+  });
+  await page.goto(panelHref(projectPath));
+  const servers = page.getByRole("region", { name: "Servers" });
+  const paper = servers.getByRole("link", { name: "paper", exact: true });
+  await expect(paper).toBeVisible();
+  await waitUntilSettled(page);
+  const position = await boxOf(paper);
+  await expect(servers.getByRole("button", { name: /^Network,/u })).toContainText(/B\/s/u, {
+    timeout: 15000,
+  });
+  await waitUntilSettled(page);
+  expect((await boxOf(paper)).y).toBe(position.y);
+  await expectStableLayout(page);
+  await page.unrouteAll({ behavior: "wait" });
+});
+
+test("lands on Fleet in one step, however late each read answers @mobile", async ({ page }) => {
+  test.skip(!isCompactViewport(page), "the desktop home keeps its tiles");
+  await watchLayout(page);
   let reads = 0;
   await page.route("**/v1/**", async (route) => {
     const { pathname } = new URL(route.request().url());
@@ -169,10 +248,7 @@ test("lands on Fleet in one step, however late each read answers @mobile", async
   await expect(incidents.getByRole("link")).toHaveCount(1);
   await expect(page.getByRole("link", { name: "Open survival", exact: true })).toBeVisible();
   await waitUntilSettled(page);
-  const moved = await page.evaluate(() =>
-    (window as unknown as { shifts: ReadonlyArray<number> }).shifts.reduce((a, b) => a + b, 0),
-  );
-  expect(moved, "cumulative layout shift").toBeLessThan(0.01);
+  await expectStableLayout(page);
   await page.unrouteAll({ behavior: "wait" });
 });
 
@@ -349,7 +425,15 @@ test.describe("in motion", () => {
     if ((await project.getAttribute("aria-expanded")) === "true") await project.click();
     await expect(project).toHaveAttribute("aria-expanded", "false");
     await project.click();
-    await expect(page.getByRole("link", { name: /^paper\b/u })).toBeInViewport({ ratio: 1 });
+    const paper = page.getByRole("link", { name: /^paper\b/u });
+    await expect(paper).toBeInViewport({ ratio: 1 });
+    const dock = await boxOf(page.getByRole("navigation", { name: "Main", exact: true }));
+    await expect
+      .poll(async () => {
+        const row = await boxOf(paper);
+        return row.y + row.height;
+      })
+      .toBeLessThanOrEqual(dock.y);
     await expect(project).toBeInViewport();
   });
 
@@ -481,7 +565,11 @@ test(
           (path) => getComputedStyle(path).fill,
         ),
       );
-      expect(brandColors).toEqual(["rgb(250, 248, 245)", "rgb(251, 146, 60)", "rgb(74, 222, 128)"]);
+      expect(brandColors).toEqual([
+        "rgb(250, 248, 245)",
+        "rgb(255, 160, 189)",
+        "rgb(74, 222, 128)",
+      ]);
 
       await page.keyboard.press("Escape");
       await expect(sheet).toBeHidden();
@@ -517,11 +605,13 @@ test(
 
     const toggle = page.getByRole("button", { name: "Toggle Sidebar" });
     await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(logo).toHaveAttribute("data-open", "false");
     const collapsedBox = await boxOf(logo);
     expect(Math.abs(collapsedBox.width - collapsedBox.height)).toBeLessThanOrEqual(2);
 
     await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(logo).toHaveAttribute("data-open", "true");
     await waitUntilSettled(page);
     const openAfter = await logo.screenshot({ animations: "disabled" });
