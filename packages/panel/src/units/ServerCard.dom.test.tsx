@@ -5,11 +5,12 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
-import { applyEvent } from "../api/events.ts";
 import { keys } from "../api/keys.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { Fleet } from "../projects/Fleet.tsx";
 import { MobileServerList } from "../projects/MobileServerList.tsx";
+import { answerChecks } from "../test/dom.ts";
+import { feed, NOW, server } from "../test/fleet.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { primaryAddress, type Address } from "./Addresses.tsx";
 import { STALE_MS } from "./freshness.ts";
@@ -18,54 +19,6 @@ import { ServerCard } from "./ServerCard.tsx";
 type Unit = Schemas["Unit"];
 
 const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
-const NOW = Date.parse("2026-12-10T12:00:00Z");
-const UP_MS = ((4 * 24 + 18) * 60 + 5) * 60_000;
-
-const server = (id: string, over: Partial<Unit> = {}): Unit => ({
-  id,
-  projectId: "prj_01m83gn9e8ef7bz15dxksj99sv",
-  name: id,
-  kind: "game",
-  recipeId: null,
-  bridgeIp: "10.42.1.2",
-  limits: { cpuMillis: 2000, memoryMiB: 2048, pidsLimit: 512 },
-  wantedState: "running",
-  observedState: "running",
-  runtime: {
-    cause: null,
-    runId: "run_a",
-    observedAt: null,
-    startedAt: new Date(NOW - UP_MS).toISOString(),
-    ready: true,
-    readyAt: null,
-    readinessProbe: null,
-  },
-  setup: null,
-  config: null,
-  startsAfter: [],
-  revision: 1,
-  createdAt: "2026-11-23T00:00:00Z",
-  ...over,
-});
-
-const feed = (unit: string, second: number, data: Partial<Schemas["MetricSample"]>) =>
-  applyEvent(createQueryClient(), "unit.metrics", {
-    type: "unit.metrics",
-    scope: `unit:${unit}`,
-    resourceId: unit,
-    data: {
-      runId: "run_a",
-      sampledAt: new Date(Date.UTC(2026, 11, 10, 12, 0, second)).toISOString(),
-      intervalMs: 2000,
-      cpuCores: 1.36,
-      memoryBytes: 1.2 * Bytes.GiB,
-      rxBytesTotal: 0,
-      txBytesTotal: 0,
-      readBytesTotal: 0,
-      writtenBytesTotal: 0,
-      ...data,
-    },
-  });
 
 const mount = async (content: ReactNode, client = createQueryClient({ retryDelay: 0 })) => {
   vi.stubGlobal("fetch", async (request: Request) => {
@@ -76,19 +29,7 @@ const mount = async (content: ReactNode, client = createQueryClient({ retryDelay
         { status: 404, headers },
       );
     }
-    const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
-    return new Response(
-      JSON.stringify({
-        cursor: "c1",
-        decisions: body.checks.map(() => ({
-          status: "deny",
-          reason: "No.",
-          missing: [],
-          extendUrl: null,
-        })),
-      }),
-      { headers },
-    );
+    return answerChecks(request, () => false, "No.");
   });
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);

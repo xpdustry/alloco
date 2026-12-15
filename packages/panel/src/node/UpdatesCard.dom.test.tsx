@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { answerChecks, json } from "../test/dom.ts";
 import { UpdatesCard } from "./UpdatesCard.tsx";
 
 type Status = Schemas["SystemUpdateStatus"];
@@ -28,9 +29,6 @@ const IDLE: Status = {
   available: null,
 };
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
 /** A node answering the update routes from `state`, which a test moves along. */
 const node = (state: { status: Status; offline?: boolean }) => {
   const calls: Array<string> = [];
@@ -38,9 +36,7 @@ const node = (state: { status: Status; offline?: boolean }) => {
     const path = new URL(request.url).pathname;
     calls.push(`${request.method} ${path}`);
     if (path === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<unknown> } = await request.json();
-      const allow = { status: "allow", reason: null, missing: [], extendUrl: null };
-      return json({ cursor: "c1", decisions: body.checks.map(() => allow) });
+      return answerChecks(request, () => true);
     }
     if (state.offline && request.method === "GET") throw new Error("Offline");
     if (path === "/v1/readyz") {

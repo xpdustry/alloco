@@ -68,6 +68,12 @@ export const read = async <D>(request: Promise<Result<D>>): Promise<D> => {
   return result.data;
 };
 
+/** Query a JSON endpoint, forwarding TanStack's abort signal and preserving the typed key. */
+export const readQuery = <K extends QueryKey, D>(
+  queryKey: K,
+  request: (signal: AbortSignal) => Promise<Result<D>>,
+) => queryOptions({ queryKey, queryFn: ({ signal }) => read(request(signal)) });
+
 /**
  * Reads raw bytes (arrayBuffer or blob) with response headers. Empty 200 responses have no body in
  * openapi-fetch and return empty.

@@ -3,8 +3,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
-import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { answerChecks } from "../test/dom.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { VariablesPanel } from "./VariablesPanel.tsx";
 
@@ -30,16 +30,7 @@ const mount = async () => {
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === "/v1/checks") {
-      const body: { checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
-      return Response.json({
-        cursor: "c1",
-        decisions: body.checks.map(() => ({
-          status: "allow",
-          reason: null,
-          missing: [],
-          extendUrl: null,
-        })),
-      });
+      return answerChecks(request, () => true);
     }
     if (path === "/v1/projects/game/variables") {
       return Response.json({

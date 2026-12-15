@@ -2,6 +2,7 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { press } from "../test/dom.ts";
 import { Dialog } from "./Dialog.tsx";
 import { Menu } from "./Menu.tsx";
 
@@ -26,11 +27,6 @@ function Opener({ onClosed }: { readonly onClosed: () => void }) {
     </>
   );
 }
-
-const press = (target: Element) =>
-  act(async () => {
-    target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-  });
 
 /** Lets the menu and the dialog finish what they deferred: focus hand-back, unmounting. */
 const settled = () => act(async () => vi.runAllTimersAsync());

@@ -1,0 +1,76 @@
+import type { Schemas } from "../api/client.ts";
+
+const NONE: Schemas["Levels"] = {
+  console: "none",
+  power: "none",
+  data: "none",
+  config: "none",
+  network: "none",
+  access: "none",
+  node: "none",
+};
+
+export const ADA: Schemas["Me"] = {
+  cursor: "c1",
+  person: { id: "per_01kbx6z1yq8wqz3y3m2v9n4t5f", username: "ada" },
+  sessionId: "ses_01kbx6z1yq8wqz3y3m2v9n4t5g",
+  tokenId: null,
+  node: NONE,
+};
+
+export const PHINNER: Schemas["Me"] = {
+  cursor: "c1",
+  person: { id: "per_01m83gn9e8ef7bz15dxksj99sv", username: "phinner" },
+  sessionId: null,
+  tokenId: null,
+  node: NONE,
+};
+
+type Unit = Schemas["Unit"];
+
+/** A fresh unit per call. Pass config: {} for a readable but empty configuration. */
+export const testUnit = ({
+  runtime,
+  config = null,
+  ...unit
+}: Pick<Unit, "name"> &
+  Partial<Omit<Unit, "runtime" | "config">> & {
+    readonly runtime?: Partial<Unit["runtime"]>;
+    readonly config?: Partial<NonNullable<Unit["config"]>> | null;
+  }): Unit => ({
+  id: "unt_1",
+  projectId: "prj_1",
+  kind: "game",
+  recipeId: null,
+  bridgeIp: "10.42.1.2",
+  limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
+  wantedState: "running",
+  observedState: "running",
+  runtime: {
+    cause: null,
+    runId: null,
+    observedAt: null,
+    startedAt: null,
+    ready: false,
+    readyAt: null,
+    readinessProbe: null,
+    ...runtime,
+  },
+  setup: null,
+  config:
+    config === null
+      ? null
+      : {
+          process: null,
+          pinnedRecipeRevisionId: null,
+          mounts: [],
+          pendingRestart: false,
+          pendingRestartReasons: [],
+          restartNotes: [],
+          ...config,
+        },
+  startsAfter: [],
+  revision: 1,
+  createdAt: "2026-11-23T00:00:00Z",
+  ...unit,
+});

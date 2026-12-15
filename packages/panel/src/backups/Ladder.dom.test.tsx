@@ -5,12 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { LadderEditor, type Tiers } from "./Ladder.tsx";
 
-declare global {
-  // React reads this global to know it runs under a test.
-  var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
-}
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
 const mounted: Array<() => void> = [];
 afterEach(() => mounted.splice(0).forEach((unmount) => unmount()));
 

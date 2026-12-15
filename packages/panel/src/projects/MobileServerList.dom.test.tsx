@@ -7,6 +7,8 @@ import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { panelHref } from "../navigation/links.ts";
 import { paths } from "../navigation/router.ts";
+import { answerChecks, json } from "../test/dom.ts";
+import { testUnit } from "../test/fixtures.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { MobileServerList } from "./MobileServerList.tsx";
 
@@ -14,35 +16,19 @@ type Unit = Schemas["Unit"];
 
 const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
 
-const server = (name: string, over: Partial<Unit> = {}): Unit => ({
-  id: `unt_${name}`,
-  projectId: "prj_01m83gn9e8ef7bz15dxksj99sv",
-  name,
-  kind: "game",
-  recipeId: null,
-  bridgeIp: "10.42.1.2",
-  limits: { cpuMillis: 2000, memoryMiB: 2048, pidsLimit: 512 },
-  wantedState: "running",
-  observedState: "running",
-  runtime: {
-    cause: null,
-    runId: "run_a",
-    observedAt: null,
-    startedAt: "2026-12-10T12:00:00Z",
-    ready: true,
-    readyAt: null,
-    readinessProbe: null,
-  },
-  setup: null,
-  config: null,
-  startsAfter: [],
-  revision: 1,
-  createdAt: "2026-11-23T00:00:00Z",
-  ...over,
-});
-
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+const server = (name: string, over: Partial<Unit> = {}): Unit =>
+  testUnit({
+    id: `unt_${name}`,
+    projectId: "prj_01m83gn9e8ef7bz15dxksj99sv",
+    name,
+    limits: { cpuMillis: 2000, memoryMiB: 2048, pidsLimit: 512 },
+    runtime: {
+      runId: "run_a",
+      startedAt: "2026-12-10T12:00:00Z",
+      ready: true,
+    },
+    ...over,
+  });
 
 const mount = async (
   units: ReadonlyArray<Unit>,
@@ -55,16 +41,7 @@ const mount = async (
     const path = new URL(request.url).pathname;
     requested.push(path);
     if (path === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
-      return json({
-        cursor: "c1",
-        decisions: body.checks.map((check) => ({
-          status: allow(check) ? "allow" : "deny",
-          reason: null,
-          missing: [],
-          extendUrl: null,
-        })),
-      });
+      return answerChecks(request, allow, null);
     }
     if (path.endsWith("/ports")) return json({ cursor: "c1", ports: [] });
     if (path.endsWith("/domains")) return json({ cursor: "c1", domains: [] });

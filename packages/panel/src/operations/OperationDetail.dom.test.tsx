@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { json } from "../test/dom.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { OperationDetail } from "./OperationDetail.tsx";
 
@@ -42,12 +43,6 @@ const operationOf = (overrides: Partial<Schemas["Operation"]> = {}): Schemas["Op
   finishedAt: "2026-12-10T02:00:01Z",
   ...overrides,
 });
-
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
 
 const mount = async (
   operation: Schemas["Operation"],

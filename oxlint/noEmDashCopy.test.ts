@@ -1,6 +1,6 @@
 import { describe } from "vitest";
 
-import { noEmDashCopy } from "./noEmDashCopy.ts";
+import { noEmDashCopy } from "./panelCopy.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
 const rule = ruleHarness(noEmDashCopy, {

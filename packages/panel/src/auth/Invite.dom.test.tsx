@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { json, until } from "../test/dom.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { AcceptInvite, InviteSignUp } from "./Invite.tsx";
 
@@ -13,14 +14,6 @@ const P1 = "prj_01kbx6z1yq8wqz3y3m2v9n4t51";
 const P2 = "prj_01kbx6z1yq8wqz3y3m2v9n4t52";
 const U1 = "uni_01kbx6z1yq8wqz3y3m2v9n4t51";
 const CODE = "inv_01kbx6z1yq8wqz3y3m2v9n4t5a.secret";
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-const until = (seen: () => void) =>
-  act(async () => {
-    await vi.waitFor(seen);
-  });
 
 const mountInvite = async (
   ui: ReactNode,

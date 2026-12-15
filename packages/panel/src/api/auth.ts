@@ -1,6 +1,6 @@
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
 
-import { api, read, send, useAction, type Schemas } from "./client.ts";
+import { api, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { forgetConsoles } from "./console.ts";
 import { forgetKept } from "./kept.ts";
 import { keys, roots } from "./keys.ts";
@@ -96,10 +96,9 @@ export const useSignOut = () => {
   });
 };
 
-export const sessionsQuery = queryOptions({
-  queryKey: keys.sessions,
-  queryFn: ({ signal }) => read(api.GET("/v1/me/sessions", { signal })),
-});
+export const sessionsQuery = readQuery(keys.sessions, (signal) =>
+  api.GET("/v1/me/sessions", { signal }),
+);
 
 export const useRevokeSession = () =>
   useAction(
@@ -112,10 +111,7 @@ export const useRevokeSession = () =>
     { success: "Session signed out", invalidates: () => [keys.sessions] },
   );
 
-export const tokensQuery = queryOptions({
-  queryKey: keys.tokens,
-  queryFn: ({ signal }) => read(api.GET("/v1/me/tokens", { signal })),
-});
+export const tokensQuery = readQuery(keys.tokens, (signal) => api.GET("/v1/me/tokens", { signal }));
 
 export const useMintToken = () =>
   useAction((mint: Schemas["TokenMint"]) => send(api.POST("/v1/me/tokens", { body: mint })), {
@@ -159,12 +155,8 @@ export const useDenyPairing = () =>
 
 /** An organisation's roles, or with `"node"` the node's own. */
 export const rolesQuery = (home: string) =>
-  queryOptions({
-    queryKey: keys.roles(home),
-    queryFn: ({ signal }) =>
-      read(
-        home === "node"
-          ? api.GET("/v1/node/roles", { signal })
-          : api.GET("/v1/orgs/{orgId}/roles", { params: { path: { orgId: home } }, signal }),
-      ),
-  });
+  readQuery(keys.roles(home), (signal) =>
+    home === "node"
+      ? api.GET("/v1/node/roles", { signal })
+      : api.GET("/v1/orgs/{orgId}/roles", { params: { path: { orgId: home } }, signal }),
+  );

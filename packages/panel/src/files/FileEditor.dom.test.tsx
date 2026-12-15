@@ -4,13 +4,11 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createQueryClient } from "../api/queryClient.ts";
+import { json } from "../test/dom.ts";
 import { FileEditor } from "./FileEditor.tsx";
 
 const PATH = "/data/server.properties";
 const TEXT = "motd=Hello\nport=25565\n";
-
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 
 const serve = (write: "allow" | "deny" = "allow") => {
   const written: Array<string> = [];

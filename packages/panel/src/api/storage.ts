@@ -1,21 +1,17 @@
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
 
-import { api, read, send, useAction, type Schemas } from "./client.ts";
+import { api, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import { ProblemError } from "./problem.ts";
 import type { Based, SeenRevision } from "./seen.ts";
 
 export const volumesQuery = (project: string) =>
-  queryOptions({
-    queryKey: keys.volumes(project),
-    queryFn: ({ signal }) =>
-      read(
-        api.GET("/v1/projects/{projectId}/volumes", {
-          params: { path: { projectId: project } },
-          signal,
-        }),
-      ),
-  });
+  readQuery(keys.volumes(project), (signal) =>
+    api.GET("/v1/projects/{projectId}/volumes", {
+      params: { path: { projectId: project } },
+      signal,
+    }),
+  );
 
 export const volumeUsageQuery = (volume: string) =>
   queryOptions({
@@ -129,13 +125,9 @@ export const useIncludeManagedFiles = (feedback: "inline" | "toast") =>
   );
 
 export const policiesQuery = (org: string) =>
-  queryOptions({
-    queryKey: keys.policies(org),
-    queryFn: ({ signal }) =>
-      read(
-        api.GET("/v1/orgs/{orgId}/backup-policies", { params: { path: { orgId: org } }, signal }),
-      ),
-  });
+  readQuery(keys.policies(org), (signal) =>
+    api.GET("/v1/orgs/{orgId}/backup-policies", { params: { path: { orgId: org } }, signal }),
+  );
 
 export const useCreateBackupPolicy = (org: string) =>
   useAction(
@@ -186,16 +178,12 @@ export const useDeleteBackupPolicy = () =>
   );
 
 export const backupsQuery = (project: string) =>
-  queryOptions({
-    queryKey: keys.backups(project),
-    queryFn: ({ signal }) =>
-      read(
-        api.GET("/v1/projects/{projectId}/backups", {
-          params: { path: { projectId: project } },
-          signal,
-        }),
-      ),
-  });
+  readQuery(keys.backups(project), (signal) =>
+    api.GET("/v1/projects/{projectId}/backups", {
+      params: { path: { projectId: project } },
+      signal,
+    }),
+  );
 
 export const useBackUpVolume = () =>
   useAction(
@@ -250,13 +238,9 @@ export const useDeleteBackup = (deleted = "Backup deleted") =>
   );
 
 export const managedFilesQuery = (unit: string) =>
-  queryOptions({
-    queryKey: keys.managedFiles(unit),
-    queryFn: ({ signal }) =>
-      read(
-        api.GET("/v1/units/{unitId}/managed-files", { params: { path: { unitId: unit } }, signal }),
-      ),
-  });
+  readQuery(keys.managedFiles(unit), (signal) =>
+    api.GET("/v1/units/{unitId}/managed-files", { params: { path: { unitId: unit } }, signal }),
+  );
 
 export const useCreateManagedFile = (unit: string) =>
   useAction(
@@ -313,13 +297,9 @@ export const useDeleteManagedFile = (unit: string, leave: () => void) =>
   );
 
 export const keyPatchesQuery = (unit: string) =>
-  queryOptions({
-    queryKey: keys.keyPatches(unit),
-    queryFn: ({ signal }) =>
-      read(
-        api.GET("/v1/units/{unitId}/key-patches", { params: { path: { unitId: unit } }, signal }),
-      ),
-  });
+  readQuery(keys.keyPatches(unit), (signal) =>
+    api.GET("/v1/units/{unitId}/key-patches", { params: { path: { unitId: unit } }, signal }),
+  );
 
 export const useSetKeyPatch = (unit: string) =>
   useAction(

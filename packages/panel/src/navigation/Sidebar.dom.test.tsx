@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { answerChecks, json, until, press } from "../test/dom.ts";
+import { PHINNER } from "../test/fixtures.ts";
 import { SidebarProvider } from "../ui/shadcn/sidebar.tsx";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { Sidebar } from "./Sidebar.tsx";
@@ -12,34 +14,10 @@ import { Sidebar } from "./Sidebar.tsx";
 const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
 const OTHER = "org_01m83gn9e8ef7bz15dxksj99sw";
 
-const NONE: Schemas["Levels"] = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-};
-
 const meWith = (node: Partial<Schemas["Levels"]>): Schemas["Me"] => ({
-  cursor: "c1",
-  person: { id: "per_01m83gn9e8ef7bz15dxksj99sv", username: "phinner" },
-  sessionId: null,
-  tokenId: null,
-  node: { ...NONE, ...node },
+  ...PHINNER,
+  node: { ...PHINNER.node, ...node },
 });
-
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-
-const decision = (allowed: boolean): Schemas["CapabilityDecision"] =>
-  allowed
-    ? { status: "allow", reason: null, missing: [], extendUrl: null }
-    : { status: "deny", reason: "Not allowed.", missing: [], extendUrl: null };
 
 const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
 
@@ -50,11 +28,7 @@ const answer = async (
 ) => {
   const path = new URL(request.url).pathname;
   if (path === "/v1/checks") {
-    const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
-    return json({
-      cursor: "c1",
-      decisions: body.checks.map((check) => decision(allowed.includes(check.action))),
-    });
+    return answerChecks(request, (check) => allowed.includes(check.action));
   }
   if (path === "/v1/orgs") {
     return json({
@@ -86,16 +60,6 @@ const spoken = (element: Element) => {
   for (const hidden of copy.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
   return copy.textContent?.trim() ?? "";
 };
-
-const until = (seen: () => void) =>
-  act(async () => {
-    await vi.waitFor(seen);
-  });
-
-const press = (target: Element) =>
-  act(async () => {
-    target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-  });
 
 const mount = async (
   me: Schemas["Me"],

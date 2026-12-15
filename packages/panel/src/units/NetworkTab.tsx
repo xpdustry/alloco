@@ -27,7 +27,6 @@ import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/shadcn/popover.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { AddressLine } from "./Addresses.tsx";
 import { formatHostPort } from "./addressFormat.ts";
 import { useNodeAddresses } from "./DnsRecordList.tsx";
@@ -224,20 +223,21 @@ const ACCESS_HINTS = {
 } satisfies Record<Access, string>;
 
 function AccessHint({ access }: { readonly access: Access }) {
-  const [open, setOpen] = useState(false);
   const hint = ACCESS_HINTS[access];
   return (
-    <Tooltip open={open} onOpenChange={setOpen}>
-      <TooltipTrigger
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={250}
         className="min-h-6 cursor-help rounded-sm text-muted-foreground underline decoration-muted-foreground/50 decoration-dotted underline-offset-4 focus-ring max-md:min-h-10"
         aria-description={hint}
-        closeOnClick={false}
-        onClick={() => setOpen(!open)}
       >
         {access}
-      </TooltipTrigger>
-      <TooltipContent role="tooltip">{hint}</TooltipContent>
-    </Tooltip>
+      </PopoverTrigger>
+      <PopoverContent side="top" className="w-fit max-w-xs px-3 py-1.5 text-xs">
+        {hint}
+      </PopoverContent>
+    </Popover>
   );
 }
 

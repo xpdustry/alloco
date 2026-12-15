@@ -7,28 +7,12 @@ import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { MeContext } from "../navigation/me.ts";
 import { navigate } from "../navigation/router.ts";
+import { json, until } from "../test/dom.ts";
+import { ADA as ME } from "../test/fixtures.ts";
 import { TokenPage } from "./TokenPage.tsx";
 
 const TOKEN = "tok_01kbx6z1yq8wqz3y3m2v9n4t5e";
 const UNIT = "unt_01kbx6z1yq8wqz3y3m2v9n4t5d";
-
-const NONE: Schemas["Levels"] = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-};
-
-const ME: Schemas["Me"] = {
-  cursor: "c1",
-  person: { id: "per_01kbx6z1yq8wqz3y3m2v9n4t5f", username: "ada" },
-  sessionId: "ses_01kbx6z1yq8wqz3y3m2v9n4t5g",
-  tokenId: null,
-  node: NONE,
-};
 
 const DEPLOY: Schemas["AgentToken"] = {
   id: TOKEN,
@@ -47,14 +31,6 @@ const DEPLOY: Schemas["AgentToken"] = {
 interface Check {
   readonly targets: { readonly grants?: ReadonlyArray<{ readonly category: string }> };
 }
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-const until = (seen: () => void) =>
-  act(async () => {
-    await vi.waitFor(seen);
-  });
 
 /**
  * Opens `url` on a node holding the person's one token. The owner holds nothing of the Node

@@ -10,6 +10,7 @@ import { createQueryClient } from "../api/queryClient.ts";
 import { panelHref } from "../navigation/links.ts";
 import { paths, type ServerTab } from "../navigation/router.ts";
 import { ServerJump } from "../navigation/ServerJump.tsx";
+import { testUnit } from "../test/fixtures.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { ServerPage } from "./ServerPage.tsx";
 
@@ -20,39 +21,20 @@ const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
 const UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
 const NOW = Date.parse("2026-12-10T12:00:00Z");
 
-const makeUnit = (over: Partial<Unit> = {}): Unit => ({
-  id: UNIT,
-  projectId: PROJECT,
-  name: "survival",
-  kind: "game",
-  recipeId: null,
-  bridgeIp: "10.42.1.2",
-  limits: { cpuMillis: 2000, memoryMiB: 2048, pidsLimit: 512 },
-  wantedState: "running",
-  observedState: "running",
-  runtime: {
-    cause: null,
-    runId: "run_1",
-    observedAt: null,
-    startedAt: "2026-12-10T06:00:00Z",
-    ready: true,
-    readyAt: null,
-    readinessProbe: null,
-  },
-  setup: null,
-  config: {
-    mounts: [],
-    process: null,
-    pinnedRecipeRevisionId: null,
-    pendingRestart: false,
-    pendingRestartReasons: [],
-    restartNotes: [],
-  },
-  startsAfter: [],
-  revision: 1,
-  createdAt: "2026-11-23T00:00:00Z",
-  ...over,
-});
+const makeUnit = (over: Partial<Unit> = {}): Unit =>
+  testUnit({
+    id: UNIT,
+    projectId: PROJECT,
+    name: "survival",
+    limits: { cpuMillis: 2000, memoryMiB: 2048, pidsLimit: 512 },
+    runtime: {
+      runId: "run_1",
+      startedAt: "2026-12-10T06:00:00Z",
+      ready: true,
+    },
+    config: {},
+    ...over,
+  });
 
 const stubMatchMedia = (mobile: boolean) => {
   vi.stubGlobal(

@@ -1,6 +1,6 @@
-import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions } from "@tanstack/react-query";
 
-import { api, read, useAction, type Schemas } from "./client.ts";
+import { api, read, readQuery, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import { ProblemError } from "./problem.ts";
 
@@ -28,28 +28,20 @@ export const operationsQuery = (scope: string, state?: Schemas["OperationState"]
   });
 
 export const operationQuery = (operation: string) =>
-  queryOptions({
-    queryKey: keys.operation(operation),
-    queryFn: ({ signal }) =>
-      read(
-        api.GET("/v1/operations/{operationId}", {
-          params: { path: { operationId: operation } },
-          signal,
-        }),
-      ),
-  });
+  readQuery(keys.operation(operation), (signal) =>
+    api.GET("/v1/operations/{operationId}", {
+      params: { path: { operationId: operation } },
+      signal,
+    }),
+  );
 
 export const operationLogQuery = (operation: string) =>
-  queryOptions({
-    queryKey: keys.operationLog(operation),
-    queryFn: ({ signal }) =>
-      read(
-        api.GET("/v1/operations/{operationId}/log", {
-          params: { path: { operationId: operation } },
-          signal,
-        }),
-      ),
-  });
+  readQuery(keys.operationLog(operation), (signal) =>
+    api.GET("/v1/operations/{operationId}/log", {
+      params: { path: { operationId: operation } },
+      signal,
+    }),
+  );
 
 const POLL_MS = 250;
 /** How long a read of a running operation keeps retrying through node restarts and network blips. */

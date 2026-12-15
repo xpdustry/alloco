@@ -7,39 +7,28 @@ import type { Schemas } from "../api/client.ts";
 import { forgetConsoles } from "../api/console.ts";
 import { keys } from "../api/keys.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { answerChecks } from "../test/dom.ts";
+import { testUnit } from "../test/fixtures.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { recordComposerSent } from "./composerState.ts";
 import { consoleNotice, ConsolePreview, ConsoleTab } from "./ConsoleTab.tsx";
 
 type Unit = Schemas["Unit"];
 
-const makeUnit = (id: string, over: Partial<Unit> = {}): Unit => ({
-  id,
-  projectId: "prj_1",
-  name: id,
-  kind: "game",
-  recipeId: null,
-  bridgeIp: "10.42.1.2",
-  limits: { cpuMillis: 2000, memoryMiB: 2048, pidsLimit: 512 },
-  wantedState: "running",
-  observedState: "running",
-  runtime: {
-    console: true,
-    cause: null,
-    runId: "run_1",
-    observedAt: null,
-    startedAt: "2026-12-01T10:00:00Z",
-    ready: true,
-    readyAt: "2026-12-01T10:00:05Z",
-    readinessProbe: null,
-  },
-  setup: null,
-  config: null,
-  startsAfter: [],
-  revision: 1,
-  createdAt: "2026-11-23T00:00:00Z",
-  ...over,
-});
+const makeUnit = (id: string, over: Partial<Unit> = {}): Unit =>
+  testUnit({
+    id,
+    name: id,
+    limits: { cpuMillis: 2000, memoryMiB: 2048, pidsLimit: 512 },
+    runtime: {
+      console: true,
+      runId: "run_1",
+      startedAt: "2026-12-01T10:00:00Z",
+      ready: true,
+      readyAt: "2026-12-01T10:00:05Z",
+    },
+    ...over,
+  });
 
 interface FakeSocket {
   readonly sent: Array<string>;
@@ -149,22 +138,10 @@ const installFetchStub = ({
     const headers = { "content-type": "application/json" };
     const url = new URL(request.url, "http://localhost");
     if (request.method === "POST" && url.pathname === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
-      return new Response(
-        JSON.stringify({
-          cursor: "c1",
-          decisions: body.checks.map((check) =>
-            check.action === "console.write" && !allowWrite
-              ? {
-                  status: "deny",
-                  reason: "You do not have permission to send commands.",
-                  missing: [],
-                  extendUrl: null,
-                }
-              : { status: "allow", reason: null, missing: [], extendUrl: null },
-          ),
-        }),
-        { headers },
+      return answerChecks(
+        request,
+        (check) => check.action !== "console.write" || allowWrite,
+        "You do not have permission to send commands.",
       );
     }
     if (url.pathname.endsWith("/runs")) {

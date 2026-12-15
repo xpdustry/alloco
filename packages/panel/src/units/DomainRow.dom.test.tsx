@@ -6,34 +6,20 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ALLOWED } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { testUnit } from "../test/fixtures.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { DomainRow } from "./DomainRow.tsx";
 
-const UNIT: Schemas["Unit"] = {
-  id: "unt_1",
-  projectId: "prj_1",
+const UNIT = testUnit({
   name: "xpdustry-website",
   kind: "app",
-  recipeId: null,
-  bridgeIp: "10.42.1.2",
   limits: { cpuMillis: 1000, memoryMiB: 512, pidsLimit: 256 },
-  wantedState: "running",
-  observedState: "running",
   runtime: {
-    cause: null,
     runId: "run_1",
-    observedAt: null,
     startedAt: "2026-12-10T06:00:00Z",
     ready: true,
-    readyAt: null,
-    readinessProbe: null,
   },
-  setup: null,
-  config: null,
-  startsAfter: [],
-  revision: 1,
-  createdAt: "2026-11-23T00:00:00Z",
-};
+});
 
 const PORT: Schemas["UnitPort"] = {
   id: "prt_1",

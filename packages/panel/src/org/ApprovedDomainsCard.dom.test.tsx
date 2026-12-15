@@ -5,13 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { answerChecks, until, typed } from "../test/dom.ts";
 import { ApprovedDomainsCard } from "./ApprovedDomainsCard.tsx";
-
-declare global {
-  // React reads this global to know it runs under a test.
-  var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
-}
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
 
@@ -25,13 +20,6 @@ const STALE = {
 
 const json = (status: number, body: unknown, type = "application/json") =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": type } });
-
-const allow: Schemas["CapabilityDecision"] = {
-  status: "allow",
-  reason: null,
-  missing: [],
-  extendUrl: null,
-};
 
 /**
  * A node keeping `approved` at revision 1, refusing a `PUT` naming any other revision as stale;
@@ -51,8 +39,7 @@ const node = (approved: ReadonlyArray<string>) => {
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
-      return json(200, { cursor: "c1", decisions: body.checks.map(() => allow) });
+      return answerChecks(request, () => true);
     }
     if (request.method === "GET") return json(200, current);
     const body: Schemas["OrgDomainVerificationUpdate"] = await request.json();
@@ -70,17 +57,6 @@ const node = (approved: ReadonlyArray<string>) => {
   });
   return state;
 };
-
-const until = (seen: () => void) =>
-  act(async () => {
-    await vi.waitFor(seen);
-  });
-
-const typed = (input: HTMLInputElement, value: string) =>
-  act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
 
 const mount = async () => {
   const host = document.body.appendChild(document.createElement("div"));

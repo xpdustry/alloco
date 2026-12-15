@@ -6,6 +6,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { MeContext } from "../navigation/me.ts";
+import {
+  answerChecks,
+  json,
+  until as waitForRender,
+  press,
+  typed,
+  setMobile,
+} from "../test/dom.ts";
+import { PHINNER as ME, testUnit } from "../test/fixtures.ts";
 import { SidebarProvider } from "../ui/shadcn/sidebar.tsx";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { Home } from "./Home.tsx";
@@ -13,24 +22,6 @@ import { Home } from "./Home.tsx";
 const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
 const PRJ_MINDUSTRY = "prj_01m83gn9e8ef7bz15dxksj99sv";
 const PRJ_WEBSITES = "prj_01m83gn9e8ef7bz15dxksj99sw";
-
-const NONE: Schemas["Levels"] = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-};
-
-const ME: Schemas["Me"] = {
-  cursor: "c1",
-  person: { id: "per_01m83gn9e8ef7bz15dxksj99sv", username: "phinner" },
-  sessionId: null,
-  tokenId: null,
-  node: NONE,
-};
 
 const PROJECTS: ReadonlyArray<Schemas["Project"]> = [
   {
@@ -56,66 +47,20 @@ const unit = (
   name: string,
   observedState: Schemas["Unit"]["observedState"],
   cause: string | null = null,
-): Schemas["Unit"] => ({
-  id: `unt_${name}`,
-  projectId,
-  name,
-  kind: "game",
-  recipeId: null,
-  bridgeIp: "10.42.1.2",
-  limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
-  wantedState: observedState === "stopped" && cause === null ? "stopped" : "running",
-  observedState,
-  runtime: {
-    cause,
-    runId: null,
-    observedAt: null,
-    startedAt: null,
-    ready: observedState === "running",
-    readyAt: null,
-    readinessProbe: null,
-  },
-  setup: null,
-  config: null,
-  startsAfter: [],
-  revision: 1,
-  createdAt: "2026-11-23T00:00:00Z",
-});
-
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
+): Schemas["Unit"] =>
+  testUnit({
+    id: `unt_${name}`,
+    projectId,
+    name,
+    wantedState: observedState === "stopped" && cause === null ? "stopped" : "running",
+    observedState,
+    runtime: {
+      cause,
+      ready: observedState === "running",
+    },
   });
 
-const setMobile = (mobile: boolean) => {
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: mobile && query.includes("767px"),
-    media: query,
-    onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
-    dispatchEvent: () => false,
-  }));
-};
-
-const until = (seen: () => void) =>
-  act(async () => {
-    await vi.waitFor(seen, { timeout: 4_000 });
-  });
-
-const press = (target: Element | null | undefined) =>
-  act(async () => {
-    target?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-  });
-
-const typed = (input: HTMLInputElement, value: string) =>
-  act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+const until = (seen: () => void) => waitForRender(seen, 4_000);
 
 const chooseState = async (host: HTMLElement, label: string) => {
   await press(host.querySelector('button[aria-label^="Filter by state"]'));
@@ -149,15 +94,7 @@ const mount = async ({
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
-      return json({
-        cursor: "c1",
-        decisions: body.checks.map((check) =>
-          allowed.includes(check.action)
-            ? { status: "allow", reason: null, missing: [], extendUrl: null }
-            : { status: "deny", reason: "Not allowed.", missing: [], extendUrl: null },
-        ),
-      });
+      return answerChecks(request, (check) => allowed.includes(check.action));
     }
     if (path === `/v1/orgs/${ORG}`) {
       return json({ cursor: "c1", organisation: { id: ORG, name: "xpdustry" } });

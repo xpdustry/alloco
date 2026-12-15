@@ -5,13 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { json, until } from "../test/dom.ts";
 import { BackupPolicies } from "./Policies.tsx";
-
-declare global {
-  // React reads this global to know it runs under a test.
-  var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
-}
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
 
@@ -25,22 +20,10 @@ const NIGHTLY: Schemas["BackupPolicy"] = {
   createdAt: "2026-12-07T12:00:00.000Z",
 };
 
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-
 const decision = (allowed: boolean): Schemas["CapabilityDecision"] =>
   allowed
     ? { status: "allow", reason: null, missing: [], extendUrl: null }
     : { status: "deny", reason: "Requires Configuration full.", missing: [], extendUrl: null };
-
-/** Waits for `seen` to hold, letting React apply what the node answers meanwhile. */
-const until = (seen: () => void) =>
-  act(async () => {
-    await vi.waitFor(seen);
-  });
 
 /** A node with one policy, allowing exactly the `allowed` actions on the organisation. */
 const mount = async (allowed: ReadonlyArray<string>) => {

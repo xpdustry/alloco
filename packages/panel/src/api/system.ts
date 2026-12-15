@@ -8,7 +8,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 
-import { api, read, type Schemas, send, useAction } from "./client.ts";
+import { api, read, readQuery, type Schemas, send, useAction } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import type { Based } from "./seen.ts";
 
@@ -224,10 +224,9 @@ export const refreshSystemLogs = (client: QueryClient, filter: LogFilter) => {
   return client.refetchQueries({ queryKey, exact: true });
 };
 
-export const buildSettingsQuery = queryOptions({
-  queryKey: keys.buildSettings,
-  queryFn: ({ signal }) => read(api.GET("/v1/system/builds", { signal })),
-});
+export const buildSettingsQuery = readQuery(keys.buildSettings, (signal) =>
+  api.GET("/v1/system/builds", { signal }),
+);
 
 export const useUpdateBuildSettings = () =>
   useAction(
@@ -235,10 +234,9 @@ export const useUpdateBuildSettings = () =>
     { inline: true, success: "Build settings saved", invalidates: () => [keys.buildSettings] },
   );
 
-export const startSettingsQuery = queryOptions({
-  queryKey: keys.startSettings,
-  queryFn: ({ signal }) => read(api.GET("/v1/system/starts", { signal })),
-});
+export const startSettingsQuery = readQuery(keys.startSettings, (signal) =>
+  api.GET("/v1/system/starts", { signal }),
+);
 
 export const useUpdateStartSettings = () =>
   useAction(
@@ -246,10 +244,9 @@ export const useUpdateStartSettings = () =>
     { inline: true, success: "Start settings saved", invalidates: () => [keys.startSettings] },
   );
 
-export const dockerHubQuery = queryOptions({
-  queryKey: keys.dockerHub,
-  queryFn: ({ signal }) => read(api.GET("/v1/system/registry/docker-hub", { signal })),
-});
+export const dockerHubQuery = readQuery(keys.dockerHub, (signal) =>
+  api.GET("/v1/system/registry/docker-hub", { signal }),
+);
 
 export const useUpdateDockerHub = (success: string) =>
   useAction(

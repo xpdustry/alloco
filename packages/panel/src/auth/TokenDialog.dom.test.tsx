@@ -6,28 +6,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { MeContext } from "../navigation/me.ts";
+import { json, until, typed } from "../test/dom.ts";
+import { ADA as ME } from "../test/fixtures.ts";
 import { EditTokenDialog, MintTokenDialog } from "./TokenDialog.tsx";
 
 const ORG = "org_01kbx6z1yq8wqz3y3m2v9n4t5a";
 const PROJECT = "prj_01kbx6z1yq8wqz3y3m2v9n4t5p";
 const TOKEN = "tok_01kbx6z1yq8wqz3y3m2v9n4t5e";
 const CUSTOM_ROLE = "rol_01kbx6z1yq8wqz3y3m2v9n4t5r";
-
-const ME: Schemas["Me"] = {
-  cursor: "c1",
-  person: { id: "per_01kbx6z1yq8wqz3y3m2v9n4t5f", username: "ada" },
-  sessionId: "ses_01kbx6z1yq8wqz3y3m2v9n4t5g",
-  tokenId: null,
-  node: {
-    console: "none",
-    power: "none",
-    data: "none",
-    config: "none",
-    network: "none",
-    access: "none",
-    node: "none",
-  },
-};
 
 interface Check {
   readonly action: string;
@@ -40,19 +26,6 @@ interface Check {
     }>;
   };
 }
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-const until = (seen: () => void) =>
-  act(async () => {
-    await vi.waitFor(seen);
-  });
-
-const typed = (input: HTMLInputElement, value: string) => {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-};
 
 const NODE_VIEWER: Schemas["Me"]["node"] = {
   ...ME.node,
@@ -204,7 +177,7 @@ const open = async ({
   const named = async (value: string) => {
     const name = document.body.querySelector<HTMLInputElement>("input");
     if (name === null) throw new Error("the dialog has no name field");
-    await act(async () => typed(name, value));
+    await typed(name, value);
   };
   const addScope = async (label: string) => {
     const add = document.body.querySelector<HTMLElement>('[aria-label="Add scope"]');
@@ -605,7 +578,7 @@ describe("Edit token", () => {
     const dialog = await openEdit({ token, denyGrantChecks: true });
     const name = document.body.querySelector<HTMLInputElement>("input:not([type=date])");
     if (name === null) throw new Error("the dialog has no name field");
-    await act(async () => typed(name, "new-name"));
+    await typed(name, "new-name");
     await until(() => expect(dialog.button("Save changes")?.disabled).toBe(false));
     expect(
       dialog.seenChecks.some(

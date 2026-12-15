@@ -7,6 +7,8 @@ import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { MeContext } from "../navigation/me.ts";
 import { lookOf, saveLook, useLooks } from "../projects/look.ts";
+import { answerChecks, json, press, typed } from "../test/dom.ts";
+import { PHINNER as ME, testUnit } from "../test/fixtures.ts";
 import { SidebarProvider } from "../ui/shadcn/sidebar.tsx";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { Home } from "./Home.tsx";
@@ -24,57 +26,19 @@ const project: Schemas["Project"] = {
   createdAt: "2026-11-23T00:00:00Z",
 };
 
-const server = (
-  name: string,
-  observedState: Schemas["Unit"]["observedState"],
-): Schemas["Unit"] => ({
-  id: `unt_${name}`,
-  projectId: PROJECT,
-  name,
-  kind: "game",
-  recipeId: null,
-  bridgeIp: "10.42.1.2",
-  limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
-  wantedState: "running",
-  observedState,
-  runtime: {
-    cause: null,
-    runId: null,
-    observedAt: null,
-    startedAt: null,
-    ready: false,
-    readyAt: null,
-    readinessProbe: null,
-  },
-  setup: null,
-  config: null,
-  startsAfter: [],
-  revision: 1,
-  createdAt: "2026-11-23T00:00:00Z",
-});
+const server = (name: string, observedState: Schemas["Unit"]["observedState"]): Schemas["Unit"] =>
+  testUnit({
+    id: `unt_${name}`,
+    projectId: PROJECT,
+    name,
+    observedState,
+  });
 
 const UNITS = [
   server("hub-eu-1", "halted"),
   server("hub-us-1", "running"),
   server("pvp", "stopped"),
 ];
-
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-
-const press = (target: Element | null | undefined) =>
-  act(async () => {
-    target?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-  });
-
-const typed = (input: HTMLInputElement, value: string) =>
-  act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
 
 function Tile({
   pinned,
@@ -101,15 +65,7 @@ const mount = async (pinned = false, allowed: ReadonlyArray<string> = []) => {
   const rename = vi.fn((_body: unknown) => json({ project, cursor: "c2" }));
   vi.stubGlobal("fetch", async (request: Request) => {
     if (request.method === "PATCH") return rename(await request.json());
-    const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
-    return json({
-      cursor: "c1",
-      decisions: body.checks.map((check) =>
-        allowed.includes(check.action)
-          ? { status: "allow", reason: null, missing: [], extendUrl: null }
-          : { status: "deny", reason: "Not allowed.", missing: [], extendUrl: null },
-      ),
-    });
+    return answerChecks(request, (check) => allowed.includes(check.action));
   });
   const toggled = vi.fn();
   const host = document.body.appendChild(document.createElement("div"));
@@ -264,24 +220,6 @@ describe("ProjectTile", () => {
 const PRJ_AUTH = "prj_01m83gn9e8ef7bz15dxksj99sw";
 const PRJ_OBS = "prj_01m83gn9e8ef7bz15dxksj99sx";
 
-const NONE: Schemas["Levels"] = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-};
-
-const ME: Schemas["Me"] = {
-  cursor: "c1",
-  person: { id: "per_01m83gn9e8ef7bz15dxksj99sv", username: "phinner" },
-  sessionId: null,
-  tokenId: null,
-  node: NONE,
-};
-
 const FLEET_PROJECTS: ReadonlyArray<Schemas["Project"]> = [
   project,
   {
@@ -345,15 +283,7 @@ const mountDesktopHome = async ({
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
-      return json({
-        cursor: "c1",
-        decisions: body.checks.map((check) =>
-          allowed.includes(check.action)
-            ? { status: "allow", reason: null, missing: [], extendUrl: null }
-            : { status: "deny", reason: "Not allowed.", missing: [], extendUrl: null },
-        ),
-      });
+      return answerChecks(request, (check) => allowed.includes(check.action));
     }
     if (path === `/v1/orgs/${ORG}`) {
       return json({ cursor: "c1", organisation: { id: ORG, name: "xpdustry" } });

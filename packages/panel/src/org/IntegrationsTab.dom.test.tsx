@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { answerChecks, json } from "../test/dom.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { IntegrationsTab } from "./IntegrationsTab.tsx";
 
@@ -24,25 +25,10 @@ const integration = (id: string, address: string): Schemas["Integration"] => ({
   updatedAt: "2026-11-23T00:00:00Z",
 });
 
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-
 const mount = async () => {
   vi.stubGlobal("fetch", async (request: Request) => {
     if (new URL(request.url).pathname === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<unknown> } = await request.json();
-      return json({
-        cursor: "c1",
-        decisions: body.checks.map(() => ({
-          status: "allow",
-          reason: null,
-          missing: [],
-          extendUrl: null,
-        })),
-      });
+      return answerChecks(request, () => true);
     }
     return json({
       cursor: "c1",

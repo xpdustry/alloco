@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { MeContext } from "../navigation/me.ts";
+import { json, until } from "../test/dom.ts";
+import { ADA as ME } from "../test/fixtures.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { InviteDialog, InvitesCard } from "./Invites.tsx";
 import { MembersTab } from "./MembersTab.tsx";
@@ -16,22 +18,6 @@ const P1 = "prj_01kbx6z1yq8wqz3y3m2v9n4t51";
 const P2 = "prj_01kbx6z1yq8wqz3y3m2v9n4t52";
 const U1 = "uni_01kbx6z1yq8wqz3y3m2v9n4t51";
 const U2 = "uni_01kbx6z1yq8wqz3y3m2v9n4t52";
-
-const ME: Schemas["Me"] = {
-  cursor: "c1",
-  person: { id: "per_01kbx6z1yq8wqz3y3m2v9n4t5f", username: "ada" },
-  sessionId: "ses_01kbx6z1yq8wqz3y3m2v9n4t5g",
-  tokenId: null,
-  node: {
-    console: "none",
-    power: "none",
-    data: "none",
-    config: "none",
-    network: "none",
-    access: "none",
-    node: "none",
-  },
-};
 
 const FUTURE_EXPIRY = "2099-03-13T09:00:00Z";
 
@@ -47,14 +33,6 @@ const DEFAULT_ROLES: ReadonlyArray<Schemas["Role"]> = BuiltInRoles.TENANT_ROLES.
 
 const isDisabled = (button: HTMLButtonElement | undefined) =>
   button === undefined || button.disabled || button.getAttribute("aria-disabled") === "true";
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-const until = (seen: () => void) =>
-  act(async () => {
-    await vi.waitFor(seen);
-  });
 
 interface Check {
   readonly action: string;

@@ -3,38 +3,15 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { MeContext } from "../navigation/me.ts";
+import { answerChecks, json, until } from "../test/dom.ts";
+import { ADA as ME } from "../test/fixtures.ts";
 import { ConnectPage } from "./ConnectPage.tsx";
 
 const ORG = "org_01kbx6z1yq8wqz3y3m2v9n4t5a";
 const TOKEN = "tok_01kbx6z1yq8wqz3y3m2v9n4t5e";
 const CODE = "BCDF-GHJK";
-
-const ME: Schemas["Me"] = {
-  cursor: "c1",
-  person: { id: "per_01kbx6z1yq8wqz3y3m2v9n4t5f", username: "ada" },
-  sessionId: "ses_01kbx6z1yq8wqz3y3m2v9n4t5g",
-  tokenId: null,
-  node: {
-    console: "none",
-    power: "none",
-    data: "none",
-    config: "none",
-    network: "none",
-    access: "none",
-    node: "none",
-  },
-};
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-const until = (seen: () => void) =>
-  act(async () => {
-    await vi.waitFor(seen);
-  });
 
 const open = async () => {
   const decided: Array<{ readonly path: string; readonly body: unknown }> = [];
@@ -46,9 +23,7 @@ const open = async () => {
     if (path === `/v1/orgs/${ORG}/projects`) return json({ cursor: "c1", projects: [] });
     if (path === `/v1/orgs/${ORG}/roles`) return json({ cursor: "c1", roles: [] });
     if (path === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<unknown> } = await request.json();
-      const decision = { status: "allow", reason: null, missing: [], extendUrl: null };
-      return json({ cursor: "c1", decisions: body.checks.map(() => decision) });
+      return answerChecks(request, () => true);
     }
     if (path === "/v1/me/pairings/preview") {
       const body: { readonly code: string } = await request.json();

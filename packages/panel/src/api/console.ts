@@ -9,11 +9,10 @@
  * - Keeps recently unmounted sockets open for IDLE_GRACE_MS and caches lines in memory per session;
  *   cached lines stay hidden until the next socket proves access.
  */
-import { queryOptions } from "@tanstack/react-query";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { resetComposerStore } from "../console/composerState.ts";
-import { api, read, type Schemas } from "./client.ts";
+import { api, read, readQuery, type Schemas } from "./client.ts";
 import { ProblemError } from "./problem.ts";
 import { parseJson, typeOf } from "./wire.ts";
 
@@ -640,13 +639,9 @@ export const useConsole = (unit: string) => {
 };
 
 export const runLogsQuery = (unit: string, run: string) =>
-  queryOptions({
-    queryKey: ["runLogs", unit, run] as const,
-    queryFn: ({ signal }) =>
-      read(
-        api.GET("/v1/units/{unitId}/runs/{runId}/logs", {
-          params: { path: { unitId: unit, runId: run } },
-          signal,
-        }),
-      ),
-  });
+  readQuery(["runLogs", unit, run] as const, (signal) =>
+    api.GET("/v1/units/{unitId}/runs/{runId}/logs", {
+      params: { path: { unitId: unit, runId: run } },
+      signal,
+    }),
+  );

@@ -1,6 +1,6 @@
 import { describe } from "vitest";
 
-import { noMiddleDotCopy } from "./noMiddleDotCopy.ts";
+import { noMiddleDotCopy } from "./panelCopy.ts";
 import { ruleHarness } from "./ruleHarness.ts";
 
 const rule = ruleHarness(noMiddleDotCopy, { filename: "packages/panel/src/Example.tsx" });

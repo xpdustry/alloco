@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { answerChecks, json, until, press } from "../test/dom.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { AlertsBell } from "./AlertsBell.tsx";
 
@@ -55,17 +56,6 @@ const BACKUP = alert({
   lastRaisedAt: at(120),
 });
 
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-
-const decision = (allowed: boolean): Schemas["CapabilityDecision"] =>
-  allowed
-    ? { status: "allow", reason: null, missing: [], extendUrl: null }
-    : { status: "deny", reason: "Requires Power write.", missing: [], extendUrl: null };
-
 interface Node {
   readonly alerts: ReadonlyArray<Schemas["Alert"]>;
   readonly allowed: ReadonlyArray<string>;
@@ -83,11 +73,11 @@ const mount = async ({ alerts, allowed, runs = [] }: Node) => {
       return json(alerts[0]);
     }
     if (path === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
-      return json({
-        cursor: "c1",
-        decisions: body.checks.map((check) => decision(allowed.includes(check.action))),
-      });
+      return answerChecks(
+        request,
+        (check) => allowed.includes(check.action),
+        "Requires Power write.",
+      );
     }
     if (path === "/v1/alerts") return json({ cursor: "c1", alerts, nextBefore: null });
     if (path === "/v1/operations") return json({ cursor: "c1", operations: [], nextBefore: null });
@@ -152,18 +142,6 @@ const mount = async ({ alerts, allowed, runs = [] }: Node) => {
       host.remove();
     },
   };
-};
-
-const until = (seen: () => void) =>
-  act(async () => {
-    await vi.waitFor(seen);
-  });
-
-const press = async (target: Element | undefined) => {
-  if (target === undefined) throw new Error("nothing to press");
-  await act(async () => {
-    target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-  });
 };
 
 const OOM_RUN: Partial<Schemas["UnitRun"]> = {

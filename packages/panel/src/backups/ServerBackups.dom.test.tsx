@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { backupsQuery } from "../api/storage.ts";
+import { answerChecks, json, press } from "../test/dom.ts";
+import { testUnit } from "../test/fixtures.ts";
 import { filterBackups } from "./BackupFilter.tsx";
 import { ServerBackups } from "./ServerBackups.tsx";
 
@@ -35,38 +37,15 @@ const VOLUME: Schemas["Volume"] = {
   createdAt: "2026-12-07T12:00:00.000Z",
 };
 
-const UNIT: Schemas["Unit"] = {
+const UNIT = testUnit({
   id: "unt_01m83gn9e8ef7bz15dxksj99sv",
   projectId: PROJECT,
   name: "paper",
-  kind: "game",
-  recipeId: null,
-  bridgeIp: "10.42.1.2",
-  limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
-  wantedState: "running",
-  observedState: "running",
-  runtime: {
-    cause: null,
-    runId: null,
-    observedAt: null,
-    startedAt: null,
-    ready: false,
-    readyAt: null,
-    readinessProbe: null,
-  },
-  setup: null,
   config: {
-    process: null,
-    pinnedRecipeRevisionId: null,
     mounts: [{ volumeId: VOLUME.id, volumeName: VOLUME.name, target: "/data", readOnly: false }],
-    pendingRestart: false,
-    pendingRestartReasons: [],
-    restartNotes: [],
   },
-  startsAfter: [],
-  revision: 1,
   createdAt: "2026-12-07T12:00:00.000Z",
-};
+});
 
 const backupOf = (
   kind: Schemas["BackupKind"],
@@ -92,19 +71,6 @@ const backupOf = (
 /** Far ahead, so a transfer has not expired yet. */
 const LATER = "2099-01-01T00:00:00.000Z";
 
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-
-const ALLOW: Schemas["CapabilityDecision"] = {
-  status: "allow",
-  reason: null,
-  missing: [],
-  extendUrl: null,
-};
-
 const operation: Schemas["Operation"] = {
   id: OPERATION,
   kind: "volume.restore",
@@ -124,8 +90,7 @@ const node = (backups: ReadonlyArray<Schemas["Backup"]>) => {
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
-      return json({ cursor: "c1", decisions: body.checks.map(() => ALLOW) });
+      return answerChecks(request, () => true);
     }
     if (path.endsWith("/restore")) return json({ operationId: OPERATION });
     if (path.endsWith("/backups")) return json({ cursor: "c1", backups });
@@ -144,11 +109,6 @@ const until = (seen: () => void) =>
     },
     { timeout: 4_000 },
   );
-
-const press = (target: Element | null | undefined) =>
-  act(async () => {
-    target?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-  });
 
 const mount = async () => {
   const host = document.body.appendChild(document.createElement("div"));

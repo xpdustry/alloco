@@ -1,7 +1,7 @@
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
 
 import { toast } from "../ui/Toaster.tsx";
-import { api, read, useAction, type Schemas } from "./client.ts";
+import { api, read, readQuery, useAction, type Schemas } from "./client.ts";
 import { keys } from "./keys.ts";
 
 export const nodeIdentityQuery = queryOptions({
@@ -16,10 +16,9 @@ export const nodeStatusQuery = queryOptions({
   refetchInterval: 30_000,
 });
 
-export const nodeHealthQuery = queryOptions({
-  queryKey: keys.nodeHealth,
-  queryFn: ({ signal }) => read(api.GET("/v1/node/health", { signal })),
-});
+export const nodeHealthQuery = readQuery(keys.nodeHealth, (signal) =>
+  api.GET("/v1/node/health", { signal }),
+);
 
 export const observedAt = (check: Schemas["NodeHealthCheck"]) => check.ranAt;
 

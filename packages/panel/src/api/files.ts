@@ -4,7 +4,7 @@
  */
 import { queryOptions } from "@tanstack/react-query";
 
-import { api, read, readBytes, send, useAction, type Schemas } from "./client.ts";
+import { api, read, readQuery, readBytes, send, useAction, type Schemas } from "./client.ts";
 import { keys } from "./keys.ts";
 import { failureOf, followed, operationEnd } from "./operations.ts";
 import { ProblemError } from "./problem.ts";
@@ -13,28 +13,20 @@ const OCTETS = { "content-type": "application/octet-stream" };
 
 /** Lists volume mount roots for callers with file read access, even without configuration read. Leading '/' keeps keys distinct from listings. */
 export const fileRootsQuery = (unit: string) =>
-  queryOptions({
-    queryKey: [...keys.fileLists(unit), "roots"],
-    queryFn: ({ signal }) =>
-      read(
-        api.GET("/v1/units/{unitId}/files/roots", {
-          params: { path: { unitId: unit } },
-          signal,
-        }),
-      ),
-  });
+  readQuery([...keys.fileLists(unit), "roots"], (signal) =>
+    api.GET("/v1/units/{unitId}/files/roots", {
+      params: { path: { unitId: unit } },
+      signal,
+    }),
+  );
 
 export const filesQuery = (unit: string, path: string) =>
-  queryOptions({
-    queryKey: keys.files(unit, path),
-    queryFn: ({ signal }) =>
-      read(
-        api.GET("/v1/units/{unitId}/files", {
-          params: { path: { unitId: unit }, query: { path } },
-          signal,
-        }),
-      ),
-  });
+  readQuery(keys.files(unit, path), (signal) =>
+    api.GET("/v1/units/{unitId}/files", {
+      params: { path: { unitId: unit }, query: { path } },
+      signal,
+    }),
+  );
 
 export interface TextFile {
   readonly kind: "text";

@@ -7,29 +7,13 @@ import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { MeContext } from "../navigation/me.ts";
 import type { ProjectTab } from "../navigation/router.ts";
+import { answerChecks, json, until as waitForRender, press, setMobile } from "../test/dom.ts";
+import { PHINNER as ME, testUnit } from "../test/fixtures.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { ProjectPage } from "./ProjectPage.tsx";
 
 const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
 const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
-
-const NONE: Schemas["Levels"] = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-};
-
-const ME: Schemas["Me"] = {
-  cursor: "c1",
-  person: { id: "per_01m83gn9e8ef7bz15dxksj99sv", username: "phinner" },
-  sessionId: null,
-  tokenId: null,
-  node: NONE,
-};
 
 const PROJECT_DATA: Schemas["Project"] = {
   id: PROJECT,
@@ -41,86 +25,34 @@ const PROJECT_DATA: Schemas["Project"] = {
 };
 
 const UNITS: ReadonlyArray<Schemas["Unit"]> = [
-  {
+  testUnit({
     id: "unt_survival",
     projectId: PROJECT,
     name: "survival",
-    kind: "game",
-    recipeId: null,
-    bridgeIp: "10.42.1.2",
     limits: { cpuMillis: 2000, memoryMiB: 2048, pidsLimit: 512 },
-    wantedState: "running",
-    observedState: "running",
     runtime: {
-      cause: null,
       runId: "run_1",
       observedAt: "2026-11-23T00:00:00Z",
       startedAt: "2026-11-23T00:00:00Z",
       ready: true,
       readyAt: "2026-11-23T00:00:00Z",
-      readinessProbe: null,
     },
-    setup: null,
-    config: null,
-    startsAfter: [],
-    revision: 1,
-    createdAt: "2026-11-23T00:00:00Z",
-  },
-  {
+  }),
+  testUnit({
     id: "unt_backend",
     projectId: PROJECT,
     name: "backend",
     kind: "app",
-    recipeId: null,
     bridgeIp: "10.42.1.3",
-    limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
-    wantedState: "running",
     observedState: "halted",
     runtime: {
       cause: "Exited with code 137",
-      runId: null,
       observedAt: "2026-11-23T00:00:00Z",
-      startedAt: null,
-      ready: false,
-      readyAt: null,
-      readinessProbe: null,
     },
-    setup: null,
-    config: null,
-    startsAfter: [],
-    revision: 1,
-    createdAt: "2026-11-23T00:00:00Z",
-  },
+  }),
 ];
 
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-
-const setMobile = (mobile: boolean) => {
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: mobile && query.includes("767px"),
-    media: query,
-    onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
-    dispatchEvent: () => false,
-  }));
-};
-
-const until = (seen: () => void) =>
-  act(async () => {
-    await vi.waitFor(seen, { timeout: 4_000 });
-  });
-
-const press = (target: Element | null | undefined) =>
-  act(async () => {
-    target?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
-  });
+const until = (seen: () => void) => waitForRender(seen, 4_000);
 
 const mount = async ({
   mobile = true,
@@ -140,15 +72,7 @@ const mount = async ({
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
-      return json({
-        cursor: "c1",
-        decisions: body.checks.map((check) =>
-          allowed.includes(check.action)
-            ? { status: "allow", reason: null, missing: [], extendUrl: null }
-            : { status: "deny", reason: "Not allowed.", missing: [], extendUrl: null },
-        ),
-      });
+      return answerChecks(request, (check) => allowed.includes(check.action));
     }
     if (path === `/v1/orgs/${ORG}`) {
       return json({ cursor: "c1", organisation: { id: ORG, name: "xpdustry" } });

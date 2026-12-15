@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { navigate } from "../navigation/router.ts";
+import { json } from "../test/dom.ts";
 import { portsQuery, unitQuery, useDeleteUnit } from "./catalog.ts";
 import { applyEvent } from "./events.ts";
 import { keys } from "./keys.ts";
@@ -11,9 +12,6 @@ import { domainsQuery } from "./network.ts";
 import { createQueryClient } from "./queryClient.ts";
 
 const UNIT = "unt_1";
-
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 
 /**
  * The node: every read it was sent, a delete answered when the test says so, and the server's
