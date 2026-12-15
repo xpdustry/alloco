@@ -31,7 +31,9 @@ const render = (tiers: Tiers, disabled = false) => {
 
 const touch = (range: HTMLInputElement, type: string, x: number, y: number) =>
   act(() => {
-    range.dispatchEvent(
+    const track = range.parentElement?.querySelector('[data-slot="slider-gesture"]');
+    if (!track) throw new Error("Missing gesture target");
+    track.dispatchEvent(
       new PointerEvent(type, {
         bubbles: true,
         pointerId: 7,
@@ -44,7 +46,6 @@ const touch = (range: HTMLInputElement, type: string, x: number, y: number) =>
     );
   });
 
-// Chromium may move a native range on touch-down, before it knows the touch is a scroll.
 const nativeInput = (range: HTMLInputElement, value: number) =>
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
@@ -58,22 +59,46 @@ describe("LadderEditor retention range", () => {
   it("ignores a vertical swipe that starts on the track", () => {
     const { range, onChange } = render({ daily: 7 });
     touch(range, "pointerdown", 0, 0);
-    nativeInput(range, 8);
     touch(range, "pointermove", 2, 40);
     touch(range, "pointercancel", 2, 40);
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("picks the tapped stop on touch", () => {
-    // happy-dom has no layout, so every tap lands at the track's end.
+  it("ignores a tap on the track", () => {
     const { range, onChange } = render({ daily: 7 });
     touch(range, "pointerdown", 0, 0);
-    nativeInput(range, 8);
     touch(range, "pointerup", 0, 2);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("leaves a diagonal scroll alone even if it later moves sideways", () => {
+    const { range, onChange } = render({ daily: 7 });
+    touch(range, "pointerdown", 0, 0);
+    touch(range, "pointermove", 15, 12);
+    touch(range, "pointermove", 60, 16);
+    touch(range, "pointerup", 60, 16);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("discards the preview when scrolling takes over a drag", () => {
+    const { range, onChange } = render({ daily: 7 });
+    touch(range, "pointerdown", 0, 0);
+    touch(range, "pointermove", 16, 2);
+    touch(range, "pointercancel", 16, 40);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("commits a sideways drag only on release", () => {
+    // happy-dom has no layout, so every drag lands at the track's end.
+    const { range, onChange } = render({ daily: 7 });
+    touch(range, "pointerdown", 0, 0);
+    touch(range, "pointermove", 40, 4);
+    expect(onChange).not.toHaveBeenCalled();
+    touch(range, "pointerup", 40, 4);
     expect(onChange).toHaveBeenCalledExactlyOnceWith({ daily: 30 });
   });
 
-  it("still follows keyboard and mouse input outside touch", () => {
+  it("still follows native keyboard input", () => {
     const { range, onChange } = render({ daily: 7 });
     nativeInput(range, 7);
     expect(onChange).toHaveBeenCalledExactlyOnceWith({ daily: 14 });

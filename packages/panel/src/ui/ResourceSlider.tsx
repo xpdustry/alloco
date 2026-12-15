@@ -1,6 +1,6 @@
 import { Bytes } from "@alloco/contract/pure";
 import { Info } from "lucide-react";
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 import { cn } from "./cn.ts";
 import { Checkbox, FormLabel, Input } from "./Field.tsx";
@@ -84,21 +84,26 @@ function Track({
 }) {
   const span = spanOf(stops);
   const { amount } = view;
+  const [preview, setPreview] = useState<number | null>(null);
+  const display = preview === null ? view : sliderView(stops, String(preview), view.freeAmount);
+  const showUnlimited = uncapped && preview === null;
   const noLimitHistory = uncapped && amount === null;
-  const at = noLimitHistory ? 1 : view.at;
+  const at = showUnlimited && amount === null ? 1 : display.at;
   const valueText = amount === null ? "Not set" : `${shownAmount(amount)} ${unit}`;
   return (
     <div data-slot="resource-track" className="relative h-5 pointer-coarse:h-8">
-      <Fill view={view} uncapped={uncapped} />
+      <Fill view={display} uncapped={showUnlimited} />
       {stops.map((stop, index) => (
         <span
           key={stop}
           data-slot="resource-tick"
-          data-filled={(!uncapped && index / span <= at) || undefined}
+          data-filled={(!showUnlimited && index / span <= at) || undefined}
           aria-hidden
           className={cn(
             "absolute top-1/2 size-1 -translate-1/2 rounded-full",
-            !uncapped && index / span <= at ? "bg-primary-foreground/60" : "bg-muted-foreground/40",
+            !showUnlimited && index / span <= at
+              ? "bg-primary-foreground/60"
+              : "bg-muted-foreground/40",
           )}
           style={{ left: percent(index / span) }}
         />
@@ -113,6 +118,7 @@ function Track({
         amount={noLimitHistory ? (stops.at(-1) ?? null) : amount}
         disabled={disabled}
         uncapped={uncapped}
+        onPreview={setPreview}
         onPickIndex={(index) => {
           const stop = stops[index];
           if (stop !== undefined) onPick(stop);
@@ -123,7 +129,7 @@ function Track({
         aria-hidden
         className={cn(
           "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 shadow-sm peer-focus-visible:ring-3 peer-focus-visible:ring-ring/35 peer-disabled:opacity-50 motion-safe:transition-all motion-safe:duration-150 motion-safe:peer-hover:scale-110",
-          thumbTone(view, uncapped),
+          thumbTone(display, showUnlimited),
         )}
         style={{ left: percent(at) }}
       />

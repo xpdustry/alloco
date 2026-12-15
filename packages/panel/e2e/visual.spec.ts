@@ -676,13 +676,25 @@ test("aligns budget controls, centres ticks, preserves Unlimited precision, and 
       const sx = box.x + box.width * 0.25;
       const sy = box.y + box.height / 2;
       await touch("touchStart", sx, sy);
-      for (const up of [10, 25, 40, 55, 70]) await touch("touchMove", sx, sy - up);
+      // A scrolling thumb can drift sideways before the browser takes over.
+      if (value === "Unlimited") await touch("touchMove", sx + 12, sy - 1);
+      else await touch("touchMove", sx + 10, sy - 8);
+      for (const up of [25, 40, 55, 70]) await touch("touchMove", sx + 12, sy - up);
       await touch("touchEnd");
       await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
       if (value === "Unlimited") await expect(toggle).toBeChecked();
       else await expect(cpu).toHaveValue(value);
     }
-    await slider.tap({ position: { x: 8, y: 16 } });
+    const rail = await boxOf(slider);
+    await page.touchscreen.tap(rail.x + 8, rail.y + rail.height / 2);
+    await expect(toggle).toBeChecked();
+    const y = rail.y + rail.height / 2;
+    await touch("touchStart", rail.x + rail.width / 2, y);
+    for (const left of [0.4, 0.3, 0.2, 0.1, 0]) {
+      await touch("touchMove", rail.x + 8 + (rail.width - 16) * left, y + 3);
+    }
+    await expect(toggle).toBeChecked();
+    await touch("touchEnd");
     await expect(toggle).not.toBeChecked();
     await expect(cpu).toHaveValue("0.25");
   } finally {
@@ -974,4 +986,154 @@ test.describe("in motion", () => {
       await session.detach();
     }
   });
+});
+
+test("More opens the next node section without flashing the previous one @phone", async ({
+  page,
+}) => {
+  await page.goto("/node/system");
+  const main = page.getByRole("main");
+  await expect(main.getByRole("heading", { name: "Builds" })).toBeVisible();
+  await main.getByRole("button", { name: "More", exact: true }).click();
+  const people = main
+    .getByRole("list", { name: "More node sections" })
+    .getByRole("button", { name: "People" });
+  await expect(people).toBeVisible();
+  // A normal assertion after the click misses a pane that only mounted for one frame.
+  const flashed = await main.evaluateHandle((root) => {
+    const state = { system: false };
+    const observer = new MutationObserver(() => {
+      if (root.querySelector("h2")?.textContent === "Updates") state.system = true;
+    });
+    observer.observe(root, { subtree: true, childList: true });
+    return { state, observer };
+  });
+  await people.click();
+  await expect(main.getByRole("heading", { name: /^People/u })).toBeVisible();
+  expect(
+    await flashed.evaluate(({ state, observer }) => {
+      observer.disconnect();
+      return state.system;
+    }),
+  ).toBe(false);
+});
+
+test("node settings keep the section and current resource in view @phone", async ({ page }) => {
+  await page.goto("/node/system");
+  const main = page.getByRole("main");
+  const viewport = main.locator('[data-slot="scroll-area-viewport"]').first();
+  const builds = main.getByRole("heading", { name: "Builds" });
+  const memory = main.getByText("Memory", { exact: true });
+  const disk = main.getByText("Disk", { exact: true });
+  await expect(memory).toBeVisible();
+  await waitUntilSettled(page);
+  const top = (await boxOf(viewport)).y;
+  await viewport.evaluate(
+    (el, y) => {
+      el.scrollTop = y;
+    },
+    (await boxOf(memory)).y - top - 60,
+  );
+  const heading = await boxOf(builds);
+  const field = await boxOf(memory);
+  expect(heading.y).toBeGreaterThanOrEqual(top);
+  expect(field.y).toBeGreaterThan(heading.y + heading.height);
+  await viewport.evaluate((el) => {
+    el.scrollTop += 32;
+  });
+  expect(await boxOf(builds)).toEqual(heading);
+  expect(await boxOf(memory)).toEqual(field);
+  await viewport.evaluate((el) => {
+    el.scrollTop += 140;
+  });
+  expect((await boxOf(memory)).y).toBeLessThan(top);
+  expect((await boxOf(disk)).y).toBeCloseTo(field.y, 0);
+});
+
+test("the sidebar follows horizontal swipes and lets its list scroll vertically @phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 600 });
+  await page.goto("/");
+  const trigger = page.locator('[data-slot="sidebar-trigger"]').first();
+  await expect(trigger).toBeVisible();
+  const sidebar = page.getByRole("dialog", { name: "Sidebar" });
+  const session = await page.context().newCDPSession(page);
+  const touch = touchOn(session);
+  try {
+    await trigger.tap();
+    await expect(sidebar).toBeVisible();
+    const list = sidebar.locator('[data-sidebar="content"]');
+    const scrolled = await list.evaluateHandle((el) => ({
+      done: new Promise<void>((resolve) =>
+        el.addEventListener("scrollend", () => resolve(), { once: true }),
+      ),
+    }));
+    await touch("touchStart", 140, 400);
+    for (const y of [370, 340, 310, 280, 250]) await touch("touchMove", 140, y);
+    await touch("touchEnd");
+    await scrolled.evaluate(({ done }) => done);
+    await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await touch("touchStart", 240, 300);
+    for (const x of [220, 200, 180, 160]) await touch("touchMove", x, 300);
+    await expect.poll(async () => (await boxOf(sidebar)).x).toBeLessThan(-20);
+    for (const x of [120, 80, 40, 10]) await touch("touchMove", x, 300);
+    await touch("touchEnd");
+    await expect(sidebar).toBeHidden();
+    const menu = await boxOf(trigger);
+    const y = menu.y + menu.height / 2;
+    await touch("touchStart", menu.x + menu.width / 2, y);
+    for (const x of [70, 100, 140]) await touch("touchMove", x, y);
+    const opening = await boxOf(sidebar);
+    expect(opening.x).toBeLessThan(0);
+    expect(opening.x + opening.width).toBeGreaterThan(50);
+    for (const x of [180, 220, 260]) await touch("touchMove", x, y);
+    await touch("touchEnd");
+    await expect(sidebar).toBeVisible();
+    const close = sidebar.getByRole("button", { name: "Close sidebar" });
+    const button = await boxOf(close);
+    expect(button.x + button.width).toBeLessThanOrEqual((await boxOf(sidebar)).width);
+    expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(44);
+    await close.tap();
+    await expect(sidebar).toBeHidden();
+    await trigger.tap();
+    await page.touchscreen.tap(350, 300);
+    await expect(sidebar).toBeHidden();
+  } finally {
+    await session.detach();
+  }
+});
+
+test("the panel offers a standalone install from a deep link @phone", async ({ page }) => {
+  await page.goto("/node/system");
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { errors, data } = await session.send("Page.getAppManifest");
+    expect(errors).toEqual([]);
+    expect(JSON.parse(data ?? "{}")).toMatchObject({
+      display: "standalone",
+      start_url: "/",
+      scope: "/",
+    });
+    expect((await session.send("Page.getInstallabilityErrors")).installabilityErrors).toEqual([]);
+  } finally {
+    await session.detach();
+  }
+});
+
+test("mouse drags and keyboard steps share the node slider", async ({ page }) => {
+  await page.goto("/node/system");
+  const slider = page.getByRole("slider", { name: "Memory", exact: true });
+  await slider.scrollIntoViewIfNeeded();
+  const rail = await boxOf(slider);
+  const y = rail.y + rail.height / 2;
+  await page.mouse.move(rail.x + 10, y);
+  await page.mouse.down();
+  await expect(slider).toHaveAttribute("aria-valuetext", "1 GiB");
+  await page.mouse.move(rail.x + rail.width + 10, y, { steps: 6 });
+  await page.mouse.up();
+  await expect(slider).toHaveAttribute("aria-valuetext", "128 GiB");
+  await expect(slider).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(slider).toHaveAttribute("aria-valuetext", "64 GiB");
 });

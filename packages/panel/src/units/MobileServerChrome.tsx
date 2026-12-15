@@ -157,7 +157,7 @@ export function MobileMorePane({
   const permitted = SECONDARY_ITEMS.filter((item) => shown(gates[item.id]));
 
   return (
-    <div className="flex min-w-0 flex-1 animate-in flex-col duration-200 fade-in motion-reduce:animate-none">
+    <div className="flex min-w-0 flex-1 flex-col">
       <MobileSectionList
         label="More server sections"
         items={permitted}

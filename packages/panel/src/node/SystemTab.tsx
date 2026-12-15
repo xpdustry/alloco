@@ -257,12 +257,12 @@ function Backups() {
 export function SystemTab() {
   const status = useQuery(systemStatusQuery);
   return (
-    <>
+    <div className="contents max-md:node-settings">
       <UpdatesCard />
       <Loaded query={status}>{(loaded) => <Status status={loaded} />}</Loaded>
       <RunSettings />
       <DockerHubCard />
       <Backups />
-    </>
+    </div>
   );
 }

@@ -543,7 +543,7 @@ const useScreen = (shown: Route, shownPath: string, leaving: boolean, mobile: bo
     focusedKey.current = shownKey;
     entered.current = shown.page;
     focusPageHeading(screen.current);
-    if (mobile) enterScreen(screen.current, Math.sign(deeper));
+    if (mobile && deeper !== 0) enterScreen(screen.current, Math.sign(deeper));
   }, [shownKey, focusedKey, shown.page, mobile]);
   return { screen, viewport };
 };

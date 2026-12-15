@@ -45,6 +45,10 @@ const visibleUnits = (
   return matches.toSorted((a, b) => rank(a) - rank(b));
 };
 
+// Choose the default from the full project size, before filtering.
+const serverViews = (count: number) =>
+  count > 12 ? (["table", "cards"] as const) : (["cards", "table"] as const);
+
 export function Fleet({
   org,
   project,
@@ -55,7 +59,8 @@ export function Fleet({
   readonly units: ReadonlyArray<Schemas["Unit"]>;
 }) {
   const mobile = useIsMobile();
-  const [layout, select] = useViewPreference(`alloco_server_view_${project}`, "table", "cards");
+  const [fallback, alternate] = serverViews(units.length);
+  const [layout, select] = useViewPreference(`alloco_server_view_${project}`, fallback, alternate);
   const viewPicker = useDisplayed();
   const histories = useSampleHistories();
   // Keep the chosen order stable while readings update.

@@ -1,15 +1,16 @@
 "use client";
 
+import { Drawer } from "@base-ui/react/drawer";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
 import { PanelLeftIcon } from "lucide-react";
 import * as React from "react";
+import { createPortal } from "react-dom";
 
 import { cn } from "../cn.ts";
 import { useFlag } from "../useFlag.ts";
 import { Button } from "./button.tsx";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./sheet.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip.tsx";
 
 const SIDEBAR_WIDTH = "16rem";
@@ -20,6 +21,8 @@ const SIDEBAR_KEYBOARD_SHORTCUT = "b";
 type SidebarContextProps = {
   state: "expanded" | "collapsed";
   open: boolean;
+  swipeTarget: HTMLSpanElement | null;
+  setSwipeTarget: (target: HTMLSpanElement | null) => void;
   openMobile: boolean;
   setOpenMobile: (open: boolean) => void;
   isMobile: boolean;
@@ -62,6 +65,7 @@ function SidebarProvider({
   defaultOpen?: boolean;
 }) {
   const isMobile = useIsMobile();
+  const [swipeTarget, setSwipeTarget] = React.useState<HTMLSpanElement | null>(null);
   const [openMobile, setOpenMobile] = React.useState(false);
 
   const [open, toggleDesktop] = useFlag("alloco_sidebar", defaultOpen);
@@ -86,6 +90,8 @@ function SidebarProvider({
     state,
     open,
     isMobile,
+    swipeTarget,
+    setSwipeTarget,
     openMobile,
     setOpenMobile,
     toggleSidebar,
@@ -114,6 +120,17 @@ function SidebarProvider({
   );
 }
 
+// A native fling from the menu button can consume the first tap inside the drawer.
+// React's passive touch listeners cannot cancel it. Leave the scrollable list alone.
+const claimMenuDrag = (element: HTMLElement | null) => {
+  if (!element) return;
+  const claim = (event: TouchEvent) => {
+    if (event.cancelable && event.touches.length === 1) event.preventDefault();
+  };
+  element.addEventListener("touchmove", claim, { passive: false });
+  return () => element.removeEventListener("touchmove", claim);
+};
+
 function Sidebar({
   side = "left",
   variant = "sidebar",
@@ -127,28 +144,45 @@ function Sidebar({
   variant?: "sidebar" | "floating" | "inset";
   collapsible?: "offcanvas" | "icon";
 }) {
-  const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
+  const { isMobile, state, openMobile, setOpenMobile, swipeTarget } = useSidebar();
   const inset = variant === "floating" || variant === "inset";
 
   if (isMobile) {
     return (
-      <Sheet open={openMobile} onOpenChange={setOpenMobile} {...props}>
-        <SheetContent
-          dir={dir}
-          data-sidebar="sidebar"
-          data-slot="sidebar"
-          data-mobile="true"
-          className="w-(--sidebar-width) bg-sidebar p-0 text-sidebar-foreground [&>button]:hidden"
-          style={MOBILE_STYLE}
-          side={side}
-        >
-          <SheetHeader className="sr-only">
-            <SheetTitle>Sidebar</SheetTitle>
-            <SheetDescription>Displays the mobile sidebar.</SheetDescription>
-          </SheetHeader>
-          <div className="flex h-full w-full flex-col">{children}</div>
-        </SheetContent>
-      </Sheet>
+      <Drawer.Root open={openMobile} onOpenChange={setOpenMobile} swipeDirection={side}>
+        {/* Keep swipe-open on the trigger so the screen edge stays free for taps, scrolling and Back. */}
+        {swipeTarget &&
+          createPortal(
+            <Drawer.SwipeArea
+              ref={claimMenuDrag}
+              render={<span />}
+              className="absolute inset-0"
+              onClick={() => setOpenMobile(true)}
+            />,
+            swipeTarget,
+          )}
+        <Drawer.Portal>
+          <Drawer.Backdrop className="fixed inset-0 z-50 bg-black/45 phone-sidebar-backdrop" />
+          <Drawer.Viewport className="fixed inset-0 z-50 flex">
+            <Drawer.Popup
+              {...props}
+              dir={dir}
+              data-sidebar="sidebar"
+              data-slot="sidebar"
+              data-mobile="true"
+              data-side={side}
+              className={cn(
+                "flex h-full w-(--sidebar-width) max-w-[calc(100%-2.75rem)] phone-sidebar flex-col bg-sidebar text-sm text-sidebar-foreground shadow-lg outline-none",
+                side === "left" ? "border-r" : "ml-auto border-l",
+              )}
+              style={MOBILE_STYLE}
+            >
+              <Drawer.Title className="sr-only">Sidebar</Drawer.Title>
+              {children}
+            </Drawer.Popup>
+          </Drawer.Viewport>
+        </Drawer.Portal>
+      </Drawer.Root>
     );
   }
 
@@ -207,7 +241,7 @@ function Sidebar({
 }
 
 function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<typeof Button>) {
-  const { toggleSidebar, isMobile, openMobile, open } = useSidebar();
+  const { toggleSidebar, isMobile, openMobile, open, setSwipeTarget } = useSidebar();
 
   return (
     <Button
@@ -216,13 +250,14 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
       data-slot="sidebar-trigger"
       variant="ghost"
       size="icon-sm"
-      className={cn(className)}
+      className={cn(isMobile && "relative", className)}
       onClick={(event) => {
         onClick?.(event);
         toggleSidebar();
       }}
       {...props}
     >
+      {isMobile ? <span ref={setSwipeTarget} className="absolute inset-0" /> : null}
       <PanelLeftIcon />
       <span className="sr-only">Toggle Sidebar</span>
     </Button>

@@ -1,4 +1,5 @@
 import { Check, ChevronDown, ChevronRight, type LucideIcon } from "lucide-react";
+import { useDeferredValue } from "react";
 
 import { cn } from "../ui/cn.ts";
 import { navigate, useSearchParam } from "./router.ts";
@@ -8,7 +9,8 @@ export const useSectionNavigation = <Id extends string>(
   mobile: boolean,
   path: (id: Id) => string,
 ) => {
-  const moreOpen = useSearchParam("more") !== null && mobile;
+  // Defer with the path in Shell so closing More never remounts the outgoing tab.
+  const moreOpen = useDeferredValue(useSearchParam("more") !== null) && mobile;
   const openMore = () => navigate(path(tab) + "?more");
   const select = (next: Id | "more") => {
     if (next === "more") openMore();

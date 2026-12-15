@@ -185,6 +185,11 @@ test("aligns server metrics as the table collapses and switches views without lo
   await page.goto(node.projectPath);
   const main = page.getByRole("main");
   const table = main.getByRole("table", { name: "Servers" });
+  await expect(main.getByRole("button", { name: "Card view" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await main.getByRole("button", { name: "Table view" }).click();
   await expect(table).toBeVisible();
   const paperRow = table
     .getByRole("row")

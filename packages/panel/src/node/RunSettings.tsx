@@ -75,7 +75,7 @@ function SliderSettings<S extends Versioned, D extends Readonly<Record<string, s
           }
         }}
       >
-        <CardHeader title={title} description={description} />
+        <CardHeader title={title} description={description} className="max-md:py-1.5" />
         <CardBody className="flex flex-col gap-4">
           <div className="flex flex-col gap-5">
             {keys.map((key) => {
@@ -83,6 +83,7 @@ function SliderSettings<S extends Versioned, D extends Readonly<Record<string, s
               const value = edit.value[key] ?? "";
               return (
                 <ResourceSlider
+                  className="max-md:sticky-resource"
                   key={key}
                   label={bound.label}
                   unit={bound.unit}
