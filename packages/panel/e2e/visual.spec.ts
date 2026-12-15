@@ -1049,14 +1049,8 @@ test("the sidebar follows horizontal swipes and lets its list scroll vertically 
   const session = await page.context().newCDPSession(page);
   const touch = touchOn(session);
   try {
-    await touch("touchStart", 5, 300);
-    for (const x of [25, 50, 80, 110]) await touch("touchMove", x, 300);
-    const opening = await boxOf(sidebar);
-    expect(opening.x).toBeLessThan(0);
-    expect(opening.x + opening.width).toBeGreaterThan(50);
-    for (const x of [150, 190, 230, 260]) await touch("touchMove", x, 300);
-    await touch("touchEnd");
-    await expect.poll(async () => (await boxOf(sidebar)).x).toBe(0);
+    await trigger.tap();
+    await expect(sidebar).toBeVisible();
     const list = sidebar.locator('[data-sidebar="content"]');
     const scrolled = await list.evaluateHandle((el) => ({
       done: new Promise<void>((resolve) =>
@@ -1077,7 +1071,11 @@ test("the sidebar follows horizontal swipes and lets its list scroll vertically 
     const menu = await boxOf(trigger);
     const y = menu.y + menu.height / 2;
     await touch("touchStart", menu.x + menu.width / 2, y);
-    for (const x of [70, 100, 140, 180, 220, 260]) await touch("touchMove", x, y);
+    for (const x of [70, 100, 140]) await touch("touchMove", x, y);
+    const opening = await boxOf(sidebar);
+    expect(opening.x).toBeLessThan(0);
+    expect(opening.x + opening.width).toBeGreaterThan(50);
+    for (const x of [180, 220, 260]) await touch("touchMove", x, y);
     await touch("touchEnd");
     await expect(sidebar).toBeVisible();
     const close = sidebar.getByRole("button", { name: "Close sidebar" });

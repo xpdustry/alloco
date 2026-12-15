@@ -150,10 +150,7 @@ function Sidebar({
   if (isMobile) {
     return (
       <Drawer.Root open={openMobile} onOpenChange={setOpenMobile} swipeDirection={side}>
-        <Drawer.SwipeArea
-          className={cn("fixed inset-y-14 z-30 w-3", side === "left" ? "left-0" : "right-0")}
-        />
-        {/* Android can reserve the screen edge for Back. The menu button is also a drag target. */}
+        {/* Keep swipe-open on the trigger so the screen edge stays free for taps, scrolling and Back. */}
         {swipeTarget &&
           createPortal(
             <Drawer.SwipeArea
