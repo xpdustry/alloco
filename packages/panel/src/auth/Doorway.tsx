@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { cn } from "../ui/cn.ts";
+import { Imprime } from "../ui/Imprime.tsx";
 import { ScreenHeading } from "../ui/Page.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 
@@ -23,12 +24,14 @@ export function Doorway({
             wide ? "sm:max-w-lg" : "sm:max-w-sm",
           )}
         >
-          <header className="flex min-h-26 flex-col justify-center gap-2 border-b lake-header px-5 pt-4 pb-3 sm:px-6">
-            <AllocoLogo open />
-            <ScreenHeading standalone className="text-xl">
-              {title}
-            </ScreenHeading>
-          </header>
+          <Imprime>
+            <header className="flex min-h-26 flex-col justify-center gap-2 border-b px-5 pt-4 pb-3 sm:px-6">
+              <AllocoLogo open />
+              <ScreenHeading standalone className="text-xl">
+                {title}
+              </ScreenHeading>
+            </header>
+          </Imprime>
           <div className="p-5 sm:p-6 pointer-coarse:[&_[data-slot=input-group]]:h-11 pointer-coarse:[&_[data-slot=input-group]_button]:size-10 pointer-coarse:[&_[data-slot=input]]:h-11 pointer-coarse:[&_button[type=submit]]:h-11">
             {children}
           </div>

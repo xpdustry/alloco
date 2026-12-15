@@ -12,6 +12,7 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
 import { Field, Input } from "../ui/Field.tsx";
+import { Imprime } from "../ui/Imprime.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ScreenHeading } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -219,12 +220,11 @@ export function AcceptInvite() {
   return (
     <div className="mx-auto w-full max-w-lg md:py-16">
       <Card className="p-4 max-md:mobile-section sm:p-6">
-        <ScreenHeading
-          standalone
-          className="-mx-4 -mt-4 mb-4 flex min-h-20 items-center border-b lake-header px-4 text-xl sm:-mx-6 sm:-mt-6 sm:px-6"
-        >
-          You're invited
-        </ScreenHeading>
+        <Imprime className="-mx-4 -mt-4 mb-4 border-b sm:-mx-6 sm:-mt-6">
+          <ScreenHeading standalone className="flex min-h-20 items-center px-4 text-xl sm:px-6">
+            You're invited
+          </ScreenHeading>
+        </Imprime>
         <WithInvite code={code}>
           {(preview) => (
             <>

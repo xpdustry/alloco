@@ -336,7 +336,7 @@ describe("Desktop Fleet Home", () => {
     document.body.innerHTML = "";
   });
 
-  it("renders the compact Imprime header instead of lake-header, tinted project icons, and card/list views", async () => {
+  it("renders the compact Imprimé header, tinted project icons, and card/list views", async () => {
     const view = await mountDesktopHome({ allowed: ["project.create", "unit.create"] });
     await view.until(() => {
       expect(view.host.textContent).toContain("xpdustry");
@@ -347,7 +347,6 @@ describe("Desktop Fleet Home", () => {
     const imprime = view.host.querySelector('[data-slot="imprime"]');
     expect(imprime).not.toBeNull();
     expect(imprime?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
-    expect(view.host.querySelector(".lake-header")).toBeNull();
     expect(view.host.querySelector("h1[data-page-heading]")?.textContent).toBe("xpdustry");
 
     // Suggested tinted project icons render without saved localStorage overrides

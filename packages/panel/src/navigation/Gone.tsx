@@ -1,5 +1,6 @@
 import { ArrowLeft } from "lucide-react";
 
+import { ImprimeZero } from "../ui/Imprime.tsx";
 import { ScreenHeading } from "../ui/Page.tsx";
 import { Link } from "./Link.tsx";
 
@@ -16,9 +17,10 @@ export function Gone({
     <div className="flex min-h-svh flex-1 flex-col items-center justify-center py-8 text-center in-[main]:min-h-0">
       <div
         aria-hidden
-        className="w-full pb-20 text-7xl font-extrabold font-heading tracking-tighter text-brand lost-lake sm:text-8xl"
+        className="text-7xl font-extrabold font-heading tracking-tighter text-brand sm:text-8xl"
       >
-        404
+        4<ImprimeZero />
+        <span className="hidden forced-colors:inline">0</span>4
       </div>
       <div className="mt-4 max-w-md px-6">
         <ScreenHeading className="text-xl wrap-anywhere">

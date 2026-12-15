@@ -92,6 +92,27 @@ function Slice({ cut }: { readonly cut: Cut }) {
   );
 }
 
+/** A ring of the same four quarter cuts for the zero in 404. */
+export function ImprimeZero() {
+  return (
+    <svg
+      aria-hidden="true"
+      focusable="false"
+      viewBox="-50 -50 100 100"
+      width="1cap"
+      height="1cap"
+      className="mx-1 inline-block -rotate-6 align-baseline forced-colors:hidden"
+    >
+      {(["mid", "deep", "light", "shade"] as const).map((dye, index) => (
+        <g key={dye} transform={`rotate(${index * 90})`}>
+          <Slice cut={[1, 1, 48, 0, dye, 5, index % 2 === 0]} />
+        </g>
+      ))}
+      <circle r="23" fill="var(--background)" />
+    </svg>
+  );
+}
+
 /** Decorative header. Descendants supply all the information, including project identity. */
 export function Imprime({
   project,

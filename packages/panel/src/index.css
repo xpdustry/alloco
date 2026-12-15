@@ -360,29 +360,6 @@
   padding-top: calc(0.75rem + env(safe-area-inset-top));
 }
 
-/* Lac aux Caïmans, Yamoussoukro. Keep the reflection in view as the header narrows. */
-@utility lost-lake {
-  image-rendering: pixelated;
-  background:
-    linear-gradient(to bottom, var(--background), transparent 60%, var(--background)),
-    url("./home/lac-aux-caimans.png") 74% center / cover;
-}
-@utility lake-header {
-  background-color: var(--sidebar);
-  background-image:
-    linear-gradient(
-      to right,
-      var(--sidebar) 12%,
-      color-mix(in srgb, var(--sidebar) 82%, transparent) max(10.75rem, 26%),
-      transparent max(14.5rem, 68%)
-    ),
-    url("./home/lac-aux-caimans.png");
-  background-size: cover;
-  background-position: 73% center;
-  @media (width < 40rem) {
-    background-position: 74.5% center;
-  }
-}
 @utility grid-cols-roles {
   grid-template-columns: minmax(0, 1fr) 11rem auto;
 }
