@@ -1,4 +1,3 @@
-import { Collapsible } from "@base-ui/react/collapsible";
 import { useQuery } from "@tanstack/react-query";
 import { Command } from "lucide-react";
 import {
@@ -27,6 +26,7 @@ import { ProjectPage } from "../projects/ProjectPage.tsx";
 import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { Announcer } from "../ui/Announcer.tsx";
 import { cn } from "../ui/cn.ts";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { focusPageHeading } from "../ui/Page.tsx";
@@ -310,11 +310,11 @@ function MobileLiveNotice() {
   const [last, setLast] = useState(live);
   if (cut && last !== live) setLast(live);
   return (
-    <Collapsible.Root open={cut && shown} className="shrink-0">
-      <Collapsible.Panel className="flex collapsible-panel flex-col">
+    <Disclosure.Root open={cut && shown} className="shrink-0">
+      <Disclosure.Panel className="flex flex-col">
         {last.state === "live" ? null : <LivePill state={last.state} since={last.since} />}
-      </Collapsible.Panel>
-    </Collapsible.Root>
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }
 

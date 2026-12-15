@@ -37,12 +37,18 @@ const spacesOf = (draft: Draft) => ({
   token: SPACE.test(draft.token) ? "The access token cannot contain spaces." : null,
 });
 
-/** Why the draft cannot be saved: spaces first, then what is missing; a token is required until one is stored. */
-const problemOf = (draft: Draft, stored: boolean): string | null => {
+/**
+ * Why the draft cannot be saved: spaces first, then what is missing (a token is required until one
+ * is stored), then nothing new, as a save that changes nothing only bumps the revision.
+ */
+const problemOf = (draft: Draft, credential: Credential): string | null => {
   const spaces = spacesOf(draft);
   if (spaces.username !== null || spaces.token !== null) return spaces.username ?? spaces.token;
   if (draft.username.trim() === "") return "Enter the Docker Hub username.";
-  if (!stored && draft.token === "") return "Enter an access token.";
+  if (!credential.hasCredential && draft.token === "") return "Enter an access token.";
+  if (draft.username.trim() === credential.username && draft.token === "") {
+    return "Nothing changed yet.";
+  }
   return null;
 };
 
@@ -58,7 +64,7 @@ function CredentialDialog({
   const stored = credential.hasCredential;
   const save = useUpdateDockerHub("Docker Hub account saved");
   const edit = useEdit(credential, draftOf);
-  const problem = problemOf(edit.value, stored);
+  const problem = problemOf(edit.value, edit.base);
   const spaces = spacesOf(edit.value);
   return (
     <FormDialog
@@ -169,22 +175,27 @@ function Account({
         title="Docker Hub"
         description="Used for docker.io pulls when the organisation has no matching registry."
         actions={
-          <>
+          <span className="inline-flex gap-2">
             {set ? (
-              <GatedButton gate={gate} size="sm" variant="ghost" onClick={() => setOpen("remove")}>
+              <GatedButton
+                gate={gate}
+                size="toolbar"
+                variant="ghost"
+                onClick={() => setOpen("remove")}
+              >
                 Remove
               </GatedButton>
             ) : null}
             <GatedButton
               gate={gate}
-              size="sm"
+              size="toolbar"
               variant={set ? "outline" : "default"}
               onClick={() => setOpen("edit")}
             >
               <Icon name={set ? "edit" : "plus"} />
               {set ? "Edit" : "Add account"}
             </GatedButton>
-          </>
+          </span>
         }
       />
       <CardBody>

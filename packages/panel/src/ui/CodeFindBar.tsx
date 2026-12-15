@@ -1,9 +1,10 @@
 import { CaseSensitive, ChevronDown, ChevronRight, ChevronUp, Regex, X } from "lucide-react";
-import type { KeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent, ReactElement, ReactNode } from "react";
 
 import { Button } from "./Button.tsx";
 import { cn } from "./cn.ts";
 import { findKeyAction, type FindAction } from "./codeSearch.ts";
+import { Disclosure } from "./Disclosure.tsx";
 import { Input } from "./Field.tsx";
 import { Kbd } from "./shadcn/kbd.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -32,16 +33,15 @@ function BarButton({
   hint,
   pressed,
   className,
-  onClick,
   children,
+  ...action
 }: {
   readonly label: string;
   readonly hint?: string;
   readonly pressed?: boolean;
   readonly className?: string;
-  readonly onClick: () => void;
   readonly children: ReactNode;
-}) {
+} & ({ readonly onClick: () => void } | { readonly render: ReactElement })) {
   return (
     <Tooltip
       className={className}
@@ -60,7 +60,7 @@ function BarButton({
         className="text-muted-foreground hover:text-foreground aria-pressed:border-ring/60 aria-pressed:bg-accent aria-pressed:text-foreground"
         // Keep focus in the find input so pressing Enter continues stepping through matches.
         onMouseDown={(event) => event.preventDefault()}
-        onClick={onClick}
+        {...action}
       >
         {children}
       </Button>
@@ -93,11 +93,15 @@ export function CodeFindBar({
     else onAction(action);
   };
   return (
-    <div
+    <Disclosure.Root
+      open={replacing}
+      onOpenChange={(next) => {
+        if (next !== replacing) onAction("toggleReplace");
+      }}
       role="search"
       aria-label="Find in text"
       // Always sits above the editor's first lines so it never hides a selected match.
-      className="order-first flex shrink-0 flex-col gap-1 border-b bg-popover p-1.5 font-sans text-popover-foreground"
+      className="order-first flex shrink-0 flex-col border-b bg-popover p-1.5 font-sans text-popover-foreground"
     >
       <div className="flex flex-wrap items-center gap-1 max-md:gap-x-0">
         <div className="relative min-w-0 flex-1 @max-md:basis-full">
@@ -131,7 +135,7 @@ export function CodeFindBar({
             <BarButton
               label={replacing ? "Hide replace" : "Show replace"}
               hint="Ctrl+H"
-              onClick={() => onAction("toggleReplace")}
+              render={<Disclosure.Trigger />}
             >
               <ChevronRight
                 className={cn("motion-safe:transition-transform", replacing && "rotate-90")}
@@ -170,8 +174,8 @@ export function CodeFindBar({
           </BarButton>
         </div>
       </div>
-      {replacing ? (
-        <div className="flex items-center gap-1">
+      <Disclosure.Panel>
+        <div className="flex items-center gap-1 py-1">
           <Input
             aria-label="Replace"
             placeholder="Replace"
@@ -189,7 +193,7 @@ export function CodeFindBar({
             All
           </Button>
         </div>
-      ) : null}
-    </div>
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }

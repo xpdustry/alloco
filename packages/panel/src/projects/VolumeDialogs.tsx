@@ -123,6 +123,7 @@ function OwnerFields({
   const auto = uid.trim() === "" && gid.trim() === "";
   return (
     <Advanced
+      invalid={invalid}
       className="sm:col-span-3"
       summary={auto ? "auto (matches first server)" : `owner ${uid}:${gid}`}
     >

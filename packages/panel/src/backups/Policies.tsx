@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
@@ -16,6 +16,7 @@ import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -60,9 +61,13 @@ interface Saved {
 
 const sameTiers = (a: Tiers, b: Tiers) => JSON.stringify(a) === JSON.stringify(b);
 
+/** The contract's `Name`: trimmed, 1 to 64 characters. */
+const MAX_NAME = 64;
+
 const nameProblem = (name: string, others: ReadonlyArray<Policy>) => {
   const trimmed = name.trim();
   if (trimmed === "") return "Enter a policy name.";
+  if (trimmed.length > MAX_NAME) return `Keep the name to ${MAX_NAME} characters.`;
   return others.some((other) => other.name === trimmed)
     ? "A policy with this name already exists."
     : null;
@@ -226,6 +231,7 @@ function Editor({
     policy,
   );
   const problem = nameProblem(draft.name, others);
+  const shownProblem = draft.name === initial.name ? null : problem;
   const stale = policy !== null && base !== policy.revision;
   const destination = destinationIn(draft.destination);
   const ready = readyToSave({
@@ -245,18 +251,17 @@ function Editor({
       }}
     >
       <StaleDraft stale={stale} onRestart={restart} />
-      <Field
-        label="Name"
-        className="sm:max-w-sm"
-        error={draft.name === initial.name ? null : problem}
-      >
+      <Field label="Name" className="sm:max-w-sm" error={shownProblem}>
         {(id, note) => (
           <Input
             id={id}
             autoFocus={isNew}
             disabled={!canEdit}
             value={draft.name}
-            placeholder="nightly"
+            maxLength={MAX_NAME}
+            // An emptied name would otherwise read as the one it replaces.
+            placeholder={isNew ? "nightly" : undefined}
+            aria-invalid={shownProblem !== null || undefined}
             aria-describedby={note}
             onChange={(event) => edit({ ...draft, name: event.target.value })}
           />
@@ -379,7 +384,7 @@ function Summary({ policy }: { readonly policy: Policy }) {
   return (
     <div className="min-w-0 flex-1">
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm">
-        <span className="font-medium">{policy.name}</span>
+        <span className="min-w-0 font-medium wrap-anywhere">{policy.name}</span>
         <span className="text-muted-foreground">{summaryOf(policy.tiers)}</span>
       </div>
       <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -415,7 +420,7 @@ function PolicyRow({
   others,
   open,
   canEdit,
-  onToggle,
+  onOpenChange,
   onDelete,
 }: {
   readonly org: string;
@@ -423,37 +428,45 @@ function PolicyRow({
   readonly others: ReadonlyArray<Policy>;
   readonly open: boolean;
   readonly canEdit: boolean;
-  readonly onToggle: () => void;
+  readonly onOpenChange: (next: boolean) => void;
   readonly onDelete: (() => void) | null;
 }) {
+  const trigger = useRef<HTMLButtonElement>(null);
   return (
-    <li className={cn(open && "bg-muted/25")}>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={onToggle}
+    <Disclosure.Root
+      render={<li />}
+      open={open}
+      onOpenChange={onOpenChange}
+      className={cn(open && "bg-muted/25")}
+    >
+      <Disclosure.Trigger
+        ref={trigger}
         className="flex w-full items-center gap-3 px-4 py-3 text-left focus-ring-inset transition-colors hover:bg-accent/40"
       >
         <Summary policy={policy} />
         <Icon
           name="chevronDown"
           className={cn(
-            "shrink-0 text-muted-foreground transition-transform",
+            "shrink-0 text-muted-foreground motion-safe:transition-transform",
             open && "rotate-180",
           )}
         />
-      </button>
-      {open ? (
+      </Disclosure.Trigger>
+      <Disclosure.Panel>
         <PolicyEditor
           org={org}
           policy={policy}
           others={others}
           canEdit={canEdit}
-          onClose={onToggle}
+          onClose={() => {
+            if (trigger.current?.getAttribute("aria-expanded") !== "true") return;
+            trigger.current.focus({ preventScroll: true });
+            onOpenChange(false);
+          }}
           onDelete={onDelete}
         />
-      ) : null}
-    </li>
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }
 
@@ -590,7 +603,10 @@ export function BackupPolicies({ org }: { readonly org: string }) {
                 others={othersOf(policy)}
                 open={open === policy.id}
                 canEdit={editing.allowed}
-                onToggle={() => openRow(open === policy.id ? null : policy.id)}
+                onOpenChange={(next) => {
+                  if (next) openRow(policy.id);
+                  else if (open === policy.id) openRow(null);
+                }}
                 onDelete={removing.allowed ? () => setDeleting(policy) : null}
               />
             ))}

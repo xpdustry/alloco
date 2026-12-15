@@ -105,6 +105,27 @@ the sort order stable as readings arrive.
 Preserve the distinction between changing servers and going Back. Switching servers in Console
 keeps Console and drops the old run selection. Back can restore the exact prior URL.
 
+## Open, reveal and dismiss
+
+Use [FormSurface](src/ui/FormSurface.tsx) for a single submit action and
+[Dialog](src/ui/Dialog.tsx) for other tasks. They choose the surface when it opens. The
+same form keeps its draft, focus and scroll position when the device rotates. On phones,
+[BottomSheet](src/ui/BottomSheet.tsx) owns swipe dismissal, keyboard clearance and safe
+areas. Jump and global Search use its search size so the input stays put on handoff.
+Keep destructive decisions in [ConfirmDialog](src/ui/ConfirmDialog.tsx) and long log
+readers in [LogSheet](src/ui/LogSheet.tsx) to use the full screen height.
+
+Use [Disclosure](src/ui/Disclosure.tsx) for inline detail. Keep its Trigger and Panel in
+the tree, with padding inside the Panel. The panel animates both ways and respects
+reduced motion. Keep action buttons and links separate from the trigger. Where a whole
+row opens, test its empty space as well as its caption. Keep drafts above the panel or
+use `keepMounted`, and reveal errors before asking someone to correct them.
+
+The panel lint rules catch direct primitive imports and hand-built replacements. Use
+`checkTaskSurface` in browser tests for dialog and sheet geometry, focus and input size.
+Exercise both motion settings, dismissal with a pending change, and Escape from a filter
+with text before Escape from its host.
+
 ## Compact controls and console continuity
 
 Group compact actions in [Toolbar](src/ui/Toolbar.tsx). Each button inside uses
@@ -141,4 +162,5 @@ pnpm --filter @alloco/panel gen:api
 pnpm typecheck:panel
 pnpm exec vitest run packages/panel/src
 pnpm build:panel
+pnpm test:e2e
 ```

@@ -1,7 +1,7 @@
-import { Collapsible } from "@base-ui/react/collapsible";
 import { useState, type ReactNode } from "react";
 
 import { cn } from "../ui/cn.ts";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { Icon } from "../ui/Icons.tsx";
 
 export function Advanced({
@@ -18,22 +18,26 @@ export function Advanced({
   readonly invalid?: boolean;
   readonly children: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(defaultOpen || invalid);
   return (
-    <Collapsible.Root
+    <Disclosure.Root
       open={open || invalid}
-      onOpenChange={setOpen}
-      className={cn("flex min-w-0 flex-col gap-3", className)}
+      onOpenChange={(next) => {
+        if (next || !invalid) setOpen(next);
+      }}
+      className={cn("flex min-w-0 flex-col", className)}
     >
-      <Collapsible.Trigger className="group touch-target flex min-h-8 w-full items-center gap-2 rounded-md text-left text-xs text-muted-foreground focus-ring hover:text-foreground max-md:min-h-10">
+      <Disclosure.Trigger className="group touch-target flex min-h-8 w-full items-center gap-2 rounded-md text-left text-xs text-muted-foreground focus-ring hover:text-foreground max-md:min-h-10">
         <Icon
           name="chevronRight"
-          className="size-3.5 shrink-0 transition-transform group-data-[panel-open]:rotate-90"
+          className="size-3.5 shrink-0 group-data-[panel-open]:rotate-90 motion-safe:transition-transform"
         />
         <span className="font-medium">Advanced</span>
         <span className="min-w-0 truncate font-mono text-muted-foreground">{summary}</span>
-      </Collapsible.Trigger>
-      <Collapsible.Panel className="grid gap-4 sm:grid-cols-3">{children}</Collapsible.Panel>
-    </Collapsible.Root>
+      </Disclosure.Trigger>
+      <Disclosure.Panel>
+        <div className="grid gap-4 pt-3 pb-1 sm:grid-cols-3">{children}</div>
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }

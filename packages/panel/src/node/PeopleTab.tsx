@@ -45,6 +45,16 @@ interface AskProps {
 
 const USERNAME = /^[a-z0-9][a-z0-9._-]{1,31}$/u;
 
+/** What is wrong with a username typed so far, said so it can be fixed without the rules in sight; one still too short to save is only unfinished. */
+const usernameProblem = (name: string): string | null => {
+  if (name === "" || USERNAME.test(name)) return null;
+  if (/[A-Z]/u.test(name)) return "Use lowercase letters only.";
+  if (!/^[a-z0-9]/u.test(name)) return "Start with a letter or number.";
+  if (/[^a-z0-9._-]/u.test(name))
+    return "Use only letters, numbers, dots, hyphens, or underscores.";
+  return name.length > 32 ? "Use at most 32 characters." : null;
+};
+
 function PasswordField({
   label,
   value,
@@ -109,7 +119,7 @@ function CreatePersonDialog({ onClose }: { readonly onClose: () => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const name = username.trim();
-  const badName = name !== "" && !USERNAME.test(name);
+  const nameProblem = usernameProblem(name);
   const ready = USERNAME.test(name) && password.length >= MIN_PASSWORD;
   return (
     <Dialog
@@ -139,7 +149,7 @@ function CreatePersonDialog({ onClose }: { readonly onClose: () => void }) {
         <Field
           label="Username"
           hint="2 to 32 lowercase letters, numbers, dots, hyphens, or underscores. Must start with a letter or number."
-          error={badName ? "Enter a valid username." : null}
+          error={nameProblem}
         >
           {(id, hint) => (
             <Input
@@ -147,7 +157,7 @@ function CreatePersonDialog({ onClose }: { readonly onClose: () => void }) {
               data-autofocus
               autoComplete="off"
               aria-describedby={hint}
-              aria-invalid={badName || undefined}
+              aria-invalid={nameProblem !== null || undefined}
               value={username}
               onChange={(event) => setUsername(event.target.value)}
             />

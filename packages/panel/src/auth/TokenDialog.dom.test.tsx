@@ -103,7 +103,9 @@ const open = async ({
   node = ME.node,
   orgRoles = [],
   nodeRoles = [],
+  refuse = false,
 }: {
+  readonly refuse?: boolean;
   readonly org?: string | null;
   readonly node?: Schemas["Me"]["node"];
   readonly orgRoles?: ReadonlyArray<Schemas["Role"]>;
@@ -127,6 +129,9 @@ const open = async ({
     if (path === "/v1/node/roles") return json({ cursor: "c1", roles: nodeRoles });
     if (path === "/v1/me/tokens" && request.method === "POST") {
       minted.push(await request.json());
+      if (refuse) {
+        return json({ title: "Conflict", status: 409, detail: "The token was refused." }, 409);
+      }
       return json({ token: {}, secret: "alloco_secret" });
     }
     if (path === "/v1/checks") {
@@ -272,6 +277,25 @@ describe("New token", () => {
     const minted = await dialog.create();
     expect(minted?.["grants"]).toHaveLength(7);
     expect(minted?.["grants"]).toContainEqual({ scope: "node", category: "node", level: "read" });
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("starts at a name capped where the server stops, and shows a refusal below the fold", async () => {
+    const scrolled: Array<Element> = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      scrolled.push(this);
+    });
+    const dialog = await open({ refuse: true });
+    const name = document.body.querySelector<HTMLInputElement>("input");
+    await until(() => expect(document.activeElement).toBe(name));
+    expect(name?.maxLength).toBe(64);
+    await dialog.named("laptop");
+    await dialog.create();
+    await until(() => expect(document.body.textContent).toContain("The token was refused."));
+    expect(scrolled.some((each) => each.textContent?.includes("The token was refused."))).toBe(
+      true,
+    );
+    vi.restoreAllMocks();
     await act(async () => dialog.root.unmount());
   });
 

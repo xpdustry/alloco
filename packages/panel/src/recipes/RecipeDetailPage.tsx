@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
@@ -26,8 +26,8 @@ import { FormDialog } from "../org/FormDialog.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
-import { cn } from "../ui/cn.ts";
 import { CodeArea, isSaveShortcut } from "../ui/CodeArea.tsx";
+import type { CodeHandle } from "../ui/CodeMirrorEditor.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Field, Input, Textarea } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -44,14 +44,8 @@ import { Time } from "../ui/Time.tsx";
 import { CreateRecipeDialog } from "./CreateRecipe.tsx";
 import { DeleteRecipeDialog } from "./DeleteRecipe.tsx";
 import { DeployButton, DeployNotice, useDeploy } from "./Deploy.tsx";
-import {
-  countsOf,
-  diffLines,
-  finalNewlineChange,
-  lineKey,
-  partsOf,
-  type DiffLine,
-} from "./diff.ts";
+import { countsOf, diffLines, finalNewlineChange } from "./diff.ts";
+import { DiffLines } from "./DiffLines.tsx";
 import {
   baseOf,
   editYaml,
@@ -190,6 +184,9 @@ function YamlCard({ recipe, edit, gate, onEdit }: YamlProps) {
   const behind = isBehind(edit, recipe);
   const problem = edit === null ? null : yamlProblemOf(yaml, edit.base);
   const [reset, setReset] = useState(false);
+  // Reset leaves with the edit: hand focus to the editor rather than the page.
+  const editor = useRef<CodeHandle>(null);
+  const problemId = useId();
   const save = () => {
     if (edit === null || behind || problem !== null || update.isPending) return;
     const sent = yamlUpdateOf(edit, recipe);
@@ -242,11 +239,13 @@ function YamlCard({ recipe, edit, gate, onEdit }: YamlProps) {
             onDiscard={() => {
               setReset(false);
               onEdit(null);
+              editor.current?.focus();
             }}
           />
         ) : null}
         {problem === null ? null : (
           <p
+            id={problemId}
             role="alert"
             className="border-b px-4 py-2 text-xs wrap-anywhere text-destructive-foreground"
           >
@@ -257,7 +256,9 @@ function YamlCard({ recipe, edit, gate, onEdit }: YamlProps) {
         <CodeArea
           flush
           className="h-80 editor-plain max-md:grow md:h-136"
+          ref={editor}
           label={`YAML of ${recipe.name}`}
+          describedBy={problem === null ? undefined : problemId}
           filename="recipe.yaml"
           text={yaml}
           readOnly={!gate.allowed}
@@ -265,31 +266,6 @@ function YamlCard({ recipe, edit, gate, onEdit }: YamlProps) {
         />
       </div>
     </Card>
-  );
-}
-
-const SIGNS: Readonly<Record<DiffLine["kind"], string>> = { same: " ", removed: "-", added: "+" };
-
-const LINE_LOOKS: Readonly<Record<DiffLine["kind"], string>> = {
-  same: "",
-  removed: "bg-destructive/10 text-destructive",
-  added: "bg-success/10 text-success",
-};
-
-function DiffRow({ line }: { readonly line: DiffLine }) {
-  return (
-    <div className={cn("flex min-w-max", LINE_LOOKS[line.kind])}>
-      <span className="w-10 shrink-0 pr-2 text-right text-muted-foreground tabular-nums select-none">
-        {line.kind === "added" ? "" : line.before}
-      </span>
-      <span className="w-10 shrink-0 pr-2 text-right text-muted-foreground tabular-nums select-none">
-        {line.kind === "removed" ? "" : line.after}
-      </span>
-      <span aria-hidden className="w-4 shrink-0 select-none">
-        {SIGNS[line.kind]}
-      </span>
-      <span className="pr-4 whitespace-pre">{line.text}</span>
-    </div>
   );
 }
 
@@ -324,17 +300,7 @@ function DiffView({ before, after }: { readonly before: Revision; readonly after
             : "Only the trailing newline changed."}
         </Note>
       ) : (
-        <div className="max-h-128 overflow-auto rounded-lg border py-1 font-mono text-xs leading-5">
-          {partsOf(lines).map((part) =>
-            part.kind === "folded" ? (
-              <div key={part.start} className="bg-muted/40 px-3 py-0.5 text-muted-foreground">
-                {part.count} unchanged {part.count === 1 ? "line" : "lines"}
-              </div>
-            ) : (
-              part.lines.map((line) => <DiffRow key={lineKey(line)} line={line} />)
-            ),
-          )}
-        </div>
+        <DiffLines lines={lines} dual />
       )}
     </div>
   );
@@ -732,11 +698,13 @@ function DetailsDialog({
       }}
       onClose={onClose}
     >
-      <Field label="Name">
-        {(id) => (
+      <Field label="Name" error={trimmed === "" ? "Enter a name for this recipe." : null}>
+        {(id, note) => (
           <Input
             id={id}
             data-autofocus
+            aria-invalid={trimmed === "" || undefined}
+            aria-describedby={note}
             maxLength={MAX_NAME}
             value={name}
             onChange={(event) => setName(event.target.value)}
@@ -754,6 +722,7 @@ function DetailsDialog({
             rows={4}
             spellCheck={false}
             aria-describedby={hint}
+            aria-invalid={"problem" in parsed || undefined}
             placeholder="games:1000"
             className="font-mono"
             value={groups}

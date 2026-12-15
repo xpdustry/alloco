@@ -25,14 +25,28 @@ const resolversOf = (text: string) =>
     .map((each) => each.trim())
     .filter(Boolean);
 
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/u;
+
+/** Whether `text` spells an IPv4 or IPv6 address (with any zone), as the node reads one. */
+const isAddress = (text: string) =>
+  IPV4.test(text) ||
+  (text.includes(":") && URL.canParse(`http://[${text.replace(/%[^%]+$/u, "")}]/`));
+
+/** Why the resolvers typed cannot be saved, naming the first that is not an address. */
+const resolversProblem = (resolvers: ReadonlyArray<string>) => {
+  if (resolvers.length === 0 || resolvers.length > 4) return "List one to four resolver addresses.";
+  const wrong = resolvers.find((each) => !isAddress(each));
+  return wrong === undefined ? null : `${wrong} is not an IP address.`;
+};
+
 function ResolversForm({ settings }: { readonly settings: Schemas["DomainSettings"] }) {
   const gate = useCapability({ action: "node.settings.update", targets: {} });
   const save = useUpdateDomainSettings();
   const edit = useEdit(settings, draftOf);
   const resolvers = resolversOf(edit.value.resolvers);
-  const problem =
-    resolvers.length === 0 || resolvers.length > 4 ? "List one to four resolver addresses." : null;
+  const problem = resolversProblem(resolvers);
   const changed = !edit.moved && !same(edit.value, draftOf(edit.base));
+  const shown = same(edit.value, draftOf(edit.base)) ? null : problem;
   return (
     <Card>
       <form
@@ -53,7 +67,7 @@ function ResolversForm({ settings }: { readonly settings: Schemas["DomainSetting
           <Field
             label="Fallback DNS resolvers"
             hint="Enter one to four IP addresses to use when the zone’s nameservers are unreachable."
-            error={edit.value.resolvers === "" ? null : problem}
+            error={shown}
             className="max-w-md"
           >
             {(id, hint) => (
@@ -61,6 +75,7 @@ function ResolversForm({ settings }: { readonly settings: Schemas["DomainSetting
                 id={id}
                 className="font-mono"
                 aria-describedby={hint}
+                aria-invalid={shown !== null || undefined}
                 autoComplete="off"
                 spellCheck={false}
                 disabled={!gate.allowed}

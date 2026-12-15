@@ -31,6 +31,7 @@ import {
   type Draft,
   draftOf,
   draftProblems,
+  isChanged,
   isReady,
   isUnencrypted,
   type Kind,
@@ -322,14 +323,15 @@ function EditIntegrationDialog({
 }) {
   const update = useUpdateIntegration(org);
   const edit = useEdit(integration, draftOf);
+  const changed = isChanged(edit.base, edit.value);
   return (
     <FormDialog
       title={`Edit ${integration.name}`}
       description={COPY[integration.kind].description}
       submitLabel="Save"
       pending={update.isPending}
-      ready={isReady(edit.value, "edit") && !edit.moved}
-      blocked={blockedOf(edit.value)}
+      ready={isReady(edit.value, "edit") && changed && !edit.moved}
+      blocked={blockedOf(edit.value) ?? (changed ? null : "Nothing changed yet.")}
       error={update.error}
       onSubmit={() =>
         update.mutate(

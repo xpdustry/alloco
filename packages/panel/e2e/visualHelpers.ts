@@ -261,6 +261,50 @@ export const boxOf = async (locator: Locator) => {
   return box!;
 };
 
+/** Portals sit outside main, so route checks alone cannot catch a broken form. */
+export const checkTaskSurface = async (dialog: Locator) => {
+  await expect(dialog).toBeVisible();
+  await expect
+    .poll(() =>
+      dialog.evaluate((el) => {
+        const phone = matchMedia("(width < 48rem)").matches;
+        const rect = el.getBoundingClientRect();
+        const view = visualViewport;
+        const top = view?.offsetTop ?? 0;
+        const bottom = top + (view?.height ?? innerHeight);
+        const issues: string[] = [];
+        if (!el.contains(document.activeElement)) issues.push("focus escaped");
+        if (
+          rect.left < -1 ||
+          rect.right > innerWidth + 1 ||
+          rect.top < top - 1 ||
+          rect.bottom > bottom + 1
+        )
+          issues.push("outside viewport");
+        if (phone) {
+          if (
+            el.getAttribute("data-side") !== "bottom" ||
+            Math.abs(rect.bottom - bottom) > 1 ||
+            Math.abs(rect.width - innerWidth) > 1
+          )
+            issues.push("detached sheet");
+          for (const input of el.querySelectorAll(
+            "textarea, input:not([aria-hidden=true],[type=hidden],[type=range],[type=checkbox],[type=radio])",
+          )) {
+            if (input.getClientRects().length && parseFloat(getComputedStyle(input).fontSize) < 16)
+              issues.push("small editable text");
+          }
+        } else if (el.getAttribute("data-slot") !== "dialog-content")
+          issues.push("unexpected desktop surface");
+        for (const area of [el, ...el.querySelectorAll('[data-slot="scroll-area-viewport"]')]) {
+          if (area.scrollWidth > area.clientWidth + 1) issues.push("horizontal overflow");
+        }
+        return issues;
+      }),
+    )
+    .toEqual([]);
+};
+
 /** Simulates a mobile soft keyboard shrinking `window.visualViewport.height`, or restores it when `null`. */
 export const setSimulatedKeyboardHeight = async (page: Page, height: number | null) => {
   await page.evaluate((nextHeight) => {

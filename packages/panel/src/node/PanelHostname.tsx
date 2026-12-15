@@ -10,7 +10,7 @@ import { CardBody } from "../ui/Card.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { cloudflareOf, inZone, normalHostname } from "../units/dns.ts";
+import { cloudflareOf, inZone, isHostname, normalHostname } from "../units/dns.ts";
 import { CheckOption, IntegrationPicker } from "../units/DnsFields.tsx";
 
 interface Choice {
@@ -78,15 +78,7 @@ const zoneHint = (hostname: string, zones: Zones): ReactNode => (
   </>
 );
 
-/** The panel's hostname, and how its certificate is issued and who may reach it: a card section with its own save row. */
-export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
-  const save = useSetPanelHostname();
-  const gate = useCapability({ action: "node.settings.update", targets: {} });
-  const [hostname, setHostname] = useState(gateway.panelHostname ?? "");
-  const [integration, setIntegration] = useState(gateway.panelDnsIntegrationId ?? "");
-  const [originLock, setOriginLock] = useState(gateway.panelOriginLock);
-  const next = normalHostname(hostname);
-  const zones = useZones(next);
+const zoneOptions = (zones: Zones, integration: string) => {
   const known = zones.choices.some((choice) => choice.value === integration);
   const complete = !zones.loading && zones.failed.length === 0;
   // An integration whose zone no longer holds the hostname cannot issue for it; one not read yet stays.
@@ -95,6 +87,25 @@ export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayS
     chosen === "" || known
       ? zones.choices
       : [...zones.choices, { value: chosen, label: "Current integration" }];
+  return { chosen, choices };
+};
+
+/** The panel's hostname, and how its certificate is issued and who may reach it: a card section with its own save row. */
+export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
+  const save = useSetPanelHostname();
+  const gate = useCapability({ action: "node.settings.update", targets: {} });
+  const [hostname, setHostname] = useState(gateway.panelHostname ?? "");
+  const [integration, setIntegration] = useState(gateway.panelDnsIntegrationId ?? "");
+  const [originLock, setOriginLock] = useState(gateway.panelOriginLock);
+  const typed = normalHostname(hostname);
+  const problem =
+    typed === "" || isHostname(typed, false)
+      ? null
+      : "Use a full hostname, such as panel.example.org.";
+  // Zones, the picker and the lock follow only a hostname the node could take.
+  const next = problem === null ? typed : "";
+  const zones = useZones(next);
+  const { chosen, choices } = zoneOptions(zones, integration);
   const body: Schemas["PanelHostname"] =
     next === ""
       ? { hostname: null }
@@ -109,20 +120,23 @@ export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayS
       className="border-t"
       onSubmit={(event) => {
         event.preventDefault();
-        save.mutate(body);
+        if (gate.allowed && problem === null && !unchanged && !save.isPending) save.mutate(body);
       }}
     >
       <CardBody className="flex flex-col gap-3">
         <Field
           label="Panel hostname"
           hint="Must not be claimed by a server. Leave blank to serve the panel on loopback only."
+          error={problem}
         >
           {(id, hint) => (
             <Input
               id={id}
               className="font-mono"
               placeholder="panel.example.org"
+              disabled={!gate.allowed}
               aria-describedby={hint}
+              aria-invalid={problem !== null || undefined}
               autoComplete="off"
               spellCheck={false}
               value={hostname}
@@ -157,7 +171,7 @@ export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayS
           type="submit"
           variant="default"
           loading={save.isPending}
-          disabled={unchanged}
+          disabled={unchanged || problem !== null}
         >
           Save
         </GatedButton>

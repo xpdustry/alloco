@@ -1,4 +1,3 @@
-import { Collapsible } from "@base-ui/react/collapsible";
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -23,6 +22,7 @@ import { lookOf, useLooks, type Look } from "../projects/look.ts";
 import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { ProjectMenu } from "../projects/ProjectMenu.tsx";
 import { cn } from "../ui/cn.ts";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { followGrowth } from "../ui/followGrowth.ts";
 import { Imprime } from "../ui/Imprime.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -139,27 +139,27 @@ function IncidentStrip({
   const [showAll, setShowAll] = useState(false);
   const rest = incidents.slice(MAX_SHOWN_INCIDENTS);
   return (
-    <Collapsible.Root open={incidents.length > 0}>
-      <Collapsible.Panel render={<section aria-label="Incidents" />} className="collapsible-panel">
+    <Disclosure.Root open={incidents.length > 0}>
+      <Disclosure.Panel render={<section aria-label="Incidents" />}>
         {incidents.slice(0, MAX_SHOWN_INCIDENTS).map((incident) => (
           <IncidentRow key={incident.unit.id} org={org} incident={incident} />
         ))}
         {rest.length > 0 ? (
-          <Collapsible.Root open={showAll} onOpenChange={setShowAll}>
-            <Collapsible.Panel className="collapsible-panel">
+          <Disclosure.Root open={showAll} onOpenChange={setShowAll}>
+            <Disclosure.Panel>
               {rest.map((incident) => (
                 <IncidentRow key={incident.unit.id} org={org} incident={incident} />
               ))}
-            </Collapsible.Panel>
-            <Collapsible.Trigger className="flex min-h-10 w-full items-center justify-center gap-1.5 border-b border-attention/25 bg-attention/8 px-4 text-xs font-medium text-attention focus-ring-inset active:bg-attention/15">
+            </Disclosure.Panel>
+            <Disclosure.Trigger className="flex min-h-10 w-full items-center justify-center gap-1.5 border-b border-attention/25 bg-attention/8 px-4 text-xs font-medium text-attention focus-ring-inset active:bg-attention/15">
               {showAll
                 ? "Show fewer incidents"
                 : `Show ${rest.length} more ${rest.length === 1 ? "incident" : "incidents"}`}
-            </Collapsible.Trigger>
-          </Collapsible.Root>
+            </Disclosure.Trigger>
+          </Disclosure.Root>
         ) : null}
-      </Collapsible.Panel>
-    </Collapsible.Root>
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }
 
@@ -384,7 +384,7 @@ function ProjectRow({
   const row = useRef<HTMLLIElement>(null);
   const histories = useSampleHistories();
   return (
-    <Collapsible.Root
+    <Disclosure.Root
       render={<li ref={row} />}
       open={expanded}
       onOpenChange={(open) => {
@@ -394,7 +394,7 @@ function ProjectRow({
       className="min-w-0"
     >
       <div className={cn("transition-colors duration-200", expanded && "bg-card")}>
-        <Collapsible.Trigger className="flex min-h-15.5 w-full min-w-0 items-center gap-2.5 px-4 py-1 text-left focus-ring-inset transition-colors active:bg-accent/40 max-[23rem]:gap-1.5">
+        <Disclosure.Trigger className="flex min-h-15.5 w-full min-w-0 items-center gap-2.5 px-4 py-1 text-left focus-ring-inset transition-colors active:bg-accent/40 max-[23rem]:gap-1.5">
           <ProjectIcon look={look} className={PROJECT_ICON} />
           <div className="grid min-w-0 flex-1 gap-1">
             <ProjectName name={project.name} needle={needle} pinned={pinned} />
@@ -408,13 +408,10 @@ function ProjectRow({
               expanded && "rotate-180",
             )}
           />
-        </Collapsible.Trigger>
+        </Disclosure.Trigger>
         <ProjectFailure summary={summary} className="px-4 pb-3" />
       </div>
-      <Collapsible.Panel
-        id={`project-panel-${project.id}`}
-        className="collapsible-panel bg-background"
-      >
+      <Disclosure.Panel id={`project-panel-${project.id}`} className="bg-background">
         <div className="divide-y divide-border/64 border-t">
           <div className="flex follow-in items-center pr-1.5" style={followAt(0)}>
             <Link
@@ -440,8 +437,8 @@ function ProjectRow({
             );
           })}
         </div>
-      </Collapsible.Panel>
-    </Collapsible.Root>
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }
 

@@ -1,4 +1,3 @@
-import { Collapsible } from "@base-ui/react/collapsible";
 import {
   Archive,
   ArrowRight,
@@ -31,6 +30,7 @@ import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { cn } from "../ui/cn.ts";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { dayHeading, Time, useNow } from "../ui/Time.tsx";
@@ -304,7 +304,7 @@ const BOX = "relative rounded-lg px-3 py-2";
 function OperationRow({ operation, ...props }: RowProps & { readonly operation: string }) {
   const [open, setOpen] = useState(false);
   return (
-    <Collapsible.Root open={open} onOpenChange={setOpen}>
+    <Disclosure.Root open={open} onOpenChange={setOpen}>
       <div
         className={cn(
           BOX,
@@ -318,18 +318,18 @@ function OperationRow({ operation, ...props }: RowProps & { readonly operation: 
           />
         ) : null}
         <Line {...props} cue={open ? "open" : "closed"} />
-        <Collapsible.Trigger
+        <Disclosure.Trigger
           data-row
           aria-label={`${sentenceText(props.entry, props.units, props.here)}, details`}
           className="absolute inset-0 z-1 cursor-pointer rounded-lg outline-none"
         />
       </div>
-      <Collapsible.Panel className="collapsible-panel">
+      <Disclosure.Panel>
         <div className="pr-3 pb-1 pl-6.5">
           <OperationDetail operation={operation} timeline />
         </div>
-      </Collapsible.Panel>
-    </Collapsible.Root>
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }
 

@@ -20,7 +20,7 @@ export function CardLinkHeader({
       <span className="text-xs font-medium text-muted-foreground group-hover/head:text-foreground">
         View all
       </span>
-      <ChevronRight className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover/head:translate-x-0.5 group-hover/head:text-foreground" />
+      <ChevronRight className="size-3.5 shrink-0 text-muted-foreground group-hover/head:translate-x-0.5 group-hover/head:text-foreground motion-safe:transition-transform" />
     </Link>
   );
 }

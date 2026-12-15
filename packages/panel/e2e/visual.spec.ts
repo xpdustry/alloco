@@ -15,6 +15,7 @@ import {
   boxOf,
   checkSection,
   isCompactViewport,
+  checkTaskSurface,
   seededPlaces,
   setSimulatedKeyboardHeight,
   test,
@@ -176,6 +177,54 @@ test("opens a game from the whole source row and keeps edits on reselect @mobile
   await expect(name).toHaveValue("skyblock");
 });
 
+test("aligns role holders across different actions and keeps those actions independent @mobile", async ({
+  page,
+  isMobile,
+}) => {
+  const { orgPath } = await seededPlaces(page);
+  await page.route("**/v1/orgs/*/roles", async (route) => {
+    const response = await route.fetch();
+    const json = (await response.json()) as { roles: Schemas["Role"][] };
+    const viewer = json.roles.find((role) => role.name === "Viewer");
+    if (!viewer) throw new Error("Missing Viewer");
+    json.roles.push({
+      ...viewer,
+      id: "rol_00000000000000000000000029",
+      name: "QA",
+      builtIn: false,
+      holders: 0,
+    });
+    await route.fulfill({ response, json });
+  });
+  await page.setViewportSize(isMobile ? { width: 320, height: 710 } : { width: 1160, height: 840 });
+  await page.goto(orgPath + "/roles");
+  const toggle = page.getByRole("button", { name: "Permissions for QA" });
+  await expect(toggle).toBeVisible();
+  await waitUntilSettled(page);
+  const holders = page.locator("[data-role-holders]:visible");
+  if (isMobile) await expect(holders).toHaveCount(0);
+  else {
+    const columns = await holders.evaluateAll((items) =>
+      items.map((el) => el.getBoundingClientRect().left),
+    );
+    expect(columns.length).toBeGreaterThan(1);
+    expect(Math.max(...columns) - Math.min(...columns)).toBeLessThan(1);
+  }
+  const menu = page.getByRole("button", { name: "Actions for QA" });
+  await menu.click();
+  await expect(page.getByRole("menuitem", { name: "Rename" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    page.getByText("Changes apply immediately to everyone with this role."),
+  ).toBeVisible();
+  await toggle.press("Space");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await assertCleanLayout(page, "mixed roles");
+});
+
 test("opens Advanced across the full width of the build dialog @mobile", async ({
   page,
   isMobile,
@@ -184,8 +233,7 @@ test("opens Advanced across the full width of the build dialog @mobile", async (
   await page.goto(`${projectPath}/builds`);
   await page.getByRole("button", { name: "New build", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "New build" });
-  await expect(dialog).toHaveAttribute("data-slot", isMobile ? "sheet-content" : "dialog-content");
-  if (isMobile) await expect(dialog).toHaveAttribute("data-side", "bottom");
+  await checkTaskSurface(dialog);
   const repo = dialog.getByRole("textbox", { name: "Public repository" });
   const advanced = dialog.getByRole("button", { name: /^Advanced/u });
   await expect(advanced).toBeVisible();
@@ -195,6 +243,10 @@ test("opens Advanced across the full width of the build dialog @mobile", async (
   expect(Math.abs(a.x + a.width - r.x - r.width)).toBeLessThanOrEqual(1);
   await page.mouse.click(r.x + r.width - 6, a.y + a.height / 2);
   await expect(advanced).toHaveAttribute("aria-expanded", "true");
+  await expect(dialog.locator('[data-slot="disclosure-panel"]').first()).toHaveCSS(
+    "transition-duration",
+    "0s",
+  );
   const close = dialog.getByRole("button", { name: "Close", exact: true });
   if (isMobile) {
     const box = await boxOf(close);
@@ -1015,6 +1067,7 @@ test("phone forms meet the keyboard, reveal the focused field and dismiss by swi
   await expect(input).toBeFocused();
   await input.fill("pvp-friends");
   await setSimulatedKeyboardHeight(page, 380);
+  await checkTaskSurface(dialog);
   const box = await boxOf(dialog);
   expect([box.x, box.width, box.y + box.height]).toEqual([0, 320, 380]);
   const action = await boxOf(dialog.getByRole("button", { name: "Create project" }));
@@ -1055,6 +1108,7 @@ test("phone forms meet the keyboard, reveal the focused field and dismiss by swi
   await expect(filter).toBeVisible();
   await filter.focus();
   await setSimulatedKeyboardHeight(page, 320);
+  await checkTaskSurface(invite);
   const submit = invite.getByRole("button", { name: "Create invite link", exact: true });
   await expect
     .poll(async () => {
@@ -1110,6 +1164,43 @@ test("scrolling over the CPU slider preserves the budget @mobile", async ({ page
 
 test.describe("in motion", () => {
   test.use({ reducedMotion: "no-preference" });
+
+  test("animates Advanced in both directions @mobile", async ({ page }) => {
+    const { projectPath } = await seededPlaces(page);
+    await page.goto(projectPath + "/builds");
+    await page.getByRole("button", { name: "New build", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New build" });
+    const trigger = dialog.getByRole("button", { name: /^Advanced/u });
+    // Observe real intermediate heights. Measuring just a duration would miss an
+    // unmounted closing panel or a jump from zero straight to the final size.
+    await dialog.evaluate((el) => {
+      el.addEventListener("transitionrun", (event) => {
+        if (!(event instanceof TransitionEvent) || event.propertyName !== "height") return;
+        const panel = event.target;
+        if (!(panel instanceof HTMLElement) || panel.dataset["slot"] !== "disclosure-panel") return;
+        const transition = panel
+          .getAnimations()
+          .find((a) => a instanceof CSSTransition && a.transitionProperty === "height");
+        if (!transition?.effect) return;
+        transition.currentTime = Number(transition.effect.getTiming().duration) / 2;
+        const h = panel.getBoundingClientRect().height;
+        if (h > 0 && h < panel.scrollHeight)
+          el.setAttribute(
+            panel.hasAttribute("data-ending-style") ? "data-collapsing" : "data-expanding",
+            "true",
+          );
+      });
+    });
+    await trigger.click();
+    await expect(dialog).toHaveAttribute("data-expanding", "true");
+    const panel = dialog.locator('[data-slot="disclosure-panel"]');
+    await panel.evaluate((el) =>
+      Promise.all(el.getAnimations().map((a) => a.finished)).then(() => undefined),
+    );
+    await trigger.click();
+    await expect(dialog).toHaveAttribute("data-collapsing", "true");
+    await expect(panel).toHaveCount(0);
+  });
 
   test("scrolls a project's servers into view as they open @mobile", async ({ page }) => {
     test.skip(!isCompactViewport(page), "desktop projects do not unfold");
@@ -1249,23 +1340,50 @@ test("scrolls a footerless phone sheet to the screen edge with the keyboard @mob
   await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
 });
 
+test("keeps Jump open through rotation and clears its query before closing @mobile", async ({
+  page,
+}) => {
+  test.skip(!isCompactViewport(page), "starts from the phone dock");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Jump to server" }).click();
+  const jump = page.getByRole("dialog", { name: "Jump to server" });
+  await checkTaskSurface(jump);
+  const field = jump.getByRole("textbox");
+  await expect(field).toBeFocused();
+  await field.fill("paper");
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("paper");
+  await field.press("Escape");
+  await expect(field).toHaveValue("");
+  await expect(field).toBeFocused();
+  await field.press("Escape");
+  await expect(jump).toBeHidden();
+  await expect(page.locator("header").getByRole("button", { name: /Search/u })).toBeFocused();
+});
+
 test("keeps Search usable when rotating across the phone breakpoint @mobile", async ({ page }) => {
   test.skip(!isCompactViewport(page), "starts from the phone dock");
   const places = await seededPlaces(page);
   await page.goto(places.orgPath);
   const jump = page.getByRole("button", { name: "Jump to server" });
   await jump.click();
+  const local = page.getByRole("dialog", { name: "Jump to server" });
+  await checkTaskSurface(local);
+  const before = await boxOf(local.getByRole("textbox"));
   await page.getByRole("button", { name: "Search all organisations" }).click();
   const search = page.getByRole("dialog", { name: "Search", exact: true });
   const input = search.getByPlaceholder("Search all organisations…");
   await expect(search).toHaveAccessibleDescription("Search servers, projects, recipes, and pages");
+  await checkTaskSurface(search);
+  expect(await boxOf(input)).toEqual(before);
   await input.fill("paper");
   await page.setViewportSize({ width: 844, height: 390 });
   await expect(search).toHaveAttribute("data-slot", "sheet-content");
   await expect(input).toHaveValue("paper");
   await expect(input).toBeFocused();
   await expect(input).toHaveCSS("font-size", "16px");
-  await expect(search.locator('[data-slot="input-group"]')).toHaveCSS("height", "40px");
+  await expect(search.locator('[data-slot="input-group"]')).toHaveCSS("height", "44px");
   const list = await boxOf(search.locator('[data-slot="command-list"]'));
   expect(list.y + list.height).toBeCloseTo(390, 0);
   await page.keyboard.press("Escape");

@@ -70,6 +70,18 @@ export const isReady = (draft: Draft, mode: "create" | "edit") =>
   !SPACE.test(draft.secret) &&
   (mode === "edit" || draft.secret !== "");
 
+/** Whether saving `draft` would change `integration`: a save with nothing new only bumps its revision. */
+export const isChanged = (integration: Integration, draft: Draft) => {
+  const seeded = draftOf(integration);
+  return (
+    draft.name.trim() !== seeded.name ||
+    draft.address.trim() !== seeded.address ||
+    draft.accessKeyId.trim() !== seeded.accessKeyId ||
+    draft.username.trim() !== seeded.username ||
+    draft.secret !== ""
+  );
+};
+
 /** Plain http:// sends backups unencrypted; the node permits it for LAN stores. */
 export const isUnencrypted = (draft: Draft) =>
   draft.kind === "s3" && /^http:\/\//iu.test(draft.address.trim());

@@ -16,6 +16,7 @@ import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Input } from "../ui/Field.tsx";
 import { Imprime } from "../ui/Imprime.tsx";
@@ -182,56 +183,56 @@ function Directory({
   const first = servers?.[0];
   return (
     <>
-      <div data-phone-tools="" ref={tools}>
-        <h2 className="mr-auto flex items-center gap-1.5 font-heading">
-          {project ? "Servers" : "Projects"}{" "}
-          <span className="text-xs font-normal text-muted-foreground">{count}</span>
-        </h2>
-        <Menu
-          label="Filter by state"
-          align="end"
+      <Disclosure.Root
+        className="contents"
+        open={search}
+        onOpenChange={(next) => {
+          setSearch(next);
+          setQuery("");
+        }}
+      >
+        <div data-phone-tools="" ref={tools}>
+          <h2 className="mr-auto flex items-center gap-1.5 font-heading">
+            {project ? "Servers" : "Projects"}{" "}
+            <span className="text-xs font-normal text-muted-foreground">{count}</span>
+          </h2>
+          <Menu
+            label="Filter by state"
+            align="end"
 
-          trigger={
-            <>
-              <Funnel />
-              {filter.label}
-            </>
-          }
-          entries={filters.map((f) => ({
-            key: f.label,
-            label: f.label,
-            current: f === filter,
-            onSelect: () => setFilter(f),
-          }))}
-        />
-        {project ? (
-          <button
-            type="button"
-            aria-label="Search servers"
-            aria-expanded={search}
-            className="focus-ring"
-            onClick={() => {
-              setSearch(!search);
-              setQuery("");
-            }}
-          >
-            <Search />
-          </button>
-        ) : null}
-      </div>
-      {search ? (
-        <div className="px-3 pb-2" ref={focusSearch}>
-          <QuickFilter
-            label="Filter servers"
-            value={query}
-
-            onChange={setQuery}
-            onOpenFirst={() => {
-              if (first && project) inspect({ project, sample: first }, false);
-            }}
+            trigger={
+              <>
+                <Funnel />
+                {filter.label}
+              </>
+            }
+            entries={filters.map((f) => ({
+              key: f.label,
+              label: f.label,
+              current: f === filter,
+              onSelect: () => setFilter(f),
+            }))}
           />
+          {project ? (
+            <Disclosure.Trigger aria-label="Search servers" className="focus-ring">
+              <Search />
+            </Disclosure.Trigger>
+          ) : null}
         </div>
-      ) : null}
+        <Disclosure.Panel>
+          <div className="px-3 pb-2" ref={focusSearch}>
+            <QuickFilter
+              label="Filter servers"
+              value={query}
+
+              onChange={setQuery}
+              onOpenFirst={() => {
+                if (first && project) inspect({ project, sample: first }, false);
+              }}
+            />
+          </div>
+        </Disclosure.Panel>
+      </Disclosure.Root>
       {project?.servers.length === 0 ? (
         <EmptyState icon="server" title="No servers yet">
           The {project.name} project is empty.

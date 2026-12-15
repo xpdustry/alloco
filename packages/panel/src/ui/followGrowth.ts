@@ -1,4 +1,4 @@
-/** Long enough for `collapsible-panel` to finish opening. */
+/** Long enough for `Disclosure.Panel` to finish opening. */
 const OPENING_MS = 320;
 /** Gives up on a row that keeps moving for another reason. */
 const LONGEST_MS = 1_000;

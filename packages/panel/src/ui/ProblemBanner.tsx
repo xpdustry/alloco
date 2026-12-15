@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 import {
   describeProblem,
   problemText,
@@ -102,6 +104,21 @@ export function ProblemBanner({
           Try again
         </Button>
       )}
+    </div>
+  );
+}
+
+/** A failed submission can put the explanation below the last visible field. */
+export function FormProblem({ error }: { readonly error: unknown }) {
+  const problem = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- scroll the new failure into view after the browser has laid out the error.
+  useEffect(() => {
+    if (error !== null && error !== undefined)
+      problem.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
+  return error === null || error === undefined ? null : (
+    <div ref={problem}>
+      <ProblemBanner error={error} />
     </div>
   );
 }

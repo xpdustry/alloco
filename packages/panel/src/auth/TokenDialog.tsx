@@ -14,7 +14,7 @@ import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Pills } from "../ui/Pills.tsx";
-import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { FormProblem, ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -29,6 +29,7 @@ import {
   grantedOn,
   grantsOfDrafts,
   holdsExactly,
+  MAX_TOKEN_NAME,
   NO_LEVELS,
   type ScopeDraft,
   startDrafts,
@@ -102,7 +103,10 @@ function TokenBasics({
         {(id) => (
           <Input
             id={id}
+            // Minting starts at the name; an edit opens on what the token can do.
+            data-autofocus={token === null ? true : undefined}
             value={name}
+            maxLength={MAX_TOKEN_NAME}
             placeholder="laptop"
             className="pointer-coarse:h-10"
             autoComplete="off"
@@ -656,7 +660,7 @@ export function TokenForm({
           />
         </div>
         <ProblemBanner error={directory.failure?.error ?? null} />
-        <ProblemBanner error={error} />
+        <FormProblem error={error} />
       </div>
     </Dialog>
   );

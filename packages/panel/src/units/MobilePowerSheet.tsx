@@ -154,6 +154,12 @@ export function MobilePowerSheet({
 }) {
   const [confirming, setConfirming] = useState<"stop" | "restart" | null>(null);
   const [imageModal, setImageModal] = useState<"update" | "redeploy" | null>(null);
+  // Reset on entry even if an interrupted close never finishes animating.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
+    if (open) setConfirming(null);
+  }
   const verbs = verbsFor(unit);
   const activeConfirm = confirming !== null && verbs.includes(confirming) ? confirming : null;
   const imageKind = imageActionKind(unit);
@@ -178,8 +184,6 @@ export function MobilePowerSheet({
         }
         open={open}
         onClose={close}
-        // Keep the confirmation on screen while the sheet slides away.
-        afterClose={() => setConfirming(null)}
       >
         {activeConfirm !== null ? (
           <ConfirmPowerStep

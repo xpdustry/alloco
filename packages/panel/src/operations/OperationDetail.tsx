@@ -13,6 +13,7 @@ import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyButton } from "../ui/CopyButton.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
@@ -150,36 +151,30 @@ interface BodyProps {
 
 const hasIssue = (step: Step) => step.state === "failed" || step.state === "needs_attention";
 
-function StepLogButton({
-  step,
-  expanded,
-  onToggle,
-}: {
-  readonly step: Step;
-  readonly expanded: boolean;
-  readonly onToggle: () => void;
-}) {
+function StepLogButton({ step, expanded }: { readonly step: Step; readonly expanded: boolean }) {
   const issue = hasIssue(step);
   const action = expanded ? "Hide log" : "View log";
   return (
     <Tooltip content={issue ? null : action}>
-      <Button
-        type="button"
-        variant="ghost"
-        size={issue ? "xs" : "icon-sm"}
-        aria-label={`${action} for ${stepLabel(step.tag)}`}
-        aria-expanded={expanded}
-        className={cn(
-          "text-muted-foreground aria-expanded:bg-muted aria-expanded:text-foreground",
-          issue
-            ? "-my-0.5 h-6 px-1.5 text-foreground pointer-coarse:h-8"
-            : "-my-1 pointer-coarse:-my-1.5 pointer-coarse:size-8",
-        )}
-        onClick={onToggle}
+      <Disclosure.Trigger
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size={issue ? "xs" : "icon-sm"}
+            aria-label={`${action} for ${stepLabel(step.tag)}`}
+            className={cn(
+              "text-muted-foreground aria-expanded:bg-muted aria-expanded:text-foreground",
+              issue
+                ? "-my-0.5 h-6 px-1.5 text-foreground pointer-coarse:h-8"
+                : "-my-1 pointer-coarse:-my-1.5 pointer-coarse:size-8",
+            )}
+          />
+        }
       >
         <FileText aria-hidden />
         {issue ? action : null}
-      </Button>
+      </Disclosure.Trigger>
     </Tooltip>
   );
 }
@@ -192,11 +187,12 @@ function StepRow({
 }: BodyProps & { readonly step: Step; readonly error: string | null }) {
   const [open, setOpen] = useState(false);
   const issue = hasIssue(step);
-  const log = step.hasLogs ? (
-    <StepLogButton step={step} expanded={open} onToggle={() => setOpen(!open)} />
-  ) : null;
+  const log = step.hasLogs ? <StepLogButton step={step} expanded={open} /> : null;
   return (
-    <li
+    <Disclosure.Root
+      render={<li />}
+      open={open}
+      onOpenChange={setOpen}
       className={
         timeline
           ? "activity-branch text-xs text-foreground/90 @sm:text-sm"
@@ -240,8 +236,12 @@ function StepRow({
           {problemText(error)}
         </p>
       ) : null}
-      {step.hasLogs && open ? <StepLog operation={operation.id} step={step} /> : null}
-    </li>
+      {step.hasLogs ? (
+        <Disclosure.Panel>
+          <StepLog operation={operation.id} step={step} />
+        </Disclosure.Panel>
+      ) : null}
+    </Disclosure.Root>
   );
 }
 

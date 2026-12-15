@@ -30,7 +30,7 @@ function RunLogs({
   if (!run.hasLogs) return <span className="text-muted-foreground">No saved logs</span>;
   return (
     <>
-      <Button size="xs" onClick={() => setLogsOpen(true)}>
+      <Button size="toolbar" onClick={() => setLogsOpen(true)}>
         <Icon name="terminal" />
         Logs
       </Button>

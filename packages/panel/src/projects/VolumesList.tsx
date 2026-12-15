@@ -1,4 +1,3 @@
-import { Collapsible } from "@base-ui/react/collapsible";
 import { useQuery } from "@tanstack/react-query";
 import { CalendarClock } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
@@ -16,6 +15,7 @@ import { allOf } from "../org/gates.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { HeaderBar } from "../ui/Card.tsx";
 import { copy, CopyableValue } from "../ui/CopyButton.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { followGrowth } from "../ui/followGrowth.ts";
 import { Icon } from "../ui/Icons.tsx";
@@ -212,7 +212,7 @@ function VolumeTrigger({ volume }: { readonly volume: Volume }) {
   const schedule = useId();
   const scheduled = volume.backupPolicyId !== null;
   return (
-    <Collapsible.Trigger
+    <Disclosure.Trigger
       aria-label={`Details for ${volume.name}`}
       aria-describedby={scheduled ? schedule : undefined}
       className="group flex min-h-12 min-w-0 cursor-pointer items-center gap-2 text-left outline-none after:absolute after:inset-0 after:z-1 hover:after:bg-foreground/4 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
@@ -230,7 +230,7 @@ function VolumeTrigger({ volume }: { readonly volume: Volume }) {
         name="chevronDown"
         className="ml-auto text-muted-foreground transition-transform duration-200 group-data-[panel-open]:rotate-180 motion-reduce:transition-none"
       />
-    </Collapsible.Trigger>
+    </Disclosure.Trigger>
   );
 }
 
@@ -269,7 +269,7 @@ function VolumeRow({
   );
   // Keep the action dialogs mounted when a resize switches the list between layouts.
   return (
-    <Collapsible.Root
+    <Disclosure.Root
       render={<li ref={row} />}
       className="grid min-w-0 grid-cols-volume-phone items-center gap-x-3 px-3 pt-1 pb-3 text-xs max-md:px-4 @max-2xl:relative @max-2xl:isolate @max-2xl:select-none @2xl:min-h-14 @2xl:grid-cols-volume @2xl:py-1.5 @2xl:transition-colors @2xl:hover:bg-accent/30 @4xl:gap-x-5"
       onOpenChange={(open) => {
@@ -286,12 +286,12 @@ function VolumeRow({
         <VolumeUsage volume={volume} query={usage} />
       </div>
       {compact ? (
-        <Collapsible.Panel className="pointer-events-none z-2 col-span-2 -mx-3 collapsible-panel min-w-0 [&_[data-slot=tooltip-trigger]]:pointer-events-auto [&_button]:pointer-events-auto">
+        <Disclosure.Panel className="pointer-events-none z-2 col-span-2 -mx-3 min-w-0 [&_[data-slot=tooltip-trigger]]:pointer-events-auto [&_button]:pointer-events-auto">
           <div className="grid gap-2 px-3 pt-2 pb-1">
             <div className="-mx-2 min-w-0">{mount}</div>
             {policy}
           </div>
-        </Collapsible.Panel>
+        </Disclosure.Panel>
       ) : (
         <>
           <div className="min-w-0">{mount}</div>
@@ -301,7 +301,7 @@ function VolumeRow({
       <div className="flex justify-end @max-2xl:col-start-2 @max-2xl:row-start-1 @max-2xl:-mr-2">
         <VolumeActions org={org} compact={compact} {...props} />
       </div>
-    </Collapsible.Root>
+    </Disclosure.Root>
   );
 }
 

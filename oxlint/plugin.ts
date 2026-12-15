@@ -39,6 +39,7 @@ import { noUnscopedHas } from "./noUnscopedHas.ts";
 import { noWallClockInTests } from "./noWallClockInTests.ts";
 import { panelButton } from "./panelButton.ts";
 import { panelFunctionStyle } from "./panelFunctionStyle.ts";
+import { panelSurface } from "./panelSurface.ts";
 import { preferCatchTags } from "./preferCatchTags.ts";
 import { preferEffectFn } from "./preferEffectFn.ts";
 import { requireSuppressionReason } from "./requireSuppressionReason.ts";
@@ -87,6 +88,7 @@ export default definePlugin({
     "no-unscoped-has": noUnscopedHas,
     "no-wall-clock-in-tests": noWallClockInTests,
     "panel-button": panelButton,
+    "panel-surface": panelSurface,
     "panel-function-style": panelFunctionStyle,
     "prefer-catch-tags": preferCatchTags,
     "prefer-effect-fn": preferEffectFn,

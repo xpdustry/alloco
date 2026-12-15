@@ -8,15 +8,11 @@ import { ConsoleLineRow } from "../console/ConsoleLine.tsx";
 import { useLogSearch, useLogViewport, type LogSearch } from "../console/LogFind.tsx";
 import { LogTools } from "../console/LogTools.tsx";
 import { LogArea, useLogLook, type LogLook } from "../console/LogView.tsx";
+import { Badge } from "../ui/Badge.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "../ui/shadcn/sheet.tsx";
+import { LogNotice, LogSheet, LogSheetDescription } from "../ui/LogSheet.tsx";
 import { Time } from "../ui/Time.tsx";
 import { logsNotice, type RunDescription } from "./runs.ts";
 
@@ -80,9 +76,7 @@ function Logs({
   }
   return (
     <>
-      {notice?.kind === "cut" ? (
-        <p className="px-3 py-1 text-xs text-muted-foreground">{cutNotice(notice.shown)}</p>
-      ) : null}
+      {notice?.kind === "cut" ? <LogNotice>{cutNotice(notice.shown)}</LogNotice> : null}
       <LogLines lines={logs.lines} look={look} search={search} />
     </>
   );
@@ -134,34 +128,45 @@ export function RunLogsSheet({
   readonly onOpenChange: (open: boolean) => void;
 }) {
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-3xl">
-        <SheetHeader className="border-b pr-12">
-          <SheetTitle>Run logs: {view.label}</SheetTitle>
-          <SheetDescription>
+    <LogSheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Run logs"
+      status={
+        <Badge tone={view.tone} className="shrink-0">
+          {view.label}
+        </Badge>
+      }
+      description={
+        <div className="shrink-0 border-b px-4 pb-2">
+          <LogSheetDescription>
             {run.startedAt === undefined ? (
-              run.id
+              <span className="font-mono">{run.id}</span>
             ) : (
               <>
-                Started <Time at={run.startedAt} />
-                {run.exitedAt == null ? (
-                  ", still running"
-                ) : (
-                  <>
-                    , ended <Time at={run.exitedAt} />
-                  </>
-                )}
-                {view.detail === null ? "" : `. ${view.detail}.`}
+                <span>
+                  Started <Time at={run.startedAt} />
+                  {run.exitedAt == null ? (
+                    ", still running."
+                  ) : (
+                    <>
+                      , ended <Time at={run.exitedAt} />.
+                    </>
+                  )}
+                </span>
+                {view.detail === null ? null : <span>{view.detail}.</span>}
               </>
             )}
-          </SheetDescription>
-        </SheetHeader>
-        {open ? (
-          <SavedLogs unit={unit} run={run.id}>
-            <span className="px-1 text-sm font-medium">Output</span>
-          </SavedLogs>
-        ) : null}
-      </SheetContent>
-    </Sheet>
+          </LogSheetDescription>
+        </div>
+      }
+    >
+      <SavedLogs unit={unit} run={run.id}>
+        <span className="flex items-center gap-2 pl-1 text-xs font-medium">
+          <Icon name="terminal" className="size-4 text-muted-foreground" />
+          Output
+        </span>
+      </SavedLogs>
+    </LogSheet>
   );
 }

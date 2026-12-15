@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { Badge } from "../ui/Badge.tsx";
@@ -6,6 +6,7 @@ import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { Input } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
+import { FieldError } from "../ui/shadcn/field.tsx";
 import { positionOf } from "../ui/sliderStops.ts";
 import { StopRange } from "../ui/StopRange.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -290,10 +291,14 @@ function Track({
   );
 }
 
+const KEEP_PROBLEM = `Enter a whole number from 1 to ${MAX_KEEP}.`;
+
 function KeepBox({
   view,
   keep,
   typed,
+  invalid,
+  note,
   disabled,
   onType,
   onSettle,
@@ -301,18 +306,20 @@ function KeepBox({
   readonly view: TierView;
   readonly keep: number;
   readonly typed: string | undefined;
+  readonly invalid: boolean;
+  /** The id of the problem shown while `invalid`. */
+  readonly note: string;
   readonly disabled: boolean;
   readonly onType: (text: string) => void;
   readonly onSettle: () => void;
 }) {
-  const invalid = typed !== undefined && parseKeep(typed) === null;
   return (
     <Input
       type="text"
       inputMode="numeric"
       aria-label={`${view.label} backup count`}
       aria-invalid={invalid || undefined}
-      title={invalid ? `Enter a whole number from 1 to ${MAX_KEEP}.` : undefined}
+      aria-describedby={invalid ? note : undefined}
       className="h-7 w-16 text-right font-mono tabular-nums md:text-xs pointer-coarse:h-10"
       disabled={disabled}
       value={typed ?? String(keep)}
@@ -343,6 +350,8 @@ function Lane({
   readonly onSettle: () => void;
   readonly onRemove: () => void;
 }) {
+  const note = useId();
+  const invalid = typed !== undefined && parseKeep(typed) === null;
   return (
     <li className="flex flex-wrap items-start gap-x-3 gap-y-1">
       <span className="flex w-28 min-w-0 shrink-0 items-center gap-2 pt-0.5">
@@ -371,6 +380,8 @@ function Lane({
           view={view}
           keep={keep}
           typed={typed}
+          invalid={invalid}
+          note={note}
           disabled={disabled}
           onType={onType}
           onSettle={onSettle}
@@ -387,6 +398,11 @@ function Lane({
           </Button>
         )}
       </span>
+      {invalid ? (
+        <FieldError id={note} className="w-full text-right text-xs sm:order-last">
+          {KEEP_PROBLEM}
+        </FieldError>
+      ) : null}
     </li>
   );
 }

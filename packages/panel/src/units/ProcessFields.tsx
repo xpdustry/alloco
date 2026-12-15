@@ -124,7 +124,12 @@ export function ProcessAdvanced({
 }) {
   const badUser = text.user.trim() !== "" && userIn(text.user) === null;
   return (
-    <Advanced className="sm:col-span-3" summary={summaryOf(text)} defaultOpen={defaultOpen}>
+    <Advanced
+      invalid={badUser}
+      className="sm:col-span-3"
+      summary={summaryOf(text)}
+      defaultOpen={defaultOpen}
+    >
       <TextArgs
         label="Entrypoint"
         value={text.entrypoint}

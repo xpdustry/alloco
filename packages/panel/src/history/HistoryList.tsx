@@ -1,12 +1,13 @@
 import { HistoryVerbs } from "@alloco/contract/pure";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { ArrowLeft, ChevronRight, History, ListFilter, Workflow } from "lucide-react";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { historyQuery } from "../api/operations.ts";
 import { Card, HeaderBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Checkbox, Select } from "../ui/Field.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -213,31 +214,26 @@ const useActivitySearch = () => {
 function FilterButton({
   count,
   extra,
-  open,
-  onToggle,
-  controls,
 }: {
   readonly count: number;
   readonly extra: ExtraLabel | undefined;
-  readonly open: boolean;
-  readonly onToggle: () => void;
-  readonly controls: string;
 }) {
   return (
-    <Button
-      variant="outline"
-      aria-label={count === 0 ? "Filters" : `Filters (${count})`}
-      aria-expanded={open}
-      aria-controls={open ? controls : undefined}
-      className="touch-target max-md:h-10"
-      onClick={onToggle}
+    <Disclosure.Trigger
+      render={
+        <Button
+          variant="outline"
+          aria-label={count === 0 ? "Filters" : `Filters (${count})`}
+          className="touch-target max-md:h-10"
+        />
+      }
     >
       <ListFilter aria-hidden />
       <span className={extra === undefined ? undefined : "@max-md:sr-only"}>Filters</span>
       {count === 0 ? null : (
         <span className="text-xs text-muted-foreground tabular-nums">{count}</span>
       )}
-    </Button>
+    </Disclosure.Trigger>
   );
 }
 
@@ -257,13 +253,12 @@ function ActivityToolbar({
   readonly onExtra: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const controls = useId();
   const { extra, scope } = source;
   const count = [filters.project, filters.server, filters.category, !filters.group].filter(
     Boolean,
   ).length;
   return (
-    <>
+    <Disclosure.Root open={open} onOpenChange={setOpen} className="contents">
       <HeaderBar className="@sm:px-4">
         {showExtra ? null : (
           <>
@@ -279,13 +274,7 @@ function ActivityToolbar({
                 <Selectors {...source} filters={filters} onChange={setFilters} />
               </div>
             ) : (
-              <FilterButton
-                count={count}
-                extra={extra?.label}
-                open={open}
-                onToggle={() => setOpen(!open)}
-                controls={controls}
-              />
+              <FilterButton count={count} extra={extra?.label} />
             )}
           </>
         )}
@@ -293,40 +282,39 @@ function ActivityToolbar({
           <ExtraButton label={extra.label} active={showExtra} onClick={onExtra} />
         )}
       </HeaderBar>
-      {scope === "node" || !open || showExtra ? null : (
-        <div
-          id={controls}
-          className="flex flex-col gap-2 border-b p-3 max-md:px-4 max-md:py-2 @sm:px-4 @2xl:flex-row @2xl:items-center @2xl:gap-4"
-        >
-          <div
-            className={cn(
-              "grid min-w-0 grid-cols-1 gap-2 @sm:auto-cols-fr @sm:grid-flow-col @sm:grid-cols-none @2xl:flex-1",
-              source.here !== undefined && "@2xl:max-w-52",
-            )}
-          >
-            <Selectors {...source} filters={filters} onChange={setFilters} />
-          </div>
-          <div className="flex min-h-8 items-center justify-between gap-2">
-            <Checkbox
-              label="Group related events"
-              checked={filters.group}
-              className="py-1.5 max-md:py-3"
-              onCheckedChange={(group) => setFilters({ ...filters, group })}
-            />
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label="Reset filters"
-              className="max-md:h-10"
-              disabled={count === 0}
-              onClick={() => setFilters(initial)}
+      {scope === "node" || showExtra ? null : (
+        <Disclosure.Panel>
+          <div className="flex flex-col gap-2 border-b p-3 max-md:px-4 max-md:py-2 @sm:px-4 @2xl:flex-row @2xl:items-center @2xl:gap-4">
+            <div
+              className={cn(
+                "grid min-w-0 grid-cols-1 gap-2 @sm:auto-cols-fr @sm:grid-flow-col @sm:grid-cols-none @2xl:flex-1",
+                source.here !== undefined && "@2xl:max-w-52",
+              )}
             >
-              Reset
-            </Button>
+              <Selectors {...source} filters={filters} onChange={setFilters} />
+            </div>
+            <div className="flex min-h-8 items-center justify-between gap-2">
+              <Checkbox
+                label="Group related events"
+                checked={filters.group}
+                className="py-1.5 max-md:py-3"
+                onCheckedChange={(group) => setFilters({ ...filters, group })}
+              />
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label="Reset filters"
+                className="max-md:h-10"
+                disabled={count === 0}
+                onClick={() => setFilters(initial)}
+              >
+                Reset
+              </Button>
+            </div>
           </div>
-        </div>
+        </Disclosure.Panel>
       )}
-    </>
+    </Disclosure.Root>
   );
 }
 

@@ -27,6 +27,7 @@ import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue, CopyField } from "../ui/CopyButton.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, FormLabel, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -650,16 +651,18 @@ function InvitePermissions({
         <ProblemBanner error={roleGate.error} onRetry={roleGate.retry} />
       ) : null}
       {current ? (
-        <details className="group rounded-lg border px-3">
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-2.5 text-sm font-medium focus-ring group-open:border-b any-pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+        <Disclosure.Root className="rounded-lg border px-3">
+          <Disclosure.Trigger className="group flex w-full items-center justify-between gap-2 py-2.5 text-sm font-medium focus-ring data-panel-open:border-b any-pointer-coarse:min-h-11">
             Permissions
             <ChevronDown
               aria-hidden
-              className="size-4 text-muted-foreground group-open:rotate-180"
+              className="size-4 text-muted-foreground group-data-[panel-open]:rotate-180 motion-safe:transition-transform"
             />
-          </summary>
-          <RoleDetails levels={current.levels} scope={previewScope} />
-        </details>
+          </Disclosure.Trigger>
+          <Disclosure.Panel>
+            <RoleDetails levels={current.levels} scope={previewScope} />
+          </Disclosure.Panel>
+        </Disclosure.Root>
       ) : (
         <p role="alert" className="text-sm text-destructive">
           This role is unavailable. Choose another role.

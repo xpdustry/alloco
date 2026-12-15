@@ -1,4 +1,3 @@
-import { Collapsible } from "@base-ui/react/collapsible";
 import { useQuery } from "@tanstack/react-query";
 
 import { useCapability } from "../api/capabilities.ts";
@@ -17,6 +16,7 @@ import { useHoldsOnNode } from "../navigation/me.ts";
 import { paths } from "../navigation/router.ts";
 import { Card, CardBody, CardHeader, Detail, HeaderBar } from "../ui/Card.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -53,20 +53,20 @@ function StatusIcon({ status }: { readonly status: Schemas["HealthStatus"] }) {
 function Fix({ fix }: { readonly fix: string | null }) {
   if (fix === null) return null;
   return (
-    <Collapsible.Root className="mt-1">
-      <Collapsible.Trigger className="group/fix -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground focus-ring transition-colors select-none hover:bg-accent hover:text-foreground data-panel-open:text-foreground pointer-coarse:h-10">
+    <Disclosure.Root className="mt-1">
+      <Disclosure.Trigger className="group/fix -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground focus-ring transition-colors select-none hover:bg-accent hover:text-foreground data-panel-open:text-foreground pointer-coarse:h-10">
         <Icon
           name="chevronRight"
           className="size-3.5 transition-transform duration-200 group-data-panel-open/fix:rotate-90 motion-reduce:transition-none"
         />
         How to fix
-      </Collapsible.Trigger>
-      <Collapsible.Panel className="collapsible-panel">
+      </Disclosure.Trigger>
+      <Disclosure.Panel>
         <p className="mt-1.5 border-l-2 border-border pl-3 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
           {fix}
         </p>
-      </Collapsible.Panel>
-    </Collapsible.Root>
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }
 
@@ -163,18 +163,18 @@ function CheckGroup({
   if (checks.length === 0) return null;
   return (
     <li>
-      <Collapsible.Root>
-        <Collapsible.Trigger className="group/ok flex w-full items-center gap-3 px-4 py-3 text-left text-sm focus-ring-inset transition-colors hover:bg-accent/40 focus-visible:bg-accent/40">
+      <Disclosure.Root>
+        <Disclosure.Trigger className="group/ok flex w-full items-center gap-3 px-4 py-3 text-left text-sm focus-ring-inset transition-colors hover:bg-accent/40 focus-visible:bg-accent/40">
           <StatusIcon status={unknown ? "unknown" : "pass"} />
           <span className="mr-auto tabular-nums">{label}</span>
           <Icon
             name="chevronDown"
             className="text-muted-foreground transition-transform duration-200 group-data-panel-open/ok:rotate-180 motion-reduce:transition-none"
           />
-        </Collapsible.Trigger>
-        <Collapsible.Panel
+        </Disclosure.Trigger>
+        <Disclosure.Panel
           render={<ul />}
-          className="collapsible-panel divide-y divide-border/60 border-t border-border/60"
+          className="divide-y divide-border/60 border-t border-border/60"
         >
           {checks.map((check) => (
             <li
@@ -193,8 +193,8 @@ function CheckGroup({
               ) : null}
             </li>
           ))}
-        </Collapsible.Panel>
-      </Collapsible.Root>
+        </Disclosure.Panel>
+      </Disclosure.Root>
     </li>
   );
 }

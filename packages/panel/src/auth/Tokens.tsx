@@ -174,6 +174,7 @@ export function Tokens({ org }: { readonly org: string | null }) {
         <CardHeader
           title="Agent tokens"
           count={tokens.data?.tokens.length}
+          stack
           actions={
             directory.places.length === 0 && directory.failure === null ? undefined : (
               <span className="inline-flex gap-1.5 pointer-coarse:[&_button]:h-10">

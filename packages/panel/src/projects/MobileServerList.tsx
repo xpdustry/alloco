@@ -1,4 +1,3 @@
-import { Collapsible } from "@base-ui/react/collapsible";
 import { ArrowDownUp, ChevronDown, RotateCcw, SquareTerminal } from "lucide-react";
 import { useRef } from "react";
 
@@ -8,6 +7,7 @@ import { useConsoleShortcuts, type ConsoleShortcut } from "../console/useConsole
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { cn } from "../ui/cn.ts";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { followGrowth } from "../ui/followGrowth.ts";
 import { formatDuration, useNow } from "../ui/Time.tsx";
 import { cardOf } from "../units/card.ts";
@@ -99,7 +99,7 @@ function MobileServerRow({
   const row = useRef<HTMLLIElement>(null);
 
   return (
-    <Collapsible.Root
+    <Disclosure.Root
       render={<li ref={row} />}
       className={cn("min-w-0", highlight)}
       onOpenChange={(open) => {
@@ -145,7 +145,7 @@ function MobileServerRow({
           )}
         </div>
         <MobileReadings cpu={live.cpu} memory={live.memory} active={active} />
-        <Collapsible.Trigger
+        <Disclosure.Trigger
           aria-label={`Details for ${unit.name}`}
           className={cn(ACTION, "group w-11")}
         >
@@ -153,13 +153,13 @@ function MobileServerRow({
             aria-hidden
             className="size-4 transition-transform duration-200 group-data-[panel-open]:rotate-180 motion-reduce:transition-none"
           />
-        </Collapsible.Trigger>
+        </Disclosure.Trigger>
         {consoles ? <ConsoleLink shortcut={shortcut} /> : null}
       </div>
-      <Collapsible.Panel className="collapsible-panel">
+      <Disclosure.Panel>
         <ServerDetails org={org} unit={unit} live={live} />
-      </Collapsible.Panel>
-    </Collapsible.Root>
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }
 

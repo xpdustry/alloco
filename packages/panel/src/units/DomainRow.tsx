@@ -9,6 +9,7 @@ import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Td, Tr } from "../ui/DataTable.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { Toolbar } from "../ui/Toolbar.tsx";
@@ -193,7 +194,8 @@ export function DomainRow(props: RowProps) {
     domain.kind === "direct" ? ports?.find((port) => port.id === domain.portId)?.hostPort : null;
   const details = open || notice !== null;
   return (
-    <>
+    // The trigger and panel belong to sibling rows. Never put a div inside tbody.
+    <Disclosure.Root open={open} onOpenChange={setOpen} render={({ children }) => <>{children}</>}>
       <Tr
         className={cn(
           "group/row relative select-none @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-2 @max-4xl:px-3 @max-4xl:py-3 max-md:@max-4xl:gap-y-1 max-md:@max-4xl:px-4 max-md:@max-4xl:py-1.5 max-md:[&_.copy-value]:my-0 max-md:[&_.copy-value]:min-h-10 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0",
@@ -223,12 +225,9 @@ export function DomainRow(props: RowProps) {
         />
         <Td className="@max-4xl:ml-auto">
           <div className="flex min-h-11 items-center justify-end gap-1">
-            <button
-              type="button"
-              aria-expanded={open}
+            <Disclosure.Trigger
               aria-label={`Details for ${domain.hostname}`}
               className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center text-muted-foreground outline-none group-hover/row:text-foreground after:absolute after:inset-0 after:z-1 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
-              onClick={() => setOpen((current) => !current)}
             >
               <Icon
                 name="chevronDown"
@@ -237,7 +236,7 @@ export function DomainRow(props: RowProps) {
                   open && "rotate-180",
                 )}
               />
-            </button>
+            </Disclosure.Trigger>
             <div className="relative z-10">
               <Toolbar>
                 <DomainActions {...props} />
@@ -246,30 +245,34 @@ export function DomainRow(props: RowProps) {
           </div>
         </Td>
       </Tr>
-      {details ? (
-        <Tr className="hover:bg-transparent @max-4xl:block">
+      {notice !== null ? (
+        <Tr className={cn("hover:bg-transparent @max-4xl:block", open && "border-b-0")}>
           <Td colSpan={6} className="h-auto pb-3 max-md:px-4 @max-4xl:block @4xl:pt-2">
-            {notice === null ? null : (
-              <button
-                type="button"
-                className={cn(
-                  "flex min-h-6 w-full items-start gap-1.5 rounded-sm text-left focus-ring hover:underline max-md:min-h-10 max-md:py-2",
-                  noticeColor(facts),
-                  open && "mb-2",
-                )}
-                aria-expanded={open}
-                onClick={() => setOpen(!open)}
-              >
-                <Icon name="alert" className="mt-0.5 size-3.5 shrink-0" />
-                <span className={open ? "wrap-anywhere" : "line-clamp-1"}>{notice}</span>
-              </button>
-            )}
-            {open ? (
-              <DomainDetails unit={unit} org={org} domain={domain} facts={facts} write={write} />
-            ) : null}
+            <Disclosure.Trigger
+              className={cn(
+                "flex min-h-6 w-full items-start gap-1.5 rounded-sm text-left focus-ring hover:underline max-md:min-h-10 max-md:py-2",
+                noticeColor(facts),
+              )}
+            >
+              <Icon name="alert" className="mt-0.5 size-3.5 shrink-0" />
+              <span className={open ? "wrap-anywhere" : "line-clamp-1"}>{notice}</span>
+            </Disclosure.Trigger>
           </Td>
         </Tr>
       ) : null}
-    </>
+      <Disclosure.Panel
+        render={(panel) => (
+          <Tr className="hover:bg-transparent @max-4xl:block">
+            <Td colSpan={6} className="h-auto max-md:px-4 @max-4xl:block">
+              <div {...panel} />
+            </Td>
+          </Tr>
+        )}
+      >
+        <div className={cn("pb-3", !notice && "@4xl:pt-2")}>
+          <DomainDetails unit={unit} org={org} domain={domain} facts={facts} write={write} />
+        </div>
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }

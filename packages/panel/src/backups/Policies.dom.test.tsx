@@ -75,7 +75,7 @@ const mount = async (allowed: ReadonlyArray<string>) => {
   return {
     asked,
     button,
-    name: () => host.querySelector<HTMLInputElement>('input[placeholder="nightly"]'),
+    name: () => host.querySelector<HTMLInputElement>('input[type="text"], input:not([type])'),
     unmount: async () => {
       await act(async () => root.unmount());
       host.remove();

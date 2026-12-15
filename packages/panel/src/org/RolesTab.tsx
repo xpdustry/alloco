@@ -19,6 +19,7 @@ import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -127,12 +128,7 @@ function CardActions({
   const remove = useCapability({ action: "role.delete", targets: { ...at, role: role.id } });
   if (role.builtIn) {
     return (
-      <GatedButton
-        gate={duplicate}
-        size="xs"
-        className="ml-auto shrink-0 pointer-coarse:min-h-10"
-        onClick={() => onAsk("duplicate")}
-      >
+      <GatedButton gate={duplicate} size="toolbar" onClick={() => onAsk("duplicate")}>
         <Icon name="copy" />
         Duplicate
       </GatedButton>
@@ -143,27 +139,21 @@ function CardActions({
     entryOf("rename", "Rename", rename, onAsk),
     entryOf("delete", "Delete", deletable(remove, role), onAsk),
   ];
-  return (
-    <Menu
-      label={`Actions for ${role.name}`}
-      align="end"
-      className="ml-auto shrink-0 pointer-coarse:min-h-10"
-      entries={entries}
-    />
-  );
+  return <Menu label={`Actions for ${role.name}`} align="end" toolbar entries={entries} />;
 }
 
 function RoleLabel({ role, open }: { readonly role: Role; readonly open: boolean }) {
   const summary = role.builtIn ? roleSummaryOf(role.id) : null;
   return (
     <>
-      {" "}
       <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted/50 text-muted-foreground group-hover:text-foreground">
         <RoleIcon id={role.id} className="size-4.5" />
       </span>
       <span className="min-w-0">
         <span className="flex items-center gap-2">
-          <span className="min-w-0 text-sm font-medium wrap-anywhere">{role.name}</span>
+          <span className="min-w-0 truncate text-sm font-medium group-aria-expanded:wrap-anywhere group-aria-expanded:whitespace-normal">
+            {role.name}
+          </span>
           {role.builtIn ? (
             <Badge className="hidden @xl:inline-flex" tone="outline">
               Built-in
@@ -171,13 +161,15 @@ function RoleLabel({ role, open }: { readonly role: Role; readonly open: boolean
           ) : null}
           <Icon
             name="chevronDown"
-            className="size-3.5 shrink-0 text-muted-foreground group-aria-expanded:rotate-180"
+            className="size-3.5 shrink-0 text-muted-foreground group-aria-expanded:rotate-180 motion-safe:transition-transform"
           />
         </span>
         {summary ? (
-          <span className="mt-0.5 hidden text-xs text-muted-foreground @md:block">{summary}</span>
+          <span className="mt-0.5 hidden truncate text-xs text-muted-foreground group-aria-expanded:block group-aria-expanded:whitespace-normal @3xl:block">
+            {summary}
+          </span>
         ) : null}
-        <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-muted-foreground @xl:hidden">
+        <span className="mt-0.5 flex gap-x-2 text-xs text-muted-foreground @xl:hidden">
           {role.builtIn ? "Built-in" : "Custom"}
           {open && role.holders > 0 ? null : <span>{plural(role.holders, "holder")}</span>}
         </span>
@@ -227,23 +219,30 @@ function RoleRow({
         }),
   );
   return (
-    <li>
-      <div className="flex items-center gap-3 px-4 py-2.5">
-        <button
-          type="button"
-          aria-expanded={open}
+    <Disclosure.Root
+      render={<li />}
+      open={open}
+      onOpenChange={setOpen}
+      className="col-span-full grid grid-cols-subgrid"
+    >
+      <div className="relative col-span-full grid grid-cols-subgrid items-center px-4 py-2.5">
+        <Disclosure.Trigger
           aria-label={`Permissions for ${role.name}`}
-          onClick={() => setOpen(!open)}
-          className="group flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-sm text-left focus-ring"
+          className="group flex min-h-11 min-w-0 items-center gap-3 rounded-sm text-left outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
         >
           <RoleLabel role={role} open={open} />
-        </button>
-        <span className="hidden w-44 flex-col gap-1 text-xs @xl:flex">
+        </Disclosure.Trigger>
+        <span
+          data-role-holders=""
+          className="hidden flex-col gap-1 text-xs @xl:flex [&_a]:relative"
+        >
           <Holders home={home} role={role} members={members} />
         </span>
-        <CardActions home={home} role={role} onAsk={onAsk} />
+        <div className="relative justify-self-end">
+          <CardActions home={home} role={role} onAsk={onAsk} />
+        </div>
       </div>
-      {open ? (
+      <Disclosure.Panel className="col-span-full min-w-0">
         <div className="border-t border-border/60 px-4 py-2 @xl:pl-16">
           {role.holders > 0 && (
             <div className="mb-1 flex flex-wrap items-center gap-3 text-xs @xl:hidden">
@@ -275,9 +274,9 @@ function RoleRow({
             </>
           )}
         </div>
-      ) : null}
-      <ProblemBanner error={update.error} className="mx-4 mb-3" />
-    </li>
+      </Disclosure.Panel>
+      <ProblemBanner error={update.error} className="col-span-full mx-4 mb-3" />
+    </Disclosure.Root>
   );
 }
 
@@ -462,7 +461,7 @@ function RoleRows({
     return <p className="p-4 text-sm text-muted-foreground">No roles match your search.</p>;
   }
   return (
-    <ul className="divide-y divide-border/60">
+    <ul className="grid grid-cols-label-value gap-x-3 divide-y divide-border/60 @xl:grid-cols-roles">
       {shownRoles.map((role) => (
         <RoleRow
           key={role.id}
