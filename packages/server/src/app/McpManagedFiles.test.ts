@@ -12,13 +12,13 @@ import { Authenticator } from "#access/Authenticator.ts";
 import {
   answers,
   as,
+  asAdmin,
   Created,
   harness,
   jsonText,
   makeVolume,
   ORIGIN,
   seed,
-  signIn,
 } from "#api/TestHttp.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as McpHandlers from "#mcp/Handlers.ts";
@@ -130,8 +130,7 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
       TestLifecycle.world(
         (world) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
+            const { send, cookie } = yield* asAdmin;
             const { project, first } = yield* seed(send, cookie, world.org);
             const volume = yield* makeVolume(send, cookie, project.id, "data");
             yield* TestLifecycle.prepare(world.admin, volume.id);

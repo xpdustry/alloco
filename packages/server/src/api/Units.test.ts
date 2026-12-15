@@ -19,11 +19,10 @@ import {
   answers,
   answersProblem,
   as,
-  harness,
   inviteBob,
   makeVolume,
   refused,
-  seed,
+  seeded,
   type Send,
   signIn,
 } from "./TestHttp.ts";
@@ -131,9 +130,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
     it.effect("keeps what the edit leaves out, replaces what it names, and resets null", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { first } = yield* seed(send, cookie, org);
+          const { send, cookie, first } = yield* seeded(org);
           yield* TestLifecycle.desire(first.id);
           yield* TestLifecycle.addImage(NEXT_IMAGE);
           const edit = (process: object) => editProcess(send, cookie, first.id, process);
@@ -215,9 +212,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
       () =>
         TestLifecycle.world(({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { first } = yield* seed(send, cookie, org);
+            const { send, cookie, first } = yield* seeded(org);
             const revision = yield* TestLifecycle.recipeRevision(DONE_RECIPE);
             yield* TestLifecycle.desire(first.id, revision);
             const saved = TestAccess.select`
@@ -263,9 +258,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
     it.effect("asks a server without a process for its image", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { first } = yield* seed(send, cookie, org);
+          const { send, cookie, first } = yield* seeded(org);
           const answer = yield* refused(
             send(`/v1/units/${first.id}`, {
               method: "PATCH",
@@ -284,9 +277,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
     it.effect("reads back the saved process, pinned image, mounts and the last run", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first } = yield* seeded(org);
 
           const bare = yield* send(`/v1/units/${first.id}`, { cookie }).pipe(
             Effect.flatMap((sent) => decodeSnapshot(sent.json)),
@@ -396,9 +387,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
     it.effect("keeps the configuration from whoever cannot read it, in a list too", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first } = yield* seeded(org);
           yield* TestLifecycle.desire(first.id);
           const role = yield* send(`/v1/orgs/${org}/roles`, {
             method: "POST",
@@ -432,9 +421,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
     it.effect("shows a console-only member the project and their server, nothing more", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first } = yield* seeded(org);
           yield* TestLifecycle.desire(first.id);
           yield* send(`/v1/units/${first.id}/actions/start`, { method: "POST", cookie });
           yield* TestLifecycle.started(first.id);
@@ -483,9 +470,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
     it.effect("pages a unit's runs newest first: a crash, then the restart alloco made", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first, second } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first, second } = yield* seeded(org);
           const volume = yield* makeVolume(send, cookie, project.id, "world");
           yield* TestLifecycle.desire(first.id);
           yield* TestLifecycle.mount(first.id, volume.id, "/data");
@@ -550,9 +535,7 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
     it.effect("reads a crashed run's own output back, to console readers of its unit only", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first, second } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first, second } = yield* seeded(org);
           const volume = yield* makeVolume(send, cookie, project.id, "world");
           yield* TestLifecycle.desire(first.id);
           yield* TestLifecycle.mount(first.id, volume.id, "/data");

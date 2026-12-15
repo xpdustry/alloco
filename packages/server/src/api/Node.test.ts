@@ -6,7 +6,7 @@ import { NODE_IP, NODE_NAME } from "#catalog/TestCatalog.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { answersProblem, as, Created, harness, inviteBob, seed, signIn } from "./TestHttp.ts";
+import { answersProblem, as, Created, inviteBob, seeded, signIn } from "./TestHttp.ts";
 
 const decodeNode = as(Catalog.NodeIdentitySnapshot);
 
@@ -15,9 +15,7 @@ layer(TestStore.platform, { buildPerTest: true })("node identity", (it) => {
     it.effect("names the node and its public addresses to anyone signed in, a token too", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { second } = yield* seed(send, cookie, org);
+          const { send, cookie, second } = yield* seeded(org);
           yield* inviteBob(send, cookie, Access.unitScope(second.id));
           const bob = yield* signIn(send, "bob");
           const token = yield* send("/v1/me/tokens", {

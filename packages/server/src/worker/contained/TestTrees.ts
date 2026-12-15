@@ -4,13 +4,18 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 
-import { onTestFinished } from "@effect/vitest";
+import { assert, onTestFinished } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 import * as TarStream from "tar-stream";
 import * as Yazl from "yazl";
 
-import { bytesOf } from "./Codecs.ts";
+import * as Walks from "#host/Walks.ts";
+
+import { bytesOf, zstdBound } from "./Codecs.ts";
 import { JOURNAL_KEY_ENV } from "./Protocol.ts";
 import { type Output, run } from "./Run.ts";
+import { archiveTally } from "./Tar.ts";
+import { backup } from "./Volume.ts";
 
 export const TEST_KEY = Buffer.alloc(32, 7);
 
@@ -59,6 +64,25 @@ export const tree = (root: string): Record<string, string> => {
   walk(root, "");
   return found;
 };
+
+/**
+ * The tar the worker writes for `root` against what the walk reserved for it, and its compressed
+ * archive held to zstd's bound of that reservation, as the host holds it.
+ */
+export const measured = Effect.fn("measured")(function* (root: string) {
+  const tally = archiveTally();
+  const walked = yield* Walks.measure(root, undefined, tally.visit);
+  assert.isUndefined(walked.unmeasured);
+  const archive = NodePath.join(NodePath.dirname(root), "archive.tar.zst");
+  const maxBytes = zstdBound(tally.bytes());
+  yield* Effect.promise(() =>
+    backup({ volume: root, archive, exclude: [], leaveOut: [], maxBytes, snapshot: null }),
+  );
+  assert.isAtMost(NodeFS.statSync(archive).size, maxBytes);
+  const written = NodeZlib.zstdDecompressSync(NodeFS.readFileSync(archive)).byteLength;
+  NodeFS.rmSync(archive);
+  return { reserved: tally.bytes(), written };
+});
 
 export const modeOf = (path: string) => NodeFS.lstatSync(path).mode & 0o7777;
 

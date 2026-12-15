@@ -1,4 +1,4 @@
-import { type Events, FileMode } from "@alloco/contract";
+import { type Events, FileMode, Ids } from "@alloco/contract";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { assert } from "@effect/vitest";
@@ -8,6 +8,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { Reactivity } from "effect/reactivity";
+import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
 import * as Commit from "./Commit.ts";
@@ -143,6 +144,12 @@ export const boot =
       Effect.scoped,
     );
 
+/** Runs `statement` in a commit of its own. */
+export const write = <A, E>(statement: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+  Effect.flatMap(Commit.CommitCoordinator, (commits) =>
+    commits.commit(Effect.as(statement, { result: undefined })),
+  );
+
 export const recording = (
   onEvents: (events: ReadonlyArray<Events.SequencedEvent>) => Effect.Effect<void>,
 ) => Layer.succeed(CommitHooks.CommitHooks, CommitHooks.CommitHooks.of({ onEvents }));
@@ -157,6 +164,34 @@ export const draft = (
   resourceId,
   revision: null,
   data: {},
+});
+
+const decodeCount = Schema.decodeUnknownEffect(
+  Schema.Tuple([Schema.Struct({ count: Schema.Int })]),
+);
+
+/** What is durable: how many organisations, and the last event sequence handed out. */
+export const durable = Effect.gen(function* () {
+  const readDb = yield* ReadDb.ReadDb;
+  const snapshot = yield* readDb.snapshotRead(
+    "epoch",
+    SqlClient.SqlClient.use((sql) =>
+      sql`SELECT count(*) AS count FROM organisation`.pipe(Effect.flatMap(decodeCount)),
+    ),
+  );
+  return { organisations: snapshot.value[0].count, eventSeq: snapshot.eventSeq };
+});
+
+/** Commits one organisation named `name`, with an event of its own. */
+export const addOrganisation = Effect.fn("addOrganisation")(function* (name: string) {
+  const commits = yield* Commit.CommitCoordinator;
+  const id = yield* Ids.make("org");
+  return yield* commits.commit(
+    Effect.as(insertOrganisation(id, name), {
+      result: undefined,
+      events: [draft("resource.deleted", id)],
+    }),
+  );
 });
 
 export const insertOrganisation = (id: string, name: string) =>

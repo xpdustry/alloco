@@ -7,8 +7,6 @@ import * as Ref from "effect/Ref";
 import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as TestAccess from "#access/TestAccess.ts";
-import { Projects } from "#catalog/Projects.ts";
 import { EngineOffline } from "#engine/Errors.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -24,10 +22,8 @@ import {
   desire,
   doors,
   historyOf,
-  idleHooks,
-  IMAGE,
   killedInto,
-  machine,
+  onMachine,
   onNode,
   recorded,
   runtimeOf,
@@ -207,30 +203,23 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
     () =>
       Effect.gen(function* () {
         const { probe } = doors();
-        const directory = yield* TestStore.dataDir;
+        const { directory, hooks, logged, outside, boot, arrive } = yield* onMachine({ probe });
         const copy = yield* TestStore.dataDir;
-        const hooks = yield* idleHooks;
-        const logged = yield* Ref.make<ReadonlyArray<string>>([]);
-        const outside = yield* machine;
         const before = 270_000;
         const { db, web } = yield* Effect.gen(function* () {
-          const { admin, org } = yield* TestAccess.bootstrapped;
-          const project = yield* (yield* Projects).create(admin, org, { name: "games" });
-          const scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };
-          yield* (yield* FakeEngineControl).addImage(IMAGE);
+          const scene = yield* arrive;
           const reconciler = yield* UnitReconciler;
-          yield* reconciler.boot;
           const db = yield* server(scene, "db");
           yield* desire(db.id, LISTENS);
           const web = yield* server(scene, "web", { startsAfter: [db.id] });
           yield* startNow(db.id);
-          yield* reconciler.start(admin, web.id);
+          yield* reconciler.start(scene.admin, web.id);
           yield* unitIs(web.id, (unit) => unit.state === "waiting");
           yield* TestClock.adjust(before);
           yield* recorded;
           yield* killedInto(directory, copy);
           return { db: db.id, web: web.id };
-        }).pipe(TestStore.boot(zone(directory, hooks, logged, { probe }, outside)));
+        }).pipe(boot);
 
         // Docker and the unready run stayed up: only alloco restarted.
         yield* Effect.gen(function* () {
@@ -358,18 +347,11 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
     () =>
       Effect.gen(function* () {
         const { open, probe } = doors();
-        const directory = yield* TestStore.dataDir;
+        const { directory, hooks, logged, outside, boot, arrive } = yield* onMachine({ probe });
         const copy = yield* TestStore.dataDir;
-        const hooks = yield* idleHooks;
-        const logged = yield* Ref.make<ReadonlyArray<string>>([]);
-        const outside = yield* machine;
         const made = yield* Effect.gen(function* () {
-          const { admin, org } = yield* TestAccess.bootstrapped;
-          const project = yield* (yield* Projects).create(admin, org, { name: "games" });
-          const scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };
-          yield* (yield* FakeEngineControl).addImage(IMAGE);
+          const scene = yield* arrive;
           const reconciler = yield* UnitReconciler;
-          yield* reconciler.boot;
           yield* check(reconciler.startsPending, (actual) =>
             assert.isFalse(actual, "a boot that owes no start"),
           );
@@ -380,7 +362,7 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
           yield* wantRunning([db.id, web.id]);
           yield* killedInto(directory, copy);
           return { scene, db, web, off };
-        }).pipe(TestStore.boot(zone(directory, hooks, logged, { probe }, outside)));
+        }).pipe(boot);
 
         yield* Effect.gen(function* () {
           const reconciler = yield* UnitReconciler;

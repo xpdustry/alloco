@@ -17,10 +17,10 @@ import * as TestStore from "#store/TestStore.ts";
 import {
   answers,
   as,
+  asAdmin,
   Created,
   elsewhere,
   forbidden,
-  harness,
   inviteBob,
   PROJECT,
   type Send,
@@ -67,8 +67,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
     () =>
       TestLifecycle.world(({ admin, org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const viewer = yield* mint(send, cookie, viewerOn(org));
 
           const before = yield* forbidden(createProject(send, viewer.secret, org));
@@ -105,8 +104,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
     () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           yield* inviteBob(send, cookie, Access.orgScope(org));
           const bob = yield* signIn(send, "bob");
           const theirs = yield* mint(send, bob, viewerOn(org));
@@ -128,8 +126,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
   it.effect("decides checks as allow or deny, with the owner's link on a deny", () =>
     TestLifecycle.world(({ admin, org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const viewer = yield* mint(send, cookie, viewerOn(org));
         const check = () =>
           send("/v1/checks", {
@@ -159,8 +156,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
   it.effect("keeps a person's own credentials and invites from every token", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const agent = yield* mint(send, cookie, [
           { scope: Access.NODE_SCOPE, roleId: Access.NODE_ADMIN_ROLE_ID },
         ]);
@@ -199,8 +195,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
   it.effect("lets a token granted Node levels act on the node as a person would", () =>
     TestLifecycle.world(() =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const reader = yield* mint(send, cookie, [
           { scope: Access.NODE_SCOPE, category: "node", level: "read" },
         ]);

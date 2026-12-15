@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { SqlClient, type SqlError } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import { Authenticator } from "#access/Authenticator.ts";
@@ -18,7 +18,6 @@ import { join, NOWHERE, refusal, select, volume } from "#access/TestAccess.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { Users } from "#access/Users.ts";
 import { recipeYaml } from "#catalog/TestRecipes.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
 import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -44,14 +43,6 @@ const isUnitLimits = Schema.is(Catalog.UnitLimits);
 const encodeChecks = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Array(Catalog.NodeHealthCheck)),
 );
-
-/** Rows of zones built later, written as they will be. */
-const writeRows = Effect.fn("writeRows")(function* (
-  statement: Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>,
-) {
-  const commits = yield* CommitCoordinator;
-  yield* commits.commit(Effect.as(statement, { result: undefined }));
-});
 
 /** The least a server can be made from. */
 const RECIPE_YAML = recipeYaml("ghcr.io/example/game:1");
@@ -302,7 +293,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           });
           yield* volume(project.id, "world", [lobby.id]);
           const file = yield* Ids.make("mfl");
-          yield* writeRows(
+          yield* TestStore.write(
             SqlClient.SqlClient.use(
               (sql) => sql`
               INSERT INTO managed_file (id, unit_id, target, kind, content, created_at, updated_at)
@@ -310,7 +301,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
             `,
             ),
           );
-          yield* writeRows(
+          yield* TestStore.write(
             SqlClient.SqlClient.use(
               (sql) => sql`
               INSERT INTO key_patch (unit_id, target, format, entries_json, created_at, updated_at)
@@ -419,7 +410,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
             containerPort: 82,
             protocol: "tcp",
           });
-          yield* writeRows(
+          yield* TestStore.write(
             SqlClient.SqlClient.use(
               (sql) => sql`UPDATE unit SET observed_state = 'running' WHERE id = ${lobby.id}`,
             ),
@@ -588,7 +579,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
             http: true,
           });
           const domain = yield* Ids.make("dom");
-          yield* writeRows(
+          yield* TestStore.write(
             SqlClient.SqlClient.use(
               (sql) => sql`
               INSERT INTO domain_claim (id, port_id, kind, hostname, verification_token,
@@ -661,7 +652,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
             protocol: "tcp",
           });
           const observe = (state: string) =>
-            writeRows(
+            TestStore.write(
               SqlClient.SqlClient.use(
                 (sql) => sql`UPDATE unit SET observed_state = ${state} WHERE id = ${lobby.id}`,
               ),
@@ -775,7 +766,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
           const lobby = yield* units.create(admin, project.id, { name: "lobby", kind: "game" });
           // Added while alloco listened elsewhere: `ALLOCO_PORT` moved into it since.
           const range = yield* Ids.make("rng");
-          yield* writeRows(
+          yield* TestStore.write(
             SqlClient.SqlClient.use(
               (sql) => sql`
               INSERT INTO port_range (id, organisation_id, from_port, to_port, created_at)
@@ -1125,7 +1116,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
             ],
           };
           const json = yield* encodeChecks(report.checks);
-          yield* writeRows(
+          yield* TestStore.write(
             SqlClient.SqlClient.use(
               (sql) =>
                 sql`UPDATE installation SET health_checks_json = ${json} WHERE singleton = 1`,

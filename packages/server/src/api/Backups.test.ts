@@ -12,12 +12,14 @@ import {
   answers,
   answersProblem,
   as,
+  asAdmin,
   elsewhere,
   harness,
   inviteBob,
   makeVolume,
   refused,
   seed,
+  seeded,
   signIn,
 } from "./TestHttp.ts";
 
@@ -33,8 +35,7 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
       () =>
         TestLifecycle.world(({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
+            const { send, cookie } = yield* asAdmin;
             const base = `/v1/orgs/${org}/backup-policies`;
             const create = (name: string) =>
               send(base, {
@@ -121,8 +122,7 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
     it.effect("deletes a policy once, and hides it from everyone else", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const policy = yield* send(`/v1/orgs/${org}/backup-policies`, {
             method: "POST",
             cookie,
@@ -246,9 +246,7 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
       TestLifecycle.world(
         ({ admin, org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { project } = yield* seed(send, cookie, org);
+            const { send, cookie, project } = yield* seeded(org);
             const volume = yield* makeVolume(send, cookie, project.id, "world");
             yield* TestLifecycle.prepare(admin, volume.id);
             const other = yield* elsewhere(send, cookie);

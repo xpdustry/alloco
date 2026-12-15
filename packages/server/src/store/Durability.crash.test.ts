@@ -6,45 +6,15 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
-import { Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import { CommitCoordinator } from "./Commit.ts";
 import { CRASH_POINTS } from "./CrashChild.ts";
-import { ReadDb } from "./ReadDb.ts";
 import * as TestStore from "./TestStore.ts";
 
-const decodeCount = Schema.decodeUnknownEffect(
-  Schema.Tuple([Schema.Struct({ count: Schema.Int })]),
-);
-
-/** What is durable: how many organisations, and the last event sequence handed out. */
-const durable = Effect.gen(function* () {
-  const readDb = yield* ReadDb;
-  const snapshot = yield* readDb.snapshotRead(
-    "epoch",
-    SqlClient.SqlClient.use((sql) =>
-      sql`SELECT count(*) AS count FROM organisation`.pipe(Effect.flatMap(decodeCount)),
-    ),
-  );
-  return { organisations: snapshot.value[0].count, eventSeq: snapshot.eventSeq };
-});
-
-const addOrganisation = Effect.fn("addOrganisation")(function* (name: string) {
-  const commits = yield* CommitCoordinator;
-  const id = yield* Ids.make("org");
-  return yield* commits.commit(
-    Effect.as(TestStore.insertOrganisation(id, name), {
-      result: undefined,
-      events: [TestStore.draft("resource.deleted", id)],
-    }),
-  );
-});
+const { addOrganisation, durable } = TestStore;
 
 /** Points before `COMMIT` lose the write; points after it keep it. */
 const committedAt = (point: (typeof CRASH_POINTS)[number]) =>

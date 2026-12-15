@@ -17,7 +17,15 @@ import { LoginThrottled } from "#system/Errors.ts";
 
 import { problems } from "./ProblemMap.ts";
 import { normalizeProblem } from "./Security.ts";
-import { answersProblem, elsewhere, harness, inviteBob, seed, signIn } from "./TestHttp.ts";
+import {
+  answersProblem,
+  asAdmin,
+  elsewhere,
+  harness,
+  inviteBob,
+  seeded,
+  signIn,
+} from "./TestHttp.ts";
 
 const decoder = new TextDecoder();
 const isConflict = Schema.is(Errors.Conflict);
@@ -63,8 +71,7 @@ layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
   it.effect("judges a request sending any Authorization by it alone, on routes and streams", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const basic = { cookie, headers: { authorization: "Basic YWRhOmFkYQ==" } };
         const answered = yield* Effect.forEach(
           ["/v1/me", `/v1/events?scope=org:${org}`],
@@ -79,9 +86,7 @@ layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
   it.effect("tells a stranger a project does not exist before reading what it was sent", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
-        const { project } = yield* seed(send, cookie, org);
+        const { send, cookie, project } = yield* seeded(org);
         const away = yield* elsewhere(send, cookie);
         yield* inviteBob(send, cookie, Access.orgScope(away.org.id), Access.OWNER_ROLE_ID);
         const bob = yield* signIn(send, "bob");

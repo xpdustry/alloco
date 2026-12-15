@@ -17,7 +17,6 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { Projects } from "#catalog/Projects.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { Variables } from "#catalog/Variables.ts";
 import * as ConsoleBrokerLayer from "#console/ConsoleBroker.ts";
@@ -57,14 +56,13 @@ import {
   exactRuns,
   historyOf,
   holdByOperation,
-  idleHooks,
   IMAGE,
   isRunning,
   killedInto,
-  machine,
   MANAGED,
   MiB,
   mount,
+  onMachine,
   onNode,
   recorded,
   runsOf,
@@ -90,19 +88,10 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
     "restarts what ran through a reboot under lowered budgets, and refuses a fresh start over them",
     () =>
       Effect.gen(function* () {
-        const directory = yield* TestStore.dataDir;
-        const hooks = yield* idleHooks;
-        const logged = yield* Ref.make<ReadonlyArray<string>>([]);
-        const outside = yield* machine;
-        const boot = TestStore.boot(zone(directory, hooks, logged, {}, outside));
+        const { boot, arrive } = yield* onMachine();
         const { first, second } = yield* Effect.gen(function* () {
-          const { admin, org } = yield* TestAccess.bootstrapped;
-          const project = yield* (yield* Projects).create(admin, org, { name: "games" });
-          const scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };
+          const scene = yield* arrive;
           const control = yield* FakeEngineControl;
-          yield* control.addImage(IMAGE);
-          const supervisor = yield* UnitReconciler;
-          yield* supervisor.boot;
           const first = yield* server(scene, "first");
           const second = yield* server(scene, "second");
           yield* startNow(first.id);
@@ -110,7 +99,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           yield* write(
             SqlClient.SqlClient.use(
               (sql) =>
-                sql`UPDATE organisation SET budget_cpu_millis = 1500, budget_memory_bytes = ${1536 * MiB} WHERE id = ${org}`,
+                sql`UPDATE organisation SET budget_cpu_millis = 1500, budget_memory_bytes = ${1536 * MiB} WHERE id = ${scene.org}`,
             ),
           );
           // Docker stops both as it goes down, then the host reboots.
@@ -150,11 +139,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
     "adopts a docker restart by hand, whether alloco watched it or was down: no crash counted",
     () =>
       Effect.gen(function* () {
-        const directory = yield* TestStore.dataDir;
-        const hooks = yield* idleHooks;
-        const logged = yield* Ref.make<ReadonlyArray<string>>([]);
-        const outside = yield* machine;
-        const boot = TestStore.boot(zone(directory, hooks, logged, {}, outside));
+        const { outside, boot, arrive } = yield* onMachine();
         const byHand = (id: ContainerId) =>
           Effect.flatMap(Engine, (engine) =>
             Effect.andThen(
@@ -184,12 +169,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           assert.notInclude(history, "unit.halted");
         });
         const paper = yield* Effect.gen(function* () {
-          const { admin, org } = yield* TestAccess.bootstrapped;
-          const project = yield* (yield* Projects).create(admin, org, { name: "games" });
-          const scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };
-          yield* (yield* FakeEngineControl).addImage(IMAGE);
+          const scene = yield* arrive;
           const reconciler = yield* UnitReconciler;
-          yield* reconciler.boot;
           const paper = yield* server(scene, "paper");
           yield* startNow(paper.id);
           const id = yield* containerOf(paper.id);
@@ -228,18 +209,9 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
     "judges a server adopted after alloco restarts: a crash restarts it, a docker stop keeps it stopped",
     () =>
       Effect.gen(function* () {
-        const directory = yield* TestStore.dataDir;
-        const hooks = yield* idleHooks;
-        const logged = yield* Ref.make<ReadonlyArray<string>>([]);
-        const outside = yield* machine;
-        const boot = TestStore.boot(zone(directory, hooks, logged, {}, outside));
+        const { boot, arrive } = yield* onMachine();
         const { crashing, stopping } = yield* Effect.gen(function* () {
-          const { admin, org } = yield* TestAccess.bootstrapped;
-          const project = yield* (yield* Projects).create(admin, org, { name: "games" });
-          const scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };
-          yield* (yield* FakeEngineControl).addImage(IMAGE);
-          const supervisor = yield* UnitReconciler;
-          yield* supervisor.boot;
+          const scene = yield* arrive;
           const crashing = yield* server(scene, "crashing");
           const stopping = yield* server(scene, "stopping");
           yield* startNow(crashing.id);
@@ -441,18 +413,11 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
     "adopts a start SIGKILLed before its journal in a new process, past its delayed old events",
     () =>
       Effect.gen(function* () {
-        const directory = yield* TestStore.dataDir;
+        const { directory, hooks, logged, outside, boot, arrive } = yield* onMachine();
         const copy = yield* TestStore.dataDir;
-        const hooks = yield* idleHooks;
-        const logged = yield* Ref.make<ReadonlyArray<string>>([]);
-        const outside = yield* machine;
         const killed = yield* Effect.gen(function* () {
-          const { admin, org } = yield* TestAccess.bootstrapped;
-          const project = yield* (yield* Projects).create(admin, org, { name: "games" });
-          const scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };
-          yield* (yield* FakeEngineControl).addImage(IMAGE);
+          const scene = yield* arrive;
           const supervisor = yield* UnitReconciler;
-          yield* supervisor.boot;
           const activity = yield* supervisor.activity;
           const paper = yield* server(scene, "paper");
           yield* startNow(paper.id);
@@ -477,7 +442,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           yield* Deferred.await(reached);
           yield* killedInto(directory, copy);
           return { unitId: paper.id, container, labels: first.labels, oldStart, oldDie };
-        }).pipe(TestStore.boot(zone(directory, hooks, logged, {}, outside)));
+        }).pipe(boot);
         yield* Ref.set(hooks.afterStart, Option.none());
         yield* Effect.gen(function* () {
           const supervisor = yield* UnitReconciler;

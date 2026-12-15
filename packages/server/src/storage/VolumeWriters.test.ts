@@ -8,80 +8,35 @@ import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import * as Registries from "#catalog/Registries.ts";
-import * as CatalogVariables from "#catalog/Variables.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import * as EventBus from "#events/EventBus.ts";
-import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
-import * as QuotaGuard from "#host/QuotaGuard.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
-import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
-import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
-import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import { reserveOf } from "./DiskRoom.ts";
 import * as Files from "./Files.ts";
-import * as FileSteps from "./files/WorkerSteps.ts";
 import { KeyPatches } from "./KeyPatches.ts";
 import { ManagedFiles } from "./ManagedFiles.ts";
-import * as StorageLayer from "./StorageLayer.ts";
+import * as TestFiles from "./TestFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
-import * as VolumeProvisioner from "./VolumeProvisioner.ts";
 import * as VolumeRows from "./VolumeRows.ts";
-import * as Volumes from "./Volumes.ts";
 import { VolumeWrites } from "./VolumeWrites.ts";
 
-const MiB = 1024 * 1024;
-const VOLUMES = "/srv/alloco/volumes";
-const WORKER = "alloco/alloco:1";
+const { MiB, VOLUMES } = TestFiles;
 const SHARE = 2000;
 /** The second server of the group: its own uid and group, the share group added. */
 const OTHER = { uid: 2001, groups: [2001, SHARE] };
 const BUILTINS = { server: "lobby", project: "games", domain: null, url: null, ports: {} };
 const encoder = new TextEncoder();
-
-const zone = (directory: string) =>
-  Files.layer({ volumesDir: VOLUMES, workerImage: WORKER }).pipe(
-    Layer.provideMerge(
-      TestOps.operationRunner(
-        Effect.gen(function* () {
-          const provisioner = yield* VolumeProvisioner.VolumeProvisioner;
-          const helpers = yield* FileSteps.steps;
-          return { steps: { ...provisioner.steps, ...helpers } };
-        }),
-      ),
-    ),
-    Layer.provideMerge(QuotaGuard.settled(true)),
-    Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES })),
-    Layer.provideMerge(Registries.layer),
-    Layer.provideMerge(QuotaGuard.layer),
-    Layer.provideMerge(CatalogVariables.layer),
-    Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
-    Layer.provideMerge(Secrets.layer),
-    Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
-    Layer.provideMerge(TestStore.database(directory)),
-    Layer.provideMerge(EventBus.layer()),
-    Layer.provideMerge(
-      TestOps.scriptedWorkers(() =>
-        Effect.succeed({ exitCode: 0, logs: 'alloco-result {"status":"ok"}\n' }),
-      ),
-    ),
-    Layer.provideMerge(FakeHost.layer),
-  );
 
 interface Scene {
   readonly admin: Principal;
@@ -92,66 +47,29 @@ interface Scene {
 }
 
 /** A prepared 64 MiB volume of share group 2000: paper runs as its owner, lobby as uid 2001. */
-const onShared = Effect.fn("onShared")(function* <A, E, R>(
-  test: (scene: Scene) => Effect.Effect<A, E, R>,
-) {
-  const dataDir = yield* TestStore.dataDir;
-  return yield* Effect.gen(function* () {
-    const { admin, org } = yield* TestAccess.bootstrapped;
-    const project = yield* TestAccess.project(org, "games");
-    const paper = yield* TestAccess.unit(project, "paper");
-    const lobby = yield* TestAccess.unit(project, "lobby");
-    const commits = yield* CommitCoordinator;
-    yield* commits.commit(
-      SqlClient.SqlClient.use((sql) =>
-        Effect.as(
-          sql`UPDATE organisation SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
-          { result: undefined },
-        ),
-      ),
-    );
-    const control = yield* FakeEngineControl;
-    yield* control.addImage(WORKER);
-    const volumes = yield* Volumes.Volumes;
-    const created = yield* volumes.create(admin, project, {
-      name: "shared",
-      capBytes: 64 * MiB,
-      ownerUid: 1000,
-      ownerGid: 1000,
-      shareGroupGid: SHARE,
-    });
-    const operationRunner = yield* OperationRunner;
-    const preparing = yield* VolumeProvisioner.prepare(admin, created, { workerImage: WORKER });
-    yield* operationRunner.awaitOperation(preparing);
-    for (const [unitId, uid] of [
-      [paper, 1000],
-      [lobby, OTHER.uid],
-    ] as const) {
+const onShared = <A, E, R>(test: (scene: Scene) => Effect.Effect<A, E, R>) =>
+  TestFiles.onNode(
+    Effect.fnUntraced(function* ({ admin, project, unit: paper, volume, directory }) {
+      const lobby = yield* TestAccess.unit(project, "lobby");
+      const commits = yield* CommitCoordinator;
       yield* commits.commit(
         Effect.map(
           VolumeMounts.attachMount({
-            unitId,
-            volumeId: created.id,
+            unitId: lobby,
+            volumeId: volume.id,
             target: "/data",
             readOnly: false,
-            user: { uid, gid: uid },
+            user: { uid: OTHER.uid, gid: OTHER.uid },
             shareGroupGid: SHARE,
           }),
           (result) => ({ result }),
         ),
       );
-    }
-    const readDb = yield* ReadDb;
-    const volume = yield* readDb.read(VolumeRows.fetchVolume(created.id));
-    return yield* test({
-      admin,
-      volume,
-      paper,
-      lobby,
-      directory: volume.allocation?.directory ?? "",
-    });
-  }).pipe(TestStore.boot(zone(dataDir)));
-});
+      const shared = yield* (yield* ReadDb).read(VolumeRows.fetchVolume(volume.id));
+      return yield* test({ admin, volume: shared, paper, lobby, directory });
+    }),
+    { shareGroupGid: SHARE },
+  );
 
 /** Whether `OTHER` may rewrite an entry as the kernel decides: by owner, else by group, else other. */
 const rewritable = (entry: {

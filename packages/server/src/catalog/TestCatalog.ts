@@ -8,8 +8,9 @@ import * as Layer from "effect/Layer";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
 import { Authorizer } from "#access/Authorizer.ts";
+import { Organisations } from "#access/Organisations.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { ALLOCO_PORT, CHEAP_PASSWORD_HASH, bootstrapped } from "#access/TestAccess.ts";
+import { ALLOCO_PORT, BUDGET, CHEAP_PASSWORD_HASH, bootstrapped } from "#access/TestAccess.ts";
 import * as EventBus from "#events/EventBus.ts";
 import type * as CaddySync from "#gateway/CaddySync.ts";
 import * as FakeCaddy from "#gateway/FakeCaddy.ts";
@@ -25,10 +26,11 @@ import * as DnsCheck from "./DnsCheck.ts";
 import * as GatewayLayer from "./GatewayLayer.ts";
 import * as HostPorts from "./HostPorts.ts";
 import * as NodeIdentity from "./NodeIdentity.ts";
+import { Projects } from "./Projects.ts";
 import * as TestHostPorts from "./TestHostPorts.ts";
 import * as TestProjectNetworks from "./TestProjectNetworks.ts";
 import { fetchUnit } from "./UnitRows.ts";
-import { retireUnit } from "./Units.ts";
+import { retireUnit, Units } from "./Units.ts";
 
 export const NODE_IP = "203.0.113.7";
 export const NODE_NAME = "test-node";
@@ -188,6 +190,30 @@ export const world = <A, E, R>(
   test: (world: World) => Effect.Effect<A, E, R>,
   ring?: EventBus.Options,
 ) => bare(Effect.flatMap(bootstrapped, test), ring);
+
+/** A unit with one HTTP port, in `project` or a new project of `org`. */
+export const httpUnit = Effect.fn("TestCatalog.httpUnit")(function* (
+  principal: Principal,
+  org: Ids.OrgId,
+  name = "web",
+  project?: Ids.ProjectId,
+) {
+  const units = yield* Units;
+  const projectId =
+    project ?? (yield* (yield* Projects).create(principal, org, { name: `${name}-project` })).id;
+  const unit = yield* units.create(principal, projectId, { name, kind: "app" });
+  const port = yield* units.addPort(principal, unit.id, {
+    containerPort: 8080,
+    protocol: "tcp",
+    http: true,
+  });
+  return { unit, port };
+});
+
+export const otherOrg = (scene: World, name: string) =>
+  Effect.flatMap(Organisations, (organisations) =>
+    organisations.create(scene.admin, { name, budget: BUDGET }),
+  );
 
 export const lastAppliedCaddyConfig = Effect.flatMap(FakeCaddy.FakeCaddyControl, (control) =>
   Effect.map(control.applied, (all) => all.at(-1)),

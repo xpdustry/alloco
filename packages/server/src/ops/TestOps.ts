@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import { SqlClient, type SqlError } from "effect/sql";
+import { SqlClient } from "effect/sql";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
@@ -124,13 +124,6 @@ export const registry = (
   resumeWriters?: Steps.StepRegistry["resumeWriters"],
 ): Steps.StepRegistry => (resumeWriters === undefined ? { steps } : { steps, resumeWriters });
 
-export const write = Effect.fn("TestOps.write")(function* (
-  statement: Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>,
-) {
-  const commits = yield* CommitCoordinator;
-  yield* commits.commit(Effect.as(statement, { result: undefined }));
-});
-
 /** Raises a warning about `subject` on `scope`, as a pass or a step would, and names the alert. */
 export const alerted = Effect.fn("TestOps.alerted")(function* (
   scope: Alerts.Raised["scope"],
@@ -161,7 +154,7 @@ export const scene = Effect.fn("TestOps.scene")(function* () {
   const paper = yield* TestAccess.unit(games, "paper");
   const lobby = yield* TestAccess.unit(games, "lobby");
   const volume = yield* TestAccess.volume(games, "world", [paper]);
-  yield* write(
+  yield* TestStore.write(
     SqlClient.SqlClient.use(
       (sql) => sql`
       UPDATE organisation SET budget_cpu_millis = 8000, budget_memory_bytes = ${8192 * MiB}

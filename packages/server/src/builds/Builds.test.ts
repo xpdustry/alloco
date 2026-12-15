@@ -274,6 +274,26 @@ const buildOf = Effect.fn("buildOf")(function* (operation: Ids.OperationId) {
   return Ids.BuildId.make(String(row?.[0]));
 });
 
+/** An engine whose logs of a build's fetch step fail with `detail`. */
+const fetchLogsFail =
+  (detail: string): Decorate =>
+  (engine) =>
+    Effect.succeed({
+      ...engine,
+      logs: (id, options) =>
+        Stream.unwrap(
+          engine
+            .inspectContainer(id)
+            .pipe(
+              Effect.map((inspected) =>
+                inspected.labels[Label.step] === "1"
+                  ? Stream.fail(EngineConflict.make({ operation: "logs", detail }))
+                  : engine.logs(id, options),
+              ),
+            ),
+        ),
+    });
+
 layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
   it.effect("keeps following a finished build until every retained page has been read", () =>
     world(
@@ -1847,26 +1867,9 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           isFetch(body)
             ? Effect.andThen(Deferred.succeed(started, undefined), Effect.never)
             : Effect.succeedNone;
-        const deadLogsOnFetch: Decorate = (engine) =>
-          Effect.succeed({
-            ...engine,
-            logs: (id, options) =>
-              Stream.unwrap(
-                engine.inspectContainer(id).pipe(
-                  Effect.map((inspected) =>
-                    inspected.labels[Label.step] === "1"
-                      ? Stream.fail(
-                          EngineConflict.make({
-                            operation: "logs",
-                            detail:
-                              "can not get logs from container which is dead or marked for removal",
-                          }),
-                        )
-                      : engine.logs(id, options),
-                  ),
-                ),
-              ),
-          });
+        const deadLogsOnFetch = fetchLogsFail(
+          "can not get logs from container which is dead or marked for removal",
+        );
         yield* world(
           ({ admin, org }) =>
             Effect.gen(function* () {
@@ -1893,26 +1896,9 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
     "keeps uncancelled fetch failures truthful: vanished logs fail the build, unrelated engine errors its operation",
     () =>
       Effect.gen(function* () {
-        const deadLogsOnFetch: Decorate = (engine) =>
-          Effect.succeed({
-            ...engine,
-            logs: (id, options) =>
-              Stream.unwrap(
-                engine.inspectContainer(id).pipe(
-                  Effect.map((inspected) =>
-                    inspected.labels[Label.step] === "1"
-                      ? Stream.fail(
-                          EngineConflict.make({
-                            operation: "logs",
-                            detail:
-                              "can not get logs from container which is dead or marked for removal",
-                          }),
-                        )
-                      : engine.logs(id, options),
-                  ),
-                ),
-              ),
-          });
+        const deadLogsOnFetch = fetchLogsFail(
+          "can not get logs from container which is dead or marked for removal",
+        );
         yield* world(
           ({ admin, org }) =>
             Effect.gen(function* () {
@@ -1928,25 +1914,9 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           deadLogsOnFetch,
         );
 
-        const unrelatedConflictOnFetch: Decorate = (engine) =>
-          Effect.succeed({
-            ...engine,
-            logs: (id, options) =>
-              Stream.unwrap(
-                engine.inspectContainer(id).pipe(
-                  Effect.map((inspected) =>
-                    inspected.labels[Label.step] === "1"
-                      ? Stream.fail(
-                          EngineConflict.make({
-                            operation: "logs",
-                            detail: "configured logging driver does not support reading",
-                          }),
-                        )
-                      : engine.logs(id, options),
-                  ),
-                ),
-              ),
-          });
+        const unrelatedConflictOnFetch = fetchLogsFail(
+          "configured logging driver does not support reading",
+        );
         yield* world(
           ({ admin, org }) =>
             Effect.gen(function* () {

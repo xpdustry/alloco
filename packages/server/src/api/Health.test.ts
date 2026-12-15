@@ -14,12 +14,13 @@ import {
   answers,
   answersProblem,
   as,
+  asAdmin,
   Created,
   forbidden,
   harness,
   inviteBob,
   jsonText,
-  seed,
+  seeded,
   signIn,
 } from "./TestHttp.ts";
 
@@ -80,8 +81,7 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
   it.effect("leads Node Health with readiness as it is now, never a stored snapshot", () =>
     TestLifecycle.world(() =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const readinessOf = Effect.fn("readinessOf")(function* () {
           const sent = yield* send("/v1/node/health", { cookie });
           assert.strictEqual(sent.status, 200);
@@ -103,8 +103,7 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
     return TestLifecycle.world(
       () =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const overlayCheck = Effect.fn("overlayCheck")(function* () {
             const sent = yield* send("/v1/node/health", { cookie });
             const { report } = yield* decodeReport(sent.json);
@@ -140,8 +139,7 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
   it.effect("reads Node Health with Node read, a token's within its owner's", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const tokenOf = (owner: string, grants: ReadonlyArray<Access.TokenGrant>) =>
           send("/v1/me/tokens", {
             method: "POST",
@@ -174,9 +172,7 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
     () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { second } = yield* seed(send, cookie, org);
+          const { send, cookie, second } = yield* seeded(org);
           const membership = yield* inviteBob(send, cookie, Access.unitScope(second.id));
           const bob = yield* signIn(send, "bob");
           yield* TestLifecycle.engineHost(6, 6000);

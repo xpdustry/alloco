@@ -10,14 +10,13 @@ import {
   answers,
   answersProblem,
   as,
+  elsewhere,
+  inviteBob,
+  makeVolume,
+  MiB,
   refused,
   revisionAt,
-  elsewhere,
-  harness,
-  inviteBob,
-  MiB,
-  makeVolume,
-  seed,
+  seeded,
   signIn,
 } from "./TestHttp.ts";
 
@@ -30,9 +29,7 @@ layer(TestStore.platform, { buildPerTest: true })("organisation usage", (it) => 
       () =>
         TestLifecycle.world(({ admin, org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { project, first, second } = yield* seed(send, cookie, org);
+            const { send, cookie, project, first, second } = yield* seeded(org);
             const volume = yield* makeVolume(send, cookie, project.id, "world");
             const usage = (who = cookie) =>
               send(`/v1/orgs/${org}/usage`, { cookie: who }).pipe(
@@ -95,9 +92,7 @@ layer(TestStore.platform, { buildPerTest: true })("organisation usage", (it) => 
     it.effect("admits past any cap on an unlimited axis, and still counts what is held there", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first } = yield* seeded(org);
           const setBudget = (budget: Access.Budget) =>
             revisionAt(send, cookie, `/v1/orgs/${org}`, "organisation").pipe(
               Effect.flatMap((revision) =>
@@ -185,9 +180,7 @@ layer(TestStore.platform, { buildPerTest: true })("organisation usage", (it) => 
       () =>
         TestLifecycle.world(({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { project } = yield* seed(send, cookie, org);
+            const { send, cookie, project } = yield* seeded(org);
             yield* answers(
               send(`/v1/orgs/${org}/budget`, {
                 method: "PUT",

@@ -90,13 +90,6 @@ const reveal = Effect.fn("reveal")(function* (id: Ids.SecretVersionId) {
   return Redacted.value(opened);
 });
 
-const write = Effect.fn("write")(function* <E>(
-  statement: Effect.Effect<unknown, E, SqlClient.SqlClient>,
-) {
-  const commits = yield* CommitCoordinator;
-  yield* commits.commit(Effect.as(statement, { result: undefined }));
-});
-
 const keyText = Effect.fn("keyText")(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
   return yield* fs.readFileString(TestStore.keyFile(directory));
@@ -483,13 +476,13 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
         const first = yield* createSecret("TOKEN", "first");
         const second = yield* createSecret("TOKEN", "second");
 
-        const edited = yield* write(
+        const edited = yield* TestStore.write(
           SqlClient.SqlClient.use(
             (sql) => sql`UPDATE secret_version SET key_name = 'OTHER' WHERE id = ${first}`,
           ),
         ).pipe(Effect.flip);
         const transplantedId = yield* Ids.make("scv");
-        yield* write(
+        yield* TestStore.write(
           SqlClient.SqlClient.use(
             (sql) => sql`
             INSERT INTO secret_version (id, scope, key_name, envelope, digest, created_at)
@@ -547,7 +540,7 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
           { concurrency: 1 },
         );
 
-        yield* write(
+        yield* TestStore.write(
           SqlClient.SqlClient.use((sql) =>
             Effect.gen(function* () {
               yield* TestStore.insertOrganisation(org, "acme");
@@ -607,7 +600,7 @@ layer(TestStore.platform, { buildPerTest: true })("store/Secrets", (it) => {
         assert.deepStrictEqual(left, sorted([...Record.values(kept), inFlight]));
         assert.deepStrictEqual(purgedAgain, []);
 
-        yield* write(
+        yield* TestStore.write(
           SqlClient.SqlClient.use((sql) => sql`DELETE FROM variable WHERE id = 'var_1'`),
         );
         const purgedLater = yield* secrets.purgeUnreferenced;

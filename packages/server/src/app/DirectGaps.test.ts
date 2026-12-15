@@ -1,41 +1,32 @@
-import { Catalog, FileMode, History, type Ids, Runtime } from "@alloco/contract";
+import { Catalog, History, type Ids, Runtime } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Formatter from "effect/Formatter";
 import * as Option from "effect/Option";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { as, type Sent } from "#api/TestHttp.ts";
+import { as } from "#api/TestHttp.ts";
 import { Builds } from "#builds/Builds.ts";
-import { Engine } from "#engine/Engine.ts";
-import * as FakeEngine from "#engine/FakeEngine.ts";
 import type { CreateBody } from "#engine/Hardening.ts";
 import { Label } from "#engine/Labels.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
-import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { booted, decodeAccepted, IMAGE, type Node, setUp } from "./TestNode.ts";
+import {
+  booted,
+  decodeAccepted,
+  ended,
+  IMAGE,
+  NAMED,
+  type Node,
+  seedsData,
+  setUp,
+  status,
+  withNamedImage,
+} from "./TestNode.ts";
 
-/** An image like a real non-root one: `USER appuser`, its account in its own user database. */
-const NAMED = "ghcr.io/acme/named:1";
 const MiB = 1024 * 1024;
-
-const withNamedImage = Effect.gen(function* () {
-  const control = yield* FakeEngine.FakeEngineControl;
-  yield* control.addImage(NAMED, { user: "appuser" });
-  yield* control.setImageFile(
-    NAMED,
-    "/etc/passwd",
-    "root:x:0:0:root:/root:/bin/sh\nappuser:x:1001:1001::/app:/sbin/nologin\n",
-  );
-  yield* control.setImageFile(NAMED, "/etc/group", "root:x:0:\nappgroup:x:1001:\n");
-});
-
-const ok = (sent: Sent, status: number) =>
-  Effect.sync(() => assert.strictEqual(sent.status, status, Formatter.format(sent.json)));
 
 const create = Effect.fn("create")(function* (node: Node, json: unknown) {
   const sent = yield* node.send(`/v1/projects/${node.project.id}/units`, {
@@ -43,14 +34,8 @@ const create = Effect.fn("create")(function* (node: Node, json: unknown) {
     cookie: node.cookie,
     json,
   });
-  yield* ok(sent, 201);
+  yield* status(sent, 201);
   return yield* as(Catalog.UnitChange)(sent.json);
-});
-
-/** The operation a change started, once it ended. */
-const ended = Effect.fn("ended")(function* (operationId: Ids.OperationId | null) {
-  if (operationId === null) return yield* Effect.die("the change started no operation");
-  return yield* (yield* OperationRunner).awaitOperation(operationId);
 });
 
 const read = (node: Node, unit: Ids.UnitId) =>
@@ -111,26 +96,6 @@ const failingOnce = (matches: (body: CreateBody) => boolean) => {
     });
 };
 
-/** The named image declares and holds `VOLUME /app/data`: a volume mounted there is seeded from it. */
-const seedsData = Effect.gen(function* () {
-  const control = yield* FakeEngine.FakeEngineControl;
-  const engine = yield* Engine;
-  const image = yield* Effect.orDie(engine.inspectImage(NAMED));
-  const digest = yield* Effect.fromNullishOr(image.repoDigests[0]);
-  yield* control.declareVolumes(digest, ["/app/data"]);
-  yield* control.setArchive(digest, "/app/data", {
-    stat: {
-      name: "data",
-      size: 4096,
-      kind: "directory",
-      mode: FileMode.fromStat(0o750),
-      mtime: "",
-      linkTarget: "",
-    },
-    chunks: [new TextEncoder().encode("tar")],
-  });
-});
-
 /** The server's operations list the create, and its History links it. */
 const findable = Effect.fn("findable")(function* (
   node: Node,
@@ -185,7 +150,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct requests", (it) => {
             process: { ...fromBuild, cmd: ["serve", "--fast"] },
           },
         });
-        yield* ok(edited, 200);
+        yield* status(edited, 200);
         const repinned = yield* ended((yield* as(Catalog.UnitChange)(edited.json)).operationId);
         assert.strictEqual(repinned.state, "done", repinned.error ?? "");
         const after = (yield* read(node, built.unit.id)).config?.process;
@@ -213,7 +178,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct requests", (it) => {
           cookie: node.cookie,
           json: { revision: unit.revision, process: { ...process, cmd: ["sh"] } },
         });
-        yield* ok(sent, 422);
+        yield* status(sent, 422);
       }),
     ),
   );
@@ -258,7 +223,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct requests", (it) => {
           const operation = yield* node.send(`/v1/operations/${failed.id}`, {
             cookie: node.cookie,
           });
-          yield* ok(operation, 200);
+          yield* status(operation, 200);
           const listed = yield* operationsOn(node, `project:${node.project.id}`);
           assert.isTrue(
             Arr.some(listed.operations, (one) => one.id === failed.id),
@@ -295,7 +260,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct requests", (it) => {
           cookie: node.cookie,
           json: { decision: "retry" },
         });
-        yield* ok(retried, 200);
+        yield* status(retried, 200);
         const done = yield* ended(waiting.id);
         assert.strictEqual(done.state, "done", done.error ?? "");
         const after = yield* read(node, unit.id);
@@ -334,7 +299,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct requests", (it) => {
           cookie: node.cookie,
           json: { revision: unit.revision, mounts: config.mounts },
         });
-        yield* ok(saved, 200);
+        yield* status(saved, 200);
         const prepared = yield* ended((yield* as(Catalog.UnitChange)(saved.json)).operationId);
         assert.strictEqual(prepared.state, "done", prepared.error ?? "");
         assert.strictEqual((yield* read(node, unit.id)).setup?.state, "failed");
@@ -342,7 +307,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct requests", (it) => {
           method: "POST",
           cookie: node.cookie,
         });
-        yield* ok(started, 200);
+        yield* status(started, 200);
         yield* TestLifecycle.started(unit.id);
         const running = yield* read(node, unit.id);
         assert.strictEqual(running.observedState, "running");

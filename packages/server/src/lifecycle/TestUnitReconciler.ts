@@ -34,7 +34,6 @@ import { Label } from "#engine/Labels.ts";
 import type { ContainerId, ContainerInspect } from "#engine/Objects.ts";
 import { EventBus } from "#events/EventBus.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
-import * as TestOps from "#ops/TestOps.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -437,7 +436,7 @@ const owedStart = Effect.fn("model.owedStart")(function* (
     limits: { cpuMillis: 100, memoryMiB: 64, pidsLimit: 64 },
   });
   yield* TestLifecycle.desire(unit.id, null, readiness);
-  yield* TestOps.write(
+  yield* TestStore.write(
     SqlClient.SqlClient.use(
       (sql) => sql`UPDATE unit SET wanted_state = 'running' WHERE id = ${unit.id}`,
     ),

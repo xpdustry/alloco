@@ -27,13 +27,12 @@ import {
   done,
   elsewhere,
   framesOf,
-  harness,
   inviteBob,
   makeVolume,
   PASSWORD,
   revisionAt,
+  seeded,
   type Send,
-  seed,
   signIn,
   typeOf,
   watch,
@@ -77,7 +76,7 @@ const startedWithout = Effect.fn("Alerts.startedWithout")(function* (
   unitId: Ids.UnitId,
   late: ReadonlyArray<Ids.UnitId>,
 ) {
-  yield* TestOps.write(
+  yield* TestStore.write(
     Effect.forEach(
       late,
       (id) =>
@@ -101,9 +100,7 @@ const withAlerts = <A, E, R>(
 ) => TestLifecycle.world(({ org }) => Effect.flatMap(fixtureOf(org), test));
 
 const fixtureOf = Effect.fn("Alerts.fixtureOf")(function* (org: TestLifecycle.World["org"]) {
-  const { send } = yield* harness;
-  const cookie = yield* signIn(send);
-  const { project, first, second } = yield* seed(send, cookie, org);
+  const { send, cookie, project, first, second } = yield* seeded(org);
   const late = yield* TestOps.alerted(Access.unitScope(first.id), `unit:${first.id}`, 1000);
   const halted = yield* TestOps.alerted(
     Access.unitScope(first.id),
@@ -312,9 +309,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
   it.effect("names a late dependency only to whoever may see it now, and stores no name", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const admin = yield* signIn(send);
-        const { first: vault } = yield* seed(send, admin, org);
+        const { send, cookie: admin, first: vault } = yield* seeded(org);
         const other = yield* elsewhere(send, admin);
         const web = other.unit;
         const cache = yield* send(`/v1/projects/${other.project.id}/units`, {
@@ -323,7 +318,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
           json: { name: "cache", kind: "game" },
         }).pipe(Effect.flatMap((sent) => asUnit(sent.json)));
         // `web` starts after `cache`, beside it, and after `vault`, shared from another organisation.
-        yield* TestOps.write(
+        yield* TestStore.write(
           SqlClient.SqlClient.use((sql) =>
             Effect.all(
               [
@@ -430,10 +425,8 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
   it.effect("ends a dependent's alert once its start order no longer names the late unit", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const admin = yield* signIn(send);
-        const { first: db, second: web } = yield* seed(send, admin, org);
-        yield* TestOps.write(
+        const { send, cookie: admin, first: db, second: web } = yield* seeded(org);
+        yield* TestStore.write(
           SqlClient.SqlClient.use(
             (sql) =>
               sql`INSERT INTO unit_dependency (unit_id, starts_after_unit_id) VALUES (${web.id}, ${db.id})`,
@@ -474,9 +467,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
   it.effect("ends a dependent's alert once the share of the late dependency is revoked", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const admin = yield* signIn(send);
-        const { first: vault } = yield* seed(send, admin, org);
+        const { send, cookie: admin, first: vault } = yield* seeded(org);
         const other = yield* elsewhere(send, admin);
         const share = yield* send("/v1/shares", {
           method: "POST",
@@ -513,9 +504,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
     () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const admin = yield* signIn(send);
-          const { project, first, second } = yield* seed(send, admin, org);
+          const { send, cookie: admin, project, first, second } = yield* seeded(org);
           const volume = yield* makeVolume(send, admin, project.id, "world");
           const spare = yield* send("/v1/orgs", {
             method: "POST",
@@ -632,9 +621,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
     () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const admin = yield* signIn(send);
-          const { project, first, second } = yield* seed(send, admin, org);
+          const { send, cookie: admin, project, first, second } = yield* seeded(org);
           // Bob reads `second` alone: the project's stream brings him nothing of `first`.
           const membership = yield* inviteBob(send, admin, Access.unitScope(second.id));
           const bob = yield* signIn(send, "bob");
@@ -804,9 +791,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
  * `told`: then everything since comes in one batch, up to a rename of `first` that `told` makes.
  */
 const bobOnBoth = Effect.fn("Alerts.bobOnBoth")(function* (org: Ids.OrgId) {
-  const { send } = yield* harness;
-  const admin = yield* signIn(send);
-  const { project, first, second } = yield* seed(send, admin, org);
+  const { send, cookie: admin, project, first, second } = yield* seeded(org);
   yield* inviteBob(send, admin, Access.unitScope(first.id));
   const bob = yield* signIn(send, "bob");
   const invite = yield* send("/v1/invites", {

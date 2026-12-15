@@ -24,6 +24,7 @@ import {
   answers,
   answersProblem,
   as,
+  asAdmin,
   Created,
   encodeJson,
   harness,
@@ -151,8 +152,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
   it.effect("stores bounded build settings for the node admin, refusing a stale save", () =>
     TestLifecycle.world(() =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const read = () =>
           send("/v1/system/builds", { cookie }).pipe(
             Effect.flatMap((sent) => as(System.RevisedBuildSettings)(sent.json)),
@@ -200,8 +200,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
     () =>
       TestLifecycle.world(() =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const read = () =>
             send("/v1/system/starts", { cookie }).pipe(
               Effect.flatMap((sent) => as(System.RevisedStartSettings)(sent.json)),
@@ -239,8 +238,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
     it.effect("lists people with active session counts and refuses duplicate usernames", () =>
       TestLifecycle.world(() =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const bob = yield* createBob(send, cookie);
           assert.deepInclude(bob, { username: "bob", nodeMembership: null, disabled: false });
           yield* refused(
@@ -273,8 +271,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
     it.effect("creates someone holding nothing, who sees the node once granted Node Viewer", () =>
       TestLifecycle.world(() =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const bob = yield* createBob(send, cookie);
           const bobCookie = yield* signIn(send, "bob");
           const me = yield* meAs(send, { cookie: bobCookie }).pipe(
@@ -312,8 +309,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
     it.effect("never loses the last active node admin", () =>
       TestLifecycle.world(() =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const admin = (yield* peopleOf(send, cookie)).people[0];
           const held = admin?.nodeMembership;
           if (admin === undefined || held === undefined || held === null) {
@@ -362,8 +358,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
     it.effect("disabling someone ends their sessions and tokens, and keeps them out", () =>
       TestLifecycle.world(() =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const bob = yield* createBob(send, cookie);
           const bobCookie = yield* signIn(send, "bob");
           const minted = yield* send("/v1/me/tokens", {
@@ -392,8 +387,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
     it.effect("lets the node-local reset bring a disabled node admin back in", () =>
       TestLifecycle.world(() =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const bob = yield* createBob(send, cookie);
           yield* grantNode(send, cookie, bob.id, Access.NODE_ADMIN_ROLE_ID);
           yield* answers(patch(send, cookie, bob.id, { disabled: true }), 200);
@@ -412,8 +406,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
     it.effect("resets a password and signs the person out everywhere", () =>
       TestLifecycle.world(() =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const bob = yield* createBob(send, cookie);
           const bobCookie = yield* signIn(send, "bob");
           const fresh = "a much longer new passphrase";
@@ -461,8 +454,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
     it.effect("resets only the password of someone whose rights the caller covers", () =>
       TestLifecycle.world(() =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const admin = (yield* peopleOf(send, cookie)).people[0];
           if (admin === undefined) return assert.fail("bootstrapped admin");
           const role = yield* send("/v1/node/roles", {
@@ -492,8 +484,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
     it.effect("refuses a reset alike whoever it names, to someone with no business resetting", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const admin = (yield* peopleOf(send, cookie)).people[0];
           if (admin === undefined) return assert.fail("bootstrapped admin");
           const dave = yield* createPerson(send, cookie, "dave");
@@ -785,8 +776,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
     it.effect("takes, lists, reports and deletes alloco.db backups", () =>
       TestLifecycle.world(() =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const made = yield* send("/v1/system/backups", { method: "POST", cookie });
           assert.strictEqual(made.status, 201);
           const backup = yield* decodeBackup(made.json);

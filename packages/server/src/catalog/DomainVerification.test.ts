@@ -23,7 +23,7 @@ import { Domains } from "./Domains.ts";
 import { Integrations } from "./Integrations.ts";
 import { Projects } from "./Projects.ts";
 import * as TestCatalog from "./TestCatalog.ts";
-import { NODE_IP } from "./TestCatalog.ts";
+import { httpUnit, NODE_IP, otherOrg } from "./TestCatalog.ts";
 import { Units } from "./Units.ts";
 
 const TOKEN = "cf-token-0123456789abcdef";
@@ -66,29 +66,7 @@ const onGateway = Effect.fn("DomainVerificationTest.onGateway")(function* <A, E,
   }).pipe(TestStore.boot(stack(directory, dns, cloudflare)));
 });
 
-/** A unit with one HTTP port, in a new project of `org`. */
-const httpUnit = Effect.fn("DomainVerificationTest.httpUnit")(function* (
-  scene: Scene,
-  org: Ids.OrgId,
-  name = "web",
-) {
-  const projects = yield* Projects;
-  const units = yield* Units;
-  const project = yield* projects.create(scene.admin, org, { name: `${name}-project` });
-  const unit = yield* units.create(scene.admin, project.id, { name, kind: "app" });
-  const port = yield* units.addPort(scene.admin, unit.id, {
-    containerPort: 8080,
-    protocol: "tcp",
-    http: true,
-  });
-  return { unit, port };
-});
 type Target = Effect.Success<ReturnType<typeof httpUnit>>;
-
-const otherOrg = (scene: Scene, name: string) =>
-  Effect.flatMap(Organisations, (organisations) =>
-    organisations.create(scene.admin, { name, budget: TestAccess.BUDGET }),
-  );
 
 const claim = Effect.fn("DomainVerificationTest.claim")(function* (
   scene: Scene,
@@ -185,7 +163,7 @@ const approve = Effect.fn("DomainVerificationTest.approve")(function* (
 
 /** An organisation that proved `example.com` by serving `home.example.com` with its record at the apex. */
 const provenOwner = Effect.fn("DomainVerificationTest.provenOwner")(function* (scene: Scene) {
-  const target = yield* httpUnit(scene, scene.org, "owner");
+  const target = yield* httpUnit(scene.admin, scene.org, "owner");
   const home = yield* claim(scene, target, "home.example.com");
   const record = home.verification.zoneRecord ?? assert.fail("example.com is a zone");
   scene.txt.set(record.name, [[record.value]]);
@@ -284,7 +262,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             assert.deepStrictEqual(still, [`app.example.com failed: ${NOT_ACTIVE}`]);
 
             // The name's owner claims it, and proves it with the claim's TXT record.
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             const claimed = yield* claim(scene, target, "app.example.com");
             TestCatalog.pointHere(scene, claimed);
             const served = yield* checked(scene, target, claimed.id);
@@ -334,7 +312,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
               yield* direct(scene, game, "app.example.com", theirs.id);
               yield* direct(scene, game, "panel.example.com", theirs.id);
 
-              const target = yield* httpUnit(scene, scene.org);
+              const target = yield* httpUnit(scene.admin, scene.org);
               const claimed = yield* claim(scene, target, "app.example.com");
               const verified = yield* domains
                 .verify(scene.admin, target.unit.id, claimed.id)
@@ -380,7 +358,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             yield* control.zone("example.com", "moved");
             yield* domains.checkWaiting;
             const rival = yield* otherOrg(scene, "rival");
-            const target = yield* httpUnit(scene, rival.id);
+            const target = yield* httpUnit(scene.admin, rival.id);
             const refused = yield* refusal(claim(scene, target, "play.example.com"));
             assert.strictEqual(refused, "Conflict");
             const kept = yield* domainsOf(scene, game);
@@ -400,7 +378,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             const waiting = yield* direct(scene, game, "play.example.com", integration.id);
             assert.strictEqual(waiting.dns.detail, NOT_ACTIVE);
             const rival = yield* otherOrg(scene, "rival");
-            const target = yield* httpUnit(scene, rival.id);
+            const target = yield* httpUnit(scene.admin, rival.id);
             yield* claim(scene, target, "play.example.com");
 
             const same = yield* domains.retry(scene.admin, game.unit.id, waiting.id);
@@ -449,7 +427,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             const held = yield* domainsOf(scene, game);
             assert.deepStrictEqual(held, ["play.example.com synced: -"]);
             const rival = yield* otherOrg(scene, "rival");
-            const target = yield* httpUnit(scene, rival.id);
+            const target = yield* httpUnit(scene.admin, rival.id);
             const refused = yield* refusal(claim(scene, target, "play.example.com"));
             assert.strictEqual(refused, "Conflict", "seen active, it holds its name again");
 
@@ -476,7 +454,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
     it.effect("checks DNS before answering, and answers with what it found", () =>
       onGateway((scene) =>
         Effect.gen(function* () {
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           const claimed = yield* claim(scene, target, "play.example.com");
           const waiting = yield* retried(scene, target, claimed.id);
           assert.strictEqual(waiting.acmeState, "waiting_for_dns");
@@ -503,7 +481,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
     it.effect("tells a missing TXT record from a wrong one, and names every stale address", () =>
       onGateway((scene) =>
         Effect.gen(function* () {
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           const claimed = yield* claim(scene, target, "play.example.com");
           const { verification } = claimed;
 
@@ -557,7 +535,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
         onGateway((scene) =>
           Effect.gen(function* () {
             const domains = yield* Domains;
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             const claimed = yield* claim(scene, target, "play.example.com");
             scene.failing.add("play.example.com");
             const failed = yield* checked(scene, target, claimed.id);
@@ -587,7 +565,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
       () =>
         onGateway((scene) =>
           Effect.gen(function* () {
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             const claimed = yield* claim(scene, target, "play.example.com");
             const first = yield* checked(scene, target, claimed.id);
             const stored = yield* TestAccess.select`
@@ -612,7 +590,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
       () =>
         onGateway((scene) =>
           Effect.gen(function* () {
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             const claimed = yield* claim(scene, target, "play.example.com");
             const older = `{"checkedAt":"2026-01-01T00:00:00.000Z","summary":"play.example.com has no A or AAAA record yet.","checks":[{"check":"address","status":"missing","name":"play.example.com","expected":["${NODE_IP}"],"found":[],"resolver":{"kind":"recursive","server":"1.1.1.1","name":null,"zone":null},"error":null}],"warnings":[]}`;
             yield* (yield* CommitCoordinator).commit(
@@ -661,7 +639,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
       onGateway((scene) =>
         Effect.gen(function* () {
           yield* patient(scene);
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           const claimed = yield* claim(scene, target, "play.example.com");
           yield* TestClock.adjust("2 seconds");
           TestCatalog.pointHere(scene, claimed);
@@ -686,7 +664,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
       onGateway((scene) =>
         Effect.gen(function* () {
           yield* patient(scene);
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           const claimed = yield* claim(scene, target, "play.example.com");
           yield* TestClock.adjust("2 seconds");
           point(scene, "play.example.com");
@@ -731,7 +709,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
       onGateway((scene) =>
         Effect.gen(function* () {
           const domains = yield* Domains;
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           const claimed = yield* claim(scene, target, "kept.example.com");
           TestCatalog.pointHere(scene, claimed);
           const state = yield* domains.checkDns(claimed.id);
@@ -757,7 +735,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
           (scene) =>
             Effect.gen(function* () {
               const integration = yield* cloudflare(scene, scene.org, "example.com");
-              const target = yield* httpUnit(scene, scene.org);
+              const target = yield* httpUnit(scene.admin, scene.org);
               const attached = yield* claim(scene, target, "a.example.com", {
                 dnsIntegrationId: integration.id,
               });
@@ -785,7 +763,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             Effect.gen(function* () {
               const control = yield* FakeCloudflareDns.FakeCloudflareDnsControl;
               yield* cloudflare(scene, scene.org, "example.com");
-              const target = yield* httpUnit(scene, scene.org);
+              const target = yield* httpUnit(scene.admin, scene.org);
               const claimed = yield* claim(scene, target, "a.example.com");
               point(scene, "a.example.com");
 
@@ -842,7 +820,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
       ) {
         const control = yield* FakeCloudflareDns.FakeCloudflareDnsControl;
         const integration = yield* cloudflare(scene, scene.org, "example.com");
-        const target = yield* httpUnit(scene, scene.org);
+        const target = yield* httpUnit(scene.admin, scene.org);
         const claimed = yield* claim(scene, target, "a.example.com");
         yield* TestClock.adjust("2 seconds");
         const before = yield* checked(scene, target, claimed.id);
@@ -942,7 +920,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
         Effect.gen(function* () {
           const rival = yield* otherOrg(scene, "rival");
           yield* cloudflare(scene, rival.id, "example.com");
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           const claimed = yield* claim(scene, target, "a.example.com");
           point(scene, "a.example.com");
           const waiting = yield* checked(scene, target, claimed.id);
@@ -965,7 +943,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             yield* cloudflare(scene, rival.id, "sub.example.com", RIVAL_TOKEN);
             const own = yield* cloudflare(scene, scene.org, "example.com");
             yield* approve(scene, scene.org);
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             const claimed = yield* claim(scene, target, "*.example.com", {
               dnsIntegrationId: own.id,
             });
@@ -990,7 +968,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             const control = yield* FakeCloudflareDns.FakeCloudflareDnsControl;
             const rival = yield* otherOrg(scene, "rival");
             yield* cloudflare(scene, rival.id, "example.com");
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             const claimed = yield* claim(scene, target, "a.example.com");
             yield* TestClock.adjust("1 hour");
             const before = yield* control.calls;
@@ -1029,7 +1007,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
           ]);
 
           scene.txt.clear();
-          const sibling = yield* httpUnit(scene, scene.org, "sibling");
+          const sibling = yield* httpUnit(scene.admin, scene.org, "sibling");
           const deep = yield* claim(scene, sibling, "a.b.example.com");
           assert.deepStrictEqual(
             deep.verification.zoneRecord,
@@ -1050,7 +1028,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
     it.effect("takes an apex claim's own TXT record as proof of its zone", () =>
       onGateway((scene) =>
         Effect.gen(function* () {
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           const apex = yield* claim(scene, target, "example.com");
           TestCatalog.pointHere(scene, apex);
           const served = yield* checked(scene, target, apex.id);
@@ -1068,7 +1046,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
     it.effect("never takes a public suffix for a zone", () =>
       onGateway((scene) =>
         Effect.gen(function* () {
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           const shop = yield* claim(scene, target, "shop.example.co.uk");
           const pages = yield* claim(scene, target, "blog.alice.github.io");
           assert.strictEqual(shop.verification.zoneRecord?.name, "_alloco-verify.example.co.uk");
@@ -1099,7 +1077,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             yield* provenOwner(scene);
             const rival = yield* otherOrg(scene, "rival");
             yield* approve(scene, rival.id);
-            const theirs = yield* httpUnit(scene, rival.id, "theirs");
+            const theirs = yield* httpUnit(scene.admin, rival.id, "theirs");
 
             const taken = yield* refusal(
               domains.claim(scene.admin, theirs.unit.id, {
@@ -1165,7 +1143,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
           const domains = yield* Domains;
           const { value: defaults } = yield* domains.settings(scene.admin);
           assert.deepStrictEqual(defaults, { dnsResolvers: ["1.1.1.1", "8.8.8.8"], revision: 1 });
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           const claimed = yield* claim(scene, target, "play.example.com");
           point(scene, "play.example.com");
           const claimedState = yield* domains.checkDns(claimed.id);
@@ -1214,7 +1192,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
               revision: own.revision,
               dnsResolvers: ["9.9.9.9", "2620:fe::fe"],
             });
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             const claimed = yield* claim(scene, target, "play.example.com");
             const asked = yield* checked(scene, target, claimed.id);
             assert.strictEqual(checkOf(asked, "address").resolver?.server, "9.9.9.9");
@@ -1235,7 +1213,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             Access.orgScope(tenant.id),
             Access.OWNER_ROLE_ID,
           );
-          const target = yield* httpUnit(scene, tenant.id);
+          const target = yield* httpUnit(scene.admin, tenant.id);
           const claimed = yield* claim(scene, target, "play.example.com");
           const claimedState = yield* domains.checkDns(claimed.id);
           assert.strictEqual(claimedState, "waiting_for_dns");
@@ -1300,7 +1278,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
       () =>
         onGateway((scene) =>
           Effect.gen(function* () {
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             const set = yield* approve(scene, scene.org, [
               "Lab.Example.com",
               "*.example.org.",
@@ -1347,7 +1325,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
     it.effect("says an approved claim's DNS has yet to arrive, until it has once", () =>
       onGateway((scene) =>
         Effect.gen(function* () {
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           yield* approve(scene, scene.org);
           const made = yield* claim(scene, target, "play.example.com");
           assert.strictEqual(made.acmeState, "active");
@@ -1404,7 +1382,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
     it.effect("remembers an approved claim pointed here through a lookup that failed", () =>
       onGateway((scene) =>
         Effect.gen(function* () {
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           yield* approve(scene, scene.org);
           const made = yield* claim(scene, target, "play.example.com");
           point(scene, "play.example.com");
@@ -1460,11 +1438,11 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
         Effect.gen(function* () {
           const domains = yield* Domains;
           const rival = yield* otherOrg(scene, "rival");
-          const theirs = yield* httpUnit(scene, rival.id, "theirs");
+          const theirs = yield* httpUnit(scene.admin, rival.id, "theirs");
           const held = yield* claim(scene, theirs, "play.example.com");
           yield* domains.verify(scene.admin, theirs.unit.id, held.id);
           yield* approve(scene, scene.org);
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           const taken = yield* refusal(
             domains.claim(scene.admin, target.unit.id, {
               portId: target.port.id,
@@ -1486,7 +1464,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             const stored = yield* zoneStatusOf(theirs.id);
             assert.deepStrictEqual(stored, ["active", 0], "read when the integration was made");
             yield* approve(scene, scene.org);
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             const claimed = yield* claim(scene, target, "a.example.com");
             point(scene, "a.example.com");
             const waiting = yield* checked(scene, target, claimed.id);
@@ -1509,7 +1487,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             const theirs = yield* cloudflare(scene, rival.id, "example.com");
             const stored = yield* zoneStatusOf(theirs.id);
             assert.deepStrictEqual(stored, ["pending", 0]);
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
 
             yield* approve(scene, scene.org);
             const first = yield* claim(scene, target, "a.example.com");
@@ -1540,7 +1518,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             const rival = yield* otherOrg(scene, "rival");
             const theirs = yield* cloudflare(scene, rival.id, "example.com");
             yield* approve(scene, scene.org);
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             // Its owner delegates the name to Cloudflare, two minutes after Cloudflare called it pending.
             yield* control.zone("example.com", "active");
             yield* TestClock.adjust("2 minutes");
@@ -1566,7 +1544,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             const game = yield* gameUnit(scene, rival.id);
             const waiting = yield* direct(scene, game, "play.example.com", theirs.id);
             yield* approve(scene, scene.org);
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             // What Cloudflare said of the zone no longer stands when the claim is made.
             yield* TestClock.adjust("2 minutes");
             const claimed = yield* claim(scene, target, "a.example.com");
@@ -1612,7 +1590,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
               const rival = yield* otherOrg(scene, "rival");
               const theirs = yield* cloudflare(scene, rival.id, "example.com");
               yield* approve(scene, scene.org);
-              const target = yield* httpUnit(scene, scene.org);
+              const target = yield* httpUnit(scene.admin, scene.org);
               yield* TestClock.adjust("6 minutes");
               const claimed = yield* claim(scene, target, "a.example.com");
 
@@ -1671,7 +1649,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
                 { concurrency: 1 },
               );
               yield* approve(scene, scene.org);
-              const target = yield* httpUnit(scene, scene.org);
+              const target = yield* httpUnit(scene.admin, scene.org);
               yield* TestClock.adjust("2 minutes");
               const claimed = yield* claim(scene, target, "a.example.com");
               point(scene, "a.example.com");
@@ -1701,7 +1679,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             const rival = yield* otherOrg(scene, "rival");
             const theirs = yield* cloudflare(scene, rival.id, "example.com");
             yield* approve(scene, scene.org);
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             const claimed = yield* claim(scene, target, "a.example.com");
             point(scene, "a.example.com");
             yield* TestClock.adjust("2 seconds");
@@ -1778,7 +1756,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
           const rival = yield* otherOrg(scene, "rival");
           const theirs = yield* cloudflare(scene, rival.id, "example.com");
           yield* approve(scene, scene.org);
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           const claimed = yield* claim(scene, target, "a.example.com");
           point(scene, "a.example.com");
           yield* TestClock.adjust("6 minutes");
@@ -1817,7 +1795,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             );
             yield* approve(scene, scene.org);
             yield* control.down(true);
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             const claimed = yield* claim(scene, target, "a.example.com");
             point(scene, "a.example.com");
             yield* TestClock.adjust("2 seconds");
@@ -1844,7 +1822,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
         onGateway((scene) =>
           Effect.gen(function* () {
             const domains = yield* Domains;
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             const claimed = yield* claim(scene, target, "internal.example.com");
             const verified = yield* domains
               .verify(scene.admin, target.unit.id, claimed.id)
@@ -1875,7 +1853,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             const domains = yield* Domains;
             const rival = yield* otherOrg(scene, "rival");
             yield* cloudflare(scene, rival.id, "example.com");
-            const target = yield* httpUnit(scene, scene.org);
+            const target = yield* httpUnit(scene.admin, scene.org);
             const claimed = yield* claim(scene, target, "a.example.com");
             const verified = yield* domains
               .verify(scene.admin, target.unit.id, claimed.id)
@@ -1889,7 +1867,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
             );
 
             // The rival proves example.org by serving a name of it with its record at the apex.
-            const theirs = yield* httpUnit(scene, rival.id, "theirs");
+            const theirs = yield* httpUnit(scene.admin, rival.id, "theirs");
             const home = yield* claim(scene, theirs, "home.example.org");
             const record = home.verification.zoneRecord ?? assert.fail("example.org is a zone");
             scene.txt.set(record.name, [[record.value]]);
@@ -1910,8 +1888,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
         Effect.gen(function* () {
           const domains = yield* Domains;
           const rival = yield* otherOrg(scene, "rival");
-          const theirs = yield* httpUnit(scene, rival.id, "theirs");
-          const mine = yield* httpUnit(scene, scene.org, "mine");
+          const theirs = yield* httpUnit(scene.admin, rival.id, "theirs");
+          const mine = yield* httpUnit(scene.admin, scene.org, "mine");
           const late = yield* claim(scene, mine, "play.example.com");
           const early = yield* claim(scene, theirs, "play.example.com");
           TestCatalog.pointHere(scene, early);
@@ -1937,7 +1915,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
         Effect.gen(function* () {
           const domains = yield* Domains;
           const integration = yield* cloudflare(scene, scene.org, "example.com");
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           const dnsOnly = {
             portId: target.port.id,
             hostname: "locked.example.com",
@@ -1966,7 +1944,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog domain verification",
       onGateway((scene) =>
         Effect.gen(function* () {
           yield* (yield* CaddySync).refreshCloudflare;
-          const target = yield* httpUnit(scene, scene.org);
+          const target = yield* httpUnit(scene.admin, scene.org);
           const claimed = yield* claim(scene, target, "locked.example.com", { originLock: true });
           TestCatalog.pointHere(scene, claimed);
           const direct = yield* checked(scene, target, claimed.id);

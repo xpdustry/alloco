@@ -7,7 +7,7 @@ import * as EffectLogger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as References from "effect/References";
-import { SqlClient, type SqlError } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
@@ -121,7 +121,7 @@ const onNode = Effect.fn("onNode")(function* <A, E, R>(
     const lobby = yield* TestAccess.unit(project, "lobby");
     const app = yield* TestAccess.unit(project, "app");
     const spec = yield* Ids.make("spc");
-    yield* write(
+    yield* TestStore.write(
       SqlClient.SqlClient.use((sql) =>
         Effect.all(
           [
@@ -153,13 +153,6 @@ const onNode = Effect.fn("onNode")(function* <A, E, R>(
       seeds,
     });
   }).pipe(TestStore.boot(zone(directory, record, storage, seeds)));
-});
-
-const write = Effect.fn("write")(function* (
-  statement: Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>,
-) {
-  const commits = yield* CommitCoordinator;
-  yield* commits.commit(Effect.as(statement, { result: undefined }));
 });
 
 const OWNER = { ownerUid: 1000, ownerGid: 1000 };
@@ -534,7 +527,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           const cold = "registry.example/cold@sha256:def";
           const unit = yield* TestAccess.unit(project, "cold");
           const spec = yield* Ids.make("spc");
-          yield* write(
+          yield* TestStore.write(
             SqlClient.SqlClient.use((sql) =>
               Effect.andThen(
                 sql`
@@ -708,7 +701,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           const observed9 = yield* host.entry(directoryOf(shared));
           assert.isDefined(observed9);
 
-          yield* write(
+          yield* TestStore.write(
             SqlClient.SqlClient.use((sql) => sql`DELETE FROM mount WHERE volume_id = ${shared.id}`),
           );
           yield* volumes.delete(admin, shared.id, { deleteBackups: false });

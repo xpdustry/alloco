@@ -11,13 +11,13 @@ import {
   answers,
   answersProblem,
   as,
+  asAdmin,
   elsewhere,
-  harness,
   inviteBob,
   jsonText,
   PASSWORD,
   refused,
-  seed,
+  seeded,
   type Sent,
   sessionOf,
   signIn,
@@ -44,8 +44,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
     it.effect("stores a credential write-only, updates, deletes, and hides other orgs", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const base = `/v1/orgs/${org}/integrations`;
           const made = yield* send(base, {
             method: "POST",
@@ -106,9 +105,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
     it.effect("claims, updates, retries and releases a unit's domain; strangers see none", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { first } = yield* seed(send, cookie, org);
+          const { send, cookie, first } = yield* seeded(org);
           const port = yield* send(`/v1/units/${first.id}/ports`, {
             method: "POST",
             cookie,
@@ -174,9 +171,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
       () =>
         TestLifecycle.world(({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { first, second } = yield* seed(send, cookie, org);
+            const { send, cookie, first, second } = yield* seeded(org);
             const httpPort = (unit: string) =>
               send(`/v1/units/${unit}/ports`, {
                 method: "POST",
@@ -308,9 +303,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
     it.effect("lets a node admin verify a claim, approve domains and set the resolvers", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { first } = yield* seed(send, cookie, org);
+          const { send, cookie, first } = yield* seeded(org);
           const port = yield* send(`/v1/units/${first.id}/ports`, {
             method: "POST",
             cookie,
@@ -449,8 +442,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
       () =>
         TestLifecycle.world(({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
+            const { send, cookie } = yield* asAdmin;
             const panel = { host: "panel.example.com", origin: "https://panel.example.com" };
             const setPanel = (hostname: string | null) =>
               send("/v1/node/gateway/panel-hostname", {
@@ -511,8 +503,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
     it.effect("shows and changes the gateway to the node admin alone", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const status = yield* send("/v1/node/gateway", { cookie }).pipe(
             Effect.flatMap((sent) => decodeStatus(sent.json)),
           );

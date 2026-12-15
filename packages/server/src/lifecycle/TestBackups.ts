@@ -3,6 +3,7 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -41,7 +42,6 @@ import * as VolumeMounts from "#storage/VolumeMounts.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
 import * as VolumeRows from "#storage/VolumeRows.ts";
 import * as Volumes from "#storage/Volumes.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
@@ -315,9 +315,7 @@ const tempDir = Effect.flatMap(FileSystem.FileSystem, (fs) =>
 );
 
 export const write = <E>(statement: Effect.Effect<unknown, E, SqlClient.SqlClient>) =>
-  Effect.flatMap(CommitCoordinator, (commits) =>
-    commits.commit(Effect.as(Effect.orDie(statement), { result: undefined })),
-  );
+  TestStore.write(Effect.orDie(statement));
 
 /** A write the store itself refuses, for `reason`, whatever checked it before. */
 export const refusedByStore = Effect.fn("refusedByStore")(function* (
@@ -483,6 +481,21 @@ export const retainOne = Effect.fn("retainOne")(function* (scene: Scene) {
       (sql) => sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
     ),
   );
+});
+
+/** Holds every backup's upload from when it says `uploading` until `upload` is released. */
+export const heldUpload = Effect.fn("heldUpload")(function* (scene: Scene) {
+  const uploading = yield* Deferred.make<void>();
+  const upload = yield* Deferred.make<void>();
+  yield* Ref.set(scene.script.aroundRun, (tag, run) =>
+    tag === BackupSteps.STEPS.store
+      ? Deferred.succeed(uploading, undefined).pipe(
+          Effect.andThen(Deferred.await(upload)),
+          Effect.andThen(run),
+        )
+      : run,
+  );
+  return { uploading, upload };
 });
 
 /** A literal managed file of `unit` at `/data/eula.txt`: `eula.txt` in the volume. */

@@ -15,7 +15,6 @@ import { as } from "#api/TestHttp.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -87,16 +86,11 @@ const madeSizes = Effect.gen(function* () {
   return { tmp: host.Tmpfs["/tmp"], shm: host.ShmSize };
 });
 
-const write = <E>(effect: Effect.Effect<unknown, E, SqlClient.SqlClient>) =>
-  Effect.flatMap(CommitCoordinator, (commits) =>
-    commits.commit(Effect.as(effect, { result: undefined })),
-  );
-
 const legacyNow = (unit: Ids.UnitId) =>
   Effect.flatMap(ReadDb, (readDb) => readDb.read(TestLegacy.of(unit)));
 
 const storeApplied = (unit: Ids.UnitId, applied: string) =>
-  write(
+  TestStore.write(
     SqlClient.SqlClient.use(
       (sql) => sql`UPDATE unit SET applied_config = ${applied} WHERE id = ${unit}`,
     ),
@@ -198,7 +192,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Restart reasons", (it) =>
         assert.deepStrictEqual(after, pending("limits_live_failed"));
 
         // The same rows while the step still waits: nothing has failed yet.
-        yield* write(
+        yield* TestStore.write(
           SqlClient.SqlClient.use((sql) =>
             Effect.andThen(
               sql`
@@ -356,7 +350,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Restart reasons", (it) =>
 
         yield* powered(node, unit.id, "restart");
         yield* asLegacy(unit.id);
-        yield* write(
+        yield* TestStore.write(
           SqlClient.SqlClient.use(
             (sql) => sql`
               UPDATE unit SET limits_json = json_set(limits_json, '$.memoryMiB', 4096)

@@ -15,8 +15,8 @@ import {
   answers,
   answersProblem,
   as,
+  asAdmin,
   Created,
-  harness,
   inviteBob,
   PASSWORD,
   refused,
@@ -89,8 +89,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
   it.effect("creates, edits and removes the node's own roles, held through memberships", () =>
     TestLifecycle.world(() =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const listed = yield* rolesAt(send, "/v1/node/roles", cookie);
         assert.includeMembers(
           Arr.map(listed.roles, (role) => role.id),
@@ -158,8 +157,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
   it.effect("keeps the Node level and the node's roles out of an organisation's", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const own = yield* asRole(send, `/v1/orgs/${org}/roles`, cookie, {
           name: "Reach",
           levels: { ...NONE, power: "read", network: "read", node: "full" },
@@ -178,8 +176,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
   it.effect("tells each credential what it holds on the node", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const admin = yield* meOf(send, { cookie });
         const adminRole = Arr.findFirst(
           Access.BUILT_IN_ROLES,
@@ -213,8 +210,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
     () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
 
           const made = yield* inviteNode(send, cookie, Access.NODE_ADMIN_ROLE_ID);
           assert.deepInclude(made.invite, {
@@ -321,8 +317,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
     () =>
       TestLifecycle.world(() =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const first = yield* inviteNode(send, cookie, Access.NODE_ADMIN_ROLE_ID);
           const nora = yield* signUp(send, first.code, "nora").pipe(
             Effect.flatMap((sent) => as(Access.Membership)(sent.json)),

@@ -18,7 +18,7 @@ import * as Schema from "effect/Schema";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { as, harness, Problem, type Request, seed, signIn } from "./TestHttp.ts";
+import { as, harness, Problem, type Request, seed, seeded, signIn } from "./TestHttp.ts";
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 
@@ -126,9 +126,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Undeclared", (it) => {
   it.effect("refuses a query or a body an operation declares none of, on every operation", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
-        const { first } = yield* seed(send, cookie, org);
+        const { send, cookie, first } = yield* seeded(org);
         const all = operations();
         const wrong: Array<string> = [];
         const refusedFor = Effect.fn("refusedFor")(function* (

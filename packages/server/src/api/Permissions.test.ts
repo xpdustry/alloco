@@ -30,19 +30,20 @@ import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import {
-  answersProblem,
   answers,
-  as,
-  Created,
+  answersProblem,
   answerText,
+  as,
+  asAdmin,
+  Created,
   encodeJson,
-  harness,
   inviteBob,
   makeVolume,
   MiB,
   PASSWORD,
   type Request,
   seed,
+  seeded,
   type Send,
   signIn,
 } from "./TestHttp.ts";
@@ -899,9 +900,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
   it.effect("resolves panel links within a single-server invitation", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const admin = yield* signIn(send);
-        const { project, first, second } = yield* seed(send, admin, org);
+        const { send, cookie: admin, project, first, second } = yield* seeded(org);
         yield* inviteBob(send, admin, Access.unitScope(first.id));
         const cookie = yield* signIn(send, "bob");
         for (const [kind, id] of [
@@ -921,8 +920,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
   it.effect("never reassigns a deleted organisation's link, even when a live ID matches", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const code = org.slice(-10);
         const old = `org_1111111111111111${code}`;
         yield* (yield* CommitCoordinator).commit(
@@ -945,8 +943,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
   it.effect("names the parent of every kind of child ID to who may list it", () =>
     TestLifecycle.world(({ admin, org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const ids = yield* orgA(send, cookie, admin, org);
         const run = yield* ContractIds.make("run");
         yield* (yield* CommitCoordinator).commit(
@@ -1023,8 +1020,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
             ([, entry]) => !isUntenanted(entry) || entry.untenanted !== PUBLIC.untenanted,
           );
 
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const orgB = yield* send("/v1/orgs", {
             method: "POST",
             cookie,

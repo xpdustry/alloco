@@ -11,16 +11,7 @@ import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import {
-  answersProblem,
-  as,
-  Created,
-  harness,
-  inviteBob,
-  makeVolume,
-  seed,
-  signIn,
-} from "./TestHttp.ts";
+import { answersProblem, as, Created, inviteBob, makeVolume, seeded, signIn } from "./TestHttp.ts";
 
 const decodeList = as(Runtime.OperationList);
 const decodeLog = as(Runtime.OperationLog);
@@ -46,9 +37,7 @@ const fixtureOf = Effect.fn("Operations.fixtureOf")(function* (
   admin: TestLifecycle.World["admin"],
   org: TestLifecycle.World["org"],
 ) {
-  const { send } = yield* harness;
-  const cookie = yield* signIn(send);
-  const { project, first, second } = yield* seed(send, cookie, org);
+  const { send, cookie, project, first, second } = yield* seeded(org);
   const volume = yield* makeVolume(send, cookie, project.id, "world");
   yield* TestLifecycle.prepare(admin, volume.id);
   const stuck = yield* TestLifecycle.stuckOperation(admin, first.id);
@@ -221,9 +210,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
       return TestLifecycle.world(
         ({ admin, org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { project } = yield* seed(send, cookie, org);
+            const { send, cookie, project } = yield* seeded(org);
             const volume = yield* makeVolume(send, cookie, project.id, "flaky");
             yield* TestLifecycle.prepare(admin, volume.id);
             const ended = yield* send(

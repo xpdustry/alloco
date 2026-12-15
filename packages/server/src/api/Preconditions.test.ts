@@ -23,7 +23,7 @@ import * as TestStore from "#store/TestStore.ts";
 import {
   answers,
   as,
-  harness,
+  asAdmin,
   makeVolume,
   MiB,
   refused,
@@ -31,7 +31,6 @@ import {
   type Request,
   seed,
   type Send,
-  signIn,
 } from "./TestHttp.ts";
 
 type Precondition =
@@ -918,8 +917,7 @@ const helpers: TestLifecycle.Helpers = (body) =>
   );
 
 const staged = Effect.fn("Preconditions.staged")(function* (world: TestLifecycle.World) {
-  const { send } = yield* harness;
-  const cookie = yield* signIn(send);
+  const { send, cookie } = yield* asAdmin;
   const { project, first } = yield* seed(send, cookie, world.org);
   const volume = yield* makeVolume(send, cookie, project.id, "data");
   yield* TestLifecycle.prepare(world.admin, volume.id);

@@ -11,12 +11,11 @@ import {
   answersProblem,
   as,
   elsewhere,
-  harness,
   inviteBob,
   makeVolume,
   MiB,
   refused,
-  seed,
+  seeded,
   type Send,
   signIn,
 } from "./TestHttp.ts";
@@ -38,9 +37,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume routes", (it) => {
     it.effect("attaches one of the organisation's policies, once per key, and detaches it", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project } = yield* seed(send, cookie, org);
+          const { send, cookie, project } = yield* seeded(org);
           const volume = yield* makeVolume(send, cookie, project.id, "world");
           assert.isNull(volume.backupPolicyId);
           const nightly = yield* policyIn(send, cookie, org, "nightly");
@@ -89,9 +86,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume routes", (it) => {
     it.effect("takes Data full on the project", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project } = yield* seed(send, cookie, org);
+          const { send, cookie, project } = yield* seeded(org);
           const volume = yield* makeVolume(send, cookie, project.id, "world");
           const nightly = yield* policyIn(send, cookie, org, "nightly");
           yield* inviteBob(send, cookie, Access.orgScope(org), Access.OPERATOR_ROLE_ID);
@@ -113,9 +108,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume routes", (it) => {
     it.effect("name the resource, what was asked and what is left", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project } = yield* seed(send, cookie, org);
+          const { send, cookie, project } = yield* seeded(org);
           const budget = ADMIN.budget.diskMiB * MiB;
           const over = yield* send(`/v1/projects/${project.id}/volumes`, {
             method: "POST",

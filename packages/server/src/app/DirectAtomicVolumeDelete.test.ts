@@ -8,10 +8,9 @@
 import type { Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Formatter from "effect/Formatter";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { refused, type Sent } from "#api/TestHttp.ts";
+import { refused } from "#api/TestHttp.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { objectName } from "#engine/Labels.ts";
@@ -19,21 +18,23 @@ import { FakeHostControl } from "#host/FakeHost.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
 import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
-import * as VolumeRows from "#storage/VolumeRows.ts";
-import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { booted, created, edited, IMAGE, type Node, powered, setUp, volumeIn } from "./TestNode.ts";
+import {
+  booted,
+  created,
+  directoryOf,
+  edited,
+  IMAGE,
+  type Node,
+  powered,
+  setUp,
+  status,
+  volumeIn,
+} from "./TestNode.ts";
 
-const status = (sent: Sent, expected: number) =>
-  Effect.sync(() => assert.strictEqual(sent.status, expected, Formatter.format(sent.json)));
 const deleteVolume = (node: Node, volume: Ids.VolumeId) =>
   node.send(`/v1/volumes/${volume}`, { method: "DELETE", cookie: node.cookie });
-
-const directoryOf = Effect.fn("directoryOf")(function* (volume: Ids.VolumeId) {
-  const record = yield* (yield* ReadDb).read(VolumeRows.fetchVolume(volume));
-  return yield* Effect.fromNullishOr(record.allocation?.directory);
-});
 
 /** A volume holding `world.dat`, as a server that played on it left it. */
 const played = Effect.fn("played")(function* (node: Node, name: string) {

@@ -4,7 +4,7 @@
  * saved left the server as it was and touched nothing, one that was saved redacted only the secret
  * it dropped (even when Docker then refused its limits), and nothing is left locked or pending.
  */
-import { Catalog, type Ids } from "@alloco/contract";
+import { Catalog } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -20,11 +20,9 @@ import { hostGid, hostUid } from "#host/Ownership.ts";
 import * as FakeHelpers from "#lifecycle/FakeHelpers.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
-import * as VolumeRows from "#storage/VolumeRows.ts";
-import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { booted, created, IMAGE, setUp, volumeIn } from "./TestNode.ts";
+import { booted, created, directoryOf, fileAt, IMAGE, setUp, volumeIn } from "./TestNode.ts";
 
 const KEPT = `
 slug: kept
@@ -51,16 +49,6 @@ const DROPPED = KEPT.replace(
   'managedFiles:\n  - target: /data/eula.txt\n    content: "eula={{EULA}}"\n    templated: true\n',
   "",
 );
-
-const fileAt = Effect.fn("fileAt")(function* (path: string) {
-  const entry = yield* (yield* FakeHost.FakeHostControl).entry(path);
-  return entry?.type === "file" ? new TextDecoder().decode(entry.content) : null;
-});
-
-const directoryOf = Effect.fn("directoryOf")(function* (volume: Ids.VolumeId) {
-  const record = yield* (yield* ReadDb).read(VolumeRows.fetchVolume(volume));
-  return yield* Effect.fromNullishOr(record.allocation?.directory);
-});
 
 // Cut 1 is the request's own commit: its hook is the request's fiber, which this harness cannot
 // kill without hanging the request, so the cuts start at the operation's first step and run

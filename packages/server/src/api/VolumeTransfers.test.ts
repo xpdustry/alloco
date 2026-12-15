@@ -9,12 +9,11 @@ import {
   answersProblem,
   as,
   elsewhere,
-  harness,
   inviteBob,
   lazyBody,
   makeVolume,
   MiB,
-  seed,
+  seeded,
   signIn,
 } from "./TestHttp.ts";
 
@@ -31,9 +30,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
       TestLifecycle.world(
         ({ admin, org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { project } = yield* seed(send, cookie, org);
+            const { send, cookie, project } = yield* seeded(org);
             const volume = yield* makeVolume(send, cookie, project.id, "world");
             yield* TestLifecycle.prepare(admin, volume.id);
             const path = `/v1/volumes/${volume.id}/uploads`;
@@ -78,9 +75,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
       TestLifecycle.world(
         ({ admin, org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { project } = yield* seed(send, cookie, org);
+            const { send, cookie, project } = yield* seeded(org);
             const volume = yield* makeVolume(send, cookie, project.id, "world");
             yield* TestLifecycle.prepare(admin, volume.id);
             const body = lazyBody(80 * MiB);
@@ -113,9 +108,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
       TestLifecycle.world(
         ({ admin, org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { project } = yield* seed(send, cookie, org);
+            const { send, cookie, project } = yield* seeded(org);
             const volume = yield* makeVolume(send, cookie, project.id, "world");
             const exporting = `/v1/volumes/${volume.id}/backups?kind=export`;
             const fresh = yield* send(exporting, { method: "POST", cookie });

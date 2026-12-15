@@ -37,13 +37,13 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
 
-import { BackupPolicies } from "./BackupPolicies.ts";
 import { Backups } from "./Backups.ts";
 import * as BackupSteps from "./BackupSteps.ts";
 import {
   backupRows,
   excludedBy,
   firstRecord,
+  heldUpload,
   IMAGE,
   includeManagedFiles,
   leftOutByBackups,
@@ -54,6 +54,7 @@ import {
   present,
   ran,
   recordsOf,
+  retainOne,
   server,
   statesOf,
   VOLUME_ARCHIVE,
@@ -375,16 +376,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
     onNode((scene) =>
       Effect.gen(function* () {
         const game = yield* server(scene, "paper", "game");
-        const uploading = yield* Deferred.make<void>();
-        const upload = yield* Deferred.make<void>();
-        yield* Ref.set(scene.script.aroundRun, (tag, run) =>
-          tag === BackupSteps.STEPS.store
-            ? Deferred.succeed(uploading, undefined).pipe(
-                Effect.andThen(Deferred.await(upload)),
-                Effect.andThen(run),
-              )
-            : run,
-        );
+        const { uploading, upload } = yield* heldUpload(scene);
         const backups = yield* Backups;
         const operationRunner = yield* OperationRunner;
         const { operationId: id } = yield* backups.backup(scene.admin, scene.volume.id);
@@ -408,16 +400,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
   it.effect("uploads a copied backup of a volume deleted before its upload", () =>
     onNode((scene) =>
       Effect.gen(function* () {
-        const uploading = yield* Deferred.make<void>();
-        const upload = yield* Deferred.make<void>();
-        yield* Ref.set(scene.script.aroundRun, (tag, run) =>
-          tag === BackupSteps.STEPS.store
-            ? Deferred.succeed(uploading, undefined).pipe(
-                Effect.andThen(Deferred.await(upload)),
-                Effect.andThen(run),
-              )
-            : run,
-        );
+        const { uploading, upload } = yield* heldUpload(scene);
         const backups = yield* Backups;
         const operationRunner = yield* OperationRunner;
         const { operationId: id } = yield* backups.backup(scene.admin, scene.volume.id);
@@ -449,18 +432,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
   it.effect("never prunes the backup an unfinished restore reads", () =>
     onNode((scene) =>
       Effect.gen(function* () {
-        const policies = yield* BackupPolicies;
-        const policy = yield* policies.create(scene.admin, scene.org, {
-          name: "latest",
-          tiers: { last: 1 },
-          destination: { kind: "local" },
-        });
-        yield* write(
-          SqlClient.SqlClient.use(
-            (sql) =>
-              sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
-          ),
-        );
+        yield* retainOne(scene);
         const backups = yield* Backups;
         const operationRunner = yield* OperationRunner;
         const older = yield* ran(backups.scheduled(scene.volume.id));
@@ -620,18 +592,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
   it.effect("prunes scheduled backups by policy, never manual or safety ones", () =>
     onNode((scene) =>
       Effect.gen(function* () {
-        const policies = yield* BackupPolicies;
-        const policy = yield* policies.create(scene.admin, scene.org, {
-          name: "latest",
-          tiers: { last: 1 },
-          destination: { kind: "local" },
-        });
-        yield* write(
-          SqlClient.SqlClient.use(
-            (sql) =>
-              sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
-          ),
-        );
+        yield* retainOne(scene);
         const backups = yield* Backups;
         const manual = yield* ran(backups.backup(scene.admin, scene.volume.id));
         yield* TestClock.adjust("1 hour");
@@ -1343,18 +1304,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
   it.effect("announces every backup a policy prunes", () =>
     onNode((scene) =>
       Effect.gen(function* () {
-        const policies = yield* BackupPolicies;
-        const policy = yield* policies.create(scene.admin, scene.org, {
-          name: "latest",
-          tiers: { last: 1 },
-          destination: { kind: "local" },
-        });
-        yield* write(
-          SqlClient.SqlClient.use(
-            (sql) =>
-              sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
-          ),
-        );
+        yield* retainOne(scene);
         const backups = yield* Backups;
         yield* ran(backups.scheduled(scene.volume.id));
         const doomed = yield* firstRecord(scene.admin, scene.project.id);

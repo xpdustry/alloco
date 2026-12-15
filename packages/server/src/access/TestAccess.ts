@@ -4,11 +4,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
-import { SqlClient, type SqlError } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import * as EventBus from "#events/EventBus.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -118,16 +117,9 @@ export const select = (strings: TemplateStringsArray, ...args: ReadonlyArray<unk
     readDb.read(SqlClient.SqlClient.use((sql) => sql(strings, ...args).values)),
   );
 
-const write = Effect.fn("TestAccess.write")(function* (
-  statement: Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>,
-) {
-  const commits = yield* CommitCoordinator;
-  yield* commits.commit(Effect.as(statement, { result: undefined }));
-});
-
 export const project = Effect.fn("TestAccess.project")(function* (org: Ids.OrgId, name: string) {
   const id = yield* Ids.make("prj");
-  yield* write(
+  yield* TestStore.write(
     SqlClient.SqlClient.use(
       (sql) => sql`
       INSERT INTO project (id, organisation_id, name, subnet, created_at, updated_at)
@@ -140,7 +132,7 @@ export const project = Effect.fn("TestAccess.project")(function* (org: Ids.OrgId
 
 export const unit = Effect.fn("TestAccess.unit")(function* (owner: Ids.ProjectId, name: string) {
   const id = yield* Ids.make("unt");
-  yield* write(
+  yield* TestStore.write(
     SqlClient.SqlClient.use(
       (sql) => sql`
       INSERT INTO unit
@@ -158,7 +150,7 @@ export const volume = Effect.fn("TestAccess.volume")(function* (
   mounters: ReadonlyArray<Ids.UnitId>,
 ) {
   const id = yield* Ids.make("vol");
-  yield* write(
+  yield* TestStore.write(
     SqlClient.SqlClient.use((sql) =>
       Effect.andThen(
         sql`

@@ -18,12 +18,12 @@ import * as Router from "./Router.ts";
 import {
   answersProblem,
   as,
-  harness,
   harnessOf,
   inviteBob,
   refused,
   ROUTER_OPTIONS,
   seed,
+  seeded,
   signIn,
 } from "./TestHttp.ts";
 
@@ -63,9 +63,7 @@ layer(TestStore.platform, { buildPerTest: true })("build routes", (it) => {
   it.effect("lists, reads, logs and cancels a project's builds, replaying a keyed cancel", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
-        const { project } = yield* seed(send, cookie, org);
+        const { send, cookie, project } = yield* seeded(org);
         const running = yield* built(project.id);
         const done = yield* built(project.id, "succeeded");
 
@@ -136,9 +134,7 @@ layer(TestStore.platform, { buildPerTest: true })("build routes", (it) => {
   it.effect("checks a build's source, then refuses it on a node without BuildKit", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
-        const { project } = yield* seed(send, cookie, org);
+        const { send, cookie, project } = yield* seeded(org);
         const create = (json: object) =>
           send(`/v1/projects/${project.id}/builds`, { method: "POST", cookie, json });
 

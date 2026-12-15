@@ -13,7 +13,7 @@ import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { SqlClient, type SqlError } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -27,19 +27,17 @@ import { GatewayCertificates } from "#gateway/Certificates.ts";
 import * as GatewayConfig from "#gateway/Config.ts";
 import * as FakeCaddy from "#gateway/FakeCaddy.ts";
 import * as TestCloudflare from "#gateway/TestCloudflare.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
 import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import { Domains } from "./Domains.ts";
 import { Integrations } from "./Integrations.ts";
-import { Projects } from "./Projects.ts";
 import * as TestCatalog from "./TestCatalog.ts";
 import { Units } from "./Units.ts";
 
 const ADMIN_SOCKET = "/run/alloco/gateway/admin.sock";
 const PANEL_PORT = 4100;
-const { NODE_IP } = TestCatalog;
+const { httpUnit, NODE_IP } = TestCatalog;
 const TOKEN = "cf-token-0123456789abcdef";
 /** Where `ALLOCO_ORIGINS` serves the panel in these tests, beside loopback. */
 const ORIGINS = ["https://console.example.net", "http://127.0.0.1:4100"];
@@ -155,24 +153,6 @@ const acrossRestart = Effect.fn("GatewayTest.acrossRestart")(function* <S, A, E1
   }).pipe(TestStore.boot(stack(directory, dns)));
 });
 
-/** A unit with one HTTP port, in a new project of `org`. */
-const httpUnit = Effect.fn("GatewayTest.httpUnit")(function* (
-  principal: TestAccess.World["admin"],
-  org: Ids.OrgId,
-  name = "web",
-) {
-  const projects = yield* Projects;
-  const units = yield* Units;
-  const project = yield* projects.create(principal, org, { name: `${name}-project` });
-  const unit = yield* units.create(principal, project.id, { name, kind: "app" });
-  const port = yield* units.addPort(principal, unit.id, {
-    containerPort: 8080,
-    protocol: "tcp",
-    http: true,
-  });
-  return { unit, port };
-});
-
 /** Claims `hostname` on the unit's port and points its DNS here, so the gateway serves it. */
 const served = Effect.fn("GatewayTest.served")(function* (
   scene: Scene,
@@ -228,13 +208,6 @@ const attemptUntil = (
 const gatewayRevision = Effect.map(select`SELECT gateway_revision FROM installation`, (rows) =>
   Number(rows[0]?.[0]),
 );
-
-const writeRows = Effect.fn("GatewayTest.writeRows")(function* (
-  statement: Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>,
-) {
-  const commits = yield* CommitCoordinator;
-  yield* commits.commit(Effect.as(statement, { result: undefined }));
-});
 
 const lastApplied = Effect.flatMap(FakeCaddy.FakeCaddyControl, (control) =>
   Effect.map(control.applied, (all) => all.at(-1)),
@@ -2548,7 +2521,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           '{"hash":"h","step":"s","sealed":"bm90IHNlYWxlZA=="}',
         ];
         for (const release of unreadable) {
-          yield* writeRows(
+          yield* TestStore.write(
             SqlClient.SqlClient.use(
               (sql) => sql`
                 UPDATE installation
@@ -2579,7 +2552,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         // A release this run cannot use, and a disk that refuses to forget it at first.
         yield* Effect.gen(function* () {
           yield* TestAccess.bootstrapped;
-          yield* writeRows(
+          yield* TestStore.write(
             SqlClient.SqlClient.use(
               (sql) => sql`
                 UPDATE installation
@@ -2588,7 +2561,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
               `,
             ),
           );
-          yield* writeRows(
+          yield* TestStore.write(
             SqlClient.SqlClient.use(
               (sql) => sql`
                 CREATE TRIGGER keep_release BEFORE UPDATE ON installation
@@ -2608,7 +2581,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
           const kept = yield* releaseOf;
           assert.isNotNull(kept);
 
-          yield* writeRows(SqlClient.SqlClient.use((sql) => sql`DROP TRIGGER keep_release`));
+          yield* TestStore.write(SqlClient.SqlClient.use((sql) => sql`DROP TRIGGER keep_release`));
           // Caddy already runs the overlaid config: the pass still forgets the release.
           const again = yield* caddySync.reconcileNow;
           assert.strictEqual(again.overlay.state, "applied");

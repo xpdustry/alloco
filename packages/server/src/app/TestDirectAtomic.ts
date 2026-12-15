@@ -30,7 +30,16 @@ import * as VolumeRows from "#storage/VolumeRows.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { booted, decodeAccepted, IMAGE, type Node, setUp, unitOf, volumeIn } from "./TestNode.ts";
+import {
+  booted,
+  decodeAccepted,
+  fileAt,
+  IMAGE,
+  type Node,
+  setUp,
+  unitOf,
+  volumeIn,
+} from "./TestNode.ts";
 
 /**
  * `ALLOCO_DIRECT_SEED` and `ALLOCO_DIRECT_RUNS` widen a run by hand (with vitest's `--testTimeout`);
@@ -215,11 +224,6 @@ const placesOf = (server: Pick<Server, "game" | "volume" | "revision" | "file">)
   }
   return server.file === null ? [] : [keyOf(server.volume, APP_FILE.path)];
 };
-
-const fileAt = Effect.fn("fileAt")(function* (path: string) {
-  const entry = yield* (yield* FakeHostControl).entry(path);
-  return entry?.type === "file" ? new TextDecoder().decode(entry.content) : null;
-});
 
 /**
  * A recipe run cannot quiesce a container that still mounts its volume after its server's saved

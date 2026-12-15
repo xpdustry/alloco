@@ -35,6 +35,7 @@ import {
   answersProblem,
   answerText,
   as,
+  asAdmin,
   asUnit,
   Created,
   encodeJson,
@@ -51,9 +52,10 @@ import {
   Problem,
   PROJECT,
   refused,
-  revisionAt,
   type Request,
+  revisionAt,
   seed,
+  seeded,
   type Sent,
   sessionOf,
   signIn,
@@ -210,8 +212,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("refuses cookie mutations from other origins, not bearer ones", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const create = (request: Request) =>
             send(`/v1/orgs/${org}/projects`, { method: "POST", json: PROJECT, ...request });
           yield* answersProblem(create({ cookie, origin: false }), 403);
@@ -246,8 +247,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("lists a token the organisations it holds a role in, not all its owner's", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const other = yield* send("/v1/orgs", {
             method: "POST",
             cookie,
@@ -352,8 +352,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("answers malformed and unusable payloads as RFC 9457 problems", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const malformed = yield* send(`/v1/orgs/${org}/projects`, {
             method: "POST",
             cookie,
@@ -392,8 +391,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("round-trips organisations, projects, units, ports, recipes and variables", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const orgs = yield* send("/v1/orgs", { cookie }).pipe(
             Effect.flatMap((sent) => as(Access.OrganisationList)(sent.json)),
           );
@@ -505,8 +503,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("lists a recipe's revisions newest first, each PATCH of new YAML adding one", () =>
       TestLifecycle.world(() =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const recipe = yield* send("/v1/recipes", {
             method: "POST",
             cookie,
@@ -556,9 +553,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("moves a membership and shares a unit once", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { first } = yield* seed(send, cookie, org);
+          const { send, cookie, first } = yield* seeded(org);
           const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
           const moved = yield* send(`/v1/memberships/${membership.id}`, {
             method: "PATCH",
@@ -611,8 +606,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       () =>
         TestLifecycle.world(({ org: orgA }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
+            const { send, cookie } = yield* asAdmin;
             const orgB = yield* send("/v1/orgs", {
               method: "POST",
               cookie,
@@ -656,8 +650,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("streams nothing of another organisation's creates, updates and deletes", () =>
       TestLifecycle.world(({ org: orgA }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const orgB = yield* send("/v1/orgs", {
             method: "POST",
             cookie,
@@ -728,8 +721,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       () =>
         TestLifecycle.world(({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
+            const { send, cookie } = yield* asAdmin;
             const bobMembership = yield* inviteBob(
               send,
               cookie,
@@ -812,9 +804,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("streams a unit's state as it starts, matching its snapshot", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first } = yield* seeded(org);
           const volume = yield* makeVolume(send, cookie, project.id, "world");
           yield* TestLifecycle.desire(first.id);
           yield* TestLifecycle.mount(first.id, volume.id, "/data");
@@ -849,9 +839,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("streams volume changes, reads usage, and refuses a cap below usage", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project } = yield* seed(send, cookie, org);
+          const { send, cookie, project } = yield* seeded(org);
           const stream = yield* send(`/v1/events?scope=project:${project.id}`, { cookie }).pipe(
             Effect.flatMap(watch),
           );
@@ -888,9 +876,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("maps managed-file and key-patch conflicts and deletions on the wire", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first } = yield* seeded(org);
           const files = `/v1/units/${first.id}/managed-files`;
           const made = yield* send(files, {
             method: "POST",
@@ -967,9 +953,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("refuses power actions that cannot run over wait state, disk or budget", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first, second } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first, second } = yield* seeded(org);
           yield* TestLifecycle.desire(first.id);
           yield* TestLifecycle.desire(second.id);
           const act = (unit: Ids.UnitId, action: string) =>
@@ -1009,9 +993,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("answers 503 for power while the engine is down or rootless, then runs again", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { first } = yield* seed(send, cookie, org);
+          const { send, cookie, first } = yield* seeded(org);
           yield* TestLifecycle.desire(first.id);
           const otherOrg = yield* send("/v1/orgs", {
             method: "POST",
@@ -1053,9 +1035,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       TestLifecycle.world(
         ({ admin, org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { project, first } = yield* seed(send, cookie, org);
+            const { send, cookie, project, first } = yield* seeded(org);
             const volume = yield* makeVolume(send, cookie, project.id, "world");
             yield* TestLifecycle.prepare(admin, volume.id);
             yield* TestLifecycle.mount(first.id, volume.id, "/data");
@@ -1119,9 +1099,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       () =>
         TestLifecycle.world(({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { project, first } = yield* seed(send, cookie, org);
+            const { send, cookie, project, first } = yield* seeded(org);
             const calls = [
               send(`/v1/projects/${project.id}/units`, {
                 method: "POST",
@@ -1169,9 +1147,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("refuses power and cancel-wait replays after a caller loses visibility", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first } = yield* seeded(org);
           const second = yield* send(`/v1/projects/${project.id}/units`, {
             method: "POST",
             cookie,
@@ -1226,9 +1202,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("reads and recovers an operation only for whoever holds its rights", () =>
       TestLifecycle.world(({ admin, org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { first } = yield* seed(send, cookie, org);
+          const { send, cookie, first } = yield* seeded(org);
           yield* inviteBob(send, cookie, Access.orgScope(org));
           const bob = yield* signIn(send, "bob");
           const operation = yield* TestLifecycle.stuckOperation(admin, first.id);
@@ -1266,9 +1240,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       () =>
         TestLifecycle.world(({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { first } = yield* seed(send, cookie, org);
+            const { send, cookie, first } = yield* seeded(org);
             const metrics = yield* send(`/v1/units/${first.id}/metrics`, { cookie }).pipe(
               Effect.flatMap((sent) => as(Runtime.UnitMetricsSnapshot)(sent.json)),
             );
@@ -1322,9 +1294,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("streams a project's operations only to callers who read its configuration", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first } = yield* seeded(org);
           yield* inviteBob(send, cookie, Access.unitScope(first.id), Access.OWNER_ROLE_ID);
           const bob = yield* signIn(send, "bob");
           const path = `/v1/events?scope=project:${project.id}`;
@@ -1372,8 +1342,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("authorizes before replay: 401 without a credential, 403/404 for unseen scopes", () =>
       TestLifecycle.world(({ admin: _admin, org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           yield* answersProblem(send(`/v1/events?scope=org:${org}`), 401);
           yield* inviteBob(send, cookie, Access.orgScope(org));
           const bob = yield* signIn(send, "bob");
@@ -1399,8 +1368,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       () =>
         TestLifecycle.world(({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
+            const { send, cookie } = yield* asAdmin;
             const orgStream = yield* send(`/v1/events?scope=org:${org}`, { cookie });
             const live = yield* watch(orgStream);
             const openedFrame = yield* live.next;
@@ -1467,8 +1435,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("never leaks another organisation's resourceId on capabilities.invalidated", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
           const bob = yield* signIn(send, "bob");
           const bobMe = yield* send("/v1/me", { cookie: bob }).pipe(
@@ -1513,9 +1480,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("lets a power-only role see its servers and stream them without reading config", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first } = yield* seeded(org);
           const role = yield* send(`/v1/orgs/${org}/roles`, {
             method: "POST",
             cookie,
@@ -1554,9 +1519,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("never tells a one-project member about a sibling project's deletion", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project: visible } = yield* seed(send, cookie, org);
+          const { send, cookie, project: visible } = yield* seeded(org);
           const hidden = yield* send(`/v1/orgs/${org}/projects`, {
             method: "POST",
             cookie,
@@ -1593,9 +1556,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       () =>
         TestLifecycle.world(({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { project, first, second } = yield* seed(send, cookie, org);
+            const { send, cookie, project, first, second } = yield* seeded(org);
             const snapshot = yield* send(`/v1/projects/${project.id}/units`, { cookie }).pipe(
               Effect.flatMap((sent) => as(Catalog.UnitList)(sent.json)),
             );
@@ -1641,9 +1602,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("withholds queued events when the reader loses access before consuming them", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project } = yield* seed(send, cookie, org);
+          const { send, cookie, project } = yield* seeded(org);
           const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
           const bob = yield* signIn(send, "bob");
           const opened = yield* send(`/v1/events?scope=org:${org}`, { cookie: bob });
@@ -1672,9 +1631,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("filters buffered backup events by the reader's reduced rights", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project } = yield* seed(send, cookie, org);
+          const { send, cookie, project } = yield* seeded(org);
           const restricted = yield* send(`/v1/orgs/${org}/roles`, {
             method: "POST",
             cookie,
@@ -1729,8 +1686,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("tells the reader on scope=me when their last membership goes", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
           const bob = yield* signIn(send, "bob");
           const me = yield* send("/v1/me", { cookie: bob }).pipe(
@@ -1757,8 +1713,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("still tells a deleted project to a member who keeps another one", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
+          const { send, cookie } = yield* asAdmin;
           const makeProject = (name: string) =>
             send(`/v1/orgs/${org}/projects`, { method: "POST", cookie, json: { name } }).pipe(
               Effect.flatMap((sent) => as(Catalog.Project)(sent.json)),
@@ -1813,9 +1768,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       TestLifecycle.world(
         ({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { project } = yield* seed(send, cookie, org);
+            const { send, cookie, project } = yield* seeded(org);
             const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
             const bob = yield* signIn(send, "bob");
             const opened = yield* send(`/v1/events?scope=org:${org}`, { cookie: bob });
@@ -1842,9 +1795,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("withholds events framed before a revocation the paused reader has not pulled", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project } = yield* seed(send, cookie, org);
+          const { send, cookie, project } = yield* seeded(org);
           const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
           const bob = yield* signIn(send, "bob");
           const opened = yield* send(`/v1/events?scope=org:${org}`, { cookie: bob });
@@ -1874,9 +1825,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("withholds queued events while a durable revocation awaits publication", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project } = yield* seed(send, cookie, org);
+          const { send, cookie, project } = yield* seeded(org);
           const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
           const bob = yield* signIn(send, "bob");
           const opened = yield* send(`/v1/events?scope=org:${org}`, { cookie: bob });
@@ -1994,9 +1943,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     it.effect("streams backup and network events only to callers who may read them", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first } = yield* seeded(org);
           const role = yield* send(`/v1/orgs/${org}/roles`, {
             method: "POST",
             cookie,
@@ -2100,8 +2047,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       () =>
         TestLifecycle.world(({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
+            const { send, cookie } = yield* asAdmin;
             const briefToken = (name: string) =>
               Effect.flatMap(Clock.currentTimeMillis, (now) =>
                 send("/v1/me/tokens", {
@@ -2162,9 +2108,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       () =>
         TestLifecycle.world(({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { project, first } = yield* seed(send, cookie, org);
+            const { send, cookie, project, first } = yield* seeded(org);
             const other = yield* send(`/v1/orgs/${org}/projects`, {
               method: "POST",
               cookie,
@@ -2227,9 +2171,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
       TestLifecycle.world(
         ({ org }) =>
           Effect.gen(function* () {
-            const { send } = yield* harness;
-            const cookie = yield* signIn(send);
-            const { project, first, second } = yield* seed(send, cookie, org);
+            const { send, cookie, project, first, second } = yield* seeded(org);
             const stream = yield* send(`/v1/events?scope=project:${project.id}`, { cookie });
             yield* TestCatalog.retire(first.id);
             yield* TestCatalog.retire(second.id);

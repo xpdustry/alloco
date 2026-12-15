@@ -3,20 +3,17 @@
  * what it read; what is saved, what runs and "restart needed" agree; an answered request did
  * what it asked.
  */
-import { Catalog, FileMode, type Ids, Runtime } from "@alloco/contract";
+import { Catalog, type Ids, Runtime } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Formatter from "effect/Formatter";
 import * as Option from "effect/Option";
 
 import { Organisations } from "#access/Organisations.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { as, revisionAt, type Sent } from "#api/TestHttp.ts";
 import { Builds } from "#builds/Builds.ts";
-import { canonicalJson } from "#engine/CanonicalJson.ts";
-import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
@@ -25,7 +22,6 @@ import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { managedPathsIn, managedPlacesIn } from "#storage/ManagedFiles.ts";
-import * as VolumeRows from "#storage/VolumeRows.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -33,19 +29,25 @@ import {
   booted,
   created,
   decodeAccepted,
+  directoryOf,
   edited,
+  ended,
+  expectFile,
   IMAGE,
+  madeOf,
+  NAMED,
   type Node,
   powered,
+  seedsData,
   setUp,
+  status,
   unitOf,
   volumeIn,
+  withNamedImage,
 } from "./TestNode.ts";
 
 const MiB = 1024 * 1024;
 const MISSING = "ghcr.io/acme/missing:1";
-/** An image whose `USER` names an account: pinning it reads its user database first. */
-const NAMED = "ghcr.io/acme/named:1";
 
 const KEPT = `
 slug: kept
@@ -81,9 +83,6 @@ const STILL = KEPT.replace("echo installing", "echo installing more");
 
 const encode = (value: string) => new TextEncoder().encode(value);
 
-const status = (sent: Sent, expected: number) =>
-  Effect.sync(() => assert.strictEqual(sent.status, expected, Formatter.format(sent.json)));
-
 const patch = (node: Node, unit: Ids.UnitId, json: unknown) =>
   node.send(`/v1/units/${unit}`, { method: "PATCH", cookie: node.cookie, json });
 const post = (node: Node, path: string, json?: unknown) =>
@@ -91,12 +90,6 @@ const post = (node: Node, path: string, json?: unknown) =>
 const remove = (node: Node, unit: Ids.UnitId) =>
   node.send(`/v1/units/${unit}`, { method: "DELETE", cookie: node.cookie });
 const changeOf = (sent: Sent) => as(Catalog.UnitChange)(sent.json);
-
-/** The operation a change started, once it ended. */
-const ended = Effect.fn("ended")(function* (operationId: Ids.OperationId | null) {
-  if (operationId === null) return yield* Effect.die("the change started no operation");
-  return yield* (yield* OperationRunner).awaitOperation(operationId);
-});
 
 /** The answer was 200 and named no operation: the request saved the edit itself. */
 const savedDirectly = Effect.fn("savedDirectly")(function* (sent: Sent) {
@@ -118,17 +111,6 @@ const deletedWhole = Effect.fn("deletedWhole")(function* (sent: Sent) {
   const { operationId } = yield* decodeAccepted(sent.json);
   const operation = yield* ended(operationId);
   assert.strictEqual(operation.state, "done", operation.error ?? "");
-});
-
-/** What `path` holds on the host: its text, `null` when there is no file. */
-const fileAt = Effect.fn("fileAt")(function* (path: string) {
-  const entry = yield* (yield* FakeHostControl).entry(path);
-  return entry?.type === "file" ? new TextDecoder().decode(entry.content) : null;
-});
-
-const expectFile = Effect.fn("expectFile")(function* (path: string, expected: string | null) {
-  const found = yield* fileAt(path);
-  assert.strictEqual(found, expected, path);
 });
 
 const expectRemovals = Effect.fn("expectRemovals")(function* (
@@ -160,11 +142,6 @@ const secretFile = Effect.fn("secretFile")(function* (
   });
   yield* status(added, 201);
   return yield* as(Runtime.ManagedFile)(added.json);
-});
-
-const directoryOf = Effect.fn("directoryOf")(function* (volume: Ids.VolumeId) {
-  const record = yield* (yield* ReadDb).read(VolumeRows.fetchVolume(volume));
-  return yield* Effect.fromNullishOr(record.allocation?.directory);
 });
 
 const excludedFrom = Effect.fn("excludedFrom")(function* (volume: Ids.VolumeId) {
@@ -201,16 +178,6 @@ const app = (name: string, extra: Readonly<Record<string, unknown>> = {}) => ({
   ...extra,
 });
 
-/** What Docker was asked to make `unit`'s recorded container of, its labels left out. */
-const madeOf = Effect.fn("madeOf")(function* (unit: Ids.UnitId) {
-  const [row] = yield* TestAccess.select`SELECT applied_container_id FROM unit WHERE id = ${unit}`;
-  const control = yield* FakeEngine.FakeEngineControl;
-  const made = yield* control.created;
-  const container = yield* Effect.fromOption(Arr.findFirst(made, ({ id }) => id === row?.[0]));
-  const { Labels: _labels, ...rest } = container.body;
-  return canonicalJson(rest);
-});
-
 /** Restarts `unit` and waits until it runs again. */
 const restarted = Effect.fn("restarted")(function* (node: Node, unit: Ids.UnitId) {
   yield* powered(node, unit, "restart");
@@ -238,17 +205,6 @@ const liveCpu = Effect.fn("liveCpu")(function* (unit: Ids.UnitId) {
   return Math.round((resources.CpuQuota / resources.CpuPeriod) * 1000);
 });
 
-const withNamedImage = Effect.gen(function* () {
-  const control = yield* FakeEngine.FakeEngineControl;
-  yield* control.addImage(NAMED, { user: "appuser" });
-  yield* control.setImageFile(
-    NAMED,
-    "/etc/passwd",
-    "root:x:0:0:root:/root:/bin/sh\nappuser:x:1001:1001::/app:/sbin/nologin\n",
-  );
-  yield* control.setImageFile(NAMED, "/etc/group", "root:x:0:\nappgroup:x:1001:\n");
-});
-
 /** Everything a create makes, to compare before it and after its delete. */
 const footprint = Effect.gen(function* () {
   return {
@@ -269,26 +225,6 @@ const footprint = Effect.gen(function* () {
 });
 
 const broke = Effect.succeedSome({ exitCode: 1, logs: "it broke" });
-
-/** The named image declares and holds `VOLUME /app/data`: a volume mounted there is seeded from it. */
-const seedsData = Effect.gen(function* () {
-  const control = yield* FakeEngine.FakeEngineControl;
-  const engine = yield* Engine;
-  const image = yield* Effect.orDie(engine.inspectImage(NAMED));
-  const digest = yield* Effect.fromNullishOr(image.repoDigests[0]);
-  yield* control.declareVolumes(digest, ["/app/data"]);
-  yield* control.setArchive(digest, "/app/data", {
-    stat: {
-      name: "data",
-      size: 4096,
-      kind: "directory",
-      mode: FileMode.fromStat(0o750),
-      mtime: "",
-      linkTarget: "",
-    },
-    chunks: [encode("tar")],
-  });
-});
 
 interface Move {
   readonly label: string;

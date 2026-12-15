@@ -12,6 +12,7 @@ import {
   answers,
   answersProblem,
   as,
+  asAdmin,
   Created,
   elsewhere,
   harness,
@@ -85,8 +86,7 @@ layer(TestStore.platform, { buildPerTest: true })("pairing routes", (it) => {
   it.effect("is decided by a signed-in person only, never by a token or no one", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const token = viewer(Access.orgScope(org));
         const agent = yield* send("/v1/me/tokens", { method: "POST", cookie, json: token }).pipe(
           Effect.flatMap((sent) => as(Created)(sent.json)),
@@ -107,8 +107,7 @@ layer(TestStore.platform, { buildPerTest: true })("pairing routes", (it) => {
   it.effect("grants no more than the person holds, and can be approved again after a refusal", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const admin = yield* signIn(send);
+        const { send, cookie: admin } = yield* asAdmin;
         yield* inviteBob(send, admin, Access.orgScope(org));
         const other = yield* elsewhere(send, admin);
         const bob = yield* signIn(send, "bob");
@@ -136,8 +135,7 @@ layer(TestStore.platform, { buildPerTest: true })("pairing routes", (it) => {
   it.effect("throttles wrong codes without locking sign-in", () =>
     TestLifecycle.world(() =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const { code } = yield* start(send);
         for (let at = 0; at < DEFAULTS.pair.attempts; at++) {
           yield* answersProblem(decide(send, "preview", { code: "ZZZZ-ZZZZ" }, { cookie }), 404);

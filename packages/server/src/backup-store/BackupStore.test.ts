@@ -310,6 +310,26 @@ describe("S3 signing", () => {
   });
 });
 
+/** A two-part upload of `vol_a/bak_1.tar` to `destination`, held open past its first part until `finish`. */
+const heldUpload = Effect.fn("BackupStoreTest.heldUpload")(function* (destination: Destination) {
+  const backups = yield* BackupStore;
+  const chunk = new Uint8Array(1024 * 1024).fill(3);
+  const first = Arr.makeBy(Math.ceil(S3Store.PART_BYTES / chunk.length), () => chunk);
+  const parted = yield* Deferred.make<void>();
+  const finish = yield* Deferred.make<void>();
+  const held = Stream.fromIterable(first).pipe(
+    Stream.concat(Stream.succeed(chunk)),
+    Stream.concat(
+      Stream.fromEffectDrain(
+        Deferred.succeed(parted, undefined).pipe(Effect.andThen(Deferred.await(finish))),
+      ),
+    ),
+  );
+  const live = yield* Effect.forkChild(backups.put(destination, "vol_a/bak_1.tar", held));
+  yield* Deferred.await(parted);
+  return { live, finish: Deferred.succeed(finish, undefined) };
+});
+
 describe("S3Store", () => {
   it.effect("keeps the same object name separate for nodes using different prefixes", () =>
     Effect.gen(function* () {
@@ -446,20 +466,7 @@ describe("S3Store", () => {
       yield* TestClock.setTime(10 * day);
       const stub = yield* stubServer;
       const backups = yield* BackupStore;
-      const chunk = new Uint8Array(1024 * 1024).fill(3);
-      const first = Arr.makeBy(Math.ceil(S3Store.PART_BYTES / chunk.length), () => chunk);
-      const parted = yield* Deferred.make<void>();
-      const finish = yield* Deferred.make<void>();
-      const held = Stream.fromIterable(first).pipe(
-        Stream.concat(Stream.succeed(chunk)),
-        Stream.concat(
-          Stream.fromEffectDrain(
-            Deferred.succeed(parted, undefined).pipe(Effect.andThen(Deferred.await(finish))),
-          ),
-        ),
-      );
-      const live = yield* Effect.forkChild(backups.put(s3(stub), "vol_a/bak_1.tar", held));
-      yield* Deferred.await(parted);
+      const { live, finish } = yield* heldUpload(s3(stub));
       const old = 7 * day;
       const upload = (key: string, initiated: number) => ({ key, initiated, parts: new Map() });
       // A crashed process of this node began one three days ago; one began just now may be
@@ -480,7 +487,7 @@ describe("S3Store", () => {
         "node-a/vol_a/bak_8.tar",
         "node-b/vol_a/bak_9.tar",
       ]);
-      yield* Deferred.succeed(finish, undefined);
+      yield* finish;
       const written = yield* Fiber.join(live);
       yield* backups.verify(s3(stub), "vol_a/bak_1.tar", written);
     }).pipe(Effect.scoped, Effect.provide(store)),
@@ -494,20 +501,7 @@ describe("S3Store", () => {
         yield* TestClock.setTime(10 * day);
         const stub = yield* stubServer;
         const backups = yield* BackupStore;
-        const chunk = new Uint8Array(1024 * 1024).fill(3);
-        const first = Arr.makeBy(Math.ceil(S3Store.PART_BYTES / chunk.length), () => chunk);
-        const parted = yield* Deferred.make<void>();
-        const finish = yield* Deferred.make<void>();
-        const held = Stream.fromIterable(first).pipe(
-          Stream.concat(Stream.succeed(chunk)),
-          Stream.concat(
-            Stream.fromEffectDrain(
-              Deferred.succeed(parted, undefined).pipe(Effect.andThen(Deferred.await(finish))),
-            ),
-          ),
-        );
-        const live = yield* Effect.forkChild(backups.put(s3(stub), "vol_a/bak_1.tar", held));
-        yield* Deferred.await(parted);
+        const { live, finish } = yield* heldUpload(s3(stub));
         // The bucket's clock runs days behind this node's (or the node's was set forward): the
         // upload under way reads as begun long before any upload may still run.
         for (const [id, upload] of stub.uploads) {
@@ -515,7 +509,7 @@ describe("S3Store", () => {
         }
         const swept = yield* backups.sweepStaging(s3(stub), () => true);
         assert.deepStrictEqual(swept, [], "the sweep aborted an upload this process still writes");
-        yield* Deferred.succeed(finish, undefined);
+        yield* finish;
         const written = yield* Fiber.join(live);
         yield* backups.verify(s3(stub), "vol_a/bak_1.tar", written);
       }).pipe(Effect.scoped, Effect.provide(store)),
@@ -538,27 +532,14 @@ describe("S3Store", () => {
     Effect.gen(function* () {
       const stub = yield* stubServer;
       const backups = yield* BackupStore;
-      const chunk = new Uint8Array(1024 * 1024).fill(3);
-      const first = Arr.makeBy(Math.ceil(S3Store.PART_BYTES / chunk.length), () => chunk);
-      const parted = yield* Deferred.make<void>();
-      const finish = yield* Deferred.make<void>();
-      const held = Stream.fromIterable(first).pipe(
-        Stream.concat(Stream.succeed(chunk)),
-        Stream.concat(
-          Stream.fromEffectDrain(
-            Deferred.succeed(parted, undefined).pipe(Effect.andThen(Deferred.await(finish))),
-          ),
-        ),
-      );
       // Two policies on one bucket, one at its root and one under "offsite", each with a backup
       // of the same volume: the root's sweep reads the nested upload as "offsite/vol_a/…".
       const inner = s3(stub, { prefix: "offsite" });
       const outer = s3(stub, { prefix: "" });
-      const live = yield* Effect.forkChild(backups.put(inner, "vol_a/bak_1.tar", held));
-      yield* Deferred.await(parted);
+      const { live, finish } = yield* heldUpload(inner);
       const swept = yield* backups.sweepStaging(outer, (key) => key === "vol_a/bak_1.tar");
       assert.deepStrictEqual(swept, [], "the outer sweep aborted the inner destination's upload");
-      yield* Deferred.succeed(finish, undefined);
+      yield* finish;
       const written = yield* Fiber.join(live).pipe(Effect.result);
       assert.isTrue(written._tag === "Success", "the live upload failed");
     }).pipe(Effect.scoped, Effect.provide(store)),
@@ -569,24 +550,10 @@ describe("S3Store", () => {
     () =>
       Effect.gen(function* () {
         const stub = yield* stubServer;
-        const backups = yield* BackupStore;
-        const chunk = new Uint8Array(1024 * 1024).fill(3);
-        const first = Arr.makeBy(Math.ceil(S3Store.PART_BYTES / chunk.length), () => chunk);
-        const parted = yield* Deferred.make<void>();
-        const finish = yield* Deferred.make<void>();
-        const held = Stream.fromIterable(first).pipe(
-          Stream.concat(Stream.succeed(chunk)),
-          Stream.concat(
-            Stream.fromEffectDrain(
-              Deferred.succeed(parted, undefined).pipe(Effect.andThen(Deferred.await(finish))),
-            ),
-          ),
-        );
-        const live = yield* Effect.forkChild(backups.put(s3(stub), "vol_a/bak_1.tar", held));
-        yield* Deferred.await(parted);
+        const { live, finish } = yield* heldUpload(s3(stub));
         // Something outside alloco (a lifecycle rule, a person) aborts it.
         stub.uploads.clear();
-        yield* Deferred.succeed(finish, undefined);
+        yield* finish;
         const failed = yield* Fiber.join(live).pipe(Effect.flip);
         assert.strictEqual(
           failed.message,

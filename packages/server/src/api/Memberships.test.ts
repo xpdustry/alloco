@@ -7,7 +7,7 @@ import { ADMIN } from "#access/TestAccess.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { answersProblem, as, harness, inviteBob, seed, signIn } from "./TestHttp.ts";
+import { answersProblem, as, inviteBob, seeded, signIn } from "./TestHttp.ts";
 
 const decodeList = as(Access.MembershipList);
 
@@ -16,9 +16,7 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
     it.effect("lists who holds a role reaching a server or a project, and on what", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first, second } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first, second } = yield* seeded(org);
           yield* inviteBob(send, cookie, Access.unitScope(first.id));
           const bob = yield* signIn(send, "bob");
           const holders = (scope: Access.Scope, who: string) =>
@@ -65,9 +63,7 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
     it.effect("takes distinct projects and servers only, and ends whole with any of them", () =>
       TestLifecycle.world(({ org }) =>
         Effect.gen(function* () {
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const { project, first, second } = yield* seed(send, cookie, org);
+          const { send, cookie, project, first, second } = yield* seeded(org);
           const spare = yield* send(`/v1/orgs/${org}/projects`, {
             method: "POST",
             cookie,

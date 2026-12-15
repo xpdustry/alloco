@@ -12,7 +12,7 @@ import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { SqlClient, type SqlError } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -240,7 +240,7 @@ interface Scene {
 }
 
 /** Every hook passing straight through. */
-export const idleHooks = Effect.gen(function* () {
+const idleHooks = Effect.gen(function* () {
   const hooks: Hooks = {
     start: yield* Ref.make(Option.none<Deferred.Deferred<void>>()),
     info: yield* Ref.make(Option.none<Deferred.Deferred<void>>()),
@@ -264,7 +264,7 @@ export const idleHooks = Effect.gen(function* () {
 });
 
 /** The engine and host a node runs on, kept across its reboots. */
-export const machine = Effect.map(
+const machine = Effect.map(
   Layer.build(Layer.merge(FakeEngine.layer(), FakeHost.layer)),
   Layer.succeedContext,
 );
@@ -279,7 +279,23 @@ export const killedInto = Effect.fn("killedInto")(function* (directory: string, 
   yield* fs.copyFile(TestStore.keyFile(directory), TestStore.keyFile(copy));
 });
 
-/** A bootstrapped node with one project, the supervisor hydrated and watching the engine. */
+/** A node's first boot: bootstrapped, with one project, the supervisor hydrated and watching the engine. */
+const arrived = Effect.fn("arrived")(function* (
+  directory: string,
+  hooks: Hooks,
+  logged: Ref.Ref<ReadonlyArray<string>>,
+) {
+  const { admin, org } = yield* TestAccess.bootstrapped;
+  const projects = yield* Projects;
+  const project = yield* projects.create(admin, org, { name: "games" });
+  const control = yield* FakeEngineControl;
+  yield* control.addImage(IMAGE);
+  const supervisor = yield* UnitReconciler;
+  yield* supervisor.boot;
+  const scene: Scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };
+  return scene;
+});
+
 export const onNode = Effect.fn("onNode")(function* <A, E, R>(
   test: (scene: Scene) => Effect.Effect<A, E, R>,
   options: LifecycleLayer.Options = {},
@@ -287,24 +303,25 @@ export const onNode = Effect.fn("onNode")(function* <A, E, R>(
   const directory = yield* TestStore.dataDir;
   const hooks = yield* idleHooks;
   const logged = yield* Ref.make<ReadonlyArray<string>>([]);
-  return yield* Effect.gen(function* () {
-    const { admin, org } = yield* TestAccess.bootstrapped;
-    const projects = yield* Projects;
-    const project = yield* projects.create(admin, org, { name: "games" });
-    const control = yield* FakeEngineControl;
-    yield* control.addImage(IMAGE);
-    const supervisor = yield* UnitReconciler;
-    yield* supervisor.boot;
-    return yield* test({ directory, admin, org, project, hooks, logged: Ref.get(logged) });
-  }).pipe(TestStore.boot(zone(directory, hooks, logged, options)));
+  return yield* Effect.flatMap(arrived(directory, hooks, logged), test).pipe(
+    TestStore.boot(zone(directory, hooks, logged, options)),
+  );
 });
 
-export const write = Effect.fn("write")(function* (
-  statement: Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>,
-) {
-  const commits = yield* CommitCoordinator;
-  yield* commits.commit(Effect.as(statement, { result: undefined }));
+/**
+ * A node on a machine that outlives it: `boot` starts alloco on the same store, engine and host
+ * each time, and `arrive`, run in the first boot, makes `onNode`'s scene.
+ */
+export const onMachine = Effect.fn("onMachine")(function* (options: LifecycleLayer.Options = {}) {
+  const directory = yield* TestStore.dataDir;
+  const hooks = yield* idleHooks;
+  const logged = yield* Ref.make<ReadonlyArray<string>>([]);
+  const outside = yield* machine;
+  const boot = TestStore.boot(zone(directory, hooks, logged, options, outside));
+  return { directory, hooks, logged, outside, boot, arrive: arrived(directory, hooks, logged) };
 });
+
+export const write = TestStore.write;
 
 const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(ContainerSpec.UnitSpec));
 

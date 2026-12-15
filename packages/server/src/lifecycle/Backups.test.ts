@@ -45,6 +45,7 @@ import { Backups } from "./Backups.ts";
 import * as BackupSteps from "./BackupSteps.ts";
 import {
   encodeDestination,
+  heldUpload,
   excludedBy,
   exists,
   firstRecord,
@@ -1717,16 +1718,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
                 sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
             ),
           );
-          const uploading = yield* Deferred.make<void>();
-          const upload = yield* Deferred.make<void>();
-          yield* Ref.set(scene.script.aroundRun, (tag, run) =>
-            tag === BackupSteps.STEPS.store
-              ? Deferred.succeed(uploading, undefined).pipe(
-                  Effect.andThen(Deferred.await(upload)),
-                  Effect.andThen(run),
-                )
-              : run,
-          );
+          const { uploading, upload } = yield* heldUpload(scene);
           const revisionOf = Effect.map(
             integrations.list(scene.admin, scene.org),
             (seen) => seen.value.find((found) => found.id === bucket.id)?.revision ?? 0,
@@ -1772,16 +1764,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           const backups = yield* Backups;
           const projects = yield* Projects;
           const operationRunner = yield* OperationRunner;
-          const uploading = yield* Deferred.make<void>();
-          const upload = yield* Deferred.make<void>();
-          yield* Ref.set(scene.script.aroundRun, (tag, run) =>
-            tag === BackupSteps.STEPS.store
-              ? Deferred.succeed(uploading, undefined).pipe(
-                  Effect.andThen(Deferred.await(upload)),
-                  Effect.andThen(run),
-                )
-              : run,
-          );
+          const { uploading, upload } = yield* heldUpload(scene);
           const build = yield* Ids.make("bld");
           const buildOperation = yield* Ids.make("op");
           yield* write(

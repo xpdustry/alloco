@@ -426,6 +426,18 @@ export const seed = Effect.fn("Api.seed")(function* (send: Send, cookie: string,
   return { project, first: yield* unit("first"), second: yield* unit("second") };
 });
 
+/** The harness, its admin signed in. */
+export const asAdmin = Effect.gen(function* () {
+  const { send } = yield* harness;
+  return { send, cookie: yield* signIn(send) };
+});
+
+/** `asAdmin`, with `seed`'s project and two servers in `org`. */
+export const seeded = Effect.fn("Api.seeded")(function* (org: Ids.OrgId) {
+  const { send, cookie } = yield* asAdmin;
+  return { send, cookie, ...(yield* seed(send, cookie, org)) };
+});
+
 export const makeVolume = (send: Send, cookie: string, project: Ids.ProjectId, name: string) =>
   send(`/v1/projects/${project}/volumes`, {
     method: "POST",

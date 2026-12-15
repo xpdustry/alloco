@@ -10,7 +10,6 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { SqlClient } from "effect/sql";
 
-import { Organisations } from "#access/Organisations.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { select } from "#access/TestAccess.ts";
 import { CaddySync, lifted, names, stateOf } from "#gateway/CaddySync.ts";
@@ -26,6 +25,7 @@ import * as TestCatalog from "./TestCatalog.ts";
 import { TestProjectNetworks } from "./TestProjectNetworks.ts";
 import { Units } from "./Units.ts";
 
+const { httpUnit, otherOrg } = TestCatalog;
 const ORIGINS = ["https://console.example.net"];
 
 interface Dns {
@@ -59,25 +59,6 @@ const onGateway = Effect.fn("GatewayFenceTest.onGateway")(function* <A, E, R>(
     assert.strictEqual(boot.outcome, "applied");
     return yield* test({ ...world, ...dns });
   }).pipe(TestStore.boot(stack(directory, dns)));
-});
-
-/** A unit with one HTTP port, in a new project of `org`. */
-const httpUnit = Effect.fn("GatewayFenceTest.httpUnit")(function* (
-  scene: Scene,
-  org: Ids.OrgId,
-  name: string,
-  project?: Ids.ProjectId,
-) {
-  const units = yield* Units;
-  const projectId =
-    project ?? (yield* (yield* Projects).create(scene.admin, org, { name: `${name}-project` })).id;
-  const unit = yield* units.create(scene.admin, projectId, { name, kind: "app" });
-  const port = yield* units.addPort(scene.admin, unit.id, {
-    containerPort: 8080,
-    protocol: "tcp",
-    http: true,
-  });
-  return { unit, port };
 });
 
 type Target = Effect.Success<ReturnType<typeof httpUnit>>;
@@ -128,11 +109,6 @@ const accepting = Effect.gen(function* () {
   assert.strictEqual(stateOf(status), "synced");
   return status;
 });
-
-const otherOrg = (scene: Scene, name: string) =>
-  Effect.flatMap(Organisations, (organisations) =>
-    organisations.create(scene.admin, { name, budget: TestAccess.BUDGET }),
-  );
 
 /** `count` servers of `project` straight into SQLite, taking `.first` onwards of `network`. */
 const fill = Effect.fn("GatewayFenceTest.fill")(function* (
@@ -237,7 +213,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
           Effect.gen(function* () {
             const caddySync = yield* CaddySync;
             const projects = yield* Projects;
-            const old = yield* httpUnit(scene, scene.org, "retired");
+            const old = yield* httpUnit(scene.admin, scene.org, "retired");
             yield* served(scene, old, "retired.example.com");
             yield* refuseDropping("retired.example.com");
             yield* TestCatalog.retire(old.unit.id);
@@ -250,7 +226,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
 
             yield* projects.delete(scene.admin, old.unit.projectId);
             const elsewhere = yield* otherOrg(scene, "next-org");
-            const next = yield* httpUnit(scene, elsewhere.id, "replacement");
+            const next = yield* httpUnit(scene.admin, elsewhere.id, "replacement");
             assert.notStrictEqual(next.unit.bridgeIp, old.unit.bridgeIp);
             const [oldSubnet, nextSubnet] = Arr.map([old, next], ({ unit }) =>
               Arr.take(unit.bridgeIp.split("."), 3).join("."),
@@ -259,7 +235,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
 
             const synced = yield* accepting;
             assert.deepStrictEqual(synced.fenced, { addresses: 0, hostnames: 0 });
-            const after = yield* httpUnit(scene, elsewhere.id, "after");
+            const after = yield* httpUnit(scene.admin, elsewhere.id, "after");
             assert.strictEqual(after.unit.bridgeIp, old.unit.bridgeIp, "freed once Caddy let go");
           }),
         ),
@@ -269,7 +245,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
       onGateway((scene) =>
         Effect.gen(function* () {
           const domains = yield* Domains;
-          const old = yield* httpUnit(scene, scene.org, "first");
+          const old = yield* httpUnit(scene.admin, scene.org, "first");
           const domain = yield* served(scene, old, "first.example.com");
           yield* refuseDropping("first.example.com");
           yield* domains.release(scene.admin, old.unit.id, domain.id);
@@ -303,14 +279,14 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
     it.effect("hands a never-routed server's address straight back", () =>
       onGateway((scene) =>
         Effect.gen(function* () {
-          const routed = yield* httpUnit(scene, scene.org, "routed");
+          const routed = yield* httpUnit(scene.admin, scene.org, "routed");
           yield* served(scene, routed, "routed.example.com");
           yield* refuseDropping("never.example.com");
-          const quiet = yield* httpUnit(scene, scene.org, "quiet", routed.unit.projectId);
+          const quiet = yield* httpUnit(scene.admin, scene.org, "quiet", routed.unit.projectId);
           yield* TestCatalog.retire(quiet.unit.id);
           const status = yield* (yield* CaddySync).reconcileNow;
           assert.deepStrictEqual(status.fenced, { addresses: 0, hostnames: 0 });
-          const next = yield* httpUnit(scene, scene.org, "next", routed.unit.projectId);
+          const next = yield* httpUnit(scene.admin, scene.org, "next", routed.unit.projectId);
           assert.strictEqual(next.unit.bridgeIp, quiet.unit.bridgeIp);
         }),
       ),
@@ -323,7 +299,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
         const first = yield* Effect.gen(function* () {
           const world = yield* TestAccess.bootstrapped;
           const scene = { ...world, ...dns };
-          const old = yield* httpUnit(scene, scene.org, "old");
+          const old = yield* httpUnit(scene.admin, scene.org, "old");
           yield* served(scene, old, "old.example.com");
           yield* refuseDropping("old.example.com");
           yield* TestCatalog.retire(old.unit.id);
@@ -362,7 +338,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
           const caddySync = yield* CaddySync;
           const control = yield* FakeCaddy.FakeCaddyControl;
           const units = yield* Units;
-          const old = yield* httpUnit(scene, scene.org, "old");
+          const old = yield* httpUnit(scene.admin, scene.org, "old");
           yield* served(scene, old, "old.example.com");
           // Caddy keeps serving what it runs; its admin socket stops answering.
           yield* control.setOffline(true);
@@ -378,7 +354,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
           });
           assert.notStrictEqual(next.bridgeIp, old.unit.bridgeIp, "Caddy may still route there");
           const elsewhere = yield* otherOrg(scene, "next-org");
-          const theirs = yield* httpUnit(scene, elsewhere.id, "theirs");
+          const theirs = yield* httpUnit(scene.admin, elsewhere.id, "theirs");
           const waiting = yield* claimed(scene, theirs, "old.example.com");
           assert.notStrictEqual(waiting.state, "active", "the name waits on the fence");
           // It answers again, still running the old route: the fence holds until it is pushed over.
@@ -401,7 +377,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
       onGateway((scene) =>
         Effect.gen(function* () {
           const domains = yield* Domains;
-          const first = yield* httpUnit(scene, scene.org, "seller");
+          const first = yield* httpUnit(scene.admin, scene.org, "seller");
           const sold = yield* served(scene, first, "shop.example.com");
           yield* refuseDropping("shop.example.com");
           yield* domains.release(scene.admin, first.unit.id, sold.id);
@@ -409,7 +385,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
           assert.strictEqual(stateOf(status), "rejected");
 
           const buyer = yield* otherOrg(scene, "buyer-org");
-          const second = yield* httpUnit(scene, buyer.id, "buyer");
+          const second = yield* httpUnit(scene.admin, buyer.id, "buyer");
           const bought = yield* claimed(scene, second, "shop.example.com");
           assert.strictEqual(
             bought.state,
@@ -428,8 +404,8 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
       onGateway((scene) =>
         Effect.gen(function* () {
           const commits = yield* CommitCoordinator;
-          const first = yield* httpUnit(scene, scene.org, "first");
-          const second = yield* httpUnit(scene, scene.org, "second", first.unit.projectId);
+          const first = yield* httpUnit(scene.admin, scene.org, "first");
+          const second = yield* httpUnit(scene.admin, scene.org, "second", first.unit.projectId);
           const domain = yield* served(scene, first, "moving.example.com");
           yield* commits.commit(
             SqlClient.SqlClient.use((sql) =>
@@ -466,7 +442,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
             );
           yield* fence("*.wild.example.com");
           yield* fence("api.zone.example.org");
-          const target = yield* httpUnit(scene, scene.org, "web");
+          const target = yield* httpUnit(scene.admin, scene.org, "web");
           const under = yield* claimed(scene, target, "a.wild.example.com");
           assert.strictEqual(under.state, "waiting_for_dns");
           const integration = yield* (yield* Integrations).create(scene.admin, scene.org, {
@@ -540,7 +516,7 @@ layer(TestStore.platform, { buildPerTest: true })("gateway fences", (it) => {
     it.effect("says a /24 waits on the gateway when that is why none is free", () =>
       onGateway((scene) =>
         Effect.gen(function* () {
-          const old = yield* httpUnit(scene, scene.org, "old");
+          const old = yield* httpUnit(scene.admin, scene.org, "old");
           yield* served(scene, old, "old.example.com");
           yield* refuseDropping("old.example.com");
           yield* TestCatalog.retire(old.unit.id);

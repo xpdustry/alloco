@@ -51,7 +51,6 @@ import {
   stepStates,
   submission,
   submit,
-  write,
 } from "./TestOps.ts";
 
 const MiB = 1024 * 1024;
@@ -975,12 +974,12 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
               pidsLimit: 512,
             });
             const setState = (unit: Ids.UnitId, state: string) =>
-              write(
+              TestStore.write(
                 SqlClient.SqlClient.use(
                   (sql) => sql`UPDATE unit SET observed_state = ${state} WHERE id = ${unit}`,
                 ),
               );
-            yield* write(
+            yield* TestStore.write(
               SqlClient.SqlClient.use(
                 (sql) => sql`
                   UPDATE unit SET limits_json = CASE id
@@ -1004,7 +1003,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
                 now: 0,
               }),
             );
-            yield* write(
+            yield* TestStore.write(
               SqlClient.SqlClient.use(
                 (sql) =>
                   sql`INSERT INTO operation_lock (resource_key, operation_id, acquired_at) VALUES (${Locks.unitLock(paper)}, ${held}, 0)`,
@@ -1035,7 +1034,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             });
             // Over its budget, a running unit may still shrink, but not grow.
             yield* setState(paper, "running");
-            yield* write(
+            yield* TestStore.write(
               SqlClient.SqlClient.use(
                 (sql) => sql`UPDATE organisation SET budget_cpu_millis = 1000 WHERE id = ${org}`,
               ),
@@ -1412,7 +1411,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             const record = yield* operation(id);
             const step = record.steps[0];
             if (step === undefined) return yield* Effect.die("no step");
-            yield* write(
+            yield* TestStore.write(
               Journal.writeCheckpoint(id, 0, {
                 ...step.checkpoint,
                 worker: { phase: "created", containerId },
@@ -1451,7 +1450,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             const record = yield* operation(id);
             const step = record.steps[0];
             if (step === undefined) return yield* Effect.die("no step");
-            yield* write(
+            yield* TestStore.write(
               Effect.andThen(
                 Journal.writeCheckpoint(id, 0, {
                   ...step.checkpoint,
@@ -1586,7 +1585,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             const record = yield* operation(id);
             const step = record.steps[0];
             if (step === undefined) return yield* Effect.die("no step");
-            yield* write(
+            yield* TestStore.write(
               Journal.writeCheckpoint(id, 0, { ...step.checkpoint, state: { copied: 3 } }),
             );
             return { id, paper };
@@ -2003,7 +2002,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
         yield* node0.boot(steps)(
           Effect.gen(function* () {
             const operationRunner = yield* OperationRunner;
-            yield* write(
+            yield* TestStore.write(
               Effect.andThen(
                 Journal.setStepState(id, 0, "needs_attention", 0),
                 Journal.setOperationState(id, "needs_attention", "paused", 0),

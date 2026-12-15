@@ -22,7 +22,6 @@ import { Organisations } from "#access/Organisations.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import { asOf, NodeHealth, STALE_AFTER_MS } from "#catalog/NodeHealth.ts";
-import { Projects } from "#catalog/Projects.ts";
 import { Units } from "#catalog/Units.ts";
 import { Variables } from "#catalog/Variables.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
@@ -73,14 +72,13 @@ import {
   GiB,
   historyOf,
   holdByOperation,
-  idleHooks,
   IMAGE,
   isRunning,
   killedInto,
-  machine,
   MANAGED,
   MiB,
   mount,
+  onMachine,
   onNode,
   recorded,
   RING_HORIZON_MS,
@@ -2280,24 +2278,16 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
 
   it.effect("reports a server SQLite last saw running as unknown until Docker is read again", () =>
     Effect.gen(function* () {
-      const directory = yield* TestStore.dataDir;
+      const { directory, hooks, logged, outside, boot, arrive } = yield* onMachine();
       const copy = yield* TestStore.dataDir;
-      const hooks = yield* idleHooks;
-      const logged = yield* Ref.make<ReadonlyArray<string>>([]);
-      const outside = yield* machine;
       const unitId = yield* Effect.gen(function* () {
-        const { admin, org } = yield* TestAccess.bootstrapped;
-        const project = yield* (yield* Projects).create(admin, org, { name: "games" });
-        const scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };
-        yield* (yield* FakeEngineControl).addImage(IMAGE);
-        const supervisor = yield* UnitReconciler;
-        yield* supervisor.boot;
+        const scene = yield* arrive;
         const paper = yield* server(scene, "paper");
         yield* startNow(paper.id);
         yield* recorded;
         yield* killedInto(directory, copy);
         return paper.id;
-      }).pipe(TestStore.boot(zone(directory, hooks, logged, {}, outside)));
+      }).pipe(boot);
       yield* Effect.gen(function* () {
         const control = yield* FakeEngineControl;
         const supervisor = yield* UnitReconciler;
