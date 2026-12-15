@@ -51,6 +51,18 @@ alloco self-update           # Update the CLI
 
 Set `ALLOCO_NO_UPDATE_CHECK=1` to disable the daily update notice. Set `ALLOCO_RELEASES_URL` to use an HTTPS release mirror for CLI updates.
 
+### Nix
+
+On Linux x64 and arm64, run or build the CLI from a checkout. Nix supplies Node.js and the dependencies.
+
+```sh
+nix run . -- --help
+nix build
+./result/bin/alloco --version
+```
+
+Update the checkout and rebuild to upgrade the Nix package.
+
 ### Connect an MCP agent
 
 Run `alloco mcp setup --url https://alloco.example.com` on the agent's machine. Open the printed link, enter the code within 10 minutes and review the permissions before approving. This replaces the local CLI login.
