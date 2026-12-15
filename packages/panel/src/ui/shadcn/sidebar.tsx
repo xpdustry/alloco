@@ -6,6 +6,7 @@ import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
 import { PanelLeftIcon } from "lucide-react";
 import * as React from "react";
+import { createPortal } from "react-dom";
 
 import { cn } from "../cn.ts";
 import { useFlag } from "../useFlag.ts";
@@ -20,6 +21,8 @@ const SIDEBAR_KEYBOARD_SHORTCUT = "b";
 type SidebarContextProps = {
   state: "expanded" | "collapsed";
   open: boolean;
+  swipeTarget: HTMLSpanElement | null;
+  setSwipeTarget: (target: HTMLSpanElement | null) => void;
   openMobile: boolean;
   setOpenMobile: (open: boolean) => void;
   isMobile: boolean;
@@ -62,6 +65,7 @@ function SidebarProvider({
   defaultOpen?: boolean;
 }) {
   const isMobile = useIsMobile();
+  const [swipeTarget, setSwipeTarget] = React.useState<HTMLSpanElement | null>(null);
   const [openMobile, setOpenMobile] = React.useState(false);
 
   const [open, toggleDesktop] = useFlag("alloco_sidebar", defaultOpen);
@@ -86,6 +90,8 @@ function SidebarProvider({
     state,
     open,
     isMobile,
+    swipeTarget,
+    setSwipeTarget,
     openMobile,
     setOpenMobile,
     toggleSidebar,
@@ -114,6 +120,17 @@ function SidebarProvider({
   );
 }
 
+// A native fling from the menu button can consume the first tap inside the drawer.
+// React's passive touch listeners cannot cancel it. Leave the scrollable list alone.
+const claimMenuDrag = (element: HTMLElement | null) => {
+  if (!element) return;
+  const claim = (event: TouchEvent) => {
+    if (event.cancelable && event.touches.length === 1) event.preventDefault();
+  };
+  element.addEventListener("touchmove", claim, { passive: false });
+  return () => element.removeEventListener("touchmove", claim);
+};
+
 function Sidebar({
   side = "left",
   variant = "sidebar",
@@ -127,7 +144,7 @@ function Sidebar({
   variant?: "sidebar" | "floating" | "inset";
   collapsible?: "offcanvas" | "icon";
 }) {
-  const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
+  const { isMobile, state, openMobile, setOpenMobile, swipeTarget } = useSidebar();
   const inset = variant === "floating" || variant === "inset";
 
   if (isMobile) {
@@ -136,8 +153,19 @@ function Sidebar({
         <Drawer.SwipeArea
           className={cn("fixed inset-y-14 z-30 w-3", side === "left" ? "left-0" : "right-0")}
         />
+        {/* Android can reserve the screen edge for Back. The menu button is also a drag target. */}
+        {swipeTarget &&
+          createPortal(
+            <Drawer.SwipeArea
+              ref={claimMenuDrag}
+              render={<span />}
+              className="absolute inset-0"
+              onClick={() => setOpenMobile(true)}
+            />,
+            swipeTarget,
+          )}
         <Drawer.Portal>
-          <Drawer.Backdrop className="fixed inset-0 z-50 bg-black/45 opacity-[calc(1-var(--drawer-swipe-progress,0))] backdrop-blur-xs transition-opacity duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0 data-[swiping]:transition-none motion-reduce:transition-none" />
+          <Drawer.Backdrop className="fixed inset-0 z-50 bg-black/45 phone-sidebar-backdrop" />
           <Drawer.Viewport className="fixed inset-0 z-50 flex">
             <Drawer.Popup
               {...props}
@@ -216,7 +244,7 @@ function Sidebar({
 }
 
 function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<typeof Button>) {
-  const { toggleSidebar, isMobile, openMobile, open } = useSidebar();
+  const { toggleSidebar, isMobile, openMobile, open, setSwipeTarget } = useSidebar();
 
   return (
     <Button
@@ -225,13 +253,14 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
       data-slot="sidebar-trigger"
       variant="ghost"
       size="icon-sm"
-      className={cn(className)}
+      className={cn(isMobile && "relative", className)}
       onClick={(event) => {
         onClick?.(event);
         toggleSidebar();
       }}
       {...props}
     >
+      {isMobile ? <span ref={setSwipeTarget} className="absolute inset-0" /> : null}
       <PanelLeftIcon />
       <span className="sr-only">Toggle Sidebar</span>
     </Button>

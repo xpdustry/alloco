@@ -1057,18 +1057,29 @@ test("the sidebar follows horizontal swipes and lets its list scroll vertically 
     for (const x of [150, 190, 230, 260]) await touch("touchMove", x, 300);
     await touch("touchEnd");
     await expect.poll(async () => (await boxOf(sidebar)).x).toBe(0);
+    const list = sidebar.locator('[data-sidebar="content"]');
+    const scrolled = await list.evaluateHandle((el) => ({
+      done: new Promise<void>((resolve) =>
+        el.addEventListener("scrollend", () => resolve(), { once: true }),
+      ),
+    }));
+    await touch("touchStart", 140, 400);
+    for (const y of [370, 340, 310, 280, 250]) await touch("touchMove", 140, y);
+    await touch("touchEnd");
+    await scrolled.evaluate(({ done }) => done);
+    await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
     await touch("touchStart", 240, 300);
     for (const x of [220, 200, 180, 160]) await touch("touchMove", x, 300);
     await expect.poll(async () => (await boxOf(sidebar)).x).toBeLessThan(-20);
     for (const x of [120, 80, 40, 10]) await touch("touchMove", x, 300);
     await touch("touchEnd");
     await expect(sidebar).toBeHidden();
-    await trigger.tap();
-    const list = sidebar.locator('[data-sidebar="content"]');
-    await touch("touchStart", 140, 400);
-    for (const y of [370, 340, 310, 280, 250]) await touch("touchMove", 140, y);
+    const menu = await boxOf(trigger);
+    const y = menu.y + menu.height / 2;
+    await touch("touchStart", menu.x + menu.width / 2, y);
+    for (const x of [70, 100, 140, 180, 220, 260]) await touch("touchMove", x, y);
     await touch("touchEnd");
-    await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await expect(sidebar).toBeVisible();
     const close = sidebar.getByRole("button", { name: "Close sidebar" });
     const button = await boxOf(close);
     expect(button.x + button.width).toBeLessThanOrEqual((await boxOf(sidebar)).width);
