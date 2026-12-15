@@ -3,7 +3,7 @@
  * module and embedded in the node running this script (a Node single executable application), with
  * its checksum in `sha256sum`'s format.
  *
- * Usage: node packages/server/src/app/BuildCli.ts --version X.Y.Z --out-dir DIR [--node PATH]
+ * Usage: pnpm build:cli [--version X.Y.Z] [--out-dir DIR] [--node PATH]
  *
  * The binary needs the shared libraries its node does, so `--node` (default: this one) must be an
  * official build from nodejs.org: a distribution's links to libraries only it has, and is refused.
@@ -25,7 +25,7 @@ import * as Stream from "effect/Stream";
 import * as Esbuild from "esbuild";
 
 import * as Crypto from "#crypto/Crypto.ts";
-import { parseVersion } from "#system/ReleaseVersion.ts";
+import { parseVersion, readGitVersion } from "#system/ReleaseVersion.ts";
 
 const SERVER = NodeURL.fileURLToPath(new URL("../..", import.meta.url));
 const VERSION_FILE = NodeURL.fileURLToPath(
@@ -193,10 +193,16 @@ const build = Effect.fn("BuildCli.build")(function* (args: {
 }, Effect.scoped);
 
 const command = Command.make(
-  "BuildCli.ts",
+  "pnpm build:cli",
   {
-    version: Flag.String("version").pipe(Flag.withDescription("Version to stamp, without a v")),
-    outDir: Flag.String("out-dir").pipe(Flag.withDescription("Where the binary and checksum go")),
+    version: Flag.String("version").pipe(
+      Flag.withDescription("Version without a v (defaults to the Git checkout's version)"),
+      Flag.withDefault(Effect.sync(() => readGitVersion({ release: false }))),
+    ),
+    outDir: Flag.String("out-dir").pipe(
+      Flag.withDescription("Where the binary and checksum go"),
+      Flag.withDefault("dist/cli"),
+    ),
     node: Flag.String("node").pipe(
       Flag.withDescription("Official node to embed the CLI in (default: the one running this)"),
       Flag.withDefault(NodeProcess.execPath),

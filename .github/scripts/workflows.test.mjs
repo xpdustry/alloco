@@ -25,3 +25,14 @@ await NodeTest.test("publishing waits for each suite and uses the exact verified
     ["linux-arm64", "linux-x64"],
   );
 });
+
+await NodeTest.test("release checks its own manifest and publishes the installer unchanged", () => {
+  const commands = workflow("release")
+    .jobs.release.steps.map((step) => step.run)
+    .join("\n");
+  NodeAssert.match(
+    commands,
+    /bash install\/install\.sh --server --manifest manifest\.json .*--dry-run/u,
+  );
+  NodeAssert.match(commands, /gh release create.*manifest\.json install\/install\.sh/su);
+});

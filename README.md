@@ -16,12 +16,14 @@
 > [!WARNING]
 > `alloco` is in alpha: the API is unstable and can change in breaking ways.
 
-## Deploy
+## Install
 
-Requires Linux with cgroup v2 and Docker 29+. Run as root:
+### Server
+
+Requires Linux with cgroup v2, Docker 29+, curl and jq. Run as root to install the latest release.
 
 ```sh
-curl -fsSL https://github.com/xpdustry/alloco/releases/latest/download/install.sh | sudo bash
+curl -fsSL https://github.com/xpdustry/alloco/releases/latest/download/install.sh | sudo bash -s -- --server
 ```
 
 Forward the control plane over SSH and open the setup link printed by the installer:
@@ -30,11 +32,30 @@ Forward the control plane over SSH and open the setup link printed by the instal
 ssh -L 4180:127.0.0.1:4180 root@<host>
 ```
 
-## CLI
+### CLI
 
-[Install the standalone Linux CLI](install/cli.md) to manage your node from another machine. Run `alloco self-update --check` to check for a newer CLI.
+Run this on the machine you manage Alloco from. The CLI installs to `~/.local/bin/alloco` without sudo, Docker or Node.js.
 
-To [connect an MCP agent](install/cli.md#connect-an-mcp-agent), run `alloco mcp setup --url https://alloco.example.com` and approve its code in the panel.
+```sh
+curl -fsSL https://github.com/xpdustry/alloco/releases/latest/download/install.sh | bash -s -- --cli
+```
+
+Requires Linux x64 or arm64 with glibc 2.28+, `libstdc++`, `libatomic`, curl and `sha256sum`. Make sure `~/.local/bin` is on your `PATH`.
+
+```sh
+alloco --version
+alloco --server https://alloco.example.com health
+alloco self-update --check   # Check for a newer CLI
+alloco self-update           # Update the CLI
+```
+
+Set `ALLOCO_NO_UPDATE_CHECK=1` to disable the daily update notice. Set `ALLOCO_RELEASES_URL` to use an HTTPS release mirror for CLI updates.
+
+### Connect an MCP agent
+
+Run `alloco mcp setup --url https://alloco.example.com` on the agent's machine. Open the printed link, enter the code within 10 minutes and review the permissions before approving. This replaces the local CLI login.
+
+Configure the agent to run `alloco mcp` over stdio. Check the active identity with `alloco auth whoami`.
 
 ## Build
 
@@ -52,6 +73,9 @@ pnpm build
 # Build Docker images
 pnpm build:image
 pnpm build:gateway
+
+# Build the standalone CLI and checksum in dist/cli
+pnpm build:cli
 ```
 
 ## Panel design

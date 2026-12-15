@@ -30,6 +30,7 @@
     "build": "pnpm build:panel && pnpm build:server",
     "build:panel": "pnpm --filter @alloco/panel build",
     "build:server": "pnpm --filter @alloco/server bundle",
+    "build:cli": "node packages/server/src/app/BuildCli.ts",
     "build:image": "node packages/server/src/app/Launch.ts build-image",
     "build:gateway": "docker build -f docker/gateway.Dockerfile -t alloco-gateway .",
     "serve": "pnpm --filter @alloco/server serve",

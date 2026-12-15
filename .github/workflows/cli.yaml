@@ -70,33 +70,22 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Resolve version
-        id: version
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if [[ -n $INPUT_VERSION ]]; then
-            version=$INPUT_VERSION
-          else
-            version=$(node packages/server/src/app/PrintVersion.ts)
-          fi
-          [[ -n $version && $version != v* ]] || {
-            echo "::error::Invalid CLI version (expected X.Y.Z without leading v): $version"
-            exit 1
-          }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
       - name: Build standalone CLI
         env:
-          VERSION: ${{ steps.version.outputs.version }}
-          DIR: dist/cli
-        run: node packages/server/src/app/BuildCli.ts --version "$VERSION" --out-dir "$DIR"
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ -n $VERSION ]]; then
+            pnpm build:cli --version "$VERSION"
+          else
+            pnpm build:cli
+          fi
 
       - name: Smoke and verify CLI artifact
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ inputs.version }}
           TARGET: ${{ matrix.target }}
         run: |
+          VERSION=${VERSION:-$(pnpm --silent print:version)}
           cd dist/cli
           binary="alloco-$TARGET"
           sha256sum "$binary" | diff -u "$binary.sha256" -
