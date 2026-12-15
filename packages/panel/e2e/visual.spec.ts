@@ -685,9 +685,9 @@ test("aligns budget controls, centres ticks, preserves Unlimited precision, and 
       if (value === "Unlimited") await expect(toggle).toBeChecked();
       else await expect(cpu).toHaveValue(value);
     }
-    await slider.tap({ position: { x: 8, y: 16 } });
-    await expect(toggle).toBeChecked();
     const rail = await boxOf(slider);
+    await page.touchscreen.tap(rail.x + 8, rail.y + rail.height / 2);
+    await expect(toggle).toBeChecked();
     const y = rail.y + rail.height / 2;
     await touch("touchStart", rail.x + rail.width / 2, y);
     for (const left of [0.4, 0.3, 0.2, 0.1, 0]) {
@@ -1119,4 +1119,21 @@ test("the panel offers a standalone install from a deep link @phone", async ({ p
   } finally {
     await session.detach();
   }
+});
+
+test("mouse drags and keyboard steps share the node slider", async ({ page }) => {
+  await page.goto("/node/system");
+  const slider = page.getByRole("slider", { name: "Memory", exact: true });
+  await slider.scrollIntoViewIfNeeded();
+  const rail = await boxOf(slider);
+  const y = rail.y + rail.height / 2;
+  await page.mouse.move(rail.x + 10, y);
+  await page.mouse.down();
+  await expect(slider).toHaveAttribute("aria-valuetext", "1 GiB");
+  await page.mouse.move(rail.x + rail.width + 10, y, { steps: 6 });
+  await page.mouse.up();
+  await expect(slider).toHaveAttribute("aria-valuetext", "128 GiB");
+  await expect(slider).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(slider).toHaveAttribute("aria-valuetext", "64 GiB");
 });
