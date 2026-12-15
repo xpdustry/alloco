@@ -1277,6 +1277,100 @@ test("jumps between servers on a phone without carrying over the last run @mobil
   await expect(dialog).toBeHidden();
 });
 
+const searchSheet = async (page: Page) => {
+  const sheet = page.getByRole("dialog", { name: "Search" });
+  await expect(sheet).toHaveAttribute("data-slot", "sheet-content");
+  await expect(sheet).toHaveAttribute("data-side", "bottom");
+  // Wait for the opening slide before measuring the input or filtering.
+  await expect
+    .poll(() =>
+      sheet.evaluate((el) => {
+        const { left, right, bottom } = el.getBoundingClientRect();
+        return [Math.round(left), Math.round(right - innerWidth), Math.round(bottom - innerHeight)];
+      }),
+    )
+    .toEqual([0, 0, 0]);
+  const input = sheet.getByPlaceholder("Search all organisations…");
+  await expect(input).toBeFocused();
+  return { sheet, input };
+};
+
+test("searches all organisations from Jump in a phone sheet @mobile", async ({ page }) => {
+  test.skip(!compact(page), "the dock is mobile only");
+  await openHome(page);
+  const jump = page
+    .getByRole("navigation", { name: "Main", exact: true })
+    .getByRole("button", { name: "Jump to server" });
+  const all = async () => {
+    await jump.click();
+    await page
+      .getByRole("dialog", { name: "Jump to server" })
+      .getByRole("button", { name: "Search all organisations" })
+      .click();
+    return searchSheet(page);
+  };
+  const { sheet, input } = await all();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await expect(jump).toBeFocused();
+
+  await all();
+  const top = await input.evaluate((el) => el.getBoundingClientRect().top);
+  await input.pressSequentially("paper");
+  const paper = sheet.getByRole("option", { name: /paper/u }).first();
+  await expect(paper).toBeVisible();
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("paper");
+  expect(await input.evaluate((el) => el.getBoundingClientRect().top)).toBeCloseTo(top, 0);
+  // A keyboard that shrinks only the visual viewport must not cover the sheet or its field.
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", { configurable: true, value: 510 });
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect
+    .poll(() => sheet.evaluate((el) => el.getBoundingClientRect().bottom))
+    .toBeLessThanOrEqual(511);
+  expect(await input.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(510);
+  await expect(input).toBeFocused();
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Reflect.deleteProperty(viewport, "height");
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await paper.click();
+  await expect(page.getByRole("heading", { name: "paper", level: 1 })).toBeVisible();
+  await expect(sheet).toBeHidden();
+});
+
+test("opens Search directly, as a sheet on a phone and a dialog on desktop @mobile", async ({
+  page,
+}) => {
+  await openHome(page);
+  const phone = compact(page);
+  // Fleet folds the phone header away; Activity keeps its search button.
+  if (phone) {
+    await page
+      .getByRole("navigation", { name: "Main", exact: true })
+      .getByRole("link", { name: "Activity" })
+      .click();
+  }
+  const trigger = phone
+    ? page.getByRole("button", { name: "Search all organisations" })
+    : page.locator("header").getByRole("button", { name: /^Search/u });
+  await trigger.click();
+  const sheet = page.getByRole("dialog", { name: "Search" });
+  if (phone) await searchSheet(page);
+  else {
+    await expect(sheet).toBeVisible();
+    await expect(sheet).not.toHaveAttribute("data-slot", "sheet-content");
+    await expect(sheet.getByPlaceholder("Search all organisations…")).toBeFocused();
+  }
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
+
 test("shows logs without an input for a service", { tag: "@mobile" }, async ({ page }) => {
   await openHome(page);
   await openSurvival(page);
@@ -3131,12 +3225,14 @@ test(
     const form = page.getByRole("dialog", { name: "Create invite link" });
     await form.getByText("Projects & servers", { exact: true }).click();
     const submit = form.getByRole("button", { name: "Create invite link", exact: true });
-    const cancel = form.getByRole("button", { name: "Cancel", exact: true });
     const width = () => submit.evaluate((el) => el.clientWidth);
     // Disabled submit has a tooltip wrapper. The phone footer must keep the same width when it goes away.
     await expect(submit).toHaveAttribute("aria-disabled", "true");
     const blockedWidth = await width();
-    if (compact(page)) expect(blockedWidth).toBe(await cancel.evaluate((el) => el.clientWidth));
+    if (compact(page)) {
+      const field = form.getByRole("combobox").first();
+      expect(blockedWidth).toBe(await field.evaluate((el) => el.clientWidth));
+    }
     for (const server of ["paper", "lobby"]) {
       await form.getByRole("checkbox", { name: `survival › ${server}` }).click();
     }

@@ -4,16 +4,10 @@ import { useState } from "react";
 import { useCapability } from "../api/capabilities.ts";
 import type { PowerVerb } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
+import { BottomSheet, SheetBody } from "../ui/BottomSheet.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { Icon } from "../ui/Icons.tsx";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from "../ui/shadcn/sheet.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { imageActionKind, RedeployDialog } from "./ImageCard.tsx";
 import { RecipeRunDialog } from "./Maintenance.tsx";
@@ -125,14 +119,10 @@ function ConfirmPowerStep({
   const power = useUnitPower(unit.id, verb);
   return (
     <>
-      <SheetHeader className="shrink-0 gap-1 pr-12 pb-3">
-        <SheetTitle className="wrap-anywhere">
-          {label} {unit.name}?
-        </SheetTitle>
-        <SheetDescription>{CONFIRM_TEXT[verb]}</SheetDescription>
+      <SheetBody description={CONFIRM_TEXT[verb]}>
         {gate.allowed ? null : <p className="text-xs text-destructive-foreground">{gate.reason}</p>}
-      </SheetHeader>
-      <div className="flex gap-2 border-t px-4 py-3">
+      </SheetBody>
+      <div className="flex shrink-0 gap-2 border-t px-4 pt-3 phone-sheet-bottom">
         <Button variant="outline" className="h-11 flex-1" onClick={onBack}>
           Cancel
         </Button>
@@ -169,10 +159,7 @@ export function MobilePowerSheet({
   const imageKind = imageActionKind(unit);
   const view = unitView(unit);
 
-  const handleOpenChange = (next: boolean) => {
-    if (!next) setConfirming(null);
-    onOpenChange(next);
-  };
+  const close = () => onOpenChange(false);
 
   const handleTrigger = (verb: PowerVerb, run: () => void) => {
     if (verb === "stop" || verb === "restart") {
@@ -180,53 +167,52 @@ export function MobilePowerSheet({
       return;
     }
     run();
-    handleOpenChange(false);
+    close();
   };
 
   return (
     <>
-      <Sheet open={open} onOpenChange={handleOpenChange}>
-        <SheetContent
-          side="bottom"
-          className="mobile-sheet gap-0 rounded-t-2xl [&_[data-slot=sheet-close]]:top-2 [&_[data-slot=sheet-close]]:right-2 [&_[data-slot=sheet-close]]:size-10"
-        >
-          {activeConfirm !== null ? (
-            <ConfirmPowerStep
-              unit={unit}
-              verb={activeConfirm}
-              onBack={() => setConfirming(null)}
-              onDone={() => handleOpenChange(false)}
-            />
-          ) : (
-            <>
-              <SheetHeader className="shrink-0 gap-1 pr-12 pb-3">
-                <SheetTitle className="wrap-anywhere">{unit.name}</SheetTitle>
-                <SheetDescription>{view.label}</SheetDescription>
-                {unit.config?.pendingRestart === true ? (
-                  <div className="mt-2 text-sm text-muted-foreground">
-                    <RestartChanges reasons={unit.config.pendingRestartReasons} />
-                  </div>
-                ) : null}
-              </SheetHeader>
-              <div className="divide-y border-t">
-                {verbs.map((verb) => (
-                  <PowerActionRow key={verb} unit={unit} verb={verb} onTrigger={handleTrigger} />
-                ))}
-                {imageKind === null ? null : (
-                  <ImageLifecycleRow
-                    unit={unit}
-                    kind={imageKind}
-                    onOpen={() => {
-                      handleOpenChange(false);
-                      setImageModal(imageKind);
-                    }}
-                  />
-                )}
+      <BottomSheet
+        title={
+          activeConfirm === null ? unit.name : `${POWER_ACTIONS[activeConfirm].label} ${unit.name}?`
+        }
+        open={open}
+        onClose={close}
+        // Keep the confirmation on screen while the sheet slides away.
+        afterClose={() => setConfirming(null)}
+      >
+        {activeConfirm !== null ? (
+          <ConfirmPowerStep
+            unit={unit}
+            verb={activeConfirm}
+            onBack={() => setConfirming(null)}
+            onDone={close}
+          />
+        ) : (
+          <SheetBody description={view.label} footerless>
+            {unit.config?.pendingRestart === true ? (
+              <div className="-mt-2 mb-3 text-sm text-muted-foreground">
+                <RestartChanges reasons={unit.config.pendingRestartReasons} />
               </div>
-            </>
-          )}
-        </SheetContent>
-      </Sheet>
+            ) : null}
+            <div className="-mx-4 divide-y border-t">
+              {verbs.map((verb) => (
+                <PowerActionRow key={verb} unit={unit} verb={verb} onTrigger={handleTrigger} />
+              ))}
+              {imageKind === null ? null : (
+                <ImageLifecycleRow
+                  unit={unit}
+                  kind={imageKind}
+                  onOpen={() => {
+                    close();
+                    setImageModal(imageKind);
+                  }}
+                />
+              )}
+            </div>
+          </SheetBody>
+        )}
+      </BottomSheet>
       {imageModal === "update" ? (
         <RecipeRunDialog unit={unit} verb="update" onClose={() => setImageModal(null)} />
       ) : null}

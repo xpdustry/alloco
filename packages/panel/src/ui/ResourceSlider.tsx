@@ -3,7 +3,7 @@ import { Info } from "lucide-react";
 import { useId, type ReactNode } from "react";
 
 import { cn } from "./cn.ts";
-import { Checkbox, Input } from "./Field.tsx";
+import { Checkbox, FormLabel, Input } from "./Field.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "./shadcn/popover.tsx";
 import { overSpan, shownAmount, sliderView, type SliderView } from "./sliderStops.ts";
 import { StopRange } from "./StopRange.tsx";
@@ -157,7 +157,7 @@ function StopLabels({
           tabIndex={-1}
           disabled={disabled}
           className={cn(
-            "absolute top-0 flex -translate-x-1/2 items-center justify-center font-mono text-2xs text-muted-foreground tabular-nums transition-colors hover:text-foreground pointer-coarse:size-11",
+            "absolute top-0 flex -translate-x-1/2 items-center justify-center font-mono text-2xs text-muted-foreground tabular-nums transition-colors hover:text-foreground max-md:text-xs pointer-coarse:size-11",
             span > 5 && index < span && (index % 2 === 1 || index === span - 1) && "max-sm:hidden",
             amount === stop && "text-foreground",
             freeAmount !== null && stop > freeAmount && "text-destructive",
@@ -268,7 +268,9 @@ function AmountInput({
         className="h-8 w-20 min-w-0 text-right font-mono tabular-nums placeholder:font-sans disabled:opacity-70 sm:w-24 md:h-7 md:text-xs pointer-coarse:h-9"
         onChange={(event) => onChange(event.target.value)}
       />
-      <span className="w-8 shrink-0 text-xs text-muted-foreground sm:w-9">{unit}</span>
+      <span className="w-8 shrink-0 text-xs text-muted-foreground max-md:text-sm sm:w-9">
+        {unit}
+      </span>
     </>
   );
 }
@@ -320,11 +322,7 @@ export function ResourceSlider({
     if (uncapped) onUnlimitedChange?.(false);
     onChange(shownAmount(stop));
   };
-  const labelEl = (
-    <label htmlFor={id} className="min-w-0 text-xs text-muted-foreground">
-      {label}
-    </label>
-  );
+  const labelEl = <FormLabel htmlFor={id}>{label}</FormLabel>;
   const parts: ResourceParts = {
     label:
       info === undefined ? (

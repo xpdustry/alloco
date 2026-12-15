@@ -95,7 +95,6 @@ export function CreateRecipeDialog({
   const leave = useLeaveGuard(dirty);
   const [confirm, setConfirm] = useState(false);
   const draft = creationOf(yaml, source?.slug);
-  const close = () => (dirty ? setConfirm(true) : onClose());
   return (
     <FormDialog
       side="wide"
@@ -120,15 +119,15 @@ export function CreateRecipeDialog({
           },
         });
       }}
-      onClose={close}
+      onClose={onClose}
+      confirmClose={dirty ? () => setConfirm(true) : undefined}
     >
-      {source ? (
-        source.shareGroups.length ? (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            Copied share groups <ShareGroups groups={source.shareGroups} />
-          </div>
-        ) : null
-      ) : (
+      {source?.shareGroups.length ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          Copied share groups <ShareGroups groups={source.shareGroups} />
+        </div>
+      ) : null}
+      {source ? null : (
         <ImportYaml
           empty={!yaml}
           onRead={(text) => (current.current ? setReplacement(text) : changeYaml(text))}

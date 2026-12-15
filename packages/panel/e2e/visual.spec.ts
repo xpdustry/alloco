@@ -5,6 +5,7 @@
  */
 import { expect, type CDPSession, type Page } from "@playwright/test";
 
+import type { Schemas } from "../src/api/client.ts";
 import { panelHref } from "../src/navigation/links.ts";
 import { NODE_TABS, ORG_TABS, PROJECT_TABS, SERVER_TABS } from "../src/navigation/router.ts";
 import { checkCompactControls, expectCompactTarget } from "./compact.ts";
@@ -161,6 +162,13 @@ test("opens a game from the whole source row and keeps edits on reselect @mobile
   const basics = main.getByRole("heading", { level: 2, name: "Basics" });
   await expect(basics).toBeFocused();
   const name = main.getByLabel("Name", { exact: true });
+  if (isMobile) {
+    for (const title of ["Name", "Memory"]) {
+      await expect(
+        main.locator("label").filter({ hasText: new RegExp("^" + title + "$", "u") }),
+      ).toHaveCSS("font-size", "14px");
+    }
+  }
   await name.fill("skyblock");
   await main.getByRole("button", { name: "Back", exact: true }).click();
   await game.press("Space");
@@ -176,6 +184,8 @@ test("opens Advanced across the full width of the build dialog @mobile", async (
   await page.goto(`${projectPath}/builds`);
   await page.getByRole("button", { name: "New build", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "New build" });
+  await expect(dialog).toHaveAttribute("data-slot", isMobile ? "sheet-content" : "dialog-content");
+  if (isMobile) await expect(dialog).toHaveAttribute("data-side", "bottom");
   const repo = dialog.getByRole("textbox", { name: "Public repository" });
   const advanced = dialog.getByRole("button", { name: /^Advanced/u });
   await expect(advanced).toBeVisible();
@@ -991,6 +1001,74 @@ test("keeps the active step and its neighbours in view @mobile", async ({ page }
   await expect.poll(visible).toEqual(["Basics", "Resources", "Network"]);
 });
 
+test("phone forms meet the keyboard, reveal the focused field and dismiss by swiping the header @mobile", async ({
+  page,
+}) => {
+  test.skip(!isCompactViewport(page), "requires touch input");
+  const { orgPath } = await seededPlaces(page);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(orgPath);
+  const open = page.getByRole("main").getByRole("button", { name: "New project", exact: true });
+  await open.tap();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  const input = dialog.getByRole("textbox");
+  await expect(input).toBeFocused();
+  await input.fill("pvp-friends");
+  await setSimulatedKeyboardHeight(page, 380);
+  const box = await boxOf(dialog);
+  expect([box.x, box.width, box.y + box.height]).toEqual([0, 320, 380]);
+  const action = await boxOf(dialog.getByRole("button", { name: "Create project" }));
+  expect(action.height).toBeGreaterThanOrEqual(44);
+  expect(action.y + action.height).toBeLessThanOrEqual(380);
+  await setSimulatedKeyboardHeight(page, null);
+  const session = await page.context().newCDPSession(page);
+  const touch = touchOn(session);
+  try {
+    const top = (await boxOf(dialog)).y;
+    await touch("touchStart", 160, top + 10);
+    for (const dy of [28, 56, 84, 112, 140, 168, 196]) await touch("touchMove", 160, top + dy);
+    await touch("touchEnd");
+    await expect(dialog).toBeHidden();
+  } finally {
+    await session.detach();
+  }
+  // The filter only appears in larger organisations.
+  await page.route("**/v1/projects/*/units", async (route) => {
+    const response = await route.fetch();
+    const data = (await response.json()) as { units: Schemas["Unit"][] };
+    const first = data.units[0];
+    if (first)
+      data.units.push(
+        ...Array.from({ length: 7 }, (_, i) => ({
+          ...first,
+          id: first.id + "-" + i,
+          name: "instance-" + i,
+        })),
+      );
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto(orgPath + "/members");
+  await page.getByRole("main").getByRole("button", { name: "Invite", exact: true }).click();
+  const invite = page.getByRole("dialog", { name: "Create invite link" });
+  await invite.getByText("Projects & servers", { exact: true }).click();
+  const filter = invite.getByRole("textbox", { name: "Filter projects or servers" });
+  await expect(filter).toBeVisible();
+  await filter.focus();
+  await setSimulatedKeyboardHeight(page, 320);
+  const submit = invite.getByRole("button", { name: "Create invite link", exact: true });
+  await expect
+    .poll(async () => {
+      const r = await boxOf(filter);
+      return (
+        r.y + r.height <= (await boxOf(submit)).y &&
+        r.y > (await boxOf(invite.getByRole("heading"))).y
+      );
+    })
+    .toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(invite).toBeHidden();
+});
+
 test("scrolling over the CPU slider preserves the budget @mobile", async ({ page }) => {
   test.skip(!isCompactViewport(page), "requires touch input");
   const places = await seededPlaces(page);
@@ -1154,6 +1232,63 @@ test.describe("in motion", () => {
   });
 });
 
+test("scrolls a footerless phone sheet to the screen edge with the keyboard @mobile", async ({
+  page,
+}) => {
+  test.skip(!isCompactViewport(page), "phone sheet only");
+  const { orgPath } = await seededPlaces(page);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto(orgPath + "/roles");
+  await page.getByRole("button", { name: "Permission levels reference" }).tap();
+  const sheet = page.getByRole("dialog", { name: "Permission levels" });
+  const body = sheet.locator('[data-slot="scroll-area-viewport"]');
+  await expect(body).toBeFocused();
+  const viewport = await boxOf(body);
+  expect(viewport.y + viewport.height).toBe(568);
+  await page.keyboard.press("PageDown");
+  await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+});
+
+test("keeps Search usable when rotating across the phone breakpoint @mobile", async ({ page }) => {
+  test.skip(!isCompactViewport(page), "starts from the phone dock");
+  const places = await seededPlaces(page);
+  await page.goto(places.orgPath);
+  const jump = page.getByRole("button", { name: "Jump to server" });
+  await jump.click();
+  await page.getByRole("button", { name: "Search all organisations" }).click();
+  const search = page.getByRole("dialog", { name: "Search", exact: true });
+  const input = search.getByPlaceholder("Search all organisations…");
+  await expect(search).toHaveAccessibleDescription("Search servers, projects, recipes, and pages");
+  await input.fill("paper");
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(search).toHaveAttribute("data-slot", "sheet-content");
+  await expect(input).toHaveValue("paper");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveCSS("font-size", "16px");
+  await expect(search.locator('[data-slot="input-group"]')).toHaveCSS("height", "40px");
+  const list = await boxOf(search.locator('[data-slot="command-list"]'));
+  expect(list.y + list.height).toBeCloseTo(390, 0);
+  await page.keyboard.press("Escape");
+  const desktop = page.locator("header").getByRole("button", { name: /Search/u });
+  await expect(desktop).toBeFocused();
+
+  await desktop.click();
+  await expect(search).toHaveAttribute("data-slot", "dialog-content");
+  await expect(input).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setSimulatedKeyboardHeight(page, 420);
+  await expect
+    .poll(async () => {
+      const box = await boxOf(search);
+      return box.y + box.height;
+    })
+    .toBeLessThanOrEqual(420);
+  await expect(input).toBeFocused();
+  await page.keyboard.press("Escape");
+  await setSimulatedKeyboardHeight(page, null);
+  await expect(jump).toBeFocused();
+});
+
 test(
   "honours reduced motion and keeps small vector brand visuals stable",
   { tag: "@mobile" },
@@ -1190,6 +1325,12 @@ test(
 
       await page.keyboard.press("Escape");
       await expect(sheet).toBeHidden();
+      await page.keyboard.press("Control+k");
+      const search = page.getByRole("dialog", { name: "Search" });
+      await expect(search).toHaveAttribute("data-side", "bottom");
+      await expect(search).toHaveCSS("transition-duration", "0s");
+      await page.keyboard.press("Escape");
+      await expect(search).toBeHidden();
       return;
     }
 

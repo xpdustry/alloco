@@ -28,7 +28,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue, CopyField } from "../ui/CopyButton.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { Field, Select } from "../ui/Field.tsx";
+import { Field, FormLabel, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Pills } from "../ui/Pills.tsx";
@@ -574,7 +574,7 @@ function OrgInviteScopePicker({
   return (
     <div className="flex flex-col gap-2.5">
       <div className="flex flex-col gap-1.5 [&_button]:touch-target pointer-coarse:[&_button]:min-h-10">
-        <span className="text-xs text-muted-foreground">Scope</span>
+        <FormLabel>Scope</FormLabel>
         <Pills label="Scope" value={mode} choices={modeChoices} onChange={onMode} />
       </div>
       {mode === "org" ? (

@@ -384,6 +384,7 @@ function MobileTopBar({
           className="size-10"
           aria-label="Search all organisations"
           aria-haspopup="dialog"
+          data-search-trigger=""
           onClick={() => setPalette(true)}
         >
           <Command />
@@ -468,6 +469,7 @@ function TopBar({
         className="hidden gap-2 pr-1 text-muted-foreground md:inline-flex"
         aria-haspopup="dialog"
         aria-keyshortcuts="Control+k Meta+k"
+        data-search-trigger=""
         onClick={() => setPalette(true)}
       >
         <Command />
@@ -573,7 +575,7 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
         <Stream key="me" scope="me" cursor={me.cursor} />
         {org === null ? null : <OrgStream key={org} org={org} />}
         <Sidebar me={me} org={org} route={route} />
-        <ServerJump org={mobile ? shownOrg : null} route={shown} path={shownPath}>
+        <ServerJump org={shownOrg} route={shown} path={shownPath}>
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
             <TopBar route={shown} org={shownOrg} pending={pending} />
             <main id="main" tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">

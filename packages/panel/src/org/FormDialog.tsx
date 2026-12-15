@@ -1,8 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 
 import { ALLOWED, type Capability } from "../api/capabilities.ts";
-import { Button } from "../ui/Button.tsx";
-import { Dialog } from "../ui/Dialog.tsx";
+import { FormSurface } from "../ui/FormSurface.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 
@@ -20,6 +19,7 @@ export function FormDialog({
   side = "center",
   onSubmit,
   onClose,
+  confirmClose,
   children,
 }: {
   readonly title: string;
@@ -34,6 +34,7 @@ export function FormDialog({
   readonly side?: "center" | "wide";
   readonly onSubmit: () => void;
   readonly onClose: () => void;
+  readonly confirmClose?: (() => void) | undefined;
   readonly children: ReactNode;
 }) {
   const formId = useId();
@@ -41,38 +42,30 @@ export function FormDialog({
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- scrolls the banner's DOM node into view: on a phone the fields push a new refusal below the fold
   useEffect(() => {
     if (error !== null && error !== undefined) {
-      problem.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      problem.current?.scrollIntoView({ block: "nearest" });
     }
   }, [error]);
   const submit = gate.allowed && blocked !== null ? { allowed: false, reason: blocked } : gate;
-  const close = () => {
-    if (!pending) onClose();
-  };
   return (
-    <Dialog
-      open
-      dismissible={!pending}
-      onClose={close}
+    <FormSurface
+      pending={pending}
+      onClose={onClose}
+      confirmClose={confirmClose}
       title={title}
       description={description}
       side={side}
-      footer={
-        <>
-          <Button variant="ghost" className="touch-target" disabled={pending} onClick={close}>
-            Cancel
-          </Button>
-          <GatedButton
-            className="touch-target max-sm:w-full"
-            gate={submit}
-            variant="default"
-            type="submit"
-            form={formId}
-            loading={pending}
-            disabled={!ready}
-          >
-            {submitLabel}
-          </GatedButton>
-        </>
+      action={
+        <GatedButton
+          className="touch-target"
+          gate={submit}
+          variant="default"
+          type="submit"
+          form={formId}
+          loading={pending}
+          disabled={!ready}
+        >
+          {submitLabel}
+        </GatedButton>
       }
     >
       <form
@@ -88,6 +81,6 @@ export function FormDialog({
           <ProblemBanner error={error} />
         </div>
       </form>
-    </Dialog>
+    </FormSurface>
   );
 }

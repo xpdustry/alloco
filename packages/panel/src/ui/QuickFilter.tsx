@@ -13,6 +13,7 @@ export function QuickFilter({
   size = "default",
   value,
   onChange,
+  initialFocus,
   onOpenFirst,
 }: {
   readonly label: string;
@@ -21,6 +22,7 @@ export function QuickFilter({
   readonly size?: "default" | "lg";
   readonly value: string;
   readonly onChange: (value: string) => void;
+  readonly initialFocus?: boolean;
   readonly onOpenFirst?: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -70,12 +72,17 @@ export function QuickFilter({
       <InputGroupInput
         className="h-full max-md:min-h-11 any-pointer-coarse:min-h-11"
         ref={input}
+        data-autofocus={initialFocus || undefined}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
           if (event.key === "Enter") onOpenFirst?.();
-          if (event.key === "Escape") onChange("");
+          if (event.key === "Escape" && value !== "") {
+            event.preventDefault();
+            event.stopPropagation();
+            onChange("");
+          }
         }}
         placeholder={placeholder}
         aria-label={label}

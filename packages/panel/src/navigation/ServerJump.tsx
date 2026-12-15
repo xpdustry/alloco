@@ -3,12 +3,12 @@ import { createContext, useContext, useState, type ReactNode } from "react";
 
 import { failureOf } from "../api/remote.ts";
 import { useOrgUnits } from "../projects/orgUnits.ts";
+import { BottomSheet, usePhoneSheet } from "../ui/BottomSheet.tsx";
 import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "../ui/shadcn/sheet.tsx";
 import { cardOf } from "../units/card.ts";
 import { KindTile, needsAttention, StatePill } from "../units/UnitState.tsx";
 import { Link } from "./Link.tsx";
@@ -62,17 +62,17 @@ function JumpList({ org, route, close }: Location & { readonly close: () => void
   };
   return (
     <>
-      <SheetHeader className="shrink-0 gap-3 pb-3">
-        <SheetTitle>Jump to server</SheetTitle>
+      <div className="shrink-0 px-4 pt-1 pb-3">
         <QuickFilter
+          initialFocus
           label="Find a server or project"
           value={query}
           onChange={setQuery}
           onOpenFirst={openFirst}
           size="lg"
         />
-      </SheetHeader>
-      <ScrollArea className="flex-1 border-t">
+      </div>
+      <ScrollArea className="min-h-0 flex-1 border-t" viewportClassName="overscroll-contain">
         {failure ? (
           <ProblemBanner
             className="m-3"
@@ -120,7 +120,7 @@ function JumpList({ org, route, close }: Location & { readonly close: () => void
       </ScrollArea>
       <Button
         variant="ghost"
-        className="h-12 shrink-0 justify-start rounded-none border-t px-4 text-muted-foreground"
+        className="h-auto min-h-12 shrink-0 justify-start rounded-none border-t px-4 pt-3 phone-sheet-bottom text-muted-foreground"
         onClick={() => {
           close();
           setPalette(true);
@@ -132,27 +132,6 @@ function JumpList({ org, route, close }: Location & { readonly close: () => void
     </>
   );
 }
-
-// Some keyboards resize only the visual viewport, leaving dvh unchanged.
-const fitJumpSheet = (sheet: HTMLElement | null) => {
-  const view = window.visualViewport;
-  if (!sheet || !view) return;
-  const fit = () => {
-    const zoomed = view.scale !== 1;
-    const inset = Math.max(0, window.innerHeight - view.height - view.offsetTop);
-    sheet.style.bottom = zoomed ? "" : `${inset}px`;
-    const height = zoomed ? "" : `${view.height * 0.85}px`;
-    sheet.style.minHeight = height;
-    sheet.style.maxHeight = height;
-  };
-  fit();
-  view.addEventListener("resize", fit);
-  view.addEventListener("scroll", fit);
-  return () => {
-    view.removeEventListener("resize", fit);
-    view.removeEventListener("scroll", fit);
-  };
-};
 
 export function ServerJump({
   org,
@@ -167,19 +146,26 @@ export function ServerJump({
 }) {
   const [opened, setOpened] = useState<string | null>(null);
   if (opened !== null && (opened !== path || org === null)) setOpened(null);
+  const { rotated } = usePhoneSheet(opened === path);
   return (
     <JumpContext value={() => setOpened(path)}>
       {children}
       {org === null ? null : (
-        <Sheet open={opened === path} onOpenChange={(open) => setOpened(open ? path : null)}>
-          <SheetContent
-            ref={fitJumpSheet}
-            side="bottom"
-            className="mobile-sheet jump-height gap-0 rounded-t-2xl [&_[data-slot=sheet-close]]:top-2 [&_[data-slot=sheet-close]]:right-2 [&_[data-slot=sheet-close]]:size-10"
-          >
-            <JumpList org={org} route={route} close={() => setOpened(null)} />
-          </SheetContent>
-        </Sheet>
+        <BottomSheet
+          title="Jump to server"
+          open={opened === path}
+          onClose={() => setOpened(null)}
+          // Rotating to the desktop layout hides the dock's Jump button: return to the visible search.
+          finalFocus={
+            rotated
+              ? () => document.querySelector<HTMLElement>("[data-search-trigger]") ?? true
+              : undefined
+          }
+          // A fixed height keeps the filter in place while results narrow.
+          size="search"
+        >
+          <JumpList org={org} route={route} close={() => setOpened(null)} />
+        </BottomSheet>
       )}
     </JumpContext>
   );
@@ -238,6 +224,7 @@ export function JumpButton() {
       type="button"
       className="focus-ring"
       aria-label="Jump to server"
+      data-search-trigger=""
       onClick={jump}
       aria-haspopup="dialog"
     >

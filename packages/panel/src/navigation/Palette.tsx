@@ -169,11 +169,19 @@ export function Palette({ org }: { readonly org: string | null }) {
     <CommandDialog
       open={open}
       onOpenChange={setPalette}
+      focusAfterRotation={() =>
+        document.querySelector<HTMLElement>("[data-search-trigger]") ??
+        document.querySelector<HTMLElement>("h1[data-page-heading]") ??
+        true
+      }
       title="Search"
       description="Search servers, projects, recipes, and pages"
     >
-      <Command className="**:data-[selected=true]:bg-muted **:data-selected:bg-transparent">
-        <CommandInput placeholder="Search all organisations…" />
+      <Command
+        label="Search all organisations"
+        className="**:data-[selected=true]:bg-muted **:data-selected:bg-transparent"
+      >
+        <CommandInput data-autofocus placeholder="Search all organisations…" />
         <Unloaded failure={failure} />
         <CommandList>
           <CommandEmpty>

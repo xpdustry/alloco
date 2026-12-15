@@ -217,6 +217,7 @@ export function RecipesPage({
               aria-label="Search all organisations"
               aria-haspopup="dialog"
               className="size-10"
+              data-search-trigger=""
               onClick={() => setPalette(true)}
             >
               <Command />

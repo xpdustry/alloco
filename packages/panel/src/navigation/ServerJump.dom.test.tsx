@@ -32,6 +32,10 @@ it("updates Jump badges in place, then prioritises incidents on the next open", 
     );
     await open();
     expect(rows()).toEqual([expect.stringContaining("attack"), expect.stringContaining("backend")]);
+    // The filter takes the first keystroke, as in global search.
+    await vi.waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Find a server or project"),
+    );
     await act(async () => {
       client.setQueryData(keys.units(mindustry.id), {
         units: units.map((unit) =>
@@ -41,7 +45,9 @@ it("updates Jump badges in place, then prioritises incidents on the next open", 
       await vi.waitFor(() => expect(rows()[1]).toContain("Halted"));
     });
     await act(async () =>
-      document.querySelector<HTMLButtonElement>('[data-slot="sheet-close"]')?.click(),
+      document
+        .querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"]')
+        ?.click(),
     );
     await vi.waitFor(() => expect(rows()).toHaveLength(0));
     await open();

@@ -1,5 +1,6 @@
 import { useRef, type ReactNode } from "react";
 
+import { BottomSheet, SheetBody, usePhoneSheet } from "./BottomSheet.tsx";
 import { ScrollArea } from "./ScrollArea.tsx";
 import {
   Dialog as Root,
@@ -93,6 +94,21 @@ function Modal({ title, description, children, footer, dismissible, side }: Dial
 
 export function Dialog(props: DialogProps) {
   const { open, onClose, side = "center", dismissible = true } = props;
+  const { phone } = usePhoneSheet(open);
+  if (phone && side !== "right") {
+    return (
+      <BottomSheet open={open} title={props.title} onClose={onClose} dismissible={dismissible}>
+        <SheetBody description={props.description} footerless={props.footer == null}>
+          {props.children}
+        </SheetBody>
+        {props.footer == null ? null : (
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-4 pt-3 phone-sheet-bottom [&_button]:min-h-11">
+            {props.footer}
+          </div>
+        )}
+      </BottomSheet>
+    );
+  }
   const onOpenChange = (next: boolean) => {
     if (!next && dismissible) onClose();
   };

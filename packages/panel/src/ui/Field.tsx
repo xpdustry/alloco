@@ -25,7 +25,7 @@ export { Input } from "./shadcn/input.tsx";
 export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
   return (
     <TextareaPrimitive
-      className={cn("field-sizing-fixed min-h-24 font-mono text-xs md:text-xs", className)}
+      className={cn("field-sizing-fixed min-h-24 font-mono text-base md:text-xs", className)}
       {...props}
     />
   );
@@ -133,6 +133,22 @@ export function Checkbox({
   );
 }
 
+export function FormLabel({
+  htmlFor,
+  children,
+}: {
+  readonly htmlFor?: string;
+  readonly children: ReactNode;
+}) {
+  const caption = "min-w-0 text-xs text-muted-foreground max-md:text-sm max-md:text-foreground/90";
+  if (htmlFor === undefined) return <span className={cn(caption, "font-medium")}>{children}</span>;
+  return (
+    <FieldLabel htmlFor={htmlFor} className={caption}>
+      {children}
+    </FieldLabel>
+  );
+}
+
 export function Field({
   label,
   hint,
@@ -152,9 +168,7 @@ export function Field({
   const noted = failed || hint !== undefined;
   return (
     <FieldPrimitive data-invalid={failed || undefined} className={cn("gap-1.5", className)}>
-      <FieldLabel htmlFor={id} className="text-xs text-muted-foreground">
-        {label}
-      </FieldLabel>
+      <FormLabel htmlFor={id}>{label}</FormLabel>
       {children(id, noted ? noteId : undefined)}
       {failed ? (
         <FieldError id={noteId} className="text-xs">

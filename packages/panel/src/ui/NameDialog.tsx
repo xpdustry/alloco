@@ -1,8 +1,8 @@
 import { useId, useState } from "react";
 
 import { Button } from "./Button.tsx";
-import { Dialog } from "./Dialog.tsx";
 import { Field, Input } from "./Field.tsx";
+import { FormSurface } from "./FormSurface.tsx";
 import { ProblemBanner } from "./ProblemBanner.tsx";
 
 export function NameDialog({
@@ -28,27 +28,21 @@ export function NameDialog({
   const [name, setName] = useState(initial);
   const trimmed = name.trim();
   return (
-    <Dialog
-      open
+    <FormSurface
       onClose={onClose}
       title={title}
       description={description}
-      dismissible={!pending}
-      footer={
-        <>
-          <Button variant="ghost" disabled={pending} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="default"
-            type="submit"
-            form={formId}
-            loading={pending}
-            disabled={trimmed === "" || trimmed === initial}
-          >
-            {submitLabel}
-          </Button>
-        </>
+      pending={pending}
+      action={
+        <Button
+          variant="default"
+          type="submit"
+          form={formId}
+          loading={pending}
+          disabled={trimmed === "" || trimmed === initial}
+        >
+          {submitLabel}
+        </Button>
       }
     >
       <form
@@ -71,6 +65,6 @@ export function NameDialog({
         </Field>
         <ProblemBanner error={error} />
       </form>
-    </Dialog>
+    </FormSurface>
   );
 }

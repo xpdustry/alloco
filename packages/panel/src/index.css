@@ -831,10 +831,6 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-@utility phone-palette {
-  top: calc(var(--visible-top, 0px) + 0.75rem);
-  max-height: calc(var(--visible-height, 100dvh) - 1.5rem);
-}
 /* Phone pages use one continuous surface. Keep framed cards in dialogs and sign-in. */
 @utility mobile-section {
   --surface: var(--background);
@@ -951,18 +947,6 @@
   padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
 }
 
-@utility mobile-sheet {
-  max-height: 85dvh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding-bottom: env(safe-area-inset-bottom);
-}
-
-/* Filtering should never pull the search box down behind the keyboard. */
-@utility jump-height {
-  min-height: 85dvh;
-}
-
 @utility wizard-footer {
   @apply sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-x-3 gap-y-2 border-t bg-card px-4 shadow-sm max-md:mobile-dock md:px-3 md:py-2.5 md:@md/wizard:px-5;
   & > button {
@@ -973,4 +957,34 @@
 @utility wizard-fields {
   container: form / inline-size;
   @apply relative min-w-0 p-4 md:p-3 md:@md/wizard:p-5 max-md:[&_:focus]:scroll-mb-28 max-md:[&_[data-slot=input-group]]:min-h-10 max-md:[&_[data-slot=input]]:min-h-10 max-md:[&_textarea]:text-base;
+}
+
+/* The sheet ends at the visual viewport, including when a phone keyboard pans it. */
+@utility phone-sheet-viewport {
+  top: var(--visible-top, 0px);
+  height: var(--visible-height, 100dvh);
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+/* Both searches keep their field in place when results change or Jump hands off to Search. */
+@utility phone-sheet-search {
+  height: 85dvh;
+}
+@utility phone-sheet-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+@utility phone-sheet {
+  transform: translateY(var(--drawer-swipe-movement-y, 0px));
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    @starting-style {
+      transform: translateY(100%);
+    }
+    &[data-swiping] {
+      transition: none;
+    }
+  }
+  &[data-starting-style],
+  &[data-ending-style] {
+    transform: translateY(100%);
+  }
 }

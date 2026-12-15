@@ -4,6 +4,7 @@ import { Command as CommandPrimitive } from "cmdk";
 import { SearchIcon, CheckIcon } from "lucide-react";
 import * as React from "react";
 
+import { BottomSheet, usePhoneSheet } from "../BottomSheet.tsx";
 import { cn } from "../cn.ts";
 import { useScrollEdges } from "../scrollEdges.ts";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./dialog.tsx";
@@ -14,7 +15,7 @@ function Command({ className, ...props }: React.ComponentProps<typeof CommandPri
     <CommandPrimitive
       data-slot="command"
       className={cn(
-        "flex min-h-0 w-full flex-col overflow-hidden rounded-xl! bg-popover p-1 text-popover-foreground",
+        "flex min-h-0 w-full flex-col overflow-hidden rounded-xl! bg-popover p-1 text-popover-foreground in-data-[slot=sheet-content]:flex-1 in-data-[slot=sheet-content]:rounded-none! in-data-[slot=sheet-content]:px-3 in-data-[slot=sheet-content]:pb-0",
         className,
       )}
       {...props}
@@ -23,32 +24,47 @@ function Command({ className, ...props }: React.ComponentProps<typeof CommandPri
 }
 
 function CommandDialog({
-  title = "Command Palette",
-  description = "Search for a command to run...",
+  title,
+  description,
   children,
-  className,
-  showCloseButton = false,
-  ...props
-}: Omit<React.ComponentProps<typeof Dialog>, "children"> & {
-  title?: string;
-  description?: string;
-  className?: string;
-  showCloseButton?: boolean;
+  open,
+  onOpenChange,
+  focusAfterRotation,
+}: {
+  title: string;
+  description: string;
   children: React.ReactNode;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  focusAfterRotation: () => HTMLElement | boolean;
 }) {
-  return (
-    <Dialog {...props}>
-      <DialogHeader className="sr-only">
-        <DialogTitle>{title}</DialogTitle>
-        <DialogDescription>{description}</DialogDescription>
-      </DialogHeader>
-      <DialogContent
-        className={cn(
-          "top-1/3 flex max-h-3/5 translate-y-0 overflow-hidden rounded-xl! p-0 max-md:phone-palette max-md:max-w-[calc(100%-1.5rem)]",
-          className,
-        )}
-        showCloseButton={showCloseButton}
+  const { phone, rotated } = usePhoneSheet(open);
+  const finalFocus = rotated ? focusAfterRotation : undefined;
+  if (phone) {
+    return (
+      <BottomSheet
+        open={open}
+        title={title}
+        onClose={() => onOpenChange(false)}
+        description={description}
+        finalFocus={finalFocus}
+        size="search"
       >
+        {children}
+      </BottomSheet>
+    );
+  }
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        finalFocus={finalFocus}
+        className="top-1/3 flex max-h-3/5 translate-y-0 overflow-hidden rounded-xl! p-0 max-md:phone-dialog max-md:-translate-y-1/2"
+        showCloseButton={false}
+      >
+        <DialogHeader className="sr-only">
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
         {children}
       </DialogContent>
     </Dialog>
@@ -60,18 +76,18 @@ function CommandInput({
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.Input>) {
   return (
-    <div data-slot="command-input-wrapper" className="p-1 pb-0">
-      <InputGroup className="h-10! rounded-lg! border-input/30 bg-input/30 shadow-none! *:data-[slot=input-group-addon]:pl-2! md:h-9!">
+    <div data-slot="command-input-wrapper" className="p-1 pb-0 in-data-[slot=sheet-content]:pt-0">
+      <InputGroup className="h-11 in-data-[slot=dialog-content]:h-9">
         <CommandPrimitive.Input
-          data-slot="command-input"
+          data-slot="input-group-control"
           className={cn(
-            "w-full min-w-0 text-base outline-hidden disabled:cursor-not-allowed disabled:opacity-50 md:text-sm",
+            "h-full min-w-0 flex-1 pr-2 text-base outline-hidden disabled:cursor-not-allowed disabled:opacity-50 in-data-[slot=sheet-content]:min-h-11 md:in-data-[slot=dialog-content]:text-sm",
             className,
           )}
           {...props}
         />
         <InputGroupAddon>
-          <SearchIcon className="size-4 shrink-0 opacity-50" />
+          <SearchIcon className="size-4 shrink-0" />
         </InputGroupAddon>
       </InputGroup>
     </div>
@@ -88,7 +104,7 @@ function CommandList({
     <CommandPrimitive.List
       data-slot="command-list"
       className={cn(
-        "no-scrollbar max-h-72 scroll-py-1 overflow-x-hidden overflow-y-auto outline-none",
+        "no-scrollbar max-h-72 min-h-0 scroll-py-1 overflow-x-hidden overflow-y-auto overscroll-contain outline-none in-data-[slot=sheet-content]:max-h-none in-data-[slot=sheet-content]:flex-1 in-data-[slot=sheet-content]:phone-sheet-bottom",
         edges.fade,
         className,
       )}
@@ -150,7 +166,7 @@ function CommandItem({
     <CommandPrimitive.Item
       data-slot="command-item"
       className={cn(
-        "group/command-item relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none in-data-[slot=dialog-content]:rounded-lg! data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 pointer-coarse:min-h-11 data-selected:bg-muted data-selected:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-selected:*:[svg]:text-foreground",
+        "group/command-item relative flex cursor-default items-center gap-2 rounded-lg px-2 py-1.5 text-sm outline-hidden select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 pointer-coarse:min-h-11 data-selected:bg-muted data-selected:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-selected:*:[svg]:text-foreground",
         className,
       )}
       {...props}
