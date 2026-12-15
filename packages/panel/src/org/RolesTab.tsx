@@ -494,8 +494,7 @@ export function RolesTab({ home }: { readonly home: RoleHome }) {
           <>
             <Button
               variant="ghost"
-              size="icon"
-              className="pointer-coarse:size-10"
+              size="toolbar-icon"
               aria-label="Permission levels reference"
               onClick={() => setDialog("levels")}
             >
@@ -503,8 +502,7 @@ export function RolesTab({ home }: { readonly home: RoleHome }) {
             </Button>
             <GatedButton
               gate={create}
-              size="sm"
-              className="pointer-coarse:min-h-10"
+              size="toolbar"
               variant="outline"
               onClick={() => setDialog("create")}
             >

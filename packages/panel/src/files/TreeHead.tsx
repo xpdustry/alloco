@@ -87,7 +87,7 @@ export function TreeHead({
         <QuickFilter
           label="Find a file in open folders"
           placeholder="Find a file"
-          className="h-8 min-w-0 flex-1 max-md:h-10 pointer-coarse:min-h-0 md:[&_button]:size-7"
+          className="flex-1"
           value={needle}
           onChange={onNeedle}
         />

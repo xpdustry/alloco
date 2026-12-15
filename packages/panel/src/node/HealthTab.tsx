@@ -223,8 +223,7 @@ function Health({ report }: { readonly report: Schemas["NodeHealthReport"] }) {
         </span>
         <GatedButton
           gate={gate}
-          className="pointer-coarse:h-10"
-          size="sm"
+          size="toolbar"
           variant="outline"
           loading={recheck.isPending}
           onClick={() => recheck.mutate()}
@@ -367,12 +366,10 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
     <Card>
       <CardHeader
         title="Gateway"
-
         actions={
           <GatedButton
             gate={gate}
-            size="sm"
-            className="pointer-coarse:h-10"
+            size="toolbar"
             loading={reconcile.isPending}
             onClick={() => reconcile.mutate()}
           >

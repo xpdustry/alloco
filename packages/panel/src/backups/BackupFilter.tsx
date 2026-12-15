@@ -72,9 +72,11 @@ export function BackupFilter({
   return (
     <Menu
       label={`Filter backups, ${filter.label}`}
+      toolbar
       className={cn(
-        "inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2 text-xs hover:bg-accent max-md:h-10 @max-md:size-7 @max-md:px-0 max-md:@max-md:size-10",
-        filter.key !== ALL.label && "border-primary/30 bg-primary/10 text-primary",
+        "@max-md:w-8 @max-md:px-0",
+        filter.key !== ALL.label &&
+          "border-primary/30 bg-primary/10 text-primary dark:border-primary/30 dark:bg-primary/10",
       )}
       align="end"
       trigger={

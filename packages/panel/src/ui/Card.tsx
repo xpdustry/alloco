@@ -30,7 +30,7 @@ export function HeaderBar({ className, ...props }: ComponentProps<"div">) {
     <div
       data-slot="header-bar"
       className={cn(
-        "flex header-bar shrink-0 items-center gap-2 border-b px-3 max-md:px-4",
+        "flex header-bar shrink-0 items-center gap-2 border-b px-3 max-md:px-4 md:any-pointer-coarse:gap-y-3",
         className,
       )}
       {...props}

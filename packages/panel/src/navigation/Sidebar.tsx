@@ -132,7 +132,7 @@ function NavItem({
         tooltip={label}
       >
         <Glyph />
-        <span>{label}</span>
+        <span className="group-data-[collapsible=icon]:sr-only">{label}</span>
       </SidebarMenuButton>
       {count > 0 ? <SidebarMenuBadge>{count}</SidebarMenuBadge> : null}
     </SidebarMenuItem>
@@ -141,7 +141,7 @@ function NavItem({
 
 /** Collapsed to icons, the groups lose their labels; a hairline keeps them apart. */
 const DIVIDED =
-  "group-data-[collapsible=icon]:border-t group-data-[collapsible=icon]:border-sidebar-border/70";
+  "group-data-[collapsible=icon]:before:pointer-events-none group-data-[collapsible=icon]:before:absolute group-data-[collapsible=icon]:before:inset-x-2 group-data-[collapsible=icon]:before:top-0 group-data-[collapsible=icon]:before:h-px group-data-[collapsible=icon]:before:bg-sidebar-border/70";
 
 const projectOf = (route: Route) =>
   route.page === "project" || route.page === "new-server" ? route.project : null;
@@ -178,7 +178,7 @@ function ProjectItem({
         tooltip={project.name}
       >
         <ProjectGlyph look={look} />
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 group-data-[collapsible=icon]:hidden">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5 group-data-[collapsible=icon]:sr-only">
           <span className="truncate">{project.name}</span>
           {pinned ? (
             <Pin
@@ -409,16 +409,16 @@ function ContextCard({ me, org }: { readonly me: Schemas["Me"]; readonly org: st
                 size="lg"
                 tooltip={current.name}
                 aria-label={`${current.name} as ${name}: organisations, node and account`}
-                className="border border-sidebar-border bg-background/40 group-data-[collapsible=icon]:border-transparent group-data-[collapsible=icon]:bg-transparent aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground"
+                className="border border-sidebar-border bg-background/40 aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground"
               />
             }
           >
             <OrgMark id={current.id} name={current.name} />
-            <span className="grid min-w-0 flex-1 text-left leading-tight">
+            <span className="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
               <span className="truncate text-sm font-medium">{current.name}</span>
               <PresenceLine name={name} />
             </span>
-            <ChevronsUpDown className="ml-auto opacity-60" />
+            <ChevronsUpDown className="ml-auto opacity-60 group-data-[collapsible=icon]:hidden" />
           </DropdownMenuTrigger>
           <DropdownMenuContent
             side={rail ? "right" : "top"}
@@ -509,8 +509,8 @@ function UpdateLink() {
           render={<Link to={paths.node("system")} onClick={close} />}
         >
           <ArrowUpCircle className="text-brand" />
-          <span className="truncate">Update available</span>
-          <span className="ml-auto truncate font-mono text-2xs text-muted-foreground">
+          <span className="truncate group-data-[collapsible=icon]:sr-only">Update available</span>
+          <span className="ml-auto truncate font-mono text-2xs text-muted-foreground group-data-[collapsible=icon]:sr-only">
             {release.version}
           </span>
         </SidebarMenuButton>

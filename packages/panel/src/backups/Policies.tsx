@@ -136,15 +136,22 @@ function EditorActions({
   return (
     <div className="flex items-center gap-2 border-t border-border pt-4">
       {onDelete === null ? null : (
-        <Button variant="destructive" size="sm" onClick={onDelete}>
+        <Button variant="destructive" size="sm" className="touch-target" onClick={onDelete}>
           <Icon name="trash" />
           Delete
         </Button>
       )}
-      <Button variant="ghost" size="sm" className="ml-auto" onClick={onCancel}>
+      <Button variant="ghost" size="sm" className="touch-target ml-auto" onClick={onCancel}>
         {isNew ? "Discard" : "Cancel"}
       </Button>
-      <Button variant="default" size="sm" type="submit" disabled={!ready} loading={pending}>
+      <Button
+        variant="default"
+        size="sm"
+        type="submit"
+        className="touch-target"
+        disabled={!ready}
+        loading={pending}
+      >
         {isNew ? "Create policy" : "Save"}
       </Button>
     </div>
@@ -528,6 +535,7 @@ export function BackupPolicies({ org }: { readonly org: string }) {
     <GatedButton
       gate={creating}
       size="sm"
+      className="touch-target"
       disabled={fresh}
       onClick={() => {
         openRow(null);

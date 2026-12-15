@@ -1,4 +1,4 @@
-import { LayoutGrid, List, TriangleAlert } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 import { useState } from "react";
 
 import type { Schemas } from "../api/client.ts";
@@ -10,8 +10,8 @@ import { cn } from "../ui/cn.ts";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
-import { Tooltip } from "../ui/Tooltip.tsx";
 import { useDisplayed } from "../ui/useDisplayed.ts";
+import { ViewPicker, useViewPreference } from "../ui/ViewPicker.tsx";
 import { ServerCard } from "../units/ServerCard.tsx";
 import { ServerTable } from "../units/ServerTable.tsx";
 import { pulseOf, sortedBy, type SortKey } from "../units/telemetry.ts";
@@ -19,21 +19,7 @@ import { unitView } from "../units/UnitState.tsx";
 import { MobileServerList } from "./MobileServerList.tsx";
 import { PulseStrip } from "./ProjectPulse.tsx";
 
-const layouts = [
-  { id: "cards", title: "Card view", Icon: LayoutGrid },
-  { id: "table", title: "Table view", Icon: List },
-] as const;
-type Layout = (typeof layouts)[number]["id"];
-
 const serverCount = (count: number) => `${count} ${count === 1 ? "server" : "servers"}`;
-
-const storedLayout = (key: string): Layout => {
-  try {
-    return globalThis.localStorage.getItem(key) === "cards" ? "cards" : "table";
-  } catch {
-    return "table";
-  }
-};
 
 interface Order {
   readonly key: SortKey;
@@ -69,15 +55,8 @@ export function Fleet({
   readonly units: ReadonlyArray<Schemas["Unit"]>;
 }) {
   const mobile = useIsMobile();
-  const key = `alloco:server-view:${project}`;
-  const [layout, setLayout] = useState(() => storedLayout(key));
+  const [layout, select] = useViewPreference(`alloco:server-view:${project}`, "table", "cards");
   const viewPicker = useDisplayed();
-  const select = (next: Layout) => {
-    setLayout(next);
-    try {
-      globalThis.localStorage.setItem(key, next);
-    } catch {}
-  };
   const histories = useSampleHistories();
   // Keep the chosen order stable while readings update.
   const [order, setOrder] = useState<Order | null>(null);
@@ -112,7 +91,11 @@ export function Fleet({
     <section className="@container flex min-w-0 flex-col md:gap-2" aria-label="Servers">
       <PulseStrip pulse={pulseOf(units, histories)} sort={sort} onSort={rankBy} />
       <div className="flex items-center gap-2 max-md:border-b max-md:px-4 max-md:py-1.5 max-[23rem]:px-3">
-        <ServerCount count={shown.length} hasTools={state !== null || attention > 0} />
+        <ServerCount
+          total={units.length}
+          count={shown.length}
+          hasTools={state !== null || attention > 0}
+        />
         <AttentionFilter
           count={attention}
           active={state === ATTENTION}
@@ -121,34 +104,21 @@ export function Fleet({
         <QuickFilter
           label="Filter by name or status"
           placeholder={mobile ? "Filter" : "Filter by name or status"}
-          className="min-w-0 flex-1 max-md:h-10 md:@3xl:max-w-60 max-md:[&_button]:size-10"
+          className="flex-1 md:@3xl:max-w-60"
           value={query}
           onChange={filter}
           onOpenFirst={openFirst}
         />
         <StateMenu state={state} onStateChange={(next) => filter(query, next)} />
         {!mobile && (
-          <div
+          <ViewPicker
             ref={viewPicker.ref}
-            role="group"
-            aria-label="Server view"
-            className="hidden items-center gap-0.5 rounded-lg border bg-card p-0.5 md:@xl:flex"
-          >
-            {layouts.map(({ id, title, Icon }) => (
-              <Tooltip key={id} content={title}>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={title}
-                  aria-pressed={layout === id}
-                  className="rounded-md text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
-                  onClick={() => select(id)}
-                >
-                  <Icon />
-                </Button>
-              </Tooltip>
-            ))}
-          </div>
+            label="Server view"
+            alternative="table"
+            value={layout}
+            onChange={select}
+            className="hidden md:@xl:flex"
+          />
         )}
       </div>
       {shown.length === 0 ? (
@@ -187,7 +157,7 @@ function AttentionFilter({
     <Button
       variant="ghost"
       aria-pressed={active}
-      className="gap-1 px-2 text-warning-foreground aria-pressed:bg-warning/15 max-md:h-10"
+      className="touch-target gap-1 px-2 text-warning-foreground aria-pressed:bg-warning/15 max-md:h-10"
       aria-label={`Needs attention, ${serverCount(count)}`}
       onClick={() => onChange(active ? null : ATTENTION)}
     >
@@ -196,17 +166,30 @@ function AttentionFilter({
   );
 }
 
-function ServerCount({ count, hasTools }: { readonly count: number; readonly hasTools: boolean }) {
+function ServerCount({
+  count,
+  total,
+  hasTools,
+}: {
+  readonly count: number;
+  readonly total: number;
+  readonly hasTools: boolean;
+}) {
   return (
     <>
       <h2
         className={cn(
-          "mr-auto flex items-center gap-2 text-base font-heading tracking-heading max-[23rem]:sr-only md:text-lg md:@max-3xl:sr-only",
+          "mr-auto flex items-baseline gap-2 text-base font-heading tracking-heading max-[23rem]:sr-only md:text-lg md:@max-3xl:sr-only",
           hasTools && "max-[28rem]:sr-only",
         )}
       >
         Servers
-        <span className="text-sm font-normal text-muted-foreground tabular-nums">{count}</span>
+        <span className="grid justify-items-center text-sm font-normal text-muted-foreground tabular-nums">
+          <span aria-hidden className="invisible col-start-1 row-start-1">
+            {total}
+          </span>
+          <span className="col-start-1 row-start-1">{count}</span>
+        </span>
       </h2>
       <span className="sr-only" role="status">
         {count > 0 ? serverCount(count) : ""}

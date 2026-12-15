@@ -7,6 +7,7 @@ import { cn } from "../ui/cn.ts";
 import { Input } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { positionOf } from "../ui/sliderStops.ts";
+import { StopRange } from "../ui/StopRange.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 
 export type Tiers = Schemas["BackupTiers"];
@@ -194,10 +195,20 @@ const settled = (typed: Typed, tier: Tier): Typed =>
 
 const percent = (share: number) => `${Math.min(1, Math.max(0, share)) * 100}%`;
 
+// Each stop label fills its share of the row, up to a 44px target. The end
+// labels stay flush with the rail and reach only into the track's margin.
+const labelBox = (index: number, span: number) => {
+  const cell = `min(2.75rem, ${100 / span}%)`;
+  const edge = `calc(${cell} / 2 + 0.5rem)`;
+  if (index === 0) return { left: "-0.5rem", width: edge };
+  if (index === span) return { right: "-0.5rem", width: edge };
+  return { left: percent(index / span), width: cell };
+};
+
 const labelPlace = (index: number, span: number) => {
-  if (index === 0) return "";
-  if (index === span) return "-translate-x-full";
-  return cn("-translate-x-1/2", span > 5 && index % 2 === 1 && "max-sm:hidden");
+  if (index === 0) return "justify-start pl-2";
+  if (index === span) return "justify-end pr-2";
+  return cn("-translate-x-1/2 justify-center", span > 5 && index % 2 === 1 && "max-sm:hidden");
 };
 
 function Track({
@@ -216,7 +227,7 @@ function Track({
   const at = trackShare(view.tier, keep);
   return (
     <div className="mx-2 min-w-0">
-      <div className="relative h-5">
+      <div className="relative h-5 any-pointer-coarse:h-8">
         <div className="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-muted">
           <div
             aria-hidden
@@ -235,19 +246,15 @@ function Track({
             style={{ left: percent(index / span) }}
           />
         ))}
-        <input
-          type="range"
-          min={0}
-          max={span}
-          step={1}
+        <StopRange
+          stops={stops}
+          amount={keep}
           disabled={disabled}
-          value={Math.round(at * span)}
-          aria-label={`${view.label} backups kept`}
-          aria-valuetext={`${keep}, ${reachWords(view.tier, keep)}`}
-          className="peer absolute -inset-x-2 inset-y-0 z-10 cursor-pointer opacity-0 disabled:cursor-not-allowed"
-          onChange={(event) => {
-            const stop = stops[Number(event.target.value)];
-            if (stop !== undefined) onKeep(stop);
+          label={`${view.label} backups kept`}
+          valueText={`${keep}, ${reachWords(view.tier, keep)}`}
+          onPickIndex={(index) => {
+            const stop = stops[index];
+            if (stop !== undefined && stop !== keep) onKeep(stop);
           }}
         />
         <span
@@ -259,7 +266,7 @@ function Track({
           style={{ left: percent(at) }}
         />
       </div>
-      <div aria-hidden className="relative h-4">
+      <div aria-hidden className="relative h-4 any-pointer-coarse:h-11">
         {stops.map((stop, index) => (
           <button
             key={stop}
@@ -267,11 +274,11 @@ function Track({
             tabIndex={-1}
             disabled={disabled}
             className={cn(
-              "absolute top-0 font-mono text-2xs text-muted-foreground tabular-nums transition-colors hover:text-foreground disabled:hover:text-muted-foreground",
+              "absolute inset-y-0 flex items-start font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:text-foreground disabled:hover:text-muted-foreground",
               labelPlace(index, span),
               keep === stop && "font-medium text-foreground",
             )}
-            style={{ left: percent(index / span) }}
+            style={labelBox(index, span)}
             onClick={() => onKeep(stop)}
           >
             {stop}
@@ -306,7 +313,7 @@ function KeepBox({
       aria-label={`${view.label} backup count`}
       aria-invalid={invalid || undefined}
       title={invalid ? `Enter a whole number from 1 to ${MAX_KEEP}.` : undefined}
-      className="h-7 w-16 text-right font-mono tabular-nums md:text-xs"
+      className="h-7 w-16 text-right font-mono tabular-nums md:text-xs pointer-coarse:h-10"
       disabled={disabled}
       value={typed ?? String(keep)}
       onChange={(event) => onType(event.target.value)}
@@ -372,7 +379,7 @@ function Lane({
           <Button
             variant="ghost"
             size="icon-sm"
-            className="text-muted-foreground"
+            className="touch-target text-muted-foreground pointer-coarse:size-10"
             aria-label={`Remove ${view.label.toLowerCase()} tier`}
             onClick={onRemove}
           >
@@ -454,7 +461,7 @@ export function LadderEditor({
           No tiers configured. This policy will not run scheduled backups.
         </p>
       ) : (
-        <ol className="flex flex-col gap-4 sm:gap-3">
+        <ol className="flex flex-col gap-4 sm:gap-3 any-pointer-coarse:gap-1">
           {present(tiers).map((view) => (
             <Lane
               key={view.tier}
@@ -471,13 +478,13 @@ export function LadderEditor({
         </ol>
       )}
       {disabled || free.length === 0 ? null : (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 max-md:gap-y-5 any-pointer-coarse:gap-y-5">
           {free.map(({ tier, label, ink, keep, hint }) => (
             <Tooltip key={tier} content={hint}>
               <Button
                 variant="outline"
                 size="xs"
-                className="rounded-full"
+                className="touch-target rounded-full"
                 aria-label={`Add ${label.toLowerCase()} tier`}
                 onClick={() => change(withTier(tiers, tier, keep), settled(typed, tier))}
               >

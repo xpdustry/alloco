@@ -155,7 +155,10 @@ function BuildButton({ org, project }: { readonly org: string; readonly project:
   if (!create.allowed) return null;
   return (
     <>
-      <Button className="@max-xl/form:grow pointer-coarse:h-10" onClick={() => setCreating(true)}>
+      <Button
+        className="touch-target max-md:h-10 @max-xl/form:grow"
+        onClick={() => setCreating(true)}
+      >
         <Plus /> New build
       </Button>
       {creating ? (
@@ -354,17 +357,17 @@ function SourceToolbar({
     reads: { custom },
   } = filter;
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2 md:any-pointer-coarse:gap-y-3">
       <QuickFilter
         label={custom.allowed ? "Find a source" : "Find a recipe"}
         value={query}
         onChange={setQuery}
-        className="min-w-0 basis-full @xl/form:mr-auto @xl/form:max-w-80 @xl/form:flex-1 pointer-coarse:h-10 pointer-coarse:[&_button]:size-10"
+        className="basis-full @xl/form:mr-auto @xl/form:max-w-80 @xl/form:flex-1"
       />
       {image ? (
         <label
           className={cn(
-            "relative flex h-8 items-center justify-center gap-2 rounded-lg border px-2.5 text-sm font-medium whitespace-nowrap has-focus-visible:ring-2 has-focus-visible:ring-ring @max-xl/form:grow pointer-coarse:h-10",
+            "touch-target relative flex h-8 items-center justify-center gap-2 rounded-lg border px-2.5 text-sm font-medium whitespace-nowrap has-focus-visible:ring-2 has-focus-visible:ring-ring max-md:h-10 @max-xl/form:grow",
             picked ? "border-brand/60 bg-brand/5" : "hover:bg-muted/50",
           )}
         >

@@ -38,3 +38,21 @@ describe("toolbar expressions", () => {
     '<Button size="toolbar" className="*:size-4 sm:**:h-5 [>svg]:size-4" />',
   );
 });
+
+describe("shared filter rows", () => {
+  rule.invalid("rejects local heights", '<QuickFilter className="max-md:h-10" />');
+  rule.invalid(
+    "rejects resizing clear buttons",
+    '<QuickFilter className={cn("flex-1", touch && "pointer-coarse:[&_button]:size-10")} />',
+  );
+  rule.invalid("keeps the picker at toolbar height", '<ViewPicker className="min-h-9" />');
+  rule.invalid("keeps the header bar at its shared height", '<HeaderBar className="h-14" />');
+  rule.valid(
+    "allows filter layout and a named size",
+    '<QuickFilter size="lg" className="w-full @md:max-w-56" />',
+  );
+  rule.valid(
+    "allows responsive picker visibility",
+    '<ViewPicker className="hidden md:@xl:flex" />',
+  );
+});

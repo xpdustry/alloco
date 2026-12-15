@@ -1,6 +1,9 @@
 /* Fleet on a phone. The artwork and its inks live in ui/imprime.css. */
 [data-slot="imprime"]:has(> [data-fleet-mast]) {
   --print-end: 87%;
+  @media (width < 23rem) {
+    --print-end: 105%;
+  }
 }
 [data-fleet-mast] {
   padding: calc(1rem + env(safe-area-inset-top)) 1rem 1rem;

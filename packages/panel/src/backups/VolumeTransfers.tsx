@@ -124,6 +124,7 @@ function ArchivePicker({
           <Button
             variant="ghost"
             size="icon-xs"
+            className="touch-target"
             aria-label="Clear archive"
             disabled={disabled}
             onClick={() => {
@@ -140,7 +141,7 @@ function ArchivePicker({
         ref={chooser}
         variant="outline"
         size="sm"
-        className="self-start"
+        className="touch-target self-start"
         disabled={disabled}
         onClick={() => picker.current?.click()}
       >

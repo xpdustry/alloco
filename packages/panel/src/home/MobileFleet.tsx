@@ -218,16 +218,20 @@ function ProjectHealth({ summary, only }: ShownProject) {
   return (
     <div className="flex items-center gap-2 text-2xs tabular-nums">
       <div aria-hidden className="flex h-1.5 max-w-22 min-w-0 flex-1 gap-0.5">
-        {units.map((unit) => (
-          <span
-            key={unit.id}
-            className={cn(
-              "min-w-0 flex-1 rounded-full",
-              SEGMENT[unitView(unit).tone],
-              only !== undefined && !only.has(unit.id) && "opacity-20",
-            )}
-          />
-        ))}
+        {units.map((unit) => {
+          const { tone } = unitView(unit);
+          return (
+            <span
+              key={unit.id}
+              data-health={tone}
+              className={cn(
+                "min-w-0 flex-1 rounded-full",
+                SEGMENT[tone],
+                only !== undefined && !only.has(unit.id) && "opacity-20",
+              )}
+            />
+          );
+        })}
       </div>
       <span className={cn("shrink-0 whitespace-nowrap", issues > 0 && "text-attention")}>
         {pulse.reporting > 0 && pulse.reporting < pulse.active ? (
@@ -596,7 +600,7 @@ function FleetTools({
       <QuickFilter
         label="Filter projects and servers"
         placeholder="Project or server"
-        className="h-10 min-w-0 flex-1 [&_button]:size-9"
+        className="flex-1"
         value={query}
         onChange={onQueryChange}
         onOpenFirst={onOpenFirst}

@@ -58,10 +58,11 @@ export function FormDialog({
       side={side}
       footer={
         <>
-          <Button variant="ghost" disabled={pending} onClick={close}>
+          <Button variant="ghost" className="touch-target" disabled={pending} onClick={close}>
             Cancel
           </Button>
           <GatedButton
+            className="touch-target max-sm:w-full"
             gate={submit}
             variant="default"
             type="submit"

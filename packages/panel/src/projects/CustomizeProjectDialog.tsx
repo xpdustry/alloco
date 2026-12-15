@@ -178,7 +178,7 @@ function Appearance({
           ))}
         </div>
       </div>
-      <QuickFilter label="Search icons" className="w-full" value={query} onChange={setQuery} />
+      <QuickFilter label="Search icons" value={query} onChange={setQuery} />
       {found.length === 0 ? (
         <p role="status" className="py-2 text-sm wrap-anywhere text-muted-foreground">
           No icons match "{query.trim()}".

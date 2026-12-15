@@ -276,4 +276,32 @@ describe("Sidebar (7C)", () => {
     await until(() => expect(sidebar.host.querySelector('[aria-label="Pinned"]')).not.toBeNull());
     await sidebar.unmount();
   });
+
+  it("keeps project and account names available in the collapsed rail", async () => {
+    const project: Schemas["Project"] = {
+      id: PROJECT,
+      organisationId: ORG,
+      name: "mail",
+      subnet: "10.42.1.0/24",
+      revision: 1,
+      createdAt: "2026-11-23T00:00:00Z",
+    };
+    const sidebar = await mount(meWith({ node: "full" }), ["share.list"], false, [project]);
+    await until(() => expect(sidebar.host.querySelector('a[href="/node/system"]')).not.toBeNull());
+    await until(() =>
+      expect(sidebar.host.querySelector("[data-sidebar-project] a")).not.toBeNull(),
+    );
+
+    const frame = sidebar.host.querySelector('[data-slot="sidebar"]');
+    expect(frame?.getAttribute("data-collapsible")).toBe("icon");
+
+    const projectLink = sidebar.host.querySelector("[data-sidebar-project] a");
+    if (projectLink === null) throw new Error("project link missing");
+    expect(spoken(projectLink)).toBe("mail");
+    const card = sidebar.card();
+    expect(card?.getAttribute("aria-label")).toBe(
+      "xpdustry as phinner: organisations, node and account",
+    );
+    await sidebar.unmount();
+  });
 });

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { FolderPlus, LayoutGrid, List, Plus, X } from "lucide-react";
+import { FolderPlus, Plus, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useCapabilities, useCapability } from "../api/capabilities.ts";
@@ -30,39 +30,14 @@ import {
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
-import { Tooltip } from "../ui/Tooltip.tsx";
+import { ViewPicker, useViewPreference } from "../ui/ViewPicker.tsx";
 import { unitView } from "../units/UnitState.tsx";
 import { type ShownProject, type StateFilter, narrow } from "./fleetFilter.ts";
 import { MobileFleet } from "./MobileFleet.tsx";
 import { ProjectRow, ProjectTile, summarise, type Summary } from "./ProjectTile.tsx";
 import { StateMenu } from "./StateMenu.tsx";
 
-const LAYOUTS = [
-  { id: "cards", title: "Card view", Icon: LayoutGrid },
-  { id: "list", title: "List view", Icon: List },
-] as const;
-type Layout = (typeof LAYOUTS)[number]["id"];
-
-const VIEW_KEY = "alloco:desktop-fleet-view";
-
-const storedLayout = (): Layout => {
-  try {
-    return globalThis.localStorage.getItem(VIEW_KEY) === "list" ? "list" : "cards";
-  } catch {
-    return "cards";
-  }
-};
-
-const useDesktopLayout = () => {
-  const [layout, setLayout] = useState<Layout>(storedLayout);
-  const select = (next: Layout) => {
-    setLayout(next);
-    try {
-      globalThis.localStorage.setItem(VIEW_KEY, next);
-    } catch {}
-  };
-  return [layout, select] as const;
-};
+type Layout = "cards" | "list";
 
 const TONE_ORDER: Readonly<Record<DotTone, number>> = {
   ok: 0,
@@ -373,34 +348,19 @@ function ViewControls({
       {state !== null ? (
         <Button
           variant="ghost"
-          size="sm"
-          className="h-8 text-muted-foreground hover:text-foreground"
+          className="touch-target text-muted-foreground hover:text-foreground"
           onClick={onClear}
         >
           <X />
           Clear
         </Button>
       ) : null}
-      <div
-        role="group"
-        aria-label="Project view"
-        className="flex items-center gap-0.5 rounded-lg border bg-card p-0.5"
-      >
-        {LAYOUTS.map(({ id, title, Icon }) => (
-          <Tooltip key={id} content={title}>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={title}
-              aria-pressed={layout === id}
-              className="rounded-md text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
-              onClick={() => onLayoutChange(id)}
-            >
-              <Icon />
-            </Button>
-          </Tooltip>
-        ))}
-      </div>
+      <ViewPicker
+        label="Project view"
+        alternative="list"
+        value={layout}
+        onChange={onLayoutChange}
+      />
     </>
   );
 }
@@ -472,7 +432,7 @@ export function Home({ org }: { readonly org: string }) {
   const summaries = pinnedFirst(all, pins, (each) => each.project.id);
   const [query, setQuery] = useState("");
   const [state, setState] = useState<StateFilter | null>(null);
-  const [layout, setLayout] = useDesktopLayout();
+  const [layout, setLayout] = useViewPreference("alloco:desktop-fleet-view", "cards", "list");
   const toolbar = useRef<HTMLDivElement>(null);
   const needle = query.trim().toLowerCase();
   const shown = filter(summaries, needle);
@@ -528,10 +488,10 @@ export function Home({ org }: { readonly org: string }) {
       <section className="@container flex min-w-0 flex-col gap-3" aria-label="Projects">
         <div ref={toolbar} className="flex flex-wrap items-center gap-2">
           <ProjectCount total={summaries.length} count={visible.length} filtered={filtered} />
-          <div className="order-last flex w-full flex-wrap items-center gap-2 @min-[54rem]:order-none @min-[54rem]:w-auto">
+          <div className="order-last flex w-full flex-wrap items-center gap-2 @min-[54rem]:order-none @min-[54rem]:w-auto @min-[54rem]:flex-1 @min-[54rem]:justify-end">
             <QuickFilter
               label="Filter projects and servers"
-              className="min-w-48 flex-1 @min-[54rem]:w-64 @min-[54rem]:flex-none"
+              className="flex-1 @min-[54rem]:max-w-64"
               value={query}
               onChange={setQuery}
               onOpenFirst={openMatch}

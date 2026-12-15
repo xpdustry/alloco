@@ -31,6 +31,7 @@ export function Bar({
   return (
     <span
       className={cn("relative block h-1.5 overflow-hidden rounded-full bg-muted/40", className)}
+      data-usage-bar=""
       style={quiet ? undefined : HATCH}
       aria-hidden
     >

@@ -89,7 +89,7 @@ function Selectors({
       {projects === undefined ? null : (
         <Select
           aria-label="Project"
-          className="pointer-coarse:h-10"
+          className="touch-target max-md:h-10"
           options={[
             { value: "", label: "All projects" },
             ...projects.map(({ id, name }) => ({ value: id, label: name })),
@@ -102,7 +102,7 @@ function Selectors({
       {projects !== undefined || scope.startsWith("project:") ? (
         <Select
           aria-label="Server"
-          className="pointer-coarse:h-10"
+          className="touch-target max-md:h-10"
           options={serverOptions(units, project)}
           value={server}
           placeholder="Unknown server"
@@ -115,7 +115,7 @@ function Selectors({
       ) : null}
       <Select
         aria-label="Event type"
-        className="pointer-coarse:h-10"
+        className="touch-target max-md:h-10"
         options={[
           { value: "", label: "All types" },
           ...categoriesFor(targetOf(scope, filters)).map((value) => ({
@@ -229,7 +229,7 @@ function FilterButton({
       aria-label={count === 0 ? "Filters" : `Filters (${count})`}
       aria-expanded={open}
       aria-controls={open ? controls : undefined}
-      className="pointer-coarse:h-10"
+      className="touch-target max-md:h-10"
       onClick={onToggle}
     >
       <ListFilter aria-hidden />
@@ -270,7 +270,7 @@ function ActivityToolbar({
             <QuickFilter
               label="Search activity"
               placeholder={source.projects === undefined ? "Search" : "Search activity"}
-              className="min-w-0 flex-1 pointer-coarse:h-10"
+              className="flex-1"
               value={search.input}
               onChange={search.changeSearch}
             />
@@ -345,7 +345,7 @@ function ExtraButton({
       <Button
         variant="outline"
         aria-label={active ? "Back to activity" : label}
-        className="pointer-coarse:h-10"
+        className="touch-target max-md:h-10"
         onClick={onClick}
       >
         {active ? (

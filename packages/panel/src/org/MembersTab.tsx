@@ -104,7 +104,7 @@ function RoleFilter({
   return (
     <Select
       aria-label="Filter by role"
-      className="w-36 max-w-full pointer-coarse:min-h-10"
+      className="touch-target w-36 max-w-full max-md:h-10"
       value={role ?? ALL_ROLES}
       options={[{ value: ALL_ROLES, label: "All roles" }, ...roleOptions(roles)]}
       onValueChange={(picked) => {
@@ -130,23 +130,12 @@ function MembersActions({
   return (
     <>
       {holdsOnNode(me, "access", "read") ? (
-        <GatedButton
-          gate={grant}
-          className="pointer-coarse:min-h-10"
-          size="sm"
-          onClick={() => onOpen("add")}
-        >
+        <GatedButton gate={grant} size="toolbar" onClick={() => onOpen("add")}>
           <UserPlus aria-hidden />
           <span className="sr-only @[340px]:not-sr-only">Add member</span>
         </GatedButton>
       ) : null}
-      <GatedButton
-        gate={invite}
-        className="pointer-coarse:min-h-10"
-        size="sm"
-        variant="default"
-        onClick={() => onOpen("invite")}
-      >
+      <GatedButton gate={invite} size="toolbar" variant="default" onClick={() => onOpen("invite")}>
         <Icon name="plus" />
         Invite
       </GatedButton>
@@ -239,7 +228,7 @@ function MembersCard({
         {total > 5 || find ? (
           <QuickFilter
             label="Find a member"
-            className="max-w-64 min-w-0 flex-1"
+            className="max-w-64 flex-1"
             value={find}
             onChange={setFind}
           />

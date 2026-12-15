@@ -50,7 +50,7 @@ export function VariableFilter({
       <QuickFilter
         label="Search variables"
         placeholder="Search names"
-        className="h-7 min-w-0 flex-1 max-md:h-10 @xl:w-52 @xl:flex-initial"
+        className="flex-1 @xl:w-52 @xl:flex-initial"
         value={query}
         onChange={onQuery}
       />
@@ -58,7 +58,7 @@ export function VariableFilter({
         <Menu
           label={`Filter variables, ${filter}`}
           className={cn(
-            "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs hover:bg-accent max-md:h-10",
+            "touch-target inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs hover:bg-accent max-md:h-10",
             filter !== "All" && "border-primary/30 bg-primary/10 text-primary",
           )}
           align="end"

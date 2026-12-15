@@ -285,6 +285,24 @@ describe("multi-scope invites UI", () => {
     await view.unmount();
   });
 
+  it("toggles a scope once from anywhere on its row", async () => {
+    const view = await mount(<InviteDialog home={ORG} onClose={() => undefined} />);
+    await until(() => expect(view.button("Projects & servers")).toBeDefined());
+    await act(async () => view.button("Projects & servers")?.click());
+    await until(() => expect(view.checkbox("Alpha")).not.toBeNull());
+    const row = [...document.body.querySelectorAll("label")].find(
+      (each) => each.textContent?.trim() === "Alpha",
+    );
+    expect(row?.className).toContain("after:inset-0");
+
+    // The label stretches over the row, and the box above it still toggles once by itself.
+    await act(async () => row?.click());
+    expect(view.checkbox("Alpha")?.getAttribute("aria-checked")).toBe("true");
+    await act(async () => view.checkbox("Alpha")?.click());
+    expect(view.checkbox("Alpha")?.getAttribute("aria-checked")).toBe("false");
+    await view.unmount();
+  });
+
   it("gates submission when any selected scope is denied for the role", async () => {
     const view = await mount(<InviteDialog home={ORG} onClose={() => undefined} />, {
       decide: (check) =>

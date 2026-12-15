@@ -122,11 +122,11 @@ function Catalog({ list, ...controls }: Controls & { readonly list: ReadonlyArra
   const [first] = shown;
   return (
     <Card className="@container">
-      <HeaderBar className="flex-wrap justify-between px-4 pointer-coarse:[&_button]:min-h-9">
+      <HeaderBar className="flex-wrap justify-between px-4">
         <QuickFilter
           label="Search recipes"
           placeholder="Find a recipe"
-          className="min-w-0 flex-1 basis-40 @lg:max-w-80 pointer-coarse:h-10 pointer-coarse:[&_button]:size-10"
+          className="flex-1 basis-40 @lg:max-w-80"
           value={query}
           onChange={setQuery}
           onOpenFirst={() => {

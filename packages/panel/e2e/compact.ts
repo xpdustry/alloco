@@ -28,6 +28,17 @@ export const expectCompactTarget = async (control: Locator) => {
 
 /** New instances automatically participate in every route that runs the surface checks. */
 export const checkCompactControls = async (page: Page) => {
+  for (const group of await page.locator("[data-quick-filter]:visible").all()) {
+    const expected = await group.evaluate((el) => {
+      if (el.getAttribute("data-quick-filter") === "lg") return 44;
+      return matchMedia("(width < 48rem)").matches ? 40 : 32;
+    });
+    await expect(group).toHaveCSS("height", `${expected}px`);
+    const touch = await group.evaluate(
+      () => matchMedia("(width < 48rem), (any-pointer: coarse)").matches,
+    );
+    await expect(group.locator("input")).toHaveCSS("height", `${touch ? 44 : expected - 2}px`);
+  }
   const controls = page.locator(
     "[data-compact-control]:visible, [data-compact-toolbar] button:visible",
   );

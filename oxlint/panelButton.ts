@@ -41,16 +41,27 @@ const overridesHeight = (value: string) =>
 export const panelButton = defineRule({
   meta: {
     type: "problem",
-    docs: { description: "Require named icon buttons and preserve shared toolbar sizes." },
+    docs: { description: "Require named icon buttons and preserve shared control sizes." },
   },
   create(context) {
     return {
       JSXOpeningElement(node) {
-        if (
-          node.name.type !== "JSXIdentifier" ||
-          !["Button", "GatedButton"].includes(node.name.name)
-        )
+        if (node.name.type !== "JSXIdentifier") return;
+        const name = node.name.name;
+        if (["QuickFilter", "ViewPicker", "HeaderBar"].includes(name)) {
+          const classes = attribute(node, "className")?.value;
+          if (
+            classes &&
+            contains(classes, (value) => /(?:^|[\s:])!?(?:(?:min-|max-)?h|size)-/u.test(value))
+          ) {
+            context.report({
+              node: classes,
+              message: `${name} owns its height and nested controls. Pass layout classes only.`,
+            });
+          }
           return;
+        }
+        if (!["Button", "GatedButton"].includes(name)) return;
         const size = attribute(node, "size")?.value;
         if (!size) return;
         if (

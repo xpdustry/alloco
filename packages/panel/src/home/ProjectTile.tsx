@@ -98,6 +98,7 @@ function HealthBar({
                     className="group/server flex h-6 items-center rounded-sm focus-ring"
                   >
                     <span
+                      data-health={view.tone}
                       className={cn(
                         "h-2 w-full rounded-xs transition-transform group-hover/server:scale-y-125 motion-reduce:transition-none",
                         SEGMENT[view.tone],

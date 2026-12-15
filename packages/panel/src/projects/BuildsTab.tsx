@@ -200,7 +200,7 @@ export function BuildsTab({ org, project }: { readonly org: string; readonly pro
       <QuickFilter
         label="Filter builds"
         placeholder={list ? `Filter ${list.length} builds` : "Filter builds"}
-        className="h-8 min-w-0 flex-1 @md/builds:w-44 @md/builds:flex-none @xl/builds:w-56 pointer-coarse:h-10 pointer-coarse:[&_button]:size-10"
+        className="flex-1 @md/builds:w-44 @md/builds:flex-none @xl/builds:w-56"
         {...(query.trim() && first ? { onOpenFirst: () => onLog(first.id) } : {})}
         value={query}
         onChange={setQuery}

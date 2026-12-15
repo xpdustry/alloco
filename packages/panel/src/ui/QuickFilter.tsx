@@ -10,13 +10,15 @@ export function QuickFilter({
   label,
   placeholder = label,
   className,
+  size = "default",
   value,
   onChange,
   onOpenFirst,
 }: {
   readonly label: string;
   readonly placeholder?: string;
-  readonly className: string;
+  readonly className?: string;
+  readonly size?: "default" | "lg";
   readonly value: string;
   readonly onChange: (value: string) => void;
   readonly onOpenFirst?: () => void;
@@ -35,9 +37,10 @@ export function QuickFilter({
         event.metaKey
       )
         return;
+      const dialog = '[role="dialog"], [role="alertdialog"], dialog[open]';
       if (
         input.current?.closest("[inert]") ||
-        document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]')
+        (document.querySelector(dialog) && !input.current?.closest(dialog))
       )
         return;
       const target = event.target;
@@ -57,11 +60,15 @@ export function QuickFilter({
   }, []);
 
   return (
-    <InputGroup className={cn("pointer-coarse:min-h-10", className)}>
+    <InputGroup
+      data-quick-filter={size}
+      className={cn(size === "lg" ? "h-11" : "max-md:h-10", className)}
+    >
       <InputGroupAddon>
         <Search />
       </InputGroupAddon>
       <InputGroupInput
+        className="h-full max-md:min-h-11 any-pointer-coarse:min-h-11"
         ref={input}
         value={value}
         onChange={(event) => onChange(event.target.value)}
@@ -75,17 +82,21 @@ export function QuickFilter({
         aria-keyshortcuts="/"
         enterKeyHint={onOpenFirst ? "go" : "search"}
       />
-      {value === "" ? (
-        <InputGroupAddon align="inline-end" className="hidden md:flex">
+      <InputGroupAddon
+        align="inline-end"
+        className={cn(
+          "w-8 shrink-0 justify-center p-0 has-[>button]:mr-0 has-[>kbd]:mr-0",
+          value === "" ? "max-md:hidden" : "max-md:w-11 any-pointer-coarse:w-11",
+        )}
+      >
+        {value === "" ? (
           <Kbd>/</Kbd>
-        </InputGroupAddon>
-      ) : (
-        <InputGroupAddon align="inline-end" className="py-0 pr-0.5">
+        ) : (
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="pointer-coarse:size-9"
+            className="touch-target"
             aria-label="Clear filter"
             onClick={() => {
               onChange("");
@@ -94,8 +105,8 @@ export function QuickFilter({
           >
             <X />
           </Button>
-        </InputGroupAddon>
-      )}
+        )}
+      </InputGroupAddon>
     </InputGroup>
   );
 }

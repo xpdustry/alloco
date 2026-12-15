@@ -242,6 +242,8 @@ describe("server backups", () => {
     const filter = () => document.querySelector("button[aria-label^='Filter backups']");
     try {
       await until(() => expect(filter()).not.toBeNull());
+      // A compact toolbar control, as tall as Back up now beside it and with a 44px touch target.
+      expect(filter()?.getAttribute("data-compact-control")).toBe("toolbar");
       const labels = Array.from(
         document.querySelectorAll("button[aria-label^='Backup actions for world']"),
         (button) => button.getAttribute("aria-label"),

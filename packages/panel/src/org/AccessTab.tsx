@@ -73,7 +73,7 @@ function ManageMembers({ org }: { readonly org: string }) {
       <Link
         to={paths.org(org, "members")}
         aria-label="Manage organisation members"
-        className="inline-flex min-h-7 min-w-7 items-center justify-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground focus-ring hover:bg-muted hover:text-foreground pointer-coarse:min-h-10 pointer-coarse:min-w-10"
+        className="touch-target inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground focus-ring hover:bg-muted hover:text-foreground max-md:min-w-11 any-pointer-coarse:min-w-11"
       >
         <UserRoundCog aria-hidden className="hidden size-4 @sm:inline" />
         Manage
@@ -115,9 +115,8 @@ function AccessList({ org, scope }: Place) {
             <>
               <ManageMembers org={org} />
               <GatedButton
-                className="pointer-coarse:min-h-10"
                 gate={inviteGate}
-                size="sm"
+                size="toolbar"
                 variant="outline"
                 onClick={() => setInviting(true)}
               >
@@ -134,7 +133,7 @@ function AccessList({ org, scope }: Place) {
                 <div className="border-b px-4 py-2.5">
                   <QuickFilter
                     label="Find a person or role"
-                    className="max-w-sm pointer-coarse:min-h-10 pointer-coarse:[&_button]:size-10"
+                    className="max-w-sm"
                     value={search}
                     onChange={setSearch}
                   />

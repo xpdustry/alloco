@@ -224,7 +224,7 @@ function Directory({
           <QuickFilter
             label="Filter servers"
             value={query}
-            className="w-full"
+
             onChange={setQuery}
             onOpenFirst={() => {
               if (first && project) inspect({ project, sample: first }, false);

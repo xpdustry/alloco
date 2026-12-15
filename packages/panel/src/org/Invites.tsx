@@ -317,7 +317,7 @@ function FixedRole({
           <Select
             id={id}
             aria-describedby={hint}
-            className="pointer-coarse:min-h-10"
+            className="touch-target pointer-coarse:min-h-10"
             value={roleId}
             options={roleOptions(roles, home)}
             onValueChange={onRole}
@@ -355,7 +355,7 @@ function SelectedScopeChips({
             type="button"
             variant="ghost"
             size="xs"
-            className="h-6 px-2 text-xs text-muted-foreground pointer-coarse:min-h-9"
+            className="h-6 px-2 text-xs text-muted-foreground any-pointer-coarse:min-h-11"
             onClick={onClear}
           >
             Clear
@@ -363,7 +363,10 @@ function SelectedScopeChips({
         ) : null}
       </div>
       {selected.length > 0 ? (
-        <ul aria-label="Selected scopes" className="flex flex-wrap gap-1.5">
+        <ul
+          aria-label="Selected scopes"
+          className="flex flex-wrap gap-1.5 any-pointer-coarse:gap-2"
+        >
           {selected.map((scope) => {
             const label = labels.get(scope) ?? scope;
             const Glyph = scope.startsWith("unit:") ? Box : Folder;
@@ -388,7 +391,7 @@ function SelectedScopeChips({
                   <button
                     type="button"
                     aria-label={`Remove ${label}`}
-                    className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground focus-ring hover:bg-muted hover:text-foreground pointer-coarse:size-8"
+                    className="touch-target inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground focus-ring hover:bg-muted hover:text-foreground any-pointer-coarse:size-8"
                     onClick={() => onRemove(scope)}
                   >
                     <X aria-hidden className="size-3" />
@@ -443,19 +446,21 @@ function ScopeChecklist({
                 return (
                   <div
                     key={item.scope}
-                    className="flex items-center gap-2.5 px-3 text-sm hover:bg-muted/40 has-disabled:opacity-50"
+                    className="relative flex items-center gap-2.5 px-3 text-sm hover:bg-muted/40 has-disabled:opacity-50"
                   >
                     <Checkbox
                       id={itemId}
+                      className="z-1"
                       checked={checked}
                       disabled={disabled}
                       aria-label={item.label}
                       onCheckedChange={(next) => onSet(item.scope, next === true)}
                     />
+                    {/* Stretched over the row, so a tap beside the small box still toggles it. */}
                     <label
                       htmlFor={itemId}
                       className={cn(
-                        "flex min-w-0 flex-1 items-center gap-2 py-2 pointer-coarse:min-h-11",
+                        "flex min-w-0 flex-1 items-center gap-2 py-2 after:absolute after:inset-0 any-pointer-coarse:min-h-11",
                         disabled ? "cursor-not-allowed" : "cursor-pointer",
                       )}
                     >
@@ -521,12 +526,10 @@ function ScopeOptions({
     );
   return (
     <>
-      {" "}
       {choices.all.length > SEARCH_THRESHOLD ? (
         <QuickFilter
           label="Filter projects or servers"
           placeholder="Filter projects or servers…"
-          className="pointer-coarse:min-h-10"
           value={search}
           onChange={setSearch}
         />
@@ -570,7 +573,7 @@ function OrgInviteScopePicker({
   );
   return (
     <div className="flex flex-col gap-2.5">
-      <div className="flex flex-col gap-1.5 pointer-coarse:[&_button]:min-h-10">
+      <div className="flex flex-col gap-1.5 [&_button]:touch-target pointer-coarse:[&_button]:min-h-10">
         <span className="text-xs text-muted-foreground">Scope</span>
         <Pills label="Scope" value={mode} choices={modeChoices} onChange={onMode} />
       </div>
@@ -579,7 +582,7 @@ function OrgInviteScopePicker({
           Grants this role across the entire organisation.
         </p>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2 any-pointer-coarse:gap-3">
           <SelectedScopeChips
             selected={selected}
             labels={choices.labels}
@@ -648,7 +651,7 @@ function InvitePermissions({
       ) : null}
       {current ? (
         <details className="group rounded-lg border px-3">
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-2.5 text-sm font-medium focus-ring group-open:border-b pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-2.5 text-sm font-medium focus-ring group-open:border-b any-pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
             Permissions
             <ChevronDown
               aria-hidden
@@ -761,7 +764,7 @@ function InviteForm({
               <Select
                 id={id}
                 aria-describedby={hint}
-                className="pointer-coarse:min-h-10"
+                className="touch-target pointer-coarse:min-h-10"
                 value={roleId}
                 options={roleOptions(roles, home)}
                 onValueChange={setRole}
@@ -906,7 +909,7 @@ function InviteRow({
       <InviteState invite={invite} />
       {invite.state === "pending" ? (
         <GatedButton
-          className="col-start-2 row-start-1 row-end-3 ml-auto pointer-coarse:min-h-10"
+          className="touch-target col-start-2 row-start-1 row-end-3 ml-auto pointer-coarse:min-h-10"
           gate={withdraw}
           size="sm"
           variant="outline"

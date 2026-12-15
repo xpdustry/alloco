@@ -4,11 +4,15 @@
   [data-sidebar-project] [data-sidebar="menu-action"] {
     display: none;
   }
-  [data-sidebar-project] [data-sidebar="menu-button"] {
+  [data-slot="sidebar"]:not([data-collapsible="icon"])
+    [data-sidebar-project]
+    [data-sidebar="menu-button"] {
     padding-right: 0.5rem;
     transition-property: background-color, color;
   }
-  [data-sidebar-project]:is(:hover, :has(:focus-visible)) [data-sidebar="menu-button"] {
+  [data-slot="sidebar"]:not([data-collapsible="icon"])
+    [data-sidebar-project]:is(:hover, :has(:focus-visible))
+    [data-sidebar="menu-button"] {
     padding-right: 5.25rem;
     background-color: var(--sidebar-accent);
   }
@@ -35,7 +39,9 @@
 }
 
 @media (width < 48rem), (any-pointer: coarse) {
-  [data-sidebar-project] [data-sidebar="menu-button"] {
+  [data-slot="sidebar"]:not([data-collapsible="icon"])
+    [data-sidebar-project]
+    [data-sidebar="menu-button"] {
     height: 2.75rem;
     padding-right: 3rem;
   }
@@ -46,5 +52,39 @@
   [data-sidebar-project] [data-sidebar="menu-action"]::after {
     display: block;
     inset: -0.625rem;
+  }
+}
+
+/* The whole rail is the link. Paint the highlight behind the icon and leave
+   the leading pseudo-element free for the active page marker. */
+[data-collapsible="icon"] [data-sidebar="menu-button"] {
+  isolation: isolate;
+  overflow: visible;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  gap: 0;
+  justify-content: center;
+  background: transparent;
+  box-shadow: none;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0 var(--sidebar-rail-inset);
+    z-index: -1;
+    border-radius: var(--radius-md);
+  }
+  &[data-active]::before {
+    left: calc(var(--sidebar-rail-inset) - 0.375rem);
+  }
+  &:is(:hover, :active, [data-active], [aria-expanded="true"])::after {
+    background: var(--sidebar-accent);
+  }
+  &[data-size="lg"]:is(:hover, [aria-expanded="true"])::after {
+    box-shadow: 0 0 0 2px var(--sidebar-accent);
+  }
+  &:focus-visible::after {
+    outline: 2px solid var(--sidebar-ring);
   }
 }

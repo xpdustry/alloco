@@ -44,6 +44,7 @@ test(
       ["node-health", "/node"],
       ["node-system", "/node/system"],
       ["node-people", "/node/people"],
+      ["node-logs", "/node/logs"],
       ["not-found", "/missing-visual-route"],
     ];
 
@@ -74,30 +75,287 @@ test(
   },
 );
 
+test("keeps local filters steady and the clear target separate from typing @mobile", async ({
+  page,
+}) => {
+  const places = await seededPlaces(page);
+  for (const path of [
+    places.orgPath,
+    places.projectPath,
+    `${places.orgPath}/history`,
+    "/node/logs",
+    `${places.projectPath}/new`,
+  ]) {
+    // At 820 px the source field wraps directly above Custom image on a touch laptop.
+    if (path.endsWith("/new")) await page.setViewportSize({ width: 820, height: 900 });
+    await page.goto(path);
+    await waitUntilSettled(page);
+    const group = page.locator("[data-quick-filter]:visible").first();
+    const input = group.getByRole("textbox");
+    await expect(input).toBeVisible();
+    await page.keyboard.press("/");
+    await expect(input).toBeFocused();
+    const before = await boxOf(group);
+    await input.fill("a");
+    const clear = group.getByRole("button", { name: "Clear filter" });
+    await expect(clear).toBeVisible();
+    expect(await boxOf(group)).toEqual(before);
+    const hits = await clear.evaluate((button) => {
+      const touch = matchMedia("(width < 48rem), (any-pointer: coarse)").matches;
+      const rect = button.getBoundingClientRect();
+      const x = rect.x + rect.width / 2;
+      const y = rect.y + rect.height / 2;
+      const input = button.closest("[data-quick-filter]")?.querySelector("input");
+      const radius = touch ? 21 : 13;
+      const field = input?.getBoundingClientRect();
+      return {
+        clear: [-radius, radius].every(
+          (d) =>
+            button.contains(document.elementFromPoint(x + d, y)) &&
+            button.contains(document.elementFromPoint(x, y + d)),
+        ),
+        text:
+          field &&
+          document.elementFromPoint(field.right - 1, y) === input &&
+          [-radius, radius].every(
+            (d) => document.elementFromPoint(field.left + field.width / 2, y + d) === input,
+          ),
+      };
+    });
+    expect(hits, path).toEqual({ clear: true, text: true });
+    await clear.click();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("");
+    expect(await boxOf(group)).toEqual(before);
+    await input.fill("test");
+    await input.press("Escape");
+    await expect(input).toHaveValue("");
+  }
+});
+
+test("opens Advanced across the full width of the build dialog @mobile", async ({
+  page,
+  isMobile,
+}) => {
+  const { projectPath } = await seededPlaces(page);
+  await page.goto(`${projectPath}/new`);
+  await page.getByRole("button", { name: "New build", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New build" });
+  const repo = dialog.getByRole("textbox", { name: "Public repository" });
+  const advanced = dialog.getByRole("button", { name: /^Advanced/u });
+  await expect(advanced).toBeVisible();
+  await waitUntilSettled(page);
+  const a = await boxOf(advanced);
+  const r = await boxOf(repo);
+  expect(Math.abs(a.x + a.width - r.x - r.width)).toBeLessThanOrEqual(1);
+  await page.mouse.click(r.x + r.width - 6, a.y + a.height / 2);
+  await expect(advanced).toHaveAttribute("aria-expanded", "true");
+  const close = dialog.getByRole("button", { name: "Close", exact: true });
+  if (isMobile) {
+    const box = await boxOf(close);
+    await page.touchscreen.tap(box.x + box.width / 2 - 21, box.y + box.height / 2);
+  } else await close.click();
+  await expect(dialog).toHaveCount(0);
+});
+
+test("keeps disk usage separate from the backup picker on narrow volume rows @mobile", async ({
+  page,
+  isMobile,
+}) => {
+  const { projectPath } = await seededPlaces(page);
+  await page.setViewportSize({ width: isMobile ? 320 : 820, height: 840 });
+  await page.goto(`${projectPath}/volumes`);
+  const row = page
+    .getByRole("list", { name: "Volumes" })
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("meter", { name: "Disk used by world" }) });
+  const meter = row.getByRole("meter");
+  const policy = row.getByRole("combobox", { name: "Backup policy for world" });
+  const actions = row.getByRole("button", { name: "Actions for world" });
+  await expect(policy).toBeEnabled();
+  await waitUntilSettled(page);
+  const bar = await boxOf(meter);
+  const picker = await boxOf(policy);
+  expect(picker.y - bar.y - bar.height).toBeGreaterThanOrEqual(12);
+  await policy.click();
+  await expect(page.getByRole("listbox")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(policy).toBeFocused();
+  await actions.click();
+  await expect(page.getByRole("menuitem", { name: "Change disk limit…" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(actions).toBeFocused();
+});
+
+test("collapsed navigation links reach both sides of the rail @mobile", async ({ page }) => {
+  const { orgPath } = await seededPlaces(page);
+  await page.setViewportSize({ width: 930, height: 900 });
+  await page.goto(orgPath);
+  const rail = page.locator('[data-slot="sidebar-container"]');
+  await page.locator('[data-slot="sidebar-trigger"]').first().click();
+  await expect(page.locator('[data-collapsible="icon"]')).toBeVisible();
+  const project = rail.locator("[data-sidebar-project] a").first();
+  await expect(project).toBeVisible();
+  await waitUntilSettled(page);
+  await expect
+    .poll(() =>
+      rail.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        const links = el.querySelectorAll('a[data-sidebar="menu-button"]');
+        return Array.from(links)
+          .filter((link) => {
+            const r = link.getBoundingClientRect();
+            if (!r.width || r.y < 0 || r.bottom > innerHeight) return false;
+            return [rect.left + 2, rect.right - 3].some(
+              (x) => !link.contains(document.elementFromPoint(x, r.y + r.height / 2)),
+            );
+          })
+          .map((link) => link.textContent);
+      }),
+    )
+    .toEqual([]);
+  const target = await project.evaluate((el) => (el as HTMLAnchorElement).href);
+  const box = await boxOf(project);
+  const bounds = await boxOf(rail);
+  await page.mouse.click(bounds.x + 2, box.y + box.height / 2);
+  await expect(page).toHaveURL(target);
+});
+
+test("centres a filtered server count without shifting the search field @mobile", async ({
+  page,
+}) => {
+  const { projectPath } = await seededPlaces(page);
+  await page.goto(projectPath);
+  const servers = page.getByRole("region", { name: "Servers" });
+  const heading = servers.getByRole("heading", { name: /^Servers/u });
+  const filter = servers.getByRole("textbox", { name: "Filter by name or status" });
+  await expect(heading).toBeVisible();
+  await waitUntilSettled(page);
+  const before = await boxOf(filter);
+  await filter.fill("paper");
+  await expect(heading).toHaveAccessibleName("Servers 1");
+  expect((await boxOf(filter)).x).toEqual(before.x);
+  await expect(heading).toHaveCSS("align-items", "baseline");
+  const offset = await heading.evaluate((el) => {
+    const slot = el.querySelector("span");
+    const count = slot?.lastElementChild;
+    if (!slot || !count) throw new Error("Missing server count");
+    // Reserve room for two digits even when the small test project only has a few servers.
+    slot.style.minWidth = "2ch";
+    const text = document.createRange();
+    text.selectNodeContents(count);
+    const centre = (rect: DOMRect) => rect.left + rect.width / 2;
+    const dx = centre(text.getBoundingClientRect()) - centre(slot.getBoundingClientRect());
+    slot.style.removeProperty("min-width");
+    return Math.abs(dx);
+  });
+  expect(offset).toBeLessThan(0.5);
+});
+
+test("sticks older log dates just below the search toolbar @mobile", async ({ page }) => {
+  // Today has no date heading. A fresh fake node only has today's entries.
+  await page.route("**/v1/system/logs?*", (route) =>
+    route.fulfill({
+      json: {
+        entries: [
+          {
+            timestamp: "2024-01-01T10:00:00Z",
+            level: "INFO",
+            message: "Started",
+            raw: "Started",
+            annotations: null,
+            cause: null,
+          },
+        ],
+        counts: { debug: 0, info: 1, warn: 0, error: 0 },
+        nextCursor: null,
+      },
+    }),
+  );
+  await page.goto("/node/logs");
+  const header = page.locator('[data-slot="header-bar"]').filter({ has: page.getByRole("search") });
+  const day = page
+    .getByRole("list", { name: "Log lines, newest first" })
+    .locator(".sticky")
+    .first();
+  await expect(day).toBeVisible();
+  const offset = await day.evaluate((el) => Number.parseFloat(getComputedStyle(el).top));
+  expect(Math.abs((await boxOf(header)).height - offset)).toBeLessThanOrEqual(1);
+});
+
+test("keeps the desktop filter row compact on a 930px touch screen @mobile", async ({ page }) => {
+  const places = await seededPlaces(page);
+  await page.setViewportSize({ width: 930, height: 840 });
+  await page.goto(places.orgPath);
+  await waitUntilSettled(page);
+  const picker = page.getByRole("group", { name: "Project view" });
+  const filter = page.locator("[data-quick-filter]");
+  const menu = page.getByRole("button", { name: /Filter by state/u });
+  await expect(filter).toHaveCSS("height", "32px");
+  await expect(picker).toHaveCSS("height", "32px");
+  await expect(menu).toHaveCSS("height", "32px");
+  const resting = await boxOf(picker);
+  await menu.click();
+  await page.getByRole("menuitem", { name: "Running", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Clear", exact: true })).toBeVisible();
+  expect(await boxOf(picker)).toEqual(resting);
+  const list = picker.getByRole("button", { name: "List view" });
+  const position = await boxOf(list);
+  const touch = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+  if (touch) {
+    await page.touchscreen.tap(
+      position.x + position.width / 2,
+      position.y + position.height / 2 + 20,
+    );
+  } else {
+    await list.click();
+  }
+  await expect(list).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(list).toHaveAttribute("aria-pressed", "true");
+});
+
+test("keeps Fleet links, meter fills and selected views visible in forced colours", async ({
+  page,
+}) => {
+  const places = await seededPlaces(page);
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto(places.orgPath);
+  await waitUntilSettled(page);
+  const links = page.locator("a [data-health]");
+  await expect(links.first()).toBeVisible();
+  for (const mark of [links.first(), page.locator("[data-usage-bar] > span").first()]) {
+    expect(
+      await mark.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return (
+          style.borderStyle !== "none" ||
+          (style.backgroundColor !== "rgba(0, 0, 0, 0)" &&
+            style.backgroundColor !== getComputedStyle(document.body).backgroundColor)
+        );
+      }),
+    ).toBe(true);
+  }
+  const view = page.getByRole("group", { name: "Project view" });
+  const active = view.getByRole("button", { pressed: true });
+  const inactive = view.getByRole("button", { pressed: false });
+  await page.keyboard.press("/");
+  await expect(page.locator("[data-quick-filter]")).toHaveCSS("outline-style", "solid");
+  await active.focus();
+  await expect(active).toHaveCSS("outline-style", "solid");
+  const background = await inactive.evaluate((el) => getComputedStyle(el).backgroundColor);
+  await expect(active).not.toHaveCSS("background-color", background);
+  await page.keyboard.press("Tab");
+  await expect(inactive).toBeFocused();
+  await expect(inactive).toHaveCSS("outline-style", "solid");
+  await expect(active).not.toHaveCSS("background-color", background);
+});
+
 test(
   "preserves layout stability across filter typing, section switches, and dialogs",
   { tag: "@mobile" },
   async ({ page }) => {
     const places = await seededPlaces(page);
-
-    // QuickFilter must not shift vertically when typing reveals the clear button.
-    await page.goto(`${places.orgPath}/history`);
-    await waitUntilSettled(page);
-    const filterInput = page.getByRole("textbox", { name: "Search activity" });
-    const filterGroup = filterInput.locator("xpath=ancestor::*[@data-slot='input-group'][1]");
-    const emptyBox = await boxOf(filterGroup);
-    await filterInput.fill("survival");
-    const filledBox = await boxOf(filterGroup);
-    expect(
-      Math.abs(filledBox.height - emptyBox.height),
-      "QuickFilter height stability",
-    ).toBeLessThanOrEqual(1);
-    await page.getByRole("button", { name: "Clear filter" }).click();
-    const clearedBox = await boxOf(filterGroup);
-    expect(
-      Math.abs(clearedBox.height - emptyBox.height),
-      "QuickFilter cleared height",
-    ).toBeLessThanOrEqual(1);
 
     // Server header stays vertically stable across section navigation.
     await page.goto(`${places.serverPath}/settings`);

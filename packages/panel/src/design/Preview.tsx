@@ -146,7 +146,6 @@ function ServerList({ project }: { readonly project: Project }) {
           project.servers.length === 0 ? undefined : (
             <div data-filter="" ref={filter}>
               <QuickFilter
-                className="w-full"
                 label="Filter servers"
                 placeholder="Filter"
                 value={query}

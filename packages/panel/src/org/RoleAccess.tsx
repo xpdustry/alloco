@@ -142,7 +142,7 @@ export function RoleBadge({
       <PopoverTrigger
         className={cn(
           chip,
-          "focus-ring hover:bg-muted aria-expanded:bg-muted pointer-coarse:min-h-10",
+          "touch-target focus-ring hover:bg-muted aria-expanded:bg-muted pointer-coarse:min-h-10",
         )}
       >
         {label}

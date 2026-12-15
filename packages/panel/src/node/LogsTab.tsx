@@ -14,9 +14,9 @@ import { Button } from "../ui/Button.tsx";
 import { Card, HeaderBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { Input } from "../ui/Field.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
+import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -85,13 +85,14 @@ function LevelToggle({
 }) {
   return (
     <Tooltip content={tooltipOf(look, count, disabled)}>
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="toolbar-icon"
         disabled={disabled}
         aria-pressed={!disabled && pressed}
         aria-label={count === undefined ? look.name : `${look.name}: ${count}`}
         className={cn(
-          "inline-flex size-7 items-center justify-center rounded-md border focus-ring transition-colors select-none focus-visible:border-ring pointer-coarse:size-10",
           disabled
             ? "cursor-not-allowed border-border/50 text-muted-foreground/30"
             : pressed
@@ -101,7 +102,7 @@ function LevelToggle({
         onClick={(event) => onClick(event.detail)}
       >
         <Icon name={look.icon} className="size-3.5" />
-      </button>
+      </Button>
     </Tooltip>
   );
 }
@@ -122,7 +123,7 @@ function LevelToggles({
     !(levels.length === 1 && levels[0] === level);
   const available = LOG_LEVELS.filter((level) => !isDisabled(level));
   return (
-    <div role="group" aria-label="Levels" className="flex shrink-0 gap-1 max-md:mr-auto">
+    <div role="group" aria-label="Levels" className="flex shrink-0 toolbar-icons max-md:mr-auto">
       {LOG_LEVELS.map((level) => {
         const disabled = isDisabled(level);
         return (
@@ -148,57 +149,6 @@ function LevelToggles({
         );
       })}
     </div>
-  );
-}
-
-function SearchField({
-  draft,
-  onType,
-  onRun,
-  onClear,
-}: {
-  readonly draft: string;
-  readonly onType: (text: string) => void;
-  readonly onRun: () => void;
-  readonly onClear: () => void;
-}) {
-  const empty = draft === "";
-  return (
-    <form
-      role="search"
-      className="relative flex min-w-0 flex-1 items-center max-md:basis-full md:max-w-sm"
-      onSubmit={(event) => {
-        event.preventDefault();
-        onRun();
-      }}
-    >
-      <Icon
-        name="search"
-        className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-      />
-      <Input
-        type="text"
-        enterKeyHint="search"
-        aria-label="Search the log"
-        placeholder="Search…"
-        className={cn("h-7 pl-8 text-xs max-md:h-10 max-md:text-base", !empty && "pr-10")}
-        value={draft}
-        onChange={(event) => onType(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && !empty) onClear();
-        }}
-      />
-      {empty ? null : (
-        <button
-          type="button"
-          aria-label="Clear search"
-          className="absolute top-1/2 right-0.5 grid size-6 -translate-y-1/2 place-items-center rounded-md text-muted-foreground focus-ring hover:bg-accent hover:text-foreground pointer-coarse:size-10"
-          onClick={onClear}
-        >
-          <Icon name="close" className="size-3.5" />
-        </button>
-      )}
-    </form>
   );
 }
 
@@ -351,23 +301,30 @@ export function LogsTab() {
     <Card>
       <HeaderBar
         ref={top}
-        className="sticky top-0 z-10 min-w-0 bg-card px-2.5 max-md:h-25 max-md:flex-wrap max-md:gap-y-1 max-md:px-4 max-md:py-1.5"
+        className="sticky top-0 z-10 min-w-0 bg-card px-2.5 max-md:flex-wrap max-md:gap-y-1 max-md:px-4 max-md:py-1.5"
       >
-        <SearchField
-          draft={search.draft}
-          onType={search.type}
-          onRun={search.run}
-          onClear={search.clear}
-        />
-        <span className="hidden flex-1 md:block" />
+        <form
+          role="search"
+          className="min-w-0 flex-1 max-md:basis-full md:mr-auto md:max-w-sm"
+          onSubmit={(event) => {
+            event.preventDefault();
+            search.run();
+          }}
+        >
+          <QuickFilter
+            label="Search the log"
+            placeholder="Search…"
+            value={search.draft}
+            onChange={search.type}
+          />
+        </form>
         <LevelToggles levels={levels} counts={logs.data?.pages[0]?.counts} onChange={setLevels} />
         <LogToggles look={look} stamps={false} />
         <Tooltip content="Refresh">
           <Button
-            size="icon-sm"
+            size="toolbar-icon"
             variant="ghost"
             aria-label="Refresh"
-            className="pointer-coarse:size-10"
             aria-busy={refreshing}
             onClick={() => {
               top.current?.scrollIntoView({ block: "nearest" });

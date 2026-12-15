@@ -14,7 +14,7 @@ function ServerLink({ org, mount }: { readonly org: string; readonly mount: Moun
     <Tooltip content={mount.unitName} className="min-w-0">
       <Link
         to={paths.server(org, mount.unitId, "volumes")}
-        className="min-w-0 truncate rounded font-medium underline-offset-4 focus-ring hover:underline max-md:py-2"
+        className="min-w-0 truncate rounded font-medium underline-offset-4 focus-ring hover:underline max-md:py-2 @max-2xl:any-pointer-coarse:py-3.5"
       >
         {mount.unitName}
       </Link>
@@ -111,7 +111,12 @@ export function VolumeMount({
           showServer && "text-muted-foreground",
         )}
       >
-        <CopyableValue className="max-md:min-h-9" what="Mount path" text={mount.target} truncate />
+        <CopyableValue
+          className="max-md:min-h-9 @max-2xl:any-pointer-coarse:min-h-11 @max-2xl:any-pointer-coarse:min-w-11"
+          what="Mount path"
+          text={mount.target}
+          truncate
+        />
       </div>
     </div>
   );

@@ -495,7 +495,7 @@ function PeopleTable({
         <div className="border-b px-4 py-2">
           <QuickFilter
             label="Filter by name, role or status"
-            className="w-full max-w-sm pointer-coarse:h-10"
+            className="max-w-sm"
             value={query}
             onChange={setQuery}
           />
@@ -576,19 +576,18 @@ function PeopleCard({ me }: { readonly me: string }) {
         title="People"
         count={people.data?.people.length}
         stack={false}
-        className="pointer-coarse:[&_button]:h-10"
         actions={
           powers.manage ? (
             <>
               {powers.entrust ? (
-                <Button size="sm" onClick={() => open(() => setInviting(true))}>
+                <Button size="toolbar" onClick={() => open(() => setInviting(true))}>
                   <Icon name="link" />
                   <span>
                     Invite<span className="max-sm:sr-only"> person</span>
                   </span>
                 </Button>
               ) : null}
-              <Button size="sm" variant="default" onClick={() => open(() => setAdding(true))}>
+              <Button size="toolbar" variant="default" onClick={() => open(() => setAdding(true))}>
                 <Icon name="plus" />
                 <span>
                   Add<span className="max-sm:sr-only"> person</span>

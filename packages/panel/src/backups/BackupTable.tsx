@@ -132,7 +132,12 @@ function BackupRow({
         ) : null}
       </Td>
       <Td className="@max-2xl:col-start-1 @max-2xl:row-start-3 @max-2xl:min-w-0">
-        <CopyableValue text={backup.volume.name} what="Volume name" truncate />
+        <CopyableValue
+          className="touch-target"
+          text={backup.volume.name}
+          what="Volume name"
+          truncate
+        />
       </Td>
       <Td className="@max-2xl:col-start-2 @max-2xl:row-start-3 @max-2xl:min-w-0 @max-2xl:text-right @2xl:@max-4xl:px-2">
         <Destination destination={backup.destination} />

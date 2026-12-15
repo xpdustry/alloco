@@ -69,7 +69,7 @@ function JumpList({ org, route, close }: Location & { readonly close: () => void
           value={query}
           onChange={setQuery}
           onOpenFirst={openFirst}
-          className="h-11 [&_button]:size-10"
+          size="lg"
         />
       </SheetHeader>
       <ScrollArea className="flex-1 border-t">

@@ -145,7 +145,7 @@ function Grant({
   const remove = useCapability({ action: "member.remove", targets });
   const edit = useCapability({ action: "member.update", targets });
   return (
-    <div className="flex min-w-0 items-center gap-2 @max-md:pl-9 @md:col-start-2">
+    <div className="flex min-w-0 items-center gap-2 @max-md:pl-9 @md:col-start-2 any-pointer-coarse:min-h-10">
       <div className="min-w-0 flex-1">
         <RoleBadge
           org={org}
@@ -162,7 +162,7 @@ function Grant({
       <Menu
         label={`Manage access for ${membership.person.username}`}
         align="end"
-        className="shrink-0 pointer-coarse:size-10"
+        className="touch-target shrink-0 pointer-coarse:size-10"
         entries={[
           {
             key: "edit",

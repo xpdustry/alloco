@@ -3117,13 +3117,22 @@ test(
     await page.getByRole("main").getByRole("button", { name: "Invite", exact: true }).click();
     const form = page.getByRole("dialog", { name: "Create invite link" });
     await form.getByText("Projects & servers", { exact: true }).click();
+    const submit = form.getByRole("button", { name: "Create invite link", exact: true });
+    const cancel = form.getByRole("button", { name: "Cancel", exact: true });
+    const width = () => submit.evaluate((el) => el.clientWidth);
+    // Disabled submit has a tooltip wrapper. The phone footer must keep the same width when it goes away.
+    await expect(submit).toHaveAttribute("aria-disabled", "true");
+    const blockedWidth = await width();
+    if (compact(page)) expect(blockedWidth).toBe(await cancel.evaluate((el) => el.clientWidth));
     for (const server of ["paper", "lobby"]) {
       await form.getByRole("checkbox", { name: `survival › ${server}` }).click();
     }
     const response = page.waitForResponse(
       (res) => pathOf(res.url()) === "/v1/invites" && res.request().method() === "POST",
     );
-    await form.getByRole("button", { name: "Create invite link", exact: true }).click();
+    await expect(submit).toBeEnabled();
+    expect(await width()).toBe(blockedWidth);
+    await submit.click();
     const { invite }: components["schemas"]["InviteCreated"] = await (await response).json();
     expect(invite.scope).toBe(`unit:${node.paper}`);
     expect(invite.additionalScopes).toEqual([expect.stringMatching(/^unit:/u)]);
