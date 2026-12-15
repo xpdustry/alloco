@@ -85,7 +85,7 @@ export function Foundations() {
         {projects.map((p) => (
           <Imprime
             key={p.id}
-            projectId={p.id}
+            project={p}
             className="flex items-center gap-2 rounded-lg px-3 py-4 font-semibold"
           >
             <ProjectIcon look={p.look} />

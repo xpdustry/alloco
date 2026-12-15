@@ -18,6 +18,9 @@
 }
 
 [data-slot="imprime"] > svg {
+  --print-accent: var(--print-mid);
+  --print-highlight: var(--print-light);
+  --print-shadow: var(--print-deep);
   position: absolute;
   pointer-events: none;
   z-index: -2;
@@ -26,6 +29,12 @@
   width: min(100%, max(68%, 24rem));
   height: 145%;
   transform: translateY(-50%) rotate(-5deg);
+}
+
+[data-slot="imprime"] > svg[data-accent] {
+  --print-accent: currentColor;
+  --print-highlight: color-mix(in oklch, currentColor 64%, white);
+  --print-shadow: color-mix(in oklab, currentColor 68%, black);
 }
 
 [data-slot="imprime"]::after {

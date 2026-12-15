@@ -154,7 +154,7 @@ export function Playground() {
       <div data-examples-layout="">
         <main id="playground">
           <Imprime
-            projectId={page === "preview" ? (project ?? mindustry).id : undefined}
+            project={page === "preview" ? (project ?? mindustry) : undefined}
             className="rounded-xl"
           >
             <div className="grid gap-1 px-5 py-5 sm:px-7 sm:py-7">

@@ -52,8 +52,9 @@ their existing layers. The playground should import the same component as the pr
   fallback inks. Project colours, state, attention and chart colours stay independent. Check
   warnings in every palette.
 - **Pattern.** [Imprime](src/ui/Imprime.tsx) uses four compositions of curved plantain cuts and
-  concentric lines. Pass the same stable project ID to a project and its server headers. Omit it
-  for the workspace. Repeats are fine. Keep the name on the quiet edge. Leave tables, logs,
+  concentric lines. Pass the project ID and look together. The ID selects the layout and the
+  icon colour tints the centre cuts. Keep the theme colours at the edges and throughout the
+  print for Neutral or workspace headers. Keep the name on the quiet edge. Leave tables, logs,
   fields and tiny icons free of print.
 - **Type and spacing.** Use the [panel theme](src/index.css). Figtree carries headings, labels and
   prose. Use Paper Mono for addresses, identifiers and commands, and tabular figures for readings.

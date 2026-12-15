@@ -440,7 +440,7 @@ export function MobilePreview({
   };
   return (
     <main data-phone-shell="">
-      <Imprime projectId={project?.id}>
+      <Imprime project={project}>
         <div data-phone-mast="">
           {project ? (
             <button

@@ -188,7 +188,7 @@ function ProjectHeader({
 }) {
   return (
     <Imprime
-      projectId={project.id}
+      project={{ id: project.id, look }}
       className="shrink-0 border-b md:rounded-xl md:border-0 md:ring-1 md:ring-foreground/10"
     >
       <header className="flex min-h-20 items-center gap-2 px-3 py-3 max-md:pt-safe-3 md:gap-3 md:px-5">

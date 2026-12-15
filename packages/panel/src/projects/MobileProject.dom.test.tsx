@@ -10,6 +10,7 @@ import type { ProjectTab } from "../navigation/router.ts";
 import { answerChecks, json, until as waitForRender, press, setMobile } from "../test/dom.ts";
 import { PHINNER as ME, testUnit } from "../test/fixtures.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
+import { saveLook } from "./look.ts";
 import { ProjectPage } from "./ProjectPage.tsx";
 
 const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
@@ -167,6 +168,24 @@ describe("Mobile ProjectPage & Fleet", () => {
     expect(view.host.textContent).toContain("survival");
 
     await view.unmount();
+  });
+
+  it("recolours the project print without changing the cuts, even with no icon on screen", async () => {
+    const view = await mount();
+    try {
+      const print = () => view.host.querySelector('[data-slot="imprime"] > svg');
+      await until(() => expect(print()).not.toBeNull());
+      const shape = print()?.innerHTML;
+      await act(async () => saveLook(PROJECT, { icon: "gamepad", color: "teal" }));
+      expect(print()?.classList.contains("text-teal-300")).toBe(true);
+      expect(print()?.hasAttribute("data-accent")).toBe(true);
+      await act(async () => saveLook(PROJECT, { icon: "gamepad", color: "neutral" }));
+      expect(print()?.hasAttribute("data-accent")).toBe(false);
+      expect(print()?.innerHTML).toBe(shape);
+    } finally {
+      await act(async () => saveLook(PROJECT, null));
+      await view.unmount();
+    }
   });
 
   it("renders flat mobile addresses list on the network tab with address copy", async () => {

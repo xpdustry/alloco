@@ -64,7 +64,7 @@ export function Inspect({
     >
       <div className="grid grid-cols-1 gap-4">
         <Imprime
-          projectId={project.id}
+          project={project}
           className="flex items-center gap-2 rounded-lg p-4 text-sm font-semibold"
         >
           <ProjectIcon look={project.look} />

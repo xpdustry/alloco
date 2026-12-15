@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
 
+import { colourOf, type Look } from "../projects/look.ts";
+
 import "./imprime.css";
 
-type Dye = "light" | "mid" | "deep" | "shade";
+type Dye = "light" | "mid" | "deep" | "shade" | "accent" | "highlight" | "shadow";
 type Cut = readonly [
   x: number,
   y: number,
@@ -14,41 +16,42 @@ type Cut = readonly [
 ];
 
 // A curved outside edge and two straight cuts. Each turn is a quarter rotation.
+// The centre cuts use the project accent, its highlight and its shadow. The edges keep the theme.
 const PRINTS: readonly (readonly Cut[])[] = [
   [
     [100, -15, 165, 0, "shade", 12],
     [162, 18, 119, 2, "deep", 11],
     [220, -31, 97, 0, "light", 7],
-    [247, 10, 109, 2, "mid", 13, true],
+    [247, 10, 109, 2, "accent", 13, true],
     [336, -16, 116, 0, "deep", 10, true],
     [376, 27, 84, 2, "light", 8],
-    [321, 67, 48, 3, "deep", 4],
+    [321, 67, 48, 3, "shadow", 4],
   ],
   [
     [146, 3, 118, 3, "shade", 9],
     [185, -23, 109, 1, "deep", 10],
-    [246, 21, 106, 3, "mid", 10, true],
-    [286, -37, 96, 1, "light", 9],
+    [246, 21, 106, 3, "accent", 10, true],
+    [286, -37, 96, 1, "highlight", 9],
     [331, 19, 108, 3, "shade", 10],
     [362, -12, 98, 1, "mid", 11],
     [388, 60, 74, 2, "deep", 7],
   ],
   [
     [155, -33, 144, 2, "shade", 11],
-    [241, -17, 93, 0, "mid", 10],
+    [241, -17, 93, 0, "accent", 10],
     [239, 76, 93, 3, "light", 10],
     [334, -17, 93, 1, "deep", 10],
     [334, 76, 93, 2, "mid", 10],
-    [288, 29, 46, 2, "deep", 5],
-    [334, 29, 46, 3, "light", 5],
+    [288, 29, 46, 2, "shadow", 5],
+    [334, 29, 46, 3, "highlight", 5],
     [424, -8, 88, 0, "deep", 9],
   ],
   [
     [137, -4, 128, 2, "shade", 12],
     [184, -36, 125, 0, "deep", 10],
-    [236, 39, 106, 2, "mid", 9],
-    [307, -69, 123, 1, "mid", 14, true],
-    [308, 56, 123, 2, "light", 14],
+    [236, 39, 106, 2, "accent", 9],
+    [307, -69, 123, 1, "accent", 14, true],
+    [308, 56, 123, 2, "highlight", 14],
     [404, -24, 87, 0, "deep", 8],
     [408, 36, 95, 3, "mid", 7],
   ],
@@ -91,18 +94,21 @@ function Slice({ cut }: { readonly cut: Cut }) {
 
 /** Decorative header. Descendants supply all the information, including project identity. */
 export function Imprime({
-  projectId,
+  project,
   children,
   className,
 }: {
-  readonly projectId?: string | undefined;
+  readonly project?: { readonly id: string; readonly look: Look } | undefined;
   readonly children: ReactNode;
   readonly className?: string;
 }) {
-  const pattern = projectId === undefined ? 2 : layoutFor(projectId);
+  const pattern = project === undefined ? 2 : layoutFor(project.id);
+  const accent = project && colourOf(project.look)?.fg;
   return (
     <div data-slot="imprime" className={className}>
       <svg
+        className={accent ?? undefined}
+        data-accent={accent ? "" : undefined}
         aria-hidden="true"
         focusable="false"
         viewBox="0 0 448 98"
