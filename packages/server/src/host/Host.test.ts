@@ -80,8 +80,9 @@ describe("host/CgroupParse", () => {
       oom: 2,
       oomKill: 1,
     });
-    assert.deepStrictEqual(CgroupParse.ioStat(IO_STAT), { readBytes: 1_049_088, writeBytes: 6144 });
-    assert.deepStrictEqual(CgroupParse.ioStat(""), { readBytes: 0, writeBytes: 0 });
+    const total = (text: string) => CgroupParse.totalIo(CgroupParse.ioStat(text), () => []);
+    assert.deepStrictEqual(total(IO_STAT), { readBytes: 1_049_088, writeBytes: 6144 });
+    assert.deepStrictEqual(total(""), { readBytes: 0, writeBytes: 0 });
   });
 
   it("reads limits, with max as no limit", () => {
@@ -1267,6 +1268,57 @@ layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer), { buildPerTest: true
 
         const gone = yield* Effect.flip(host.readCgroupMetrics(`${cgroup}/gone`));
         assert.strictEqual(gone._tag, "CgroupNotFound");
+      }),
+    );
+
+    it.effect("counts a write to a RAID1 array once, not once more per disk", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* tempDir;
+        const cgroup = yield* tempDir;
+        // As on a real node: md126 over a partition of each disk, LVM over the array, and a lone disk.
+        const block = (name: string) => `${root}/sys/devices/${name}`;
+        const add = Effect.fn(function* (name: string, id: string, under?: ReadonlyArray<string>) {
+          yield* fs.makeDirectory(block(name), { recursive: true });
+          yield* fs.writeFileString(`${block(name)}/dev`, `${id}\n`);
+          yield* fs.symlink(block(name), `${root}/sys/dev/block/${id}`);
+          if (under === undefined) return;
+          yield* fs.makeDirectory(`${block(name)}/slaves`);
+          for (const slave of under) {
+            yield* fs.symlink(block(slave), `${block(name)}/slaves/${slave.replaceAll("/", "-")}`);
+          }
+        });
+        yield* fs.makeDirectory(`${root}/sys/dev/block`, { recursive: true });
+        yield* add("nvme0n1", "259:0", []);
+        yield* add("nvme0n1/nvme0n1p4", "259:4");
+        yield* fs.writeFileString(`${block("nvme0n1/nvme0n1p4")}/partition`, "4\n");
+        yield* add("nvme1n1", "259:5", []);
+        yield* add("nvme1n1/nvme1n1p4", "259:9");
+        yield* fs.writeFileString(`${block("nvme1n1/nvme1n1p4")}/partition`, "4\n");
+        yield* add("md126", "9:126", ["nvme0n1/nvme0n1p4", "nvme1n1/nvme1n1p4"]);
+        yield* add("dm-0", "254:0", ["md126"]);
+        yield* add("sda", "8:0", []);
+        const host = yield* liveHost(root);
+        const ioOf = Effect.fn(function* (devices: Readonly<Record<string, number>>) {
+          const stat = Object.entries(devices).map(
+            ([id, bytes]) =>
+              `${id} rbytes=${bytes} wbytes=${bytes * 2} rios=1 wios=1 dbytes=0 dios=0`,
+          );
+          yield* fs.writeFileString(`${cgroup}/io.stat`, `${stat.join("\n")}\n`);
+          return (yield* host.readCgroupMetrics(cgroup)).io;
+        });
+
+        const raid = { "259:5": 100, "259:0": 100, "9:126": 100 };
+        const array = yield* ioOf(raid);
+        assert.deepStrictEqual(array, { readBytes: 100, writeBytes: 200 });
+        const lvmOnArray = yield* ioOf({ ...raid, "254:0": 100 });
+        assert.deepStrictEqual(lvmOnArray, { readBytes: 100, writeBytes: 200 });
+        const withLoneDisk = yield* ioOf({ ...raid, "8:0": 7 });
+        assert.deepStrictEqual(withLoneDisk, { readBytes: 107, writeBytes: 214 });
+        const plainDisk = yield* ioOf({ "259:0": 5 });
+        assert.deepStrictEqual(plainDisk, { readBytes: 5, writeBytes: 10 });
+        const unknown = yield* ioOf({ "7:99": 3 });
+        assert.deepStrictEqual(unknown, { readBytes: 3, writeBytes: 6 });
       }),
     );
 

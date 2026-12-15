@@ -27,6 +27,31 @@ export const make = (fs: FileSystem.FileSystem, path: Path.Path, root: string) =
 
   const readOptional = (file: string) => fs.readFileString(file).pipe(Effect.option);
 
+  const deviceId = (dir: string) => Str.trim(NodeFS.readFileSync(path.join(dir, "dev"), "utf8"));
+
+  /** Whole disks a RAID, LVM or dm-crypt device is built on: `io.stat` never lists partitions. */
+  const readDisksUnder = (device: string): ReadonlyArray<string> => {
+    try {
+      const slaves = path.join(host("sys/dev/block"), device, "slaves");
+      return NodeFS.readdirSync(slaves).flatMap((name) => {
+        const dir = NodeFS.realpathSync(path.join(slaves, name));
+        const disk = NodeFS.existsSync(path.join(dir, "partition")) ? path.dirname(dir) : dir;
+        const id = deviceId(disk);
+        return [id, ...readDisksUnder(id)];
+      });
+    } catch {
+      return [];
+    }
+  };
+
+  // Kept for the process's life: the metrics loop asks every two seconds, and stacks rarely change.
+  const diskCache = new Map<string, ReadonlyArray<string>>();
+  const disksUnder = (device: string) => {
+    const known = diskCache.get(device) ?? readDisksUnder(device);
+    diskCache.set(device, known);
+    return known;
+  };
+
   /**
    * Reads cgroupfs synchronously: its files are kernel memory that never waits on a disk, and the
    * metrics loop reads eight of them per running unit every two seconds, where async reads cost
@@ -55,7 +80,9 @@ export const make = (fs: FileSystem.FileSystem, path: Path.Path, root: string) =
                 swapMax: read("memory.swap.max", CgroupParse.limit),
                 events: read("memory.events", CgroupParse.memoryEvents),
               },
-              io: read("io.stat", CgroupParse.ioStat),
+              io: read("io.stat", (text) =>
+                CgroupParse.totalIo(CgroupParse.ioStat(text), disksUnder),
+              ),
               pids: {
                 current: read("pids.current", CgroupParse.counter),
                 max: read("pids.max", CgroupParse.limit),
