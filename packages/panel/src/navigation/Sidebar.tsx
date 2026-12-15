@@ -43,6 +43,7 @@ import { activeShares } from "../shares/shares.ts";
 import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { cn } from "../ui/cn.ts";
 import { useScrollEdges } from "../ui/scrollEdges.ts";
+import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -99,6 +100,8 @@ function OrgItem({
   const close = useClose();
   return (
     <DropdownMenuItem
+      role="menuitemradio"
+      aria-checked={current}
       onClick={() => {
         close();
         navigate(paths.home(each.id));
@@ -352,14 +355,12 @@ const PRESENCES: Readonly<Record<Liveness["state"], Presence>> = {
   offline: { tone: "danger", label: "Offline" },
 };
 
-/** `<username> · <dot> Live`: who is signed in, and whether the node's stream is live. */
-function PresenceLine({ name }: { readonly name: string }) {
+function PresenceLine() {
   const health = useQuery(healthzQuery);
   const live = useLiveness();
   const view = health.isError ? PRESENCES.offline : PRESENCES[live.state];
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-xs text-sidebar-foreground/70">
-      <span className="truncate">{name}</span>
       <StatusDot tone={view.tone} className="size-1.5 shrink-0" />
       <span className="shrink-0">{view.label}</span>
     </span>
@@ -381,19 +382,126 @@ function Release() {
   );
 }
 
-/**
- * The one card at the bottom (variant 7C): the organisation and who is signed in. It opens the
- * organisation switcher, the node, the account and sign-out in one menu at the sidebar's width.
- */
-function ContextCard({ me, org }: { readonly me: Schemas["Me"]; readonly org: string | null }) {
+function SidebarDropdown({
+  position,
+  label,
+  mark,
+  summary,
+  children,
+}: {
+  readonly position: "top" | "bottom";
+  readonly label: string;
+  readonly mark: ReactNode;
+  readonly summary: ReactNode;
+  readonly children: ReactNode;
+}) {
+  const { isMobile, state } = useSidebar();
+  const rail = state === "collapsed" && !isMobile;
+  const top = position === "top";
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem
+        className={cn(
+          "group-data-[state=expanded]:-mx-2",
+          top && "group-data-[collapsible=icon]:-mx-4",
+        )}
+      >
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <SidebarMenuButton
+                size="lg"
+                tooltip={label}
+                aria-label={label}
+                className="bg-background/40 inset-ring inset-ring-sidebar-border aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground"
+              />
+            }
+          >
+            {mark}
+            <span className="grid min-w-0 flex-1 text-left leading-tight">{summary}</span>
+            <ChevronsUpDown className="ml-auto opacity-60 group-data-[collapsible=icon]:hidden" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            side={rail ? "right" : top ? "bottom" : "top"}
+            align={rail && !top ? "end" : "start"}
+            sideOffset={6}
+            className={cn(
+              "any-pointer-coarse:[&_[data-slot=dropdown-menu-item]]:min-h-11",
+              rail && "w-60",
+            )}
+          >
+            {children}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  );
+}
+
+function OrgSwitcher({ org }: { readonly org: string | null }) {
   const read = remoteOf(useQuery(orgsQuery), (data) => data.organisations);
   const orgs = answered(read) ? read.data : [];
   const current = orgs.find((each) => each.id === org) ?? PLACEHOLDERS[read.state];
   const create = useCapability({ action: "org.create", targets: {} });
-  const signOut = useSignOut();
   const [adding, setAdding] = useState(false);
-  const { isMobile, state } = useSidebar();
-  const rail = state === "collapsed" && !isMobile;
+  const close = useClose();
+  return (
+    <>
+      <SidebarDropdown
+        position="top"
+        label={`Switch organisation, ${current.name}`}
+        mark={
+          current.id ? (
+            <OrgMark id={current.id} name={current.name} />
+          ) : (
+            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted">
+              <Building2 />
+            </span>
+          )
+        }
+        summary={<span className="truncate text-sm font-medium">{current.name}</span>}
+      >
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Organisations</DropdownMenuLabel>
+          {orgs.map((each) => (
+            <OrgItem key={each.id} each={each} current={each.id === org} />
+          ))}
+          {read.state === "failed" ? (
+            <DropdownMenuItem onClick={read.retry}>Retry loading organisations</DropdownMenuItem>
+          ) : null}
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onClick={() => {
+            close();
+            navigate(paths.orgs);
+          }}
+        >
+          <Building2 />
+          All organisations
+        </DropdownMenuItem>
+        {create.allowed ? (
+          <DropdownMenuItem onClick={() => setAdding(true)}>
+            <Plus />
+            New organisation
+          </DropdownMenuItem>
+        ) : null}
+      </SidebarDropdown>
+      {adding ? (
+        <NewOrgDialog
+          onCreated={(made) => {
+            close();
+            navigate(paths.home(made.id));
+          }}
+          onClose={() => setAdding(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function AccountMenu({ me }: { readonly me: Schemas["Me"] }) {
+  const signOut = useSignOut();
   const close = useClose();
   const go = (to: string) => {
     close();
@@ -403,87 +511,45 @@ function ContextCard({ me, org }: { readonly me: Schemas["Me"]; readonly org: st
   const node = holdsOnNode(me, "node", "read");
   const people = holdsOnNode(me, "access", "read");
   return (
-    <SidebarMenu>
-      <SidebarMenuItem className="group-data-[state=expanded]:-mx-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <SidebarMenuButton
-                size="lg"
-                tooltip={current.name}
-                aria-label={`${current.name} as ${name}: organisations, node and account`}
-                className="bg-background/40 inset-ring inset-ring-sidebar-border aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground"
-              />
-            }
-          >
-            <OrgMark id={current.id} name={current.name} />
-            <span className="grid min-w-0 flex-1 text-left leading-tight">
-              <span className="truncate text-sm font-medium">{current.name}</span>
-              <PresenceLine name={name} />
-            </span>
-            <ChevronsUpDown className="ml-auto opacity-60 group-data-[collapsible=icon]:hidden" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            side={rail ? "right" : "top"}
-            align={rail ? "end" : "start"}
-            sideOffset={6}
-            className={rail ? "w-60" : undefined}
-          >
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>Organisations</DropdownMenuLabel>
-              {orgs.map((each) => (
-                <OrgItem key={each.id} each={each} current={each.id === org} />
-              ))}
-              <DropdownMenuItem onClick={() => go(paths.orgs)}>
-                <Building2 />
-                All organisations
-              </DropdownMenuItem>
-              {create.allowed ? (
-                <DropdownMenuItem onClick={() => setAdding(true)}>
-                  <Plus />
-                  New organisation
-                </DropdownMenuItem>
-              ) : null}
-            </DropdownMenuGroup>
-            {node || people ? (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => go(node ? paths.node() : paths.node("people"))}>
-                  <Server />
-                  Node
-                </DropdownMenuItem>
-              </>
-            ) : null}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => go(paths.account)}>
-              <KeyRound />
-              Account & tokens
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              closeOnClick={false}
-              disabled={signOut.isPending}
-              onClick={() => signOut.mutate()}
-            >
-              <span className="relative grid place-items-center">
-                <LogOut className={cn(signOut.isPending && "animate-grace-out")} />
-                {signOut.isPending ? <Spinner className="absolute" /> : null}
-              </span>
-              {signOut.isPending ? "Signing out…" : "Sign out"}
-            </DropdownMenuItem>
-            <Release />
-          </DropdownMenuContent>
-        </DropdownMenu>
-        {adding ? (
-          <NewOrgDialog
-            onCreated={(made) => {
-              close();
-              navigate(paths.home(made.id));
-            }}
-            onClose={() => setAdding(false)}
-          />
-        ) : null}
-      </SidebarMenuItem>
-    </SidebarMenu>
+    <SidebarDropdown
+      position="bottom"
+      label={`Account menu, ${name}`}
+      mark={
+        <Avatar aria-hidden>
+          <AvatarFallback className="font-semibold">{name.charAt(0).toUpperCase()}</AvatarFallback>
+        </Avatar>
+      }
+      summary={
+        <>
+          <span className="truncate text-sm font-medium">{name}</span>
+          <PresenceLine />
+        </>
+      }
+    >
+      <DropdownMenuItem onClick={() => go(paths.account)}>
+        <KeyRound />
+        Account & tokens
+      </DropdownMenuItem>
+      {node || people ? (
+        <DropdownMenuItem onClick={() => go(node ? paths.node() : paths.node("people"))}>
+          <Server />
+          Node
+        </DropdownMenuItem>
+      ) : null}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
+        closeOnClick={false}
+        disabled={signOut.isPending}
+        onClick={() => signOut.mutate()}
+      >
+        <span className="relative grid place-items-center">
+          <LogOut className={cn(signOut.isPending && "animate-grace-out")} />
+          {signOut.isPending ? <Spinner className="absolute" /> : null}
+        </span>
+        {signOut.isPending ? "Signing out…" : "Sign out"}
+      </DropdownMenuItem>
+      <Release />
+    </SidebarDropdown>
   );
 }
 
@@ -545,6 +611,7 @@ export function Sidebar({
             <AllocoLogo open={state === "expanded"} />
           </div>
         )}
+        <OrgSwitcher org={org} />
       </SidebarHeader>
       <NavScroll>
         <SidebarGroup>
@@ -579,7 +646,7 @@ export function Sidebar({
       </NavScroll>
       <SidebarFooter>
         {holdsOnNode(me, "node", "full") ? <UpdateLink /> : null}
-        <ContextCard me={me} org={org} />
+        <AccountMenu me={me} />
       </SidebarFooter>
     </Frame>
   );

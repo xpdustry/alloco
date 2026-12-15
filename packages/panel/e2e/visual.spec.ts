@@ -155,7 +155,14 @@ test("keeps the first project and server actions reachable with long names @mobi
   });
   let project: { id: string } | undefined;
   try {
-    await page.goto(`/o/${org.id}`);
+    await page.goto(node.orgPath);
+    const phone = isCompactViewport(page);
+    if (phone) await page.locator('[data-slot="sidebar-trigger"]').first().tap();
+    const switcher = page.getByRole("button", { name: /^Switch organisation,/u });
+    await switcher.click();
+    await page.getByRole("menuitemradio", { name, exact: true }).click();
+    if (phone) await expect(switcher).toBeHidden();
+    else await expect(switcher).toHaveAccessibleName(`Switch organisation, ${name}`);
     const main = page.getByRole("main");
     await expect(main.getByText("No projects yet")).toBeVisible();
     await expect(main.getByRole("button", { name: "New project" }).last()).toBeInViewport();
@@ -844,7 +851,9 @@ test.describe("in motion", () => {
           phase,
           width: bounds('[data-slot="sidebar-container"]').width,
           project: centre("[data-sidebar-project] a > svg") - rail,
-          account: centre('[data-sidebar="menu-button"][data-size="lg"] > span') - rail,
+          organisation:
+            centre('[data-sidebar="header"] [data-sidebar="menu-button"] > span') - rail,
+          account: centre('[data-sidebar="footer"] [data-slot="avatar"]') - rail,
           overlap:
             bounds('[data-sidebar="group-action"]').bottom > bounds("[data-sidebar-project]").top,
         });
@@ -856,6 +865,7 @@ test.describe("in motion", () => {
       expect(frame.width, frame.phase).toBeGreaterThan(64);
       expect(frame.width, frame.phase).toBeLessThan(256);
       expect(frame.project, frame.phase).toBeCloseTo(0);
+      expect(frame.organisation, frame.phase).toBeCloseTo(0);
       expect(frame.account, frame.phase).toBeCloseTo(0);
       expect(frame.overlap, frame.phase).toBe(false);
     }

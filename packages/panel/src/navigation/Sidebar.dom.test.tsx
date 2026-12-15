@@ -82,24 +82,27 @@ const mount = async (
       </QueryClientProvider>,
     );
   });
-  const card = () =>
+  const trigger = (part: "header" | "footer") =>
     host.querySelector<HTMLButtonElement>(
-      '[data-slot="sidebar-footer"] button[aria-haspopup="menu"]',
+      `[data-slot="sidebar-${part}"] button[aria-haspopup="menu"]`,
     );
-  await until(() => expect(card()?.textContent).toContain("xpdustry"));
-  const items = () => [...document.body.querySelectorAll('[role="menuitem"]')].map(spoken);
-  const item = (name: string) =>
-    [...document.body.querySelectorAll('[role="menuitem"]')].find((each) => spoken(each) === name);
+  await until(() => expect(trigger("header")?.textContent).toContain("xpdustry"));
+  const entries = () => [
+    ...document.body.querySelectorAll('[role="menuitem"],[role="menuitemradio"]'),
+  ];
+  const items = () => entries().map(spoken);
   return {
     host,
-    card,
+    trigger,
     items,
-    item,
-    open: async () => {
-      const trigger = card();
-      if (trigger === null) throw new Error("the sidebar has no context card");
-      await press(trigger);
-      await until(() => expect(items()).toContain("Sign out"));
+    item: (name: string) => entries().find((each) => spoken(each) === name),
+    open: async (part: "header" | "footer") => {
+      const button = trigger(part);
+      if (button === null) throw new Error(`missing sidebar ${part} menu`);
+      await press(button);
+      await until(() =>
+        expect(items()).toContain(part === "header" ? "All organisations" : "Sign out"),
+      );
     },
     unmount: async () => {
       await act(async () => root.unmount());
@@ -108,18 +111,18 @@ const mount = async (
   };
 };
 
-describe("Sidebar (7C)", () => {
+describe("Sidebar", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     globalThis.localStorage.clear();
     document.body.innerHTML = "";
   });
 
-  it("shows Fleet, Activity and Recipes to everyone, and no Node outside the card", async () => {
+  it("shows Fleet, Activity and Recipes to everyone, and no Node outside the account menu", async () => {
     const sidebar = await mount(meWith({}));
     const header = sidebar.host.querySelector('[data-slot="sidebar-header"]');
     expect(header?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
-    expect(header?.textContent?.trim()).toBe("alloco");
+    expect(header?.querySelector('[data-slot="alloco-logo"]')?.textContent).toBe("alloco");
     expect(header?.querySelector('[data-slot="alloco-logo"]')?.getAttribute("data-open")).toBe(
       "true",
     );
@@ -144,25 +147,14 @@ describe("Sidebar (7C)", () => {
     await sidebar.unmount();
   });
 
-  it("names the organisation and who is signed in on one card", async () => {
+  it("keeps switching at the top and account actions in the footer", async () => {
     const sidebar = await mount(meWith({}));
-    expect(sidebar.card()?.getAttribute("aria-label")).toBe(
-      "xpdustry as phinner: organisations, node and account",
+    expect(sidebar.trigger("header")?.getAttribute("aria-label")).toBe(
+      "Switch organisation, xpdustry",
     );
-    expect(sidebar.card()?.textContent).toContain("phinner");
-    await sidebar.unmount();
-  });
-
-  it("opens one menu with the organisations, the account and the node's version", async () => {
-    const sidebar = await mount(meWith({}));
-    await sidebar.open();
-    expect(sidebar.items()).toEqual([
-      "xpdustry",
-      "fish",
-      "All organisations",
-      "Account & tokens",
-      "Sign out",
-    ]);
+    expect(sidebar.trigger("footer")?.getAttribute("aria-label")).toBe("Account menu, phinner");
+    await sidebar.open("footer");
+    expect(sidebar.items()).toEqual(["Account & tokens", "Sign out"]);
     await until(() => expect(document.body.textContent).toContain("alloco 0.9.0"));
     expect(document.body.textContent).toContain("xn4");
     await sidebar.unmount();
@@ -170,7 +162,9 @@ describe("Sidebar (7C)", () => {
 
   it("switches organisation from the menu", async () => {
     const sidebar = await mount(meWith({}));
-    await sidebar.open();
+    await sidebar.open("header");
+    expect(sidebar.items()).toEqual(["xpdustry", "fish", "All organisations"]);
+    expect(sidebar.item("xpdustry")?.getAttribute("aria-checked")).toBe("true");
     const fish = sidebar.item("fish");
     if (fish === undefined) throw new Error("fish is not listed");
     await press(fish);
@@ -180,7 +174,7 @@ describe("Sidebar (7C)", () => {
 
   it("offers a new organisation to whoever may create one", async () => {
     const sidebar = await mount(meWith({}), ["org.create"]);
-    await sidebar.open();
+    await sidebar.open("header");
     await until(() => expect(sidebar.items()).toContain("New organisation"));
     await sidebar.unmount();
   });
@@ -198,7 +192,7 @@ describe("Sidebar (7C)", () => {
 
   it("opens the node's health for whoever reads the node", async () => {
     const sidebar = await mount(meWith({ node: "read" }));
-    await sidebar.open();
+    await sidebar.open("footer");
     const node = sidebar.item("Node");
     if (node === undefined) throw new Error("Node is not offered");
     await press(node);
@@ -208,7 +202,7 @@ describe("Sidebar (7C)", () => {
 
   it("opens the node's people for whoever reads only access on the node", async () => {
     const sidebar = await mount(meWith({ access: "read" }));
-    await sidebar.open();
+    await sidebar.open("footer");
     const node = sidebar.item("Node");
     if (node === undefined) throw new Error("Node is not offered");
     await press(node);
@@ -269,10 +263,8 @@ describe("Sidebar (7C)", () => {
     const projectLink = sidebar.host.querySelector("[data-sidebar-project] a");
     if (projectLink === null) throw new Error("project link missing");
     expect(spoken(projectLink)).toBe("mail");
-    const card = sidebar.card();
-    expect(card?.getAttribute("aria-label")).toBe(
-      "xpdustry as phinner: organisations, node and account",
-    );
+    expect(sidebar.trigger("header")?.getAttribute("aria-label")).toContain("xpdustry");
+    expect(sidebar.trigger("footer")?.getAttribute("aria-label")).toContain("phinner");
     await sidebar.unmount();
   });
 });
