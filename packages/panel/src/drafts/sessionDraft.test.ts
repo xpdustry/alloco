@@ -36,10 +36,12 @@ const setupIn = (storage: ReturnType<typeof memory> | typeof broken | null) =>
 
 describe("a session draft", () => {
   it("comes back as it was written", () => {
-    const drafts = setupIn(memory());
+    const storage = memory();
+    const drafts = setupIn(storage);
     const typed = { username: "piper", unlimited: false, budget: { cpu: null, disk: "100" } };
     drafts.write("form", typed);
-    expect(drafts.read("form")).toEqual(typed);
+    expect(storage.items.has("alloco_draft_setup_form")).toBe(true);
+    expect(setupIn(storage).read("form")).toEqual(typed);
   });
 
   it("is none when nothing was stored, or there is no storage", () => {
@@ -49,7 +51,7 @@ describe("a session draft", () => {
 
   it("is none when the stored text is not JSON, or no longer fits", () => {
     const storage = memory();
-    storage.setItem("alloco:draft:setup:form", "{not json");
+    storage.setItem("alloco_draft_setup_form", "{not json");
     expect(setupIn(storage).read("form")).toBeNull();
     setupIn(storage).write("form", { username: "piper", budget: 42 });
     expect(setupIn(storage).read("form")).toBeNull();

@@ -7,12 +7,11 @@ import { PanelLeftIcon } from "lucide-react";
 import * as React from "react";
 
 import { cn } from "../cn.ts";
+import { useFlag } from "../useFlag.ts";
 import { Button } from "./button.tsx";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./sheet.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip.tsx";
 
-const SIDEBAR_COOKIE_NAME = "sidebar_state";
-const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7;
 const SIDEBAR_WIDTH = "16rem";
 const SIDEBAR_WIDTH_MOBILE = "18rem";
 const SIDEBAR_WIDTH_ICON = "3rem";
@@ -21,7 +20,6 @@ const SIDEBAR_KEYBOARD_SHORTCUT = "b";
 type SidebarContextProps = {
   state: "expanded" | "collapsed";
   open: boolean;
-  setOpen: (open: boolean) => void;
   openMobile: boolean;
   setOpenMobile: (open: boolean) => void;
   isMobile: boolean;
@@ -56,35 +54,18 @@ const useSidebar = () => {
 
 function SidebarProvider({
   defaultOpen = true,
-  open: openProp,
-  onOpenChange: setOpenProp,
   className,
   style,
   children,
   ...props
 }: React.ComponentProps<"div"> & {
   defaultOpen?: boolean;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
 }) {
   const isMobile = useIsMobile();
   const [openMobile, setOpenMobile] = React.useState(false);
 
-  const [_open, _setOpen] = React.useState(defaultOpen);
-  const open = openProp ?? _open;
-  const setOpen = (value: boolean | ((value: boolean) => boolean)) => {
-    const openState = typeof value === "function" ? value(open) : value;
-    if (setOpenProp) {
-      setOpenProp(openState);
-    } else {
-      _setOpen(openState);
-    }
-
-    document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`;
-  };
-
-  const toggleSidebar = () =>
-    isMobile ? setOpenMobile((open) => !open) : setOpen((open) => !open);
+  const [open, toggleDesktop] = useFlag("alloco_sidebar", defaultOpen);
+  const toggleSidebar = () => (isMobile ? setOpenMobile((open) => !open) : toggleDesktop());
 
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- listens for the window-wide ⌘B / Ctrl+B shortcut while the sidebar is mounted.
   React.useEffect(() => {
@@ -104,7 +85,6 @@ function SidebarProvider({
   const contextValue: SidebarContextProps = {
     state,
     open,
-    setOpen,
     isMobile,
     openMobile,
     setOpenMobile,

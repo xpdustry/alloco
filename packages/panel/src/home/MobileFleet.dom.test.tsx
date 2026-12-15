@@ -286,8 +286,8 @@ describe("MobileFleet Home", () => {
     await view.unmount();
   });
 
-  it("always uses list rows on phones, even with an old grid preference", async () => {
-    localStorage.setItem("alloco:fleet-view", "grid");
+  it("always uses list rows on phones, even with desktop cards", async () => {
+    localStorage.setItem("alloco_desktop_fleet_view", "cards");
     const view = await mount();
     try {
       await until(() => expect(view.host.textContent).toContain("2 of 3 running"));
@@ -296,7 +296,6 @@ describe("MobileFleet Home", () => {
       expect(view.host.querySelector('button[aria-label="List view"]')).toBeNull();
     } finally {
       await view.unmount();
-      localStorage.removeItem("alloco:fleet-view");
     }
   });
 

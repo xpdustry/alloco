@@ -15,6 +15,7 @@ import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
+import { useFlag } from "../ui/useFlag.ts";
 import { FolderViews } from "./FolderEntries.tsx";
 import { Asked, ManageMenu, NoVolumes } from "./Manage.tsx";
 import {
@@ -29,7 +30,7 @@ import { FilePane, FolderPane } from "./Panes.tsx";
 import { dottedView, keepOf, type Row, type View } from "./tree.ts";
 import { Tree } from "./Tree.tsx";
 import { Filters, TreeHead } from "./TreeHead.tsx";
-import { TreeToggle, useTreeShown } from "./TreeToggle.tsx";
+import { TreeToggle } from "./TreeToggle.tsx";
 import {
   gateOf,
   linkedEntryOf,
@@ -70,7 +71,7 @@ const useNotables = (unit: string, roots: ReadonlyArray<string>, reads: Capabili
       ? LOADING
       : none<KeyPatch>();
   const person = useMe().person.id;
-  const pinList = `${person}:files:${unit}`;
+  const pinList = `${person}_files_${unit}`;
   const notables = notableOf(dataOf(managed) ?? [], dataOf(patches) ?? [], usePins(pinList));
   const [filter, setFilter] = useState<Filter>("all");
   const view: Omit<View, "dotted"> = {
@@ -298,7 +299,7 @@ function Workspace({
   });
   const [needle, setNeedle] = useState("");
   const [dotted, setDotted] = useState(false);
-  const tree = useTreeShown();
+  const [treeShown, toggleTree] = useFlag("alloco_files_tree", true);
   const pane: PaneProps = {
     unit,
     mounts,
@@ -309,9 +310,7 @@ function Workspace({
     shown: nav.shown,
     dotted,
     kept: [...roots, ...notable.view.extra],
-    back: (
-      <TreeToggle shown={tree.shown} onBack={() => nav.setPaned(false)} onToggle={tree.toggle} />
-    ),
+    back: <TreeToggle shown={treeShown} onBack={() => nav.setPaned(false)} onToggle={toggleTree} />,
     onDotted: () => setDotted((was) => !was),
     onAsk,
     onShow: nav.show,
@@ -320,14 +319,14 @@ function Workspace({
     <Card
       className={cn(
         "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden md:min-h-96",
-        tree.shown ? "@xl/files:grid-cols-files" : "grid-cols-1",
+        treeShown ? "@xl/files:grid-cols-files" : "grid-cols-1",
       )}
     >
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-col @xl/files:border-r",
           nav.paned && "@max-xl/files:hidden",
-          !tree.shown && "@xl/files:hidden",
+          !treeShown && "@xl/files:hidden",
         )}
       >
         <TreeHead

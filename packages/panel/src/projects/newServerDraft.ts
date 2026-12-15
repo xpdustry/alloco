@@ -653,7 +653,7 @@ export const storedOf = (draft: Draft): Draft => ({
 });
 
 const newServerFamily: DraftFamily<Draft> = {
-  family: "new-server",
+  family: "new_server",
   parse: (stored) => storedOf(draftFrom(stored)),
   stored: storedOf,
   keeps: isModified,

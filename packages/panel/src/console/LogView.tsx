@@ -16,12 +16,12 @@ import { useFlag } from "../ui/useFlag.ts";
 import { consoleOf } from "./interactive.ts";
 
 const KEYS = {
-  wrap: "alloco:console:wrap",
-  stamps: "alloco:console:timestamps",
+  wrap: "alloco_console_wrap",
+  stamps: "alloco_console_timestamps",
 } as const;
 
 export const useConsolePin = (unit: Schemas["Unit"]) =>
-  useFlag(`alloco:console:overview:${unit.id}`, consoleOf(unit).canType);
+  useFlag(`alloco_console_overview_${unit.id}`, consoleOf(unit).canType);
 
 export interface LogLook {
   readonly wrap: boolean;

@@ -499,8 +499,6 @@ function SkipLink() {
   );
 }
 
-const sidebarOpenAtLoad = () => !document.cookie.split("; ").includes("sidebar_state=false");
-
 function ResolveLink({ path, link }: { readonly path: string; readonly link: ShortLink }) {
   const query = useQuery({ ...linkQuery(link.kind, link.code), refetchInterval: whileFailing });
   const expanded = query.data === undefined ? null : expandLink(link, query.data);
@@ -572,7 +570,7 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
   const { screen, viewport } = useScreen(shown, shownPath, leaving, mobile);
   return (
     <MeContext value={me}>
-      <SidebarProvider defaultOpen={sidebarOpenAtLoad()} className="h-dvh overflow-hidden">
+      <SidebarProvider className="h-dvh overflow-hidden">
         <SkipLink />
         <Stream key="me" scope="me" cursor={me.cursor} />
         {org === null ? null : <OrgStream key={org} org={org} />}

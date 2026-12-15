@@ -8,7 +8,7 @@ export const palettes = [
 ] as const;
 
 type Palette = (typeof palettes)[number]["value"];
-const key = "alloco:theme";
+const key = "alloco_theme";
 const paletteOf = (value: string | null | undefined) =>
   palettes.find((palette) => palette.value === value)?.value ?? "obsidian";
 

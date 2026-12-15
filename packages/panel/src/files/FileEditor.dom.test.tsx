@@ -57,12 +57,11 @@ const entries = async () => {
   return [...document.querySelectorAll("[role^=menuitem]")].map((each) => each.textContent);
 };
 
-const person = JSON.stringify(["usr_1", "unt_1", PATH]);
 /** A draft kept from before, so the editor opens with unsaved changes. */
 const keepDraft = async (text: string) => {
-  const { keptFamily } = await import("../api/kept.ts");
+  const { keptFamily, keyOf } = await import("../api/kept.ts");
   const { sessionDrafts } = await import("../drafts/sessionDraft.ts");
-  sessionDrafts(keptFamily).write(person, {
+  sessionDrafts(keptFamily).write(keyOf("usr_1", "unt_1", PATH), {
     base: { file: { kind: "text", text: TEXT, bom: false, eol: "\n" }, version: '"1"' },
     text,
   });
@@ -209,10 +208,10 @@ describe("an open file", () => {
     expect(document.querySelector(".cm-content")).toBe(editor);
     expect(editor?.classList.contains("cm-lineWrapping")).toBe(true);
     expect(text()[0]).toBe("motd=Changed");
-    expect(localStorage.getItem("alloco:files:wrap")).toBe("on");
+    expect(localStorage.getItem("alloco_files_wrap")).toBe("on");
     expect((await entry("Wrap long lines")).getAttribute("aria-checked")).toBe("true");
     await press(named("[role^=menuitem]", "Wrap long lines"));
-    expect(localStorage.getItem("alloco:files:wrap")).toBe("off");
+    expect(localStorage.getItem("alloco_files_wrap")).toBe("off");
     await unmount();
   });
 });

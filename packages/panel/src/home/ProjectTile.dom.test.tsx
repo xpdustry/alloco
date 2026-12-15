@@ -166,7 +166,7 @@ describe("ProjectTile", () => {
       (each) => each.textContent?.trim() === "Save",
     );
     await press(save);
-    expect(JSON.parse(globalThis.localStorage.getItem("alloco:project-looks") ?? "{}")).toEqual({
+    expect(JSON.parse(globalThis.localStorage.getItem("alloco_project_looks") ?? "{}")).toEqual({
       [PROJECT]: { icon: "layers", color: "violet" },
     });
     await tile.unmount();
@@ -187,12 +187,12 @@ describe("ProjectTile", () => {
     await press(save);
     await vi.waitFor(() => expect(document.body.querySelector('[role="alert"]')).not.toBeNull());
     expect(tile.rename).toHaveBeenCalledWith({ name: "campfire", revision: project.revision });
-    expect(globalThis.localStorage.getItem("alloco:project-looks")).toBeNull();
+    expect(globalThis.localStorage.getItem("alloco_project_looks")).toBeNull();
     expect(field.value.trim()).toBe("campfire");
     await press(save);
     await vi.waitFor(() => expect(document.body.querySelector('[role="dialog"]')).toBeNull());
     expect(
-      JSON.parse(globalThis.localStorage.getItem("alloco:project-looks") ?? "{}"),
+      JSON.parse(globalThis.localStorage.getItem("alloco_project_looks") ?? "{}"),
     ).toMatchObject({
       [PROJECT]: { color: "neutral" },
     });
@@ -212,7 +212,7 @@ describe("ProjectTile", () => {
     await press(button("Reset look"));
     await press(button("Save"));
     expect(lookOf(new Map(), PROJECT, project.name).icon).toBe("gamepad");
-    expect(JSON.parse(globalThis.localStorage.getItem("alloco:project-looks") ?? "{}")).toEqual({});
+    expect(JSON.parse(globalThis.localStorage.getItem("alloco_project_looks") ?? "{}")).toEqual({});
     await tile.unmount();
   });
 });
@@ -365,7 +365,7 @@ describe("Desktop Fleet Home", () => {
     expect(listButton?.getAttribute("aria-pressed")).toBe("true");
     expect(view.host.querySelectorAll("[data-project-row]")).toHaveLength(3);
     expect(view.host.querySelectorAll('[aria-label="Servers"] a')).toHaveLength(4);
-    expect(globalThis.localStorage.getItem("alloco:desktop-fleet-view")).toBe("list");
+    expect(globalThis.localStorage.getItem("alloco_desktop_fleet_view")).toBe("list");
 
     await press(cardButton);
     expect(view.host.querySelectorAll("[data-project-row]")).toHaveLength(0);

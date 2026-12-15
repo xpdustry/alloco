@@ -129,8 +129,15 @@ describe("Sidebar (7C)", () => {
     await sidebar.unmount();
   });
 
-  it("tucks the wordmark into its A on a collapsed rail", async () => {
-    const sidebar = await mount(meWith({}), [], false);
+  it("remembers a collapsed rail and tucks the wordmark into its A", async () => {
+    const first = await mount(meWith({}));
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true }));
+    });
+    expect(localStorage.getItem("alloco_sidebar")).toBe("off");
+    await first.unmount();
+
+    const sidebar = await mount(meWith({}));
     const logo = sidebar.host.querySelector('[data-slot="alloco-logo"]');
     expect(logo?.getAttribute("data-open")).toBe("false");
     expect(logo?.textContent?.trim()).toBe("alloco");

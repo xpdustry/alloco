@@ -248,7 +248,7 @@ export const searchGlyphs = (query: string): ReadonlyArray<Glyph> => {
   });
 };
 
-const KEY = "alloco:project-looks";
+const KEY = "alloco_project_looks";
 const listeners = new Set<() => void>();
 let cache: ReadonlyMap<string, Look> | null = null;
 

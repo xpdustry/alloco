@@ -55,7 +55,7 @@ export function Fleet({
   readonly units: ReadonlyArray<Schemas["Unit"]>;
 }) {
   const mobile = useIsMobile();
-  const [layout, select] = useViewPreference(`alloco:server-view:${project}`, "table", "cards");
+  const [layout, select] = useViewPreference(`alloco_server_view_${project}`, "table", "cards");
   const viewPicker = useDisplayed();
   const histories = useSampleHistories();
   // Keep the chosen order stable while readings update.

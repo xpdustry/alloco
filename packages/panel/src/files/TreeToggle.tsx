@@ -1,35 +1,7 @@
 import { FolderTree, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { useState } from "react";
 
 import { Button } from "../ui/shadcn/button.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
-
-const KEY = "alloco:files:tree";
-
-const storedShown = () => {
-  try {
-    return globalThis.localStorage.getItem(KEY) !== "hidden";
-  } catch {
-    return true;
-  }
-};
-
-const storeShown = (shown: boolean) => {
-  try {
-    globalThis.localStorage.setItem(KEY, shown ? "shown" : "hidden");
-  } catch {}
-};
-
-export const useTreeShown = () => {
-  const [shown, setShown] = useState(storedShown);
-  return {
-    shown,
-    toggle: () => {
-      storeShown(!shown);
-      setShown(!shown);
-    },
-  };
-};
 
 export function TreeToggle({
   shown,

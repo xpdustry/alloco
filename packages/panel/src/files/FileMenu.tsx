@@ -14,7 +14,7 @@ export interface CodeView {
 /** How this browser shows a file's text: wrapped or not, remembered for every file. */
 export const useCodeView = (): CodeView => {
   const ref = useRef<CodeHandle>(null);
-  const [wrap, toggleWrap] = useFlag("alloco:files:wrap", false);
+  const [wrap, toggleWrap] = useFlag("alloco_files_wrap", false);
   return {
     ref,
     wrap,

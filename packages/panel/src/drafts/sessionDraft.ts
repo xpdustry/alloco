@@ -42,8 +42,8 @@ export const sessionDrafts = <T>(
   { family, parse, stored = (draft) => draft, keeps = () => true, max }: DraftFamily<T>,
   storage: () => DraftStorage | null = sessionStore,
 ): SessionDrafts<T> => {
-  const prefix = `alloco:draft:${family}:`;
-  const index = `alloco:draft:${family}`;
+  const index = `alloco_draft_${family}`;
+  const prefix = `${index}_`;
   const keysIn = (store: DraftStorage): Array<string> => {
     const parsed = parseJson(store.getItem(index) ?? "[]");
     return Array.isArray(parsed) ? parsed.filter((each) => typeof each === "string") : [];

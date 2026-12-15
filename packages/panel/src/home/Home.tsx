@@ -432,7 +432,7 @@ export function Home({ org }: { readonly org: string }) {
   const summaries = pinnedFirst(all, pins, (each) => each.project.id);
   const [query, setQuery] = useState("");
   const [state, setState] = useState<StateFilter | null>(null);
-  const [layout, setLayout] = useViewPreference("alloco:desktop-fleet-view", "cards", "list");
+  const [layout, setLayout] = useViewPreference("alloco_desktop_fleet_view", "cards", "list");
   const toolbar = useRef<HTMLDivElement>(null);
   const needle = query.trim().toLowerCase();
   const shown = filter(summaries, needle);
