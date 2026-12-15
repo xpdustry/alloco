@@ -1005,3 +1005,35 @@ test("More opens the next node section without flashing the previous one @phone"
     }),
   ).toBe(false);
 });
+
+test("node settings keep the section and current resource in view @phone", async ({ page }) => {
+  await page.goto("/node/system");
+  const main = page.getByRole("main");
+  const viewport = main.locator('[data-slot="scroll-area-viewport"]').first();
+  const builds = main.getByRole("heading", { name: "Builds" });
+  const memory = main.getByText("Memory", { exact: true });
+  const disk = main.getByText("Disk", { exact: true });
+  await expect(memory).toBeVisible();
+  await waitUntilSettled(page);
+  const top = (await boxOf(viewport)).y;
+  await viewport.evaluate(
+    (el, y) => {
+      el.scrollTop = y;
+    },
+    (await boxOf(memory)).y - top - 60,
+  );
+  const heading = await boxOf(builds);
+  const field = await boxOf(memory);
+  expect(heading.y).toBeGreaterThanOrEqual(top);
+  expect(field.y).toBeGreaterThan(heading.y + heading.height);
+  await viewport.evaluate((el) => {
+    el.scrollTop += 32;
+  });
+  expect(await boxOf(builds)).toEqual(heading);
+  expect(await boxOf(memory)).toEqual(field);
+  await viewport.evaluate((el) => {
+    el.scrollTop += 140;
+  });
+  expect((await boxOf(memory)).y).toBeLessThan(top);
+  expect((await boxOf(disk)).y).toBeCloseTo(field.y, 0);
+});

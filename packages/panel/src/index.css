@@ -816,6 +816,17 @@
   --surface: var(--background);
   @apply rounded-none border-b bg-background ring-0 inset-shadow-none;
 }
+@utility node-settings {
+  & [data-slot="card-header"] {
+    @apply sticky top-0 z-20 rounded-none bg-background;
+  }
+}
+/* Keep the field and its value together just under the Builds or Starts heading. */
+@utility sticky-resource {
+  & > :first-child {
+    @apply sticky top-(--header-bar) z-10 -my-2 bg-background py-2;
+  }
+}
 /* What an editor sits on: a card, unless an ancestor says otherwise. */
 @layer components {
   [data-slot="dialog-content"],
