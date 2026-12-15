@@ -7,10 +7,9 @@
  * person's work can be lost without one. There is no third way: every caller reads, then writes
  * with what it read.
  */
-import { Access, Api, Backups, Catalog, Files, Gateway, Runtime, System } from "@alloco/contract";
+import { Access, Backups, Catalog, Files, Gateway, Runtime, System } from "@alloco/contract";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import { OpenApi } from "effect/http-api";
 import * as Option from "effect/Option";
 import type * as Schema from "effect/Schema";
 
@@ -20,10 +19,11 @@ import * as FakeHelpers from "#lifecycle/FakeHelpers.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
 
+import { operations as allOperations } from "./TestContract.ts";
 import {
   answers,
-  as,
   asAdmin,
+  bodyAs,
   makeVolume,
   MiB,
   refused,
@@ -188,113 +188,8 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "system.deleteSystemBackup": REMOVES,
 };
 
-const spec = OpenApi.fromApi(Api);
-
-type Json = Readonly<Record<string, unknown>>;
-
-const isJson = (value: unknown): value is Json => typeof value === "object" && value !== null;
-
-const schemaOf = (schema: unknown): Json => {
-  if (!isJson(schema)) return {};
-  const ref = schema["$ref"];
-  if (typeof ref !== "string") return schema;
-  return schemaOf(spec.components.schemas[ref.slice(ref.lastIndexOf("/") + 1)]);
-};
-
-/** The alternatives a schema accepts, its own `anyOf`/`oneOf` flattened, or itself. */
-const variantsOf = (schema: unknown): ReadonlyArray<Json> => {
-  const resolved = schemaOf(schema);
-  const nested = [resolved["anyOf"], resolved["oneOf"]].flatMap((each) =>
-    Array.isArray(each) ? each : [],
-  );
-  return nested.length === 0 ? [resolved] : nested.flatMap(variantsOf);
-};
-
-type Presence = "required" | "optional" | "missing";
-
-const combined = (found: ReadonlyArray<Presence>): Presence =>
-  found.every((each) => each === "missing")
-    ? "missing"
-    : found.every((each) => each === "required")
-      ? "required"
-      : "optional";
-
-/**
- * Whether `path` (`a.b`, `a[].b`) must be sent: required in every variant that names it at each
- * step. A variant naming nothing there (a `keep` edit) carries no base to send.
- */
-const presenceIn = (schema: unknown, path: ReadonlyArray<string>): Presence => {
-  const [head, ...rest] = path;
-  if (head === undefined) return "required";
-  const many = head.endsWith("[]");
-  const name = many ? head.slice(0, -2) : head;
-  const found = variantsOf(schema).flatMap((variant): ReadonlyArray<Presence> => {
-    const properties = isJson(variant["properties"]) ? variant["properties"] : {};
-    if (!(name in properties)) return [];
-    const required = Array.isArray(variant["required"]) && variant["required"].includes(name);
-    const property = properties[name];
-    const inner = many ? variantsOf(property).flatMap((list) => list["items"] ?? []) : [property];
-    return inner.map((next) => {
-      const below = presenceIn(next, rest);
-      return required || below === "missing" ? below : "optional";
-    });
-  });
-  return found.length === 0 ? "missing" : combined(found);
-};
-
-/** Whether `place` (`body.`, `query.` or `header.` and a name) must be in `operation`'s request. */
-const presenceOf = (operation: Json, place: string): Presence => {
-  const [where = "", ...path] = place.split(".");
-  if (where === "body") {
-    const body = isJson(operation["requestBody"]) ? operation["requestBody"] : {};
-    const content = isJson(body["content"]) ? body["content"] : {};
-    const json = isJson(content["application/json"]) ? content["application/json"] : {};
-    const presence = presenceIn(json["schema"], path);
-    return presence === "required" && body["required"] !== true ? "optional" : presence;
-  }
-  const parameters = Array.isArray(operation["parameters"]) ? operation["parameters"] : [];
-  const parameter: unknown = parameters.find(
-    (each: unknown) => isJson(each) && each["in"] === where && each["name"] === path.join("."),
-  );
-  if (!isJson(parameter)) return "missing";
-  return parameter["required"] === true ? "required" : "optional";
-};
-
-/** Every field path a request body schema names: `a`, `a.b`, `a[].b`, any of its variants'. */
-const fieldsOf = (schema: unknown, prefix = ""): ReadonlyArray<string> =>
-  variantsOf(schema).flatMap((variant) => {
-    const properties = isJson(variant["properties"]) ? Object.entries(variant["properties"]) : [];
-    const items = variant["items"];
-    return [
-      ...properties.flatMap(([name, property]) => [
-        `${prefix}${name}`,
-        ...fieldsOf(property, `${prefix}${name}.`),
-      ]),
-      ...(items === undefined ? [] : fieldsOf(items, `${prefix.replace(/\.$/u, "")}[].`)),
-    ];
-  });
-
-/** The places one operation's request can name something: its body fields, headers and query. */
-const placesOf = (operation: Json): ReadonlyArray<string> => {
-  const parameters = Array.isArray(operation["parameters"]) ? operation["parameters"] : [];
-  const named = parameters.flatMap((parameter: unknown) =>
-    isJson(parameter) && typeof parameter["name"] === "string"
-      ? [`${String(parameter["in"])}.${parameter["name"]}`]
-      : [],
-  );
-  const body = isJson(operation["requestBody"]) ? operation["requestBody"]["content"] : undefined;
-  const json = isJson(body) && isJson(body["application/json"]) ? body["application/json"] : {};
-  return [...named, ...fieldsOf(json["schema"]).map((field) => `body.${field}`)];
-};
-
-const MUTATING = new Set(["post", "put", "patch", "delete"]);
-
-const operations = Object.values(spec.paths).flatMap((path) =>
-  Object.entries(path).flatMap(([method, operation]: [string, unknown]) =>
-    MUTATING.has(method) && isJson(operation) && typeof operation["operationId"] === "string"
-      ? [{ id: operation["operationId"], operation }]
-      : [],
-  ),
+const operations = allOperations.filter(({ method }) =>
+  ["post", "put", "patch", "delete"].includes(method),
 );
 
 const fieldsListed = (listed: Precondition): ReadonlyArray<string> =>
@@ -336,11 +231,7 @@ const reading = <S extends Schema.Top & { readonly DecodingServices: never }, A>
   url: string,
   schema: S,
   pick: (read: S["Type"]) => A,
-) =>
-  stage.send(url, { cookie: stage.cookie }).pipe(
-    Effect.flatMap((sent) => as(schema)(sent.json)),
-    Effect.map(pick),
-  );
+) => stage.send.get(url, stage.cookie).pipe(bodyAs(schema), Effect.map(pick));
 
 /** Someone else writes `text` at `path`, whatever is there. */
 const writeOver = (stage: Stage, path: string, text: string) =>
@@ -356,13 +247,10 @@ const writeOver = (stage: Stage, path: string, text: string) =>
 
 /** What `path` holds and the version a read names. */
 const readFile = (stage: Stage, path: string) =>
-  Effect.map(
-    stage.send(`${stage.unit}/files/content?path=${path}`, { cookie: stage.cookie }),
-    (read) => ({
-      text: decoder.decode(read.bytes),
-      version: read.headers[Files.FILE_VERSION_HEADER] ?? "",
-    }),
-  );
+  Effect.map(stage.send.get(`${stage.unit}/files/content?path=${path}`, stage.cookie), (read) => ({
+    text: decoder.decode(read.bytes),
+    version: read.headers[Files.FILE_VERSION_HEADER] ?? "",
+  }));
 
 /** Someone else's write, which must land. */
 const theirs = <A>(
@@ -370,7 +258,7 @@ const theirs = <A>(
   url: string,
   request: Request,
   schema: Schema.Codec<A, unknown> & { readonly DecodingServices: never },
-) => sendAs(stage, url, request).pipe(Effect.flatMap((sent) => as(schema)(sent.json)));
+) => sendAs(stage, url, request).pipe(bodyAs(schema));
 
 /**
  * Reads `MOTD`, someone else edits it, then removes it and sets it again: an edit based on the
@@ -874,6 +762,9 @@ const STALE: Readonly<
   }),
 };
 
+const isJson = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null;
+
 /** `json` without the field `path` names (`a`, `a.b`, `a[].b`), in every item of a list on the way. */
 const withoutField = (json: unknown, path: ReadonlyArray<string>): unknown => {
   const [head, ...rest] = path;
@@ -941,26 +832,31 @@ describe("what every change is based on", () => {
   });
 
   it("requires each base in the request schema, and lists optional ones as such", () => {
-    for (const { id, operation } of operations) {
+    for (const { id, fields } of operations) {
       const listed = TABLE[id];
       if (listed === undefined) continue;
       for (const field of fieldsListed(listed)) {
-        const presence = presenceOf(operation, field);
-        assert.notStrictEqual(presence, "missing", `${id} names ${field}, which its request lacks`);
-        const expected = "base" in listed ? "required" : "optional";
-        assert.strictEqual(presence, expected, `${id} lists ${field} as ${expected}`);
+        const variants = fields.filter(({ path }) => path === field);
+        assert.isNotEmpty(variants, `${id} names ${field}, which its request lacks`);
+        assert.strictEqual(
+          variants.every(({ required }) => required),
+          "base" in listed,
+          `${id} ${field}`,
+        );
       }
     }
   });
 
   it("lists every revision an endpoint takes, so none claims it needs nothing", () => {
-    for (const { id, operation } of operations) {
+    for (const { id, fields } of operations) {
       const listed = TABLE[id];
-      const unlisted = placesOf(operation).filter(
-        (place) =>
-          /(^|\.)revision$/u.test(place) &&
-          (listed === undefined || !fieldsListed(listed).includes(place)),
-      );
+      const unlisted = fields
+        .map(({ path }) => path)
+        .filter(
+          (place) =>
+            /(^|\.)revision$/u.test(place) &&
+            (listed === undefined || !fieldsListed(listed).includes(place)),
+        );
       assert.deepStrictEqual(unlisted, [], `${id} takes a revision: list it`);
     }
   });

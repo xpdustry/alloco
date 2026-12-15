@@ -17,9 +17,9 @@ import { Files } from "#storage/Files.ts";
 import { versionOf, type WriteBase } from "#storage/files/PathAccess.ts";
 import { Invalid } from "#store/Errors.ts";
 
-import { asCaller } from "./Callers.ts";
+import { asCaller, call } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";
-import { type Known, concealed, problems } from "./ProblemMap.ts";
+import { type Known, concealed } from "./ProblemMap.ts";
 
 const accepted = (operationId: Ids.OperationId): Backups.OperationAccepted => ({ operationId });
 
@@ -101,74 +101,60 @@ export const layer = HttpApiBuilder.group(
 
     return handlers
       .handle("listFileRoots", ({ params }) =>
-        asCaller((principal) =>
-          problems(files.listRoots(principal, params.unitId)).pipe(
-            Effect.map((mounts) => ({ mounts })),
-            onUnit(params.unitId),
-          ),
+        call(files.listRoots, params.unitId).pipe(
+          Effect.map((mounts) => ({ mounts })),
+          onUnit(params.unitId),
         ),
       )
       .handle("listFiles", ({ params, query }) =>
-        asCaller((principal) =>
-          problems(files.listDir(principal, params.unitId, query.path)).pipe(
-            Effect.map((listing) => listingOf(query.path, listing)),
-            onUnit(params.unitId, query.path),
-          ),
+        call(files.listDir, params.unitId, query.path).pipe(
+          Effect.map((listing) => listingOf(query.path, listing)),
+          onUnit(params.unitId, query.path),
         ),
       )
       .handle("readFile", ({ params, query }) =>
-        asCaller((principal) =>
-          problems(files.readFile(principal, params.unitId, query.path)).pipe(
-            Effect.map((read) =>
-              HttpApiSchema.withHeaders({
-                body: read.content,
-                headers: {
-                  [Wire.FILE_MODE_HEADER]: FileMode.toOctal(read.mode),
-                  [Wire.FILE_VERSION_HEADER]: read.version,
-                },
-              }),
-            ),
-            onUnit(params.unitId, query.path),
+        call(files.readFile, params.unitId, query.path).pipe(
+          Effect.map((read) =>
+            HttpApiSchema.withHeaders({
+              body: read.content,
+              headers: {
+                [Wire.FILE_MODE_HEADER]: FileMode.toOctal(read.mode),
+                [Wire.FILE_VERSION_HEADER]: read.version,
+              },
+            }),
           ),
+          onUnit(params.unitId, query.path),
         ),
       )
       .handle("downloadFile", ({ params, query }) =>
-        asCaller((principal) =>
-          problems(files.download(principal, params.unitId, query.path)).pipe(
-            Effect.map((download) =>
-              HttpServerResponse.stream(download.content, {
-                contentType: "application/octet-stream",
-                contentLength: download.bytes,
-                headers: {
-                  "content-disposition": attachment(query.path),
-                  "cache-control": "no-store",
-                  "x-content-type-options": "nosniff",
-                },
-              }),
-            ),
-            onUnit(params.unitId, query.path),
+        call(files.download, params.unitId, query.path).pipe(
+          Effect.map((download) =>
+            HttpServerResponse.stream(download.content, {
+              contentType: "application/octet-stream",
+              contentLength: download.bytes,
+              headers: {
+                "content-disposition": attachment(query.path),
+                "cache-control": "no-store",
+                "x-content-type-options": "nosniff",
+              },
+            }),
           ),
+          onUnit(params.unitId, query.path),
         ),
       )
       .handle("writeFile", ({ headers, params, payload, query }) =>
-        asCaller((principal) =>
-          problems(
-            Effect.flatMap(
-              baseOf(query.path, query.createOnly === true, headers["if-match"]),
-              (base) =>
-                Effect.as(files.writeFile(principal, params.unitId, query.path, payload, base), {
-                  version: versionOf(payload),
-                }),
-            ),
-          ).pipe(onUnit(params.unitId, query.path)),
-        ),
+        call((principal) =>
+          Effect.flatMap(
+            baseOf(query.path, query.createOnly === true, headers["if-match"]),
+            (base) =>
+              Effect.as(files.writeFile(principal, params.unitId, query.path, payload, base), {
+                version: versionOf(payload),
+              }),
+          ),
+        ).pipe(onUnit(params.unitId, query.path)),
       )
       .handle("makeDirectory", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(files.mkdir(principal, params.unitId, payload.path)).pipe(
-            onUnit(params.unitId, payload.path),
-          ),
-        ),
+        call(files.mkdir, params.unitId, payload.path).pipe(onUnit(params.unitId, payload.path)),
       )
       .handle("renameFile", ({ params, payload }) =>
         asCaller((principal) =>
@@ -219,42 +205,34 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("createUpload", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(
-            Effect.map(
-              files.createUpload(
-                principal,
-                params.unitId,
-                payload.path,
-                payload.totalBytes,
-                payload.ifMatch === null ? { createOnly: true } : { ifMatch: payload.ifMatch },
-              ),
-              uploadOf,
+        call((principal) =>
+          Effect.map(
+            files.createUpload(
+              principal,
+              params.unitId,
+              payload.path,
+              payload.totalBytes,
+              payload.ifMatch === null ? { createOnly: true } : { ifMatch: payload.ifMatch },
             ),
-          ).pipe(onUnit(params.unitId, payload.path)),
-        ),
+            uploadOf,
+          ),
+        ).pipe(onUnit(params.unitId, payload.path)),
       )
       .handle("appendUploadChunk", ({ params, payload, query }) =>
-        asCaller((principal) =>
-          problems(
-            Effect.map(
-              files.appendChunk(principal, params.uploadId, query.offset, payload),
-              uploadOf,
-            ),
-          ).pipe(concealed(params.uploadId)),
-        ),
+        call((principal) =>
+          Effect.map(
+            files.appendChunk(principal, params.uploadId, query.offset, payload),
+            uploadOf,
+          ),
+        ).pipe(concealed(params.uploadId)),
       )
       .handle("completeUpload", ({ params }) =>
-        asCaller((principal) =>
-          problems(Effect.map(files.completeUpload(principal, params.uploadId), accepted)).pipe(
-            concealed(params.uploadId),
-          ),
-        ),
+        call((principal) =>
+          Effect.map(files.completeUpload(principal, params.uploadId), accepted),
+        ).pipe(concealed(params.uploadId)),
       )
       .handle("abortUpload", ({ params }) =>
-        asCaller((principal) =>
-          problems(files.abortUpload(principal, params.uploadId)).pipe(concealed(params.uploadId)),
-        ),
+        call(files.abortUpload, params.uploadId).pipe(concealed(params.uploadId)),
       );
   }),
 );

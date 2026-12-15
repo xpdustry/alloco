@@ -5,7 +5,7 @@ import { HttpApiBuilder } from "effect/http-api";
 import { OperationQueries } from "#ops/OperationQueries.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 
-import { asCaller } from "./Callers.ts";
+import { asCaller, call, snapshot } from "./Callers.ts";
 import { concealed, problems } from "./ProblemMap.ts";
 
 export const DEFAULT_PAGE_LIMIT = 50;
@@ -19,37 +19,26 @@ export const layer = HttpApiBuilder.group(
 
     return handlers
       .handle("listOperations", ({ query }) =>
-        asCaller((principal) =>
-          problems(
-            queries.list(principal, {
-              scope: query.scope,
-              state: query.state,
-              before: query.before,
-              limit: query.limit ?? DEFAULT_PAGE_LIMIT,
-            }),
-          ).pipe(
-            Effect.map(({ cursor, value }) => ({
-              cursor,
-              operations: value.items,
-              nextBefore: value.nextBefore,
-            })),
-          ),
+        call(queries.list, {
+          scope: query.scope,
+          state: query.state,
+          before: query.before,
+          limit: query.limit ?? DEFAULT_PAGE_LIMIT,
+        }).pipe(
+          Effect.map(({ cursor, value }) => ({
+            cursor,
+            operations: value.items,
+            nextBefore: value.nextBefore,
+          })),
         ),
       )
       .handle("getOperation", ({ params }) =>
-        asCaller((principal) =>
-          problems(queries.get(principal, params.operationId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, operation: value })),
-            concealed(params.operationId),
-          ),
-        ),
+        snapshot("operation", queries.get, params.operationId).pipe(concealed(params.operationId)),
       )
       .handle("readOperationLog", ({ params, query }) =>
-        asCaller((principal) =>
-          problems(queries.log(principal, params.operationId, query.after)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, ...value })),
-            concealed(params.operationId),
-          ),
+        call(queries.log, params.operationId, query.after).pipe(
+          Effect.map(({ cursor, value }) => ({ cursor, ...value })),
+          concealed(params.operationId),
         ),
       )
       .handle("recoverOperation", ({ params, payload }) =>

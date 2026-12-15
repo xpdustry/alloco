@@ -4,10 +4,10 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { Builds } from "#builds/Builds.ts";
 
-import { asCaller } from "./Callers.ts";
+import { asCaller, call, snapshot } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";
 import { referenced } from "./Named.ts";
-import { concealed, problems } from "./ProblemMap.ts";
+import { concealed } from "./ProblemMap.ts";
 
 export const layer = HttpApiBuilder.group(
   Api,
@@ -18,12 +18,7 @@ export const layer = HttpApiBuilder.group(
 
     return handlers
       .handle("listBuilds", ({ params }) =>
-        asCaller((principal) =>
-          problems(builds.list(principal, params.projectId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, builds: value })),
-            concealed(params.projectId),
-          ),
-        ),
+        snapshot("builds", builds.list, params.projectId).pipe(concealed(params.projectId)),
       )
       .handle("createBuild", ({ params, payload }) =>
         asCaller((principal) =>
@@ -38,24 +33,13 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("getBuild", ({ params }) =>
-        asCaller((principal) =>
-          problems(builds.get(principal, params.buildId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, build: value })),
-            concealed(params.buildId),
-          ),
-        ),
+        snapshot("build", builds.get, params.buildId).pipe(concealed(params.buildId)),
       )
       .handle("readBuildLog", ({ params, query }) =>
-        asCaller((principal) =>
-          problems(builds.log(principal, params.buildId, query.after, query.epoch)).pipe(
-            concealed(params.buildId),
-          ),
-        ),
+        call(builds.log, params.buildId, query.after, query.epoch).pipe(concealed(params.buildId)),
       )
       .handle("cancelBuild", ({ params }) =>
-        asCaller((principal) =>
-          problems(builds.cancel(principal, params.buildId)).pipe(concealed(params.buildId)),
-        ),
+        call(builds.cancel, params.buildId).pipe(concealed(params.buildId)),
       );
   }),
 );

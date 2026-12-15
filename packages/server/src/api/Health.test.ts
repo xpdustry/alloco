@@ -15,13 +15,15 @@ import {
   answersProblem,
   as,
   asAdmin,
+  bodyAs,
   Created,
   forbidden,
-  harness,
   inviteBob,
   jsonText,
-  seeded,
   signIn,
+  withAdmin,
+  withApi,
+  withSeed,
 } from "./TestHttp.ts";
 
 const decodeChecks = Schema.decodeUnknownEffect(
@@ -33,69 +35,65 @@ const decodeReport = Schema.decodeUnknownEffect(
 );
 
 layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
-  it.effect("keeps healthz for liveness and answers readyz only while the engine does", () =>
-    TestLifecycle.world(() =>
-      Effect.gen(function* () {
-        const { send } = yield* harness;
-        const ready = yield* send("/v1/readyz");
-        assert.strictEqual(ready.status, 200);
-        assert.deepInclude(ready.json, { status: "ready", version: "0.0.0", buildId: "0.0.0" });
-        const readyChecks = yield* decodeChecks(ready.json);
-        assert.deepStrictEqual(
-          readyChecks.checks.map((check) => [check.name, check.ready, check.detail]),
-          [
-            ["store", true, "Database readable"],
-            ["engine", true, "Docker answers"],
-            ["gateway", true, "No managed gateway"],
-          ],
-          "to anyone who asks: no Docker version, and nothing of what the gateway serves",
-        );
+  it.effect(
+    "keeps healthz for liveness and answers readyz only while the engine does",
+    withApi(function* ({ send }) {
+      const ready = yield* send("/v1/readyz");
+      assert.strictEqual(ready.status, 200);
+      assert.deepInclude(ready.json, { status: "ready", version: "0.0.0", buildId: "0.0.0" });
+      const readyChecks = yield* decodeChecks(ready.json);
+      assert.deepStrictEqual(
+        readyChecks.checks.map((check) => [check.name, check.ready, check.detail]),
+        [
+          ["store", true, "Database readable"],
+          ["engine", true, "Docker answers"],
+          ["gateway", true, "No managed gateway"],
+        ],
+        "to anyone who asks: no Docker version, and nothing of what the gateway serves",
+      );
 
-        yield* TestLifecycle.engineDown;
-        const live = yield* send("/v1/healthz");
-        assert.strictEqual(live.status, 200, "liveness says nothing of the engine");
-        const down = yield* send("/v1/readyz");
-        assert.strictEqual(down.status, 503);
-        assert.strictEqual(down.headers["content-type"], "application/problem+json");
-        assert.deepInclude(down.json, { type: "https://alloco.dev/problems/not-ready" });
-        const downChecks = yield* decodeChecks(down.json);
-        assert.deepStrictEqual(
-          downChecks.checks.map((check) => [check.name, check.ready]),
-          [
-            ["store", true],
-            ["engine", false],
-            ["gateway", true],
-          ],
-        );
+      yield* TestLifecycle.engineDown;
+      const live = yield* send("/v1/healthz");
+      assert.strictEqual(live.status, 200, "liveness says nothing of the engine");
+      const down = yield* send("/v1/readyz");
+      assert.strictEqual(down.status, 503);
+      assert.strictEqual(down.headers["content-type"], "application/problem+json");
+      assert.deepInclude(down.json, { type: "https://alloco.dev/problems/not-ready" });
+      const downChecks = yield* decodeChecks(down.json);
+      assert.deepStrictEqual(
+        downChecks.checks.map((check) => [check.name, check.ready]),
+        [
+          ["store", true],
+          ["engine", false],
+          ["gateway", true],
+        ],
+      );
 
-        yield* TestLifecycle.engineUp(true);
-        const rootless = yield* send("/v1/readyz");
-        assert.strictEqual(rootless.status, 503, "a rootless daemon is no engine alloco can use");
-        yield* TestLifecycle.engineUp(false);
-        const back = yield* send("/v1/readyz");
-        assert.strictEqual(back.status, 200);
-      }),
-    ),
+      yield* TestLifecycle.engineUp(true);
+      const rootless = yield* send("/v1/readyz");
+      assert.strictEqual(rootless.status, 503, "a rootless daemon is no engine alloco can use");
+      yield* TestLifecycle.engineUp(false);
+      const back = yield* send("/v1/readyz");
+      assert.strictEqual(back.status, 200);
+    }),
   );
 
-  it.effect("leads Node Health with readiness as it is now, never a stored snapshot", () =>
-    TestLifecycle.world(() =>
-      Effect.gen(function* () {
-        const { send, cookie } = yield* asAdmin;
-        const readinessOf = Effect.fn("readinessOf")(function* () {
-          const sent = yield* send("/v1/node/health", { cookie });
-          assert.strictEqual(sent.status, 200);
-          const { report } = yield* decodeReport(sent.json);
-          return report.checks[0];
-        });
-        const ready = yield* readinessOf();
-        assert.include(ready, { id: "readiness", status: "pass", fix: null });
-        yield* TestLifecycle.engineDown;
-        const down = yield* readinessOf();
-        assert.include(down, { id: "readiness", status: "degraded" });
-        assert.include(down?.found, "engine: ");
-      }),
-    ),
+  it.effect(
+    "leads Node Health with readiness as it is now, never a stored snapshot",
+    withAdmin(function* ({ send, cookie }) {
+      const readinessOf = Effect.fn("readinessOf")(function* () {
+        const sent = yield* send.get("/v1/node/health", cookie);
+        assert.strictEqual(sent.status, 200);
+        const { report } = yield* decodeReport(sent.json);
+        return report.checks[0];
+      });
+      const ready = yield* readinessOf();
+      assert.include(ready, { id: "readiness", status: "pass", fix: null });
+      yield* TestLifecycle.engineDown;
+      const down = yield* readinessOf();
+      assert.include(down, { id: "readiness", status: "degraded" });
+      assert.include(down?.found, "engine: ");
+    }),
   );
 
   it.effect("shows the gateway overlay's state as it is now, right after a sync", () => {
@@ -105,7 +103,7 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
         Effect.gen(function* () {
           const { send, cookie } = yield* asAdmin;
           const overlayCheck = Effect.fn("overlayCheck")(function* () {
-            const sent = yield* send("/v1/node/health", { cookie });
+            const sent = yield* send.get("/v1/node/health", cookie);
             const { report } = yield* decodeReport(sent.json);
             const found = report.checks.filter((check) => check.id === "gateway-overlay");
             assert.lengthOf(found, 1);
@@ -115,13 +113,13 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
           assert.include(none, { status: "pass" });
           // No probe runs in between: the sync alone changes what Node › Health says.
           overlay.current = Option.some('{"apps": ');
-          const synced = yield* send("/v1/node/gateway/reconcile", { method: "POST", cookie });
+          const synced = yield* send.post("/v1/node/gateway/reconcile", cookie);
           assert.strictEqual(synced.status, 200);
           const refused = yield* overlayCheck();
           assert.include(refused, { status: "degraded" });
           assert.include(refused?.found, "it is not valid JSON");
           overlay.current = Option.none();
-          yield* send("/v1/node/gateway/reconcile", { method: "POST", cookie });
+          yield* send.post("/v1/node/gateway/reconcile", cookie);
           const removed = yield* overlayCheck();
           assert.include(removed, {
             status: "pass",
@@ -136,114 +134,97 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
     );
   });
 
-  it.effect("reads Node Health with Node read, a token's within its owner's", () =>
-    TestLifecycle.world(({ org }) =>
-      Effect.gen(function* () {
-        const { send, cookie } = yield* asAdmin;
-        const tokenOf = (owner: string, grants: ReadonlyArray<Access.TokenGrant>) =>
-          send("/v1/me/tokens", {
-            method: "POST",
-            cookie: owner,
-            json: { name: "agent", grants },
-          }).pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
-        const bare = yield* tokenOf(cookie, []);
-        const refusal = yield* forbidden(send("/v1/node/health", { bearer: bare.secret }));
-        assert.deepStrictEqual(refusal.missing, [
-          { kind: "level", category: "node", level: "read", scope: Access.NODE_SCOPE },
-        ]);
-        assert.isString(refusal.extendUrl, "its owner holds Node read");
-        const reader = yield* tokenOf(cookie, [
-          { scope: Access.NODE_SCOPE, category: "node", level: "read" },
-        ]);
-        yield* answers(send("/v1/node/health", { bearer: reader.secret }), 200);
+  it.effect(
+    "reads Node Health with Node read, a token's within its owner's",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      const tokenOf = (owner: string, grants: ReadonlyArray<Access.TokenGrant>) =>
+        send.post("/v1/me/tokens", owner, { name: "agent", grants }).pipe(bodyAs(Created));
+      const bare = yield* tokenOf(cookie, []);
+      const refusal = yield* forbidden(send("/v1/node/health", { bearer: bare.secret }));
+      assert.deepStrictEqual(refusal.missing, [
+        { kind: "level", category: "node", level: "read", scope: Access.NODE_SCOPE },
+      ]);
+      assert.isString(refusal.extendUrl, "its owner holds Node read");
+      const reader = yield* tokenOf(cookie, [
+        { scope: Access.NODE_SCOPE, category: "node", level: "read" },
+      ]);
+      yield* answers(send("/v1/node/health", { bearer: reader.secret }), 200);
 
-        yield* inviteBob(send, cookie, Access.orgScope(org));
-        const bob = yield* signIn(send, "bob");
-        yield* answersProblem(send("/v1/node/health", { cookie: bob }), 403);
-        const theirs = yield* tokenOf(bob, []);
-        const theirRefusal = yield* forbidden(send("/v1/node/health", { bearer: theirs.secret }));
-        assert.isUndefined(theirRefusal.extendUrl, "Bob holds no Node read to hand on");
-      }),
-    ),
+      yield* inviteBob(send, cookie, Access.orgScope(org));
+      const bob = yield* signIn(send, "bob");
+      yield* answersProblem(send.get("/v1/node/health", bob), 403);
+      const theirs = yield* tokenOf(bob, []);
+      const theirRefusal = yield* forbidden(send("/v1/node/health", { bearer: theirs.secret }));
+      assert.isUndefined(theirRefusal.extendUrl, "Bob holds no Node read to hand on");
+    }),
   );
 
   it.effect(
     "tells a member, and a token granted a role, whether the node is up and about how much room it has",
-    () =>
-      TestLifecycle.world(({ org }) =>
-        Effect.gen(function* () {
-          const { send, cookie, second } = yield* seeded(org);
-          const membership = yield* inviteBob(send, cookie, Access.unitScope(second.id));
-          const bob = yield* signIn(send, "bob");
-          yield* TestLifecycle.engineHost(6, 6000);
-          const tokenOf = (owner: string, grants: ReadonlyArray<Access.TokenGrant>) =>
-            send("/v1/me/tokens", {
-              method: "POST",
-              cookie: owner,
-              json: { name: "reader", grants },
-            }).pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
-          const token = yield* tokenOf(bob, [
-            { scope: Access.unitScope(second.id), roleId: Access.VIEWER_ROLE_ID },
-          ]);
-          const bare = yield* tokenOf(bob, []);
-          const adminBare = yield* tokenOf(cookie, []);
-          const statusAs = (who: { readonly cookie?: string; readonly bearer?: string }) =>
-            send("/v1/node/status", who).pipe(
-              Effect.flatMap((sent) => {
-                assert.strictEqual(sent.status, 200);
-                return Effect.map(as(NodeStatusSnapshot)(sent.json), ({ status }) => ({
-                  status,
-                  json: sent.json,
-                }));
-              }),
-            );
+    withSeed(function* ({ send, cookie, second }) {
+      const membership = yield* inviteBob(send, cookie, Access.unitScope(second.id));
+      const bob = yield* signIn(send, "bob");
+      yield* TestLifecycle.engineHost(6, 6000);
+      const tokenOf = (owner: string, grants: ReadonlyArray<Access.TokenGrant>) =>
+        send.post("/v1/me/tokens", owner, { name: "reader", grants }).pipe(bodyAs(Created));
+      const token = yield* tokenOf(bob, [
+        { scope: Access.unitScope(second.id), roleId: Access.VIEWER_ROLE_ID },
+      ]);
+      const bare = yield* tokenOf(bob, []);
+      const adminBare = yield* tokenOf(cookie, []);
+      const statusAs = (who: { readonly cookie?: string; readonly bearer?: string }) =>
+        send("/v1/node/status", who).pipe(
+          Effect.flatMap((sent) => {
+            assert.strictEqual(sent.status, 200);
+            return Effect.map(as(NodeStatusSnapshot)(sent.json), ({ status }) => ({
+              status,
+              json: sent.json,
+            }));
+          }),
+        );
 
-          const admin = yield* statusAs({ cookie });
-          assert.deepInclude(admin.status, { engineUp: true, gatewayUp: true, degraded: false });
-          assert.deepInclude(
-            admin.status.headroom,
-            { cpuMillis: 4000, memoryMiB: 4096 },
-            "6 CPUs and 6000 MiB free are told as the doubling step below them, never to the unit",
-          );
-          assert.include(
-            Arr.map(Arr.range(0, 30), (power) => 1024 * 2 ** power),
-            admin.status.headroom.diskMiB,
-          );
-          for (const who of [{ cookie: bob }, { bearer: token.secret }]) {
-            const seen = yield* statusAs(who);
-            assert.deepStrictEqual(
-              { ...seen.status, observedAt: null },
-              { ...admin.status, observedAt: null },
-              "a member with one server, and a token granted a role on it, read what the admin reads",
-            );
-            const { status: raw } = yield* as(Schema.Struct({ status: Loose }))(seen.json);
-            assert.deepStrictEqual(
-              Object.keys(raw).toSorted(),
-              ["checkedAt", "degraded", "engineUp", "gatewayUp", "headroom", "observedAt"],
-              "no check's title, finding or fix, no organisation",
-            );
-            const text = yield* jsonText(raw);
-            assert.notInclude(text, "/", "no path");
-          }
-          yield* answersProblem(send("/v1/node/status"), 401);
-          for (const { secret } of [bare, adminBare]) {
-            yield* answersProblem(send("/v1/node/status", { bearer: secret }), 403);
-          }
+      const admin = yield* statusAs({ cookie });
+      assert.deepInclude(admin.status, { engineUp: true, gatewayUp: true, degraded: false });
+      assert.deepInclude(
+        admin.status.headroom,
+        { cpuMillis: 4000, memoryMiB: 4096 },
+        "6 CPUs and 6000 MiB free are told as the doubling step below them, never to the unit",
+      );
+      assert.include(
+        Arr.map(Arr.range(0, 30), (power) => 1024 * 2 ** power),
+        admin.status.headroom.diskMiB,
+      );
+      for (const who of [{ cookie: bob }, { bearer: token.secret }]) {
+        const seen = yield* statusAs(who);
+        assert.deepStrictEqual(
+          { ...seen.status, observedAt: null },
+          { ...admin.status, observedAt: null },
+          "a member with one server, and a token granted a role on it, read what the admin reads",
+        );
+        const { status: raw } = yield* as(Schema.Struct({ status: Loose }))(seen.json);
+        assert.deepStrictEqual(
+          Object.keys(raw).toSorted(),
+          ["checkedAt", "degraded", "engineUp", "gatewayUp", "headroom", "observedAt"],
+          "no check's title, finding or fix, no organisation",
+        );
+        const text = yield* jsonText(raw);
+        assert.notInclude(text, "/", "no path");
+      }
+      yield* answersProblem(send("/v1/node/status"), 401);
+      for (const { secret } of [bare, adminBare]) {
+        yield* answersProblem(send("/v1/node/status", { bearer: secret }), 403);
+      }
 
-          yield* TestLifecycle.engineDown;
-          const down = yield* statusAs({ bearer: token.secret });
-          assert.deepInclude(down.status, { engineUp: false, gatewayUp: true, degraded: true });
-          assert.deepInclude(down.status.headroom, { cpuMillis: null, memoryMiB: null });
+      yield* TestLifecycle.engineDown;
+      const down = yield* statusAs({ bearer: token.secret });
+      assert.deepInclude(down.status, { engineUp: false, gatewayUp: true, degraded: true });
+      assert.deepInclude(down.status.headroom, { cpuMillis: null, memoryMiB: null });
 
-          yield* answers(
-            send(`/v1/memberships/${membership.id}`, { method: "DELETE", cookie }),
-            204,
-          );
-          const outside = yield* signIn(send, "bob");
-          yield* answersProblem(send("/v1/node/status", { cookie: outside }), 403);
-          yield* answersProblem(send("/v1/node/status", { bearer: token.secret }), 403);
-        }),
-      ),
+      yield* answers(send.delete(`/v1/memberships/${membership.id}`, cookie), 204);
+      const outside = yield* signIn(send, "bob");
+      yield* answersProblem(send.get("/v1/node/status", outside), 403);
+      yield* answersProblem(send("/v1/node/status", { bearer: token.secret }), 403);
+    }),
   );
 });
 

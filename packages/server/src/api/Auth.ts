@@ -29,6 +29,7 @@ import * as Rows from "#store/Rows.ts";
 import { LoginThrottle } from "#system/LoginThrottle.ts";
 import { Pairings } from "#system/Pairings.ts";
 
+import { call, snapshot } from "./Callers.ts";
 import { type Known, problems, problemsThrottled } from "./ProblemMap.ts";
 
 const isTooManyRequests = Schema.is(Errors.TooManyRequests);
@@ -223,17 +224,9 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
             return me;
           }),
         )
-        .handle("listSessions", () =>
-          Effect.flatMap(CurrentPrincipal, (principal) =>
-            problems(authenticator.listSessions(principal)).pipe(
-              Effect.map(({ cursor, value }) => ({ cursor, sessions: value })),
-            ),
-          ),
-        )
+        .handle("listSessions", () => snapshot("sessions", authenticator.listSessions))
         .handle("revokeSession", ({ params }) =>
-          Effect.flatMap(CurrentPrincipal, (principal) =>
-            problems(authenticator.revokeSession(principal, params.sessionId)),
-          ),
+          call(authenticator.revokeSession, params.sessionId),
         )
         .handle("acceptInvite", ({ payload }) =>
           Effect.flatMap(CurrentPrincipal, (principal) =>

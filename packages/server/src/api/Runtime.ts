@@ -14,11 +14,11 @@ import { UnitChanges } from "#lifecycle/UnitChanges.ts";
 import { UnitReconciler } from "#lifecycle/UnitReconciler.ts";
 import { BudgetUsage } from "#ops/BudgetUsage.ts";
 
-import { asCaller } from "./Callers.ts";
+import { asCaller, call, snapshot } from "./Callers.ts";
 import { lineOf } from "./Console.ts";
 import * as EngineGate from "./EngineGate.ts";
 import { DEFAULT_PAGE_LIMIT } from "./Operations.ts";
-import { type Known, concealed, problems, problemsOnEngine } from "./ProblemMap.ts";
+import { type Known, concealed, problemsOnEngine } from "./ProblemMap.ts";
 
 const RUN_LOG_LIMIT = 1000;
 
@@ -128,69 +128,52 @@ export const layer = HttpApiBuilder.group(
       .handle("runUpdate", recipeRun("update"))
       .handle("runReinstall", recipeRun("reinstall"))
       .handle("cancelUnitWait", ({ params }) =>
-        asCaller((principal) =>
-          problems(
-            Effect.flatMap(reconciler.cancelWait(principal, params.unitId), () =>
-              resultOf(params.unitId, "cancel_wait"),
-            ),
-          ).pipe(concealed(params.unitId)),
-        ),
+        call((principal) =>
+          Effect.flatMap(reconciler.cancelWait(principal, params.unitId), () =>
+            resultOf(params.unitId, "cancel_wait"),
+          ),
+        ).pipe(concealed(params.unitId)),
       )
       .handle("getUnitMetrics", ({ params, query }) =>
-        asCaller((principal) =>
-          problems(
-            metrics.readMetrics(principal, params.unitId, {
-              sinceMs: query.since === undefined ? undefined : DateTime.toEpochMillis(query.since),
-            }),
-          ).pipe(
-            Effect.map(({ cursor, value }) => ({
-              cursor,
-              metrics: {
-                unitId: params.unitId,
-                samples: Arr.map(value.samples, (sample) => ({
-                  ...sample,
-                  sampledAt: DateTime.makeUnsafe(sample.sampledAt),
-                })),
-                rollups: Arr.map(value.rollups, (rollup) => ({
-                  ...rollup,
-                  bucket: DateTime.makeUnsafe(rollup.bucket),
-                })),
-              },
-            })),
-            concealed(params.unitId),
-          ),
+        call(metrics.readMetrics, params.unitId, {
+          sinceMs: query.since === undefined ? undefined : DateTime.toEpochMillis(query.since),
+        }).pipe(
+          Effect.map(({ cursor, value }) => ({
+            cursor,
+            metrics: {
+              unitId: params.unitId,
+              samples: Arr.map(value.samples, (sample) => ({
+                ...sample,
+                sampledAt: DateTime.makeUnsafe(sample.sampledAt),
+              })),
+              rollups: Arr.map(value.rollups, (rollup) => ({
+                ...rollup,
+                bucket: DateTime.makeUnsafe(rollup.bucket),
+              })),
+            },
+          })),
+          concealed(params.unitId),
         ),
       )
       .handle("listUnitRuns", ({ params, query }) =>
-        asCaller((principal) =>
-          problems(
-            runs.list(principal, params.unitId, {
-              before: query.before,
-              limit: query.limit ?? DEFAULT_PAGE_LIMIT,
-            }),
-          ).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, ...value })),
-            concealed(params.unitId),
-          ),
+        call(runs.list, params.unitId, {
+          before: query.before,
+          limit: query.limit ?? DEFAULT_PAGE_LIMIT,
+        }).pipe(
+          Effect.map(({ cursor, value }) => ({ cursor, ...value })),
+          concealed(params.unitId),
         ),
       )
       .handle("readRunLogs", ({ params, query }) =>
-        asCaller((principal) =>
-          problems(runs.logRange(principal, params.unitId, params.runId)).pipe(
-            Effect.flatMap(({ value }) =>
-              runLogs(params.unitId, value, query.limit ?? RUN_LOG_LIMIT),
-            ),
-            concealed(params.unitId),
+        call(runs.logRange, params.unitId, params.runId).pipe(
+          Effect.flatMap(({ value }) =>
+            runLogs(params.unitId, value, query.limit ?? RUN_LOG_LIMIT),
           ),
+          concealed(params.unitId),
         ),
       )
       .handle("getOrganisationUsage", ({ params }) =>
-        asCaller((principal) =>
-          problems(usage.read(principal, params.orgId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, usage: value })),
-            concealed(params.orgId),
-          ),
-        ),
+        snapshot("usage", usage.read, params.orgId).pipe(concealed(params.orgId)),
       )
       .handle("recheckNodeHealth", () =>
         // Bypasses EngineGate so a caller with Node full can recheck health even when the engine is rootless.

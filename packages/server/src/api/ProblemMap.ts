@@ -71,7 +71,7 @@ export type Known =
   | StoreErrors.SecretNotFound
   | SqlError.SqlError;
 
-export type Problem =
+type Problem =
   | Errors.Unauthenticated
   | Errors.Forbidden
   | Errors.NotFound
@@ -235,10 +235,12 @@ const problemOf = (error: Known): Problem | Outage | undefined =>
     SqlError: defect,
   });
 
-const failAllowing = <O extends Outage["_tag"]>(...declared: ReadonlyArray<O>) => {
+const allowing = <O extends Outage["_tag"]>(...declared: ReadonlyArray<O>) => {
   const isDeclared = (outage: Outage): outage is Extract<Outage, { readonly _tag: O }> =>
     Arr.some(declared, (tag) => tag === outage._tag);
-  return (error: Known): Effect.Effect<never, Problem | Extract<Outage, { readonly _tag: O }>> => {
+  const fail = (
+    error: Known,
+  ): Effect.Effect<never, Problem | Extract<Outage, { readonly _tag: O }>> => {
     const problem = problemOf(error);
     if (problem === undefined) return Effect.die(error);
     if (!isOutage(problem)) return Effect.fail(problem);
@@ -252,42 +254,14 @@ const failAllowing = <O extends Outage["_tag"]>(...declared: ReadonlyArray<O>) =
       Effect.fail(problem),
     );
   };
+  return <A, E extends Known, R>(effect: Effect.Effect<A, E, R>) => Effect.catch(effect, fail);
 };
 
-const failWith = failAllowing<never>();
-
-const failWithEngine = failAllowing("EngineOffline");
-
-const failWithUpstream = failAllowing("Unavailable");
-
-export const problems = <A, E extends Known, R>(
-  effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, Problem, R> => Effect.catch(effect, (error: Known) => failWith(error));
-
-export const problemsUpstream = <A, E extends Known, R>(
-  effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, Problem | Errors.Unavailable, R> =>
-  Effect.catch(effect, (error: Known) => failWithUpstream(error));
-
-const failWithThrottle = failAllowing("TooManyRequests");
-
-export const problemsThrottled = <A, E extends Known, R>(
-  effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, Problem | Errors.TooManyRequests, R> =>
-  Effect.catch(effect, (error: Known) => failWithThrottle(error));
-
-const failWithUpload = failAllowing("PayloadTooLarge");
-
-/** For a streamed upload: the usual problems, plus 413 for a body too large. */
-export const problemsOnUpload = <A, E extends Known, R>(
-  effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, Problem | Errors.PayloadTooLarge, R> =>
-  Effect.catch(effect, (error: Known) => failWithUpload(error));
-
-export const problemsOnEngine = <A, E extends Known, R>(
-  effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, Problem | Errors.EngineOffline, R> =>
-  Effect.catch(effect, (error: Known) => failWithEngine(error));
+export const problems = allowing<never>();
+export const problemsUpstream = allowing("Unavailable");
+export const problemsThrottled = allowing("TooManyRequests");
+export const problemsOnUpload = allowing("PayloadTooLarge");
+export const problemsOnEngine = allowing("EngineOffline");
 
 /**
  * Rewrites any `NotFound` problem to reference `id` so hidden resources look identical to

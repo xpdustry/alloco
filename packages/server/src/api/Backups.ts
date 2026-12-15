@@ -1,5 +1,4 @@
 import { Api, type Backups as Wire, type Ids } from "@alloco/contract";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import { HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
@@ -10,14 +9,10 @@ import { BackupPolicies } from "#lifecycle/BackupPolicies.ts";
 import { Backups } from "#lifecycle/Backups.ts";
 import { Conflict, Invalid } from "#store/Errors.ts";
 
-import { asCaller } from "./Callers.ts";
+import { asCaller, call, snapshot } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";
 import { referenced } from "./Named.ts";
-import { concealed, problems, problemsOnUpload, problemsUpstream } from "./ProblemMap.ts";
-
-type Record = Effect.Success<ReturnType<Backups["Service"]["get"]>>["value"];
-
-const backupOf = (backup: Record): Wire.Backup => backup;
+import { concealed, problemsOnUpload, problemsUpstream } from "./ProblemMap.ts";
 
 const accepted = (operationId: Ids.OperationId): Wire.OperationAccepted => ({ operationId });
 
@@ -53,65 +48,44 @@ export const layer = HttpApiBuilder.group(
 
     return handlers
       .handle("listBackupPolicies", ({ params }) =>
-        asCaller((principal) =>
-          problems(policies.list(principal, params.orgId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, policies: value })),
-          ),
-        ),
+        snapshot("policies", policies.list, params.orgId),
       )
       .handle("createBackupPolicy", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(
-            Effect.andThen(
-              authorizer.sees(principal, [
-                { id: params.orgId },
-                ...referenced("backups.createBackupPolicy", { body: payload }),
-              ]),
-              policies.create(principal, params.orgId, payload),
-            ),
+        call((principal) =>
+          Effect.andThen(
+            authorizer.sees(principal, [
+              { id: params.orgId },
+              ...referenced("backups.createBackupPolicy", { body: payload }),
+            ]),
+            policies.create(principal, params.orgId, payload),
           ),
         ),
       )
       .handle("updateBackupPolicy", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(
-            Effect.andThen(
-              authorizer.sees(principal, [
-                { id: params.policyId },
-                ...referenced("backups.updateBackupPolicy", { body: payload }),
-              ]),
-              policies.update(principal, params.policyId, payload),
-            ),
-          ).pipe(concealed(params.policyId)),
-        ),
+        call((principal) =>
+          Effect.andThen(
+            authorizer.sees(principal, [
+              { id: params.policyId },
+              ...referenced("backups.updateBackupPolicy", { body: payload }),
+            ]),
+            policies.update(principal, params.policyId, payload),
+          ),
+        ).pipe(concealed(params.policyId)),
       )
       .handle("deleteBackupPolicy", ({ params, query }) =>
-        asCaller((principal) =>
-          problems(
-            Effect.andThen(
-              authorizer.sees(principal, [
-                { id: params.policyId },
-                ...referenced("backups.deleteBackupPolicy", { query }),
-              ]),
-              policies.delete(principal, params.policyId, query.replacement ?? null),
-            ).pipe(Effect.asVoid),
-          ).pipe(concealed(params.policyId)),
-        ),
+        call((principal) =>
+          Effect.andThen(
+            authorizer.sees(principal, [
+              { id: params.policyId },
+              ...referenced("backups.deleteBackupPolicy", { query }),
+            ]),
+            policies.delete(principal, params.policyId, query.replacement ?? null),
+          ).pipe(Effect.asVoid),
+        ).pipe(concealed(params.policyId)),
       )
-      .handle("listBackups", ({ params }) =>
-        asCaller((principal) =>
-          problems(backups.list(principal, params.projectId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, backups: Arr.map(value, backupOf) })),
-          ),
-        ),
-      )
+      .handle("listBackups", ({ params }) => snapshot("backups", backups.list, params.projectId))
       .handle("getBackup", ({ params }) =>
-        asCaller((principal) =>
-          problems(backups.get(principal, params.backupId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, backup: backupOf(value) })),
-            concealed(params.backupId),
-          ),
-        ),
+        snapshot("backup", backups.get, params.backupId).pipe(concealed(params.backupId)),
       )
       .handle("deleteBackup", ({ params }) =>
         asCaller((principal) =>
@@ -159,7 +133,7 @@ export const layer = HttpApiBuilder.group(
                 body: Stream.mapError(request.stream, brokenOff),
               }),
             ),
-          ).pipe(Effect.map(backupOf), concealed(params.volumeId)),
+          ).pipe(concealed(params.volumeId)),
         ),
       )
       .handle("restoreBackup", ({ params, payload }) =>

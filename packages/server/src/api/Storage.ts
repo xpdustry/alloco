@@ -10,9 +10,9 @@ import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import type { VolumeRecord } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/Volumes.ts";
 
-import { asCaller } from "./Callers.ts";
+import { asCaller, call, snapshot } from "./Callers.ts";
 import { referenced } from "./Named.ts";
-import { concealed, type Known, problems, problemsOnEngine } from "./ProblemMap.ts";
+import { concealed, type Known, problemsOnEngine } from "./ProblemMap.ts";
 
 const volumeOf = (volume: VolumeRecord): Runtime.Volume => ({
   id: volume.id,
@@ -55,30 +55,23 @@ export const layer = HttpApiBuilder.group(
     const changeVolume = <E extends Known, R>(
       id: Ids.VolumeId,
       change: (principal: Principal) => Effect.Effect<VolumeRecord, E, R>,
-    ) =>
-      asCaller((principal) =>
-        problems(Effect.map(change(principal), volumeOf)).pipe(concealed(id)),
-      );
+    ) => call((principal) => Effect.map(change(principal), volumeOf)).pipe(concealed(id));
 
     return handlers
       .handle("listVolumes", ({ params }) =>
-        asCaller((principal) =>
-          problems(volumes.list(principal, params.projectId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, volumes: Arr.map(value, volumeOf) })),
-          ),
+        call(volumes.list, params.projectId).pipe(
+          Effect.map(({ cursor, value }) => ({ cursor, volumes: Arr.map(value, volumeOf) })),
         ),
       )
       .handle("createVolume", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(Effect.map(volumes.create(principal, params.projectId, payload), volumeOf)),
+        call((principal) =>
+          Effect.map(volumes.create(principal, params.projectId, payload), volumeOf),
         ),
       )
       .handle("getVolume", ({ params }) =>
-        asCaller((principal) =>
-          problems(volumes.get(principal, params.volumeId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, volume: volumeOf(value) })),
-            concealed(params.volumeId),
-          ),
+        call(volumes.get, params.volumeId).pipe(
+          Effect.map(({ cursor, value }) => ({ cursor, volume: volumeOf(value) })),
+          concealed(params.volumeId),
         ),
       )
       .handle("updateVolumeCap", ({ params, payload }) =>
@@ -111,72 +104,48 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("getVolumeUsage", ({ params }) =>
-        asCaller((principal) =>
-          problems(
-            // Check visibility first via zipWith before running host disk I/O.
-            Effect.zipWith(
-              volumes.get(principal, params.volumeId),
-              volumes.measureUsage(params.volumeId),
-              ({ cursor }, usage) => ({
-                cursor,
-                usage: {
-                  volumeId: usage.volumeId,
-                  bytesUsed: usage.bytesUsed,
-                  inodesUsed: usage.inodesUsed,
-                  capBytes: usage.capBytes,
-                  source: usage.source,
-                  ...(usage.unmeasured === undefined ? {} : { unmeasured: usage.unmeasured }),
-                },
-              }),
-            ),
-          ).pipe(concealed(params.volumeId)),
-        ),
+        call((principal) =>
+          // Check visibility first via zipWith before running host disk I/O.
+          Effect.zipWith(
+            volumes.get(principal, params.volumeId),
+            volumes.measureUsage(params.volumeId),
+            ({ cursor }, usage) => ({
+              cursor,
+              usage: {
+                volumeId: usage.volumeId,
+                bytesUsed: usage.bytesUsed,
+                inodesUsed: usage.inodesUsed,
+                capBytes: usage.capBytes,
+                source: usage.source,
+                ...(usage.unmeasured === undefined ? {} : { unmeasured: usage.unmeasured }),
+              },
+            }),
+          ),
+        ).pipe(concealed(params.volumeId)),
       )
       .handle("listManagedFiles", ({ params }) =>
-        asCaller((principal) =>
-          problems(files.list(principal, params.unitId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, files: value })),
-            concealed(params.unitId),
-          ),
-        ),
+        snapshot("files", files.list, params.unitId).pipe(concealed(params.unitId)),
       )
       .handle("createManagedFile", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(files.create(principal, params.unitId, payload)).pipe(concealed(params.unitId)),
-        ),
+        call(files.create, params.unitId, payload).pipe(concealed(params.unitId)),
       )
       .handle("updateManagedFile", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(files.update(principal, params.unitId, params.fileId, payload)).pipe(
-            concealed(params.fileId),
-          ),
-        ),
+        call(files.update, params.unitId, params.fileId, payload).pipe(concealed(params.fileId)),
       )
       .handle("deleteManagedFile", ({ params, query }) =>
-        asCaller((principal) =>
-          problems(files.delete(principal, params.unitId, params.fileId, query.revision)).pipe(
-            concealed(params.fileId),
-          ),
+        call(files.delete, params.unitId, params.fileId, query.revision).pipe(
+          concealed(params.fileId),
         ),
       )
       .handle("listKeyPatches", ({ params }) =>
-        asCaller((principal) =>
-          problems(patches.list(principal, params.unitId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, patches: value })),
-            concealed(params.unitId),
-          ),
-        ),
+        snapshot("patches", patches.list, params.unitId).pipe(concealed(params.unitId)),
       )
       .handle("setKeyPatch", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(patches.set(principal, params.unitId, payload)).pipe(concealed(params.unitId)),
-        ),
+        call(patches.set, params.unitId, payload).pipe(concealed(params.unitId)),
       )
       .handle("deleteKeyPatch", ({ params, query }) =>
-        asCaller((principal) =>
-          problems(patches.delete(principal, params.unitId, query.target, query.revision)).pipe(
-            concealed(params.unitId),
-          ),
+        call(patches.delete, params.unitId, query.target, query.revision).pipe(
+          concealed(params.unitId),
         ),
       );
   }),

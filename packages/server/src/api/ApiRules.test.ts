@@ -10,7 +10,6 @@ import * as Exit from "effect/Exit";
 import { HttpServerResponse } from "effect/http";
 import * as Schema from "effect/Schema";
 
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import { FilesOverDiskLimit } from "#storage/Errors.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { LoginThrottled } from "#system/Errors.ts";
@@ -19,12 +18,12 @@ import { problems } from "./ProblemMap.ts";
 import { normalizeProblem } from "./Security.ts";
 import {
   answersProblem,
-  asAdmin,
   elsewhere,
-  harness,
   inviteBob,
-  seeded,
   signIn,
+  withAdmin,
+  withApi,
+  withSeed,
 } from "./TestHttp.ts";
 
 const decoder = new TextDecoder();
@@ -43,64 +42,58 @@ const directivesOf = (policy: string | undefined) =>
   );
 
 layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
-  it.effect("lets a page run only its own script and style, framed by no one", () =>
-    TestLifecycle.world(() =>
-      Effect.gen(function* () {
-        const { send } = yield* harness;
-        const health = yield* send("/v1/healthz");
-        const { "connect-src": connect, ...fixed } = directivesOf(
-          health.headers["content-security-policy"],
-        );
-        assert.deepStrictEqual(fixed, {
-          "default-src": "'none'",
-          "script-src": "'self'",
-          "style-src": "'self'",
-          "style-src-attr": "'unsafe-inline'",
-          "img-src": "'self' data:",
-          "font-src": "'self'",
-          "manifest-src": "'self'",
-          "base-uri": "'none'",
-          "form-action": "'self'",
-          "frame-ancestors": "'none'",
-        });
-        assert.match(connect ?? "", /^'self'( ws:\/\/\S+)*$/u);
-      }),
-    ),
+  it.effect(
+    "lets a page run only its own script and style, framed by no one",
+    withApi(function* ({ send }) {
+      const health = yield* send("/v1/healthz");
+      const { "connect-src": connect, ...fixed } = directivesOf(
+        health.headers["content-security-policy"],
+      );
+      assert.deepStrictEqual(fixed, {
+        "default-src": "'none'",
+        "script-src": "'self'",
+        "style-src": "'self'",
+        "style-src-attr": "'unsafe-inline'",
+        "img-src": "'self' data:",
+        "font-src": "'self'",
+        "manifest-src": "'self'",
+        "base-uri": "'none'",
+        "form-action": "'self'",
+        "frame-ancestors": "'none'",
+      });
+      assert.match(connect ?? "", /^'self'( ws:\/\/\S+)*$/u);
+    }),
   );
 
-  it.effect("judges a request sending any Authorization by it alone, on routes and streams", () =>
-    TestLifecycle.world(({ org }) =>
-      Effect.gen(function* () {
-        const { send, cookie } = yield* asAdmin;
-        const basic = { cookie, headers: { authorization: "Basic YWRhOmFkYQ==" } };
-        const answered = yield* Effect.forEach(
-          ["/v1/me", `/v1/events?scope=org:${org}`],
-          (path) => Effect.map(send(path, basic), (sent) => sent.status),
-          { concurrency: 1 },
-        );
-        assert.deepStrictEqual(answered, [401, 401]);
-      }),
-    ),
+  it.effect(
+    "judges a request sending any Authorization by it alone, on routes and streams",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      const basic = { cookie, headers: { authorization: "Basic YWRhOmFkYQ==" } };
+      const answered = yield* Effect.forEach(
+        ["/v1/me", `/v1/events?scope=org:${org}`],
+        (path) => Effect.map(send(path, basic), (sent) => sent.status),
+        { concurrency: 1 },
+      );
+      assert.deepStrictEqual(answered, [401, 401]);
+    }),
   );
 
-  it.effect("tells a stranger a project does not exist before reading what it was sent", () =>
-    TestLifecycle.world(({ org }) =>
-      Effect.gen(function* () {
-        const { send, cookie, project } = yield* seeded(org);
-        const away = yield* elsewhere(send, cookie);
-        yield* inviteBob(send, cookie, Access.orgScope(away.org.id), Access.OWNER_ROLE_ID);
-        const bob = yield* signIn(send, "bob");
-        // A start with nothing to start: what the project's own members are told is invalid.
-        yield* answersProblem(
-          send(`/v1/projects/${project.id}/units`, {
-            method: "POST",
-            cookie: bob,
-            json: { name: "probe", kind: "game", start: true },
-          }),
-          404,
-        );
-      }),
-    ),
+  it.effect(
+    "tells a stranger a project does not exist before reading what it was sent",
+    withSeed(function* ({ send, cookie, project }) {
+      const away = yield* elsewhere(send, cookie);
+      yield* inviteBob(send, cookie, Access.orgScope(away.org.id), Access.OWNER_ROLE_ID);
+      const bob = yield* signIn(send, "bob");
+      // A start with nothing to start: what the project's own members are told is invalid.
+      yield* answersProblem(
+        send.post(`/v1/projects/${project.id}/units`, bob, {
+          name: "probe",
+          kind: "game",
+          start: true,
+        }),
+        404,
+      );
+    }),
   );
 });
 

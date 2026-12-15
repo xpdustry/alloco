@@ -18,19 +18,17 @@ import * as Router from "./Router.ts";
 import {
   answersProblem,
   as,
+  bodyAs,
   harnessOf,
   inviteBob,
   refused,
   ROUTER_OPTIONS,
   seed,
-  seeded,
   signIn,
+  withSeed,
 } from "./TestHttp.ts";
 
-const decodeList = as(Wire.BuildList);
-const decodeSnapshot = as(Wire.BuildSnapshot);
 const decodeBuild = as(Wire.Build);
-const decodeLog = as(Wire.BuildLog);
 const decodeAccepted = as(Wire.BuildAccepted);
 
 const SOURCE = { repository: REPOSITORY, ref: "main" };
@@ -60,116 +58,100 @@ const runner = (accepted: Wire.BuildAccepted) =>
   ).pipe(Layer.provide(Builds.layer));
 
 layer(TestStore.platform, { buildPerTest: true })("build routes", (it) => {
-  it.effect("lists, reads, logs and cancels a project's builds, replaying a keyed cancel", () =>
-    TestLifecycle.world(({ org }) =>
-      Effect.gen(function* () {
-        const { send, cookie, project } = yield* seeded(org);
-        const running = yield* built(project.id);
-        const done = yield* built(project.id, "succeeded");
+  it.effect(
+    "lists, reads, logs and cancels a project's builds, replaying a keyed cancel",
+    withSeed(function* ({ send, cookie, project }) {
+      const running = yield* built(project.id);
+      const done = yield* built(project.id, "succeeded");
 
-        const listed = yield* send(`/v1/projects/${project.id}/builds`, { cookie }).pipe(
-          Effect.flatMap((sent) => decodeList(sent.json)),
-        );
-        assert.deepStrictEqual(
-          Arr.map(listed.builds, (build) => [build.id, build.state, build.imageAvailable]),
-          [
-            [done, "succeeded", true],
-            [running, "running", false],
-          ],
-        );
-        const read = yield* send(`/v1/builds/${done}`, { cookie }).pipe(
-          Effect.flatMap((sent) => decodeSnapshot(sent.json)),
-        );
-        assert.deepInclude(read.build, {
-          projectId: project.id,
-          repository: REPOSITORY,
-          ref: "main",
-          commit: "a".repeat(40),
-          imageBytes: 1024,
-        });
-        const log = yield* send(`/v1/builds/${done}/log?after=3`, { cookie }).pipe(
-          Effect.flatMap((sent) => decodeLog(sent.json)),
-        );
-        assert.deepStrictEqual(log, {
-          entries: [],
-          next: 3,
-          done: true,
-          epoch: "journal",
-          reset: false,
-        });
-        const live = yield* send(`/v1/builds/${running}/log`, { cookie }).pipe(
-          Effect.flatMap((sent) => decodeLog(sent.json)),
-        );
-        assert.deepStrictEqual(live, {
-          entries: [],
-          next: 0,
-          done: false,
-          epoch: "journal",
-          reset: false,
-        });
-        const restarted = yield* send(`/v1/builds/${done}/log?after=3&epoch=live-gone`, {
-          cookie,
-        }).pipe(Effect.flatMap((sent) => decodeLog(sent.json)));
-        assert.deepInclude(restarted, { next: 0, epoch: "journal", reset: true });
-        yield* answersProblem(send(`/v1/builds/${done}/log?after=-1`, { cookie }), 400);
+      const listed = yield* send
+        .get(`/v1/projects/${project.id}/builds`, cookie)
+        .pipe(bodyAs(Wire.BuildList));
+      assert.deepStrictEqual(
+        Arr.map(listed.builds, (build) => [build.id, build.state, build.imageAvailable]),
+        [
+          [done, "succeeded", true],
+          [running, "running", false],
+        ],
+      );
+      const read = yield* send.get(`/v1/builds/${done}`, cookie).pipe(bodyAs(Wire.BuildSnapshot));
+      assert.deepInclude(read.build, {
+        projectId: project.id,
+        repository: REPOSITORY,
+        ref: "main",
+        commit: "a".repeat(40),
+        imageBytes: 1024,
+      });
+      const log = yield* send
+        .get(`/v1/builds/${done}/log?after=3`, cookie)
+        .pipe(bodyAs(Wire.BuildLog));
+      assert.deepStrictEqual(log, {
+        entries: [],
+        next: 3,
+        done: true,
+        epoch: "journal",
+        reset: false,
+      });
+      const live = yield* send.get(`/v1/builds/${running}/log`, cookie).pipe(bodyAs(Wire.BuildLog));
+      assert.deepStrictEqual(live, {
+        entries: [],
+        next: 0,
+        done: false,
+        epoch: "journal",
+        reset: false,
+      });
+      const restarted = yield* send
+        .get(`/v1/builds/${done}/log?after=3&epoch=live-gone`, cookie)
+        .pipe(bodyAs(Wire.BuildLog));
+      assert.deepInclude(restarted, { next: 0, epoch: "journal", reset: true });
+      yield* answersProblem(send.get(`/v1/builds/${done}/log?after=-1`, cookie), 400);
 
-        const cancel = (id: Ids.BuildId) =>
-          send(`/v1/builds/${id}/cancel`, { method: "POST", cookie });
-        const cancelled = yield* cancel(running);
-        assert.strictEqual(cancelled.status, 200);
-        const first = yield* decodeBuild(cancelled.json);
-        assert.strictEqual(first.id, running);
-        const repeated = yield* cancel(running);
-        assert.strictEqual(repeated.status, 200);
-        const again = yield* decodeBuild(repeated.json);
-        assert.strictEqual(again.id, running);
-        const finished = yield* send(`/v1/builds/${done}/cancel`, { method: "POST", cookie });
-        assert.strictEqual(finished.status, 200);
-        const ended = yield* decodeBuild(finished.json);
-        assert.deepInclude(ended, { id: done, state: "succeeded" });
-      }),
-    ),
+      const cancel = (id: Ids.BuildId) => send.post(`/v1/builds/${id}/cancel`, cookie);
+      const cancelled = yield* cancel(running);
+      assert.strictEqual(cancelled.status, 200);
+      const first = yield* decodeBuild(cancelled.json);
+      assert.strictEqual(first.id, running);
+      const repeated = yield* cancel(running);
+      assert.strictEqual(repeated.status, 200);
+      const again = yield* decodeBuild(repeated.json);
+      assert.strictEqual(again.id, running);
+      const finished = yield* send.post(`/v1/builds/${done}/cancel`, cookie);
+      assert.strictEqual(finished.status, 200);
+      const ended = yield* decodeBuild(finished.json);
+      assert.deepInclude(ended, { id: done, state: "succeeded" });
+    }),
   );
 
-  it.effect("checks a build's source, then refuses it on a node without BuildKit", () =>
-    TestLifecycle.world(({ org }) =>
-      Effect.gen(function* () {
-        const { send, cookie, project } = yield* seeded(org);
-        const create = (json: object) =>
-          send(`/v1/projects/${project.id}/builds`, { method: "POST", cookie, json });
+  it.effect(
+    "checks a build's source, then refuses it on a node without BuildKit",
+    withSeed(function* ({ send, cookie, project }, { org }) {
+      const create = (json: object) => send.post(`/v1/projects/${project.id}/builds`, cookie, json);
 
-        yield* (yield* FakeBuildKitControl).setProbe({
-          usable: false,
-          detail: "No BuildKit in this test.",
-        });
-        yield* (yield* BuildKit).probe;
-        const disabled = yield* refused(create(SOURCE), 409);
-        assert.strictEqual(disabled.code, "builds_disabled");
-        const internal = yield* refused(
-          create({ repository: "https://10.0.0.1/acme/app", ref: "main" }),
-          422,
-        );
-        assert.strictEqual(internal.code, "invalid_build_source");
-        const stranger = yield* refused(
-          create({ ...SOURCE, integrationId: `int_${"0".repeat(26)}` }),
-          422,
-        );
-        assert.strictEqual(stranger.code, "invalid_build_source");
-        yield* answersProblem(
-          create({ repository: "http://github.com/acme/app", ref: "main" }),
-          400,
-        );
-        yield* answersProblem(create({ ...SOURCE, context: "../up" }), 400);
-        yield* answersProblem(create({ ...SOURCE, dockerfile: "x\n/../../../../etc/passwd" }), 400);
+      yield* (yield* FakeBuildKitControl).setProbe({
+        usable: false,
+        detail: "No BuildKit in this test.",
+      });
+      yield* (yield* BuildKit).probe;
+      const disabled = yield* refused(create(SOURCE), 409);
+      assert.strictEqual(disabled.code, "builds_disabled");
+      const internal = yield* refused(
+        create({ repository: "https://10.0.0.1/acme/app", ref: "main" }),
+        422,
+      );
+      assert.strictEqual(internal.code, "invalid_build_source");
+      const stranger = yield* refused(
+        create({ ...SOURCE, integrationId: `int_${"0".repeat(26)}` }),
+        422,
+      );
+      assert.strictEqual(stranger.code, "invalid_build_source");
+      yield* answersProblem(create({ repository: "http://github.com/acme/app", ref: "main" }), 400);
+      yield* answersProblem(create({ ...SOURCE, context: "../up" }), 400);
+      yield* answersProblem(create({ ...SOURCE, dockerfile: "x\n/../../../../etc/passwd" }), 400);
 
-        yield* inviteBob(send, cookie, Access.orgScope(org));
-        const bob = yield* signIn(send, "bob");
-        yield* answersProblem(
-          send(`/v1/projects/${project.id}/builds`, { method: "POST", cookie: bob, json: SOURCE }),
-          403,
-        );
-      }),
-    ),
+      yield* inviteBob(send, cookie, Access.orgScope(org));
+      const bob = yield* signIn(send, "bob");
+      yield* answersProblem(send.post(`/v1/projects/${project.id}/builds`, bob, SOURCE), 403);
+    }),
   );
 
   describe("on a node that runs builds", () => {
@@ -190,11 +172,7 @@ layer(TestStore.platform, { buildPerTest: true })("build routes", (it) => {
           const cookie = yield* signIn(send);
           const { project } = yield* seed(send, cookie, org);
           const create = (ref: string) =>
-            send(`/v1/projects/${project.id}/builds`, {
-              method: "POST",
-              cookie,
-              json: { ...SOURCE, ref },
-            });
+            send.post(`/v1/projects/${project.id}/builds`, cookie, { ...SOURCE, ref });
 
           const accepted = yield* create("main");
           assert.strictEqual(accepted.status, 202);

@@ -27,6 +27,7 @@ import { Authorizer } from "#access/Authorizer.ts";
 import { ADMIN } from "#access/TestAccess.ts";
 import * as Builds from "#builds/Builds.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
+import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as UnitChanges from "#lifecycle/UnitChanges.ts";
 import { Logger } from "#observability/Logger.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
@@ -46,8 +47,14 @@ export const as =
   (input: unknown) =>
     Schema.decodeUnknownEffect(schema)(input).pipe(Effect.orDie);
 
-export const asUnit = (json: unknown) =>
-  Effect.map(as(Catalog.UnitChange)(json), (change) => change.unit);
+export const bodyAs = <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S) =>
+  Effect.flatMap((sent: Sent) => as(schema)(sent.json));
+
+export const asUnit = <E, R>(call: Effect.Effect<Sent, E, R>) =>
+  call.pipe(
+    bodyAs(Catalog.UnitChange),
+    Effect.map((change) => change.unit),
+  );
 
 export const Problem = Schema.Struct({
   type: Schema.String,
@@ -227,7 +234,18 @@ export const harnessOf = Effect.fn("Api.harnessOf")(function* <E, R, DA, DE, DR>
     return { sent, client: undefined };
   });
 
-  return { send, connect, broker, logged: Ref.get(logged) };
+  // Shortcuts for the cookie requests most tests make. Keep send(path, options) for raw requests.
+  const http = Object.assign(send, {
+    get: (path: string, cookie: string) => send(path, { cookie }),
+    post: (path: string, cookie: string, json?: unknown) =>
+      send(path, { method: "POST", cookie, json }),
+    put: (path: string, cookie: string, json: unknown) =>
+      send(path, { method: "PUT", cookie, json }),
+    patch: (path: string, cookie: string, json: unknown) =>
+      send(path, { method: "PATCH", cookie, json }),
+    delete: (path: string, cookie: string) => send(path, { method: "DELETE", cookie }),
+  });
+  return { send: http, connect, broker, logged: Ref.get(logged) };
 });
 
 export const ROUTER_OPTIONS = { port: PORT, origins: [] };
@@ -365,7 +383,7 @@ const followed = Effect.fn("Api.followed")(function* <E, R>(
   const { operationId } = yield* as(Accepted)(sent.json);
   const operationRunner = yield* OperationRunner;
   yield* Effect.orDie(operationRunner.awaitOperation(operationId));
-  const read = yield* send(`/v1/operations/${operationId}`, { cookie });
+  const read = yield* send.get(`/v1/operations/${operationId}`, cookie);
   return (yield* as(Runtime.OperationSnapshot)(read.json)).operation;
 });
 
@@ -388,8 +406,8 @@ export const PASSWORD = "correct horse battery staple";
 const Revised = Schema.Struct({ revision: Schema.Int });
 
 export const revisionAt = (send: Send, cookie: string, url: string, field: string) =>
-  send(url, { cookie }).pipe(
-    Effect.flatMap((sent) => as(Schema.Record(Schema.String, Schema.Unknown))(sent.json)),
+  send.get(url, cookie).pipe(
+    bodyAs(Schema.Record(Schema.String, Schema.Unknown)),
     Effect.flatMap((json) => as(Revised)(json[field])),
     Effect.map((read) => read.revision),
   );
@@ -400,29 +418,21 @@ export const inviteBob = Effect.fn("Api.inviteBob")(function* (
   scope: Access.Scope,
   roleId: Ids.RoleId = Access.VIEWER_ROLE_ID,
 ) {
-  const invite = yield* send("/v1/invites", {
-    method: "POST",
-    cookie,
-    json: { scope, roleId },
-  }).pipe(Effect.flatMap((sent) => as(Access.InviteCreated)(sent.json)));
+  const invite = yield* send
+    .post("/v1/invites", cookie, { scope, roleId })
+    .pipe(bodyAs(Access.InviteCreated));
   return yield* send("/v1/invites/accept", {
     method: "POST",
     json: { code: invite.code, username: "bob", password: PASSWORD },
-  }).pipe(Effect.flatMap((sent) => as(Access.Membership)(sent.json)));
+  }).pipe(bodyAs(Access.Membership));
 });
 
 export const seed = Effect.fn("Api.seed")(function* (send: Send, cookie: string, org: Ids.OrgId) {
-  const project = yield* send(`/v1/orgs/${org}/projects`, {
-    method: "POST",
-    cookie,
-    json: PROJECT,
-  }).pipe(Effect.flatMap((sent) => as(Catalog.Project)(sent.json)));
+  const project = yield* send
+    .post(`/v1/orgs/${org}/projects`, cookie, PROJECT)
+    .pipe(bodyAs(Catalog.Project));
   const unit = (name: string) =>
-    send(`/v1/projects/${project.id}/units`, {
-      method: "POST",
-      cookie,
-      json: { name, kind: "game" },
-    }).pipe(Effect.flatMap((sent) => asUnit(sent.json)));
+    send.post(`/v1/projects/${project.id}/units`, cookie, { name, kind: "game" }).pipe(asUnit);
   return { project, first: yield* unit("first"), second: yield* unit("second") };
 });
 
@@ -438,19 +448,40 @@ export const seeded = Effect.fn("Api.seeded")(function* (org: Ids.OrgId) {
   return { send, cookie, ...(yield* seed(send, cookie, org)) };
 });
 
+/** Build a fresh fake node and its fixture for each it.effect callback. */
+export const testWith =
+  <F, E, R>(
+    setup: (world: TestLifecycle.World) => Effect.Effect<F, E, R>,
+    defaults?: TestLifecycle.Options,
+  ) =>
+  <A, Y extends Effect.Effect<unknown, unknown, unknown>>(
+    test: (fixture: F, world: TestLifecycle.World) => Generator<Y, A, unknown>,
+    options = defaults,
+  ) =>
+  () =>
+    TestLifecycle.world(
+      (world) => Effect.flatMap(setup(world), (fixture) => Effect.fnUntraced(test)(fixture, world)),
+      options,
+    );
+
+export const withApi = testWith(() => harness);
+export const withAdmin = testWith(() => asAdmin);
+export const withSeed = testWith(({ org }) => seeded(org));
+
 export const makeVolume = (send: Send, cookie: string, project: Ids.ProjectId, name: string) =>
-  send(`/v1/projects/${project}/volumes`, {
-    method: "POST",
-    cookie,
-    json: { name, capBytes: 64 * MiB, ownerUid: 1000, ownerGid: 1000 },
-  }).pipe(Effect.flatMap((sent) => as(Runtime.Volume)(sent.json)));
+  send
+    .post(`/v1/projects/${project}/volumes`, cookie, {
+      name,
+      capBytes: 64 * MiB,
+      ownerUid: 1000,
+      ownerGid: 1000,
+    })
+    .pipe(bodyAs(Runtime.Volume));
 
 export const elsewhere = Effect.fn("Api.elsewhere")(function* (send: Send, cookie: string) {
-  const org = yield* send("/v1/orgs", {
-    method: "POST",
-    cookie,
-    json: { name: "elsewhere", budget: ADMIN.budget },
-  }).pipe(Effect.flatMap((sent) => as(Access.Organisation)(sent.json)));
+  const org = yield* send
+    .post("/v1/orgs", cookie, { name: "elsewhere", budget: ADMIN.budget })
+    .pipe(bodyAs(Access.Organisation));
   const { project, first } = yield* seed(send, cookie, org.id);
   return { org, project, unit: first };
 });

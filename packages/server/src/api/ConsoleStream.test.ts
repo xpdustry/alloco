@@ -21,20 +21,22 @@ import * as ConsoleSession from "./ConsoleSession.ts";
 import {
   answers,
   answersProblem,
-  as,
+  bodyAs,
   type Client,
+  Created,
+  elsewhere,
   expectClosed,
   expectNext,
   expectRefused,
-  Created,
-  elsewhere,
   harness,
   inviteBob,
   ORIGIN,
   seed,
   signIn,
   socketPair,
+  testWith,
   untilClosed,
+  withApi,
 } from "./TestHttp.ts";
 
 type Harness = Effect.Success<typeof harness>;
@@ -115,6 +117,8 @@ const expectStdin = (scene: { readonly container: TestLifecycle.Container }, exp
     assert.strictEqual(written, expected),
   );
 
+const withConsole = testWith(attached);
+
 layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
   describe("websocket", () => {
     it.effect("replays after a cursor or the recent tail, then streams live lines", () =>
@@ -148,170 +152,157 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
       ),
     );
 
-    it.effect("sends a command to stdin and echoes it to every watcher", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world);
-          const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
-            cookie: scene.cookie,
-          });
-          yield* expectNext(client, { type: "ready", latestSeq: 0 });
-          yield* client.say({ type: "command", line: "say hello" });
-          const answered = yield* take(client, 2);
-          assert.sameDeepMembers(Arr.map(answered, timeless), [
-            { type: "line", seq: 1, stream: "stdin", text: "say hello" },
-            { type: "sent", seq: 1 },
-          ]);
-          yield* expectStdin(scene, "say hello\n");
+    it.effect(
+      "sends a command to stdin and echoes it to every watcher",
+      withConsole(function* (scene) {
+        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+          cookie: scene.cookie,
+        });
+        yield* expectNext(client, { type: "ready", latestSeq: 0 });
+        yield* client.say({ type: "command", line: "say hello" });
+        const answered = yield* take(client, 2);
+        assert.sameDeepMembers(Arr.map(answered, timeless), [
+          { type: "line", seq: 1, stream: "stdin", text: "say hello" },
+          { type: "sent", seq: 1 },
+        ]);
+        yield* expectStdin(scene, "say hello\n");
 
-          yield* client.say({ type: "command", line: "two\nlines" });
-          yield* expectNext(client, { type: "error", code: "invalid_frame" });
-          yield* client.say("not json");
-          yield* expectNext(client, { type: "error", code: "invalid_frame" });
-          yield* expectStdin(scene, "say hello\n");
-        }),
-      ),
+        yield* client.say({ type: "command", line: "two\nlines" });
+        yield* expectNext(client, { type: "error", code: "invalid_frame" });
+        yield* client.say("not json");
+        yield* expectNext(client, { type: "error", code: "invalid_frame" });
+        yield* expectStdin(scene, "say hello\n");
+      }),
     );
 
-    it.effect("refuses an oversized message before parsing it, whatever it holds", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world);
-          const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
-            cookie: scene.cookie,
-          });
-          yield* expectNext(client, { type: "ready", latestSeq: 0 });
-          // A valid command padded past the limit: parsed, it would reach stdin.
-          yield* client.say({ type: "command", line: "op mallory", pad: "x".repeat(64 * 1024) });
-          yield* expectNext(client, { type: "error", code: "frame_too_large" });
-          yield* expectStdin(scene, "");
-        }),
-      ),
+    it.effect(
+      "refuses an oversized message before parsing it, whatever it holds",
+      withConsole(function* (scene) {
+        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+          cookie: scene.cookie,
+        });
+        yield* expectNext(client, { type: "ready", latestSeq: 0 });
+        // A valid command padded past the limit: parsed, it would reach stdin.
+        yield* client.say({ type: "command", line: "op mallory", pad: "x".repeat(64 * 1024) });
+        yield* expectNext(client, { type: "error", code: "frame_too_large" });
+        yield* expectStdin(scene, "");
+      }),
     );
 
-    it.effect("refuses a cross-origin cookie upgrade, and needs no Origin for a bearer", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world);
-          const path = `/v1/units/${scene.unit.id}/console`;
-          const evil = yield* scene.connect(path, {
-            cookie: scene.cookie,
-            origin: "https://evil.test",
-          });
-          yield* expectRefused(evil, 403);
-          const bare = yield* scene.connect(path, { cookie: scene.cookie, origin: false });
-          yield* expectRefused(bare, 403);
-          const anonymous = yield* scene.connect(path, { origin: ORIGIN });
-          yield* expectRefused(anonymous, 401);
+    it.effect(
+      "refuses a cross-origin cookie upgrade, and needs no Origin for a bearer",
+      withConsole(function* (scene, world) {
+        const path = `/v1/units/${scene.unit.id}/console`;
+        const evil = yield* scene.connect(path, {
+          cookie: scene.cookie,
+          origin: "https://evil.test",
+        });
+        yield* expectRefused(evil, 403);
+        const bare = yield* scene.connect(path, { cookie: scene.cookie, origin: false });
+        yield* expectRefused(bare, 403);
+        const anonymous = yield* scene.connect(path, { origin: ORIGIN });
+        yield* expectRefused(anonymous, 401);
 
-          const minted = yield* scene
+        const minted = yield* scene
+          .send("/v1/me/tokens", {
+            method: "POST",
+            cookie: scene.cookie,
+            json: {
+              name: "agent",
+              grants: [{ scope: Access.orgScope(world.org), roleId: Access.VIEWER_ROLE_ID }],
+            },
+          })
+          .pipe(bodyAs(Created));
+        const agent = yield* open(scene, path, { bearer: minted.secret });
+        yield* expectNext(agent, { type: "ready", latestSeq: 0 });
+        const plain = yield* scene.send.get(path, scene.cookie);
+        assert.strictEqual(plain.status, 426);
+      }),
+    );
+
+    it.effect(
+      "refuses commands once console write is revoked, and keeps streaming",
+      withConsole(function* (scene, world) {
+        const membership = yield* inviteBob(
+          scene.send,
+          scene.cookie,
+          Access.orgScope(world.org),
+          Access.OPERATOR_ROLE_ID,
+        );
+        const bob = yield* signIn(scene.send, "bob");
+        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, { cookie: bob });
+        yield* expectNext(client, { type: "ready", latestSeq: 0 });
+
+        yield* scene.send.patch(`/v1/memberships/${membership.id}`, scene.cookie, {
+          roleId: Access.VIEWER_ROLE_ID,
+        });
+        yield* client.say({ type: "command", line: "op bob" });
+        yield* expectNext(client, { type: "error", code: "forbidden" });
+        yield* expectStdin(scene, "");
+
+        yield* printLine(scene, "still here");
+        yield* expectNext(client, { type: "line", text: "still here" });
+      }),
+    );
+
+    it.effect(
+      "refuses a token beyond its grants, and ends a token's console at its expiry",
+      withConsole(function* (scene, world) {
+        const base = `/v1/units/${scene.unit.id}/console`;
+        const mint = (grant: Access.TokenGrant, expiresAt?: string) =>
+          scene
             .send("/v1/me/tokens", {
               method: "POST",
               cookie: scene.cookie,
               json: {
                 name: "agent",
-                grants: [{ scope: Access.orgScope(world.org), roleId: Access.VIEWER_ROLE_ID }],
+                grants: [grant],
+                ...(expiresAt === undefined ? {} : { expiresAt }),
               },
             })
-            .pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
-          const agent = yield* open(scene, path, { bearer: minted.secret });
-          yield* expectNext(agent, { type: "ready", latestSeq: 0 });
-          const plain = yield* scene.send(path, { cookie: scene.cookie });
-          assert.strictEqual(plain.status, 426);
-        }),
-      ),
-    );
-
-    it.effect("refuses commands once console write is revoked, and keeps streaming", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world);
-          const membership = yield* inviteBob(
-            scene.send,
-            scene.cookie,
-            Access.orgScope(world.org),
-            Access.OPERATOR_ROLE_ID,
-          );
-          const bob = yield* signIn(scene.send, "bob");
-          const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, { cookie: bob });
-          yield* expectNext(client, { type: "ready", latestSeq: 0 });
-
-          yield* scene.send(`/v1/memberships/${membership.id}`, {
-            method: "PATCH",
-            cookie: scene.cookie,
-            json: { roleId: Access.VIEWER_ROLE_ID },
-          });
-          yield* client.say({ type: "command", line: "op bob" });
-          yield* expectNext(client, { type: "error", code: "forbidden" });
-          yield* expectStdin(scene, "");
-
-          yield* printLine(scene, "still here");
-          yield* expectNext(client, { type: "line", text: "still here" });
-        }),
-      ),
-    );
-
-    it.effect("refuses a token beyond its grants, and ends a token's console at its expiry", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world);
-          const base = `/v1/units/${scene.unit.id}/console`;
-          const mint = (grant: Access.TokenGrant, expiresAt?: string) =>
-            scene
-              .send("/v1/me/tokens", {
-                method: "POST",
-                cookie: scene.cookie,
-                json: {
-                  name: "agent",
-                  grants: [grant],
-                  ...(expiresAt === undefined ? {} : { expiresAt }),
-                },
-              })
-              .pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
-          const viewer = yield* mint({
-            scope: Access.orgScope(world.org),
-            category: "power",
-            level: "read",
-          });
-          const refusedSocket = yield* scene.connect(base, { bearer: viewer.secret });
-          yield* expectRefused(refusedSocket, 403);
-          yield* answersProblem(
-            scene.send(`${base}/commands`, {
-              method: "POST",
-              bearer: viewer.secret,
-              json: { command: "list" },
-            }),
-            403,
-          );
-
-          const now = yield* Clock.currentTimeMillis;
-          const operator = yield* mint(
-            { scope: Access.orgScope(world.org), roleId: Access.OPERATOR_ROLE_ID },
-            DateTime.formatIso(DateTime.makeUnsafe(now + 15 * 60_000)),
-          );
-          const client = yield* open(scene, base, { bearer: operator.secret });
-          yield* expectNext(client, { type: "ready", latestSeq: 0 });
-          yield* client.say({ type: "command", line: "op bob" });
-          yield* take(client, 2);
-          yield* expectStdin(scene, "op bob\n");
-          yield* TestClock.adjust("15 minutes");
-          yield* expectClosed(client, 1008, "expired");
-        }),
-      ),
-    );
-
-    it.effect("fails closed when its event subscription overflows", () =>
-      TestLifecycle.world(
-        (world) =>
-          Effect.gen(function* () {
-            const scene = yield* attached(world);
-            const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
-              cookie: scene.cookie,
-            });
-            yield* expectNext(client, { type: "ready", latestSeq: 0 });
-            yield* TestCatalog.retire(scene.second.id);
-            yield* expectClosed(client, 1013, "overflow");
+            .pipe(bodyAs(Created));
+        const viewer = yield* mint({
+          scope: Access.orgScope(world.org),
+          category: "power",
+          level: "read",
+        });
+        const refusedSocket = yield* scene.connect(base, { bearer: viewer.secret });
+        yield* expectRefused(refusedSocket, 403);
+        yield* answersProblem(
+          scene.send(`${base}/commands`, {
+            method: "POST",
+            bearer: viewer.secret,
+            json: { command: "list" },
           }),
+          403,
+        );
+
+        const now = yield* Clock.currentTimeMillis;
+        const operator = yield* mint(
+          { scope: Access.orgScope(world.org), roleId: Access.OPERATOR_ROLE_ID },
+          DateTime.formatIso(DateTime.makeUnsafe(now + 15 * 60_000)),
+        );
+        const client = yield* open(scene, base, { bearer: operator.secret });
+        yield* expectNext(client, { type: "ready", latestSeq: 0 });
+        yield* client.say({ type: "command", line: "op bob" });
+        yield* take(client, 2);
+        yield* expectStdin(scene, "op bob\n");
+        yield* TestClock.adjust("15 minutes");
+        yield* expectClosed(client, 1008, "expired");
+      }),
+    );
+
+    it.effect(
+      "fails closed when its event subscription overflows",
+      withConsole(
+        function* (scene) {
+          const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+            cookie: scene.cookie,
+          });
+          yield* expectNext(client, { type: "ready", latestSeq: 0 });
+          yield* TestCatalog.retire(scene.second.id);
+          yield* expectClosed(client, 1013, "overflow");
+        },
         { ring: { subscriberBuffer: 1 } },
       ),
     );
@@ -380,23 +371,21 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
 
     const PRINTED = Arr.map(Arr.range(1, 40), (n) => `line ${n}`);
 
-    it.effect("refuses a command whose write was revoked while it was in flight", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world);
-          const session = yield* direct(scene, {
-            afterFirstRead: (standing, signals) =>
-              Effect.andThen(
-                Ref.set(standing, Option.some({ write: false, expiresAt: null })),
-                Queue.offer(signals, rightsChanged(world, scene.unit.createdAt)),
-              ),
-          });
-          yield* expectNext(session.client, { type: "ready", latestSeq: 0 });
-          yield* session.client.say({ type: "command", line: "op mallory" });
-          yield* expectNext(session.client, { type: "error", code: "forbidden" });
-          yield* expectStdin(scene, "");
-        }),
-      ),
+    it.effect(
+      "refuses a command whose write was revoked while it was in flight",
+      withConsole(function* (scene, world) {
+        const session = yield* direct(scene, {
+          afterFirstRead: (standing, signals) =>
+            Effect.andThen(
+              Ref.set(standing, Option.some({ write: false, expiresAt: null })),
+              Queue.offer(signals, rightsChanged(world, scene.unit.createdAt)),
+            ),
+        });
+        yield* expectNext(session.client, { type: "ready", latestSeq: 0 });
+        yield* session.client.say({ type: "command", line: "op mallory" });
+        yield* expectNext(session.client, { type: "error", code: "forbidden" });
+        yield* expectStdin(scene, "");
+      }),
     );
 
     /** What a replay sent once it was cut short: never all of it, never `ready`. */
@@ -479,123 +468,110 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
   });
 
   describe("agent rest", () => {
-    it.effect("attaches the console of a unit started over the API, with no attach by hand", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const http = yield* harness;
-          const cookie = yield* signIn(http.send);
-          const { first, second } = yield* seed(http.send, cookie, world.org);
-          yield* TestLifecycle.desire(first.id);
-          yield* answers(
-            http.send(`/v1/units/${first.id}/actions/start`, { method: "POST", cookie }),
-            200,
-          );
-          const container = yield* TestLifecycle.started(first.id);
-          const active = yield* TestLifecycle.consoleAttached(first.id);
-          assert.strictEqual(active.containerId, container);
+    it.effect(
+      "attaches the console of a unit started over the API, with no attach by hand",
+      withApi(function* (http, world) {
+        const cookie = yield* signIn(http.send);
+        const { first, second } = yield* seed(http.send, cookie, world.org);
+        yield* TestLifecycle.desire(first.id);
+        yield* answers(
+          http.send(`/v1/units/${first.id}/actions/start`, { method: "POST", cookie }),
+          200,
+        );
+        const container = yield* TestLifecycle.started(first.id);
+        const active = yield* TestLifecycle.consoleAttached(first.id);
+        assert.strictEqual(active.containerId, container);
 
-          const client = yield* open(http, `/v1/units/${first.id}/console`, { cookie });
-          yield* expectNext(client, { type: "ready", latestSeq: 0 });
-          const sent = yield* http.send(`/v1/units/${first.id}/console/commands`, {
+        const client = yield* open(http, `/v1/units/${first.id}/console`, { cookie });
+        yield* expectNext(client, { type: "ready", latestSeq: 0 });
+        const sent = yield* http.send(`/v1/units/${first.id}/console/commands`, {
+          method: "POST",
+          cookie,
+          json: { command: "list" },
+        });
+        assert.deepStrictEqual(sent.json, { seq: 1 });
+        yield* expectNext(client, { type: "line", seq: 1, stream: "stdin", text: "list" });
+        yield* TestLifecycle.print(container, "There are 0 of a max of 20 players online\n");
+        yield* expectNext(client, { type: "line", seq: 2, stream: "stdout" });
+        yield* expectStdin({ container }, "list\n");
+
+        // If the broker loses its attach while the unit keeps running, the next snapshot recovers it.
+        yield* Effect.flatMap(ConsoleBroker, (broker) => broker.detach(first.id));
+        yield* TestLifecycle.desire(second.id);
+        yield* answers(
+          http.send(`/v1/units/${second.id}/actions/start`, { method: "POST", cookie }),
+          200,
+        );
+        yield* TestLifecycle.started(second.id);
+        const recovered = yield* TestLifecycle.consoleAttached(first.id);
+        assert.strictEqual(recovered.containerId, container);
+        yield* answers(
+          http.send(`/v1/units/${first.id}/console/commands`, {
             method: "POST",
             cookie,
-            json: { command: "list" },
-          });
-          assert.deepStrictEqual(sent.json, { seq: 1 });
-          yield* expectNext(client, { type: "line", seq: 1, stream: "stdin", text: "list" });
-          yield* TestLifecycle.print(container, "There are 0 of a max of 20 players online\n");
-          yield* expectNext(client, { type: "line", seq: 2, stream: "stdout" });
-          yield* expectStdin({ container }, "list\n");
-
-          // If the broker loses its attach while the unit keeps running, the next snapshot recovers it.
-          yield* Effect.flatMap(ConsoleBroker, (broker) => broker.detach(first.id));
-          yield* TestLifecycle.desire(second.id);
-          yield* answers(
-            http.send(`/v1/units/${second.id}/actions/start`, { method: "POST", cookie }),
-            200,
-          );
-          yield* TestLifecycle.started(second.id);
-          const recovered = yield* TestLifecycle.consoleAttached(first.id);
-          assert.strictEqual(recovered.containerId, container);
-          yield* answers(
-            http.send(`/v1/units/${first.id}/console/commands`, {
-              method: "POST",
-              cookie,
-              json: { command: "say back" },
-            }),
-            200,
-          );
-          yield* expectStdin({ container }, "list\nsay back\n");
-        }),
-      ),
+            json: { command: "say back" },
+          }),
+          200,
+        );
+        yield* expectStdin({ container }, "list\nsay back\n");
+      }),
     );
 
-    it.effect("holds a command sent before ready until the run's attach takes stdin", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world);
-          const broker = yield* ConsoleBroker;
-          const active = yield* TestLifecycle.consoleAttached(scene.unit.id);
-          // The run is up but its attach not yet: what a client sees right after a start.
-          yield* broker.detach(scene.unit.id);
-          const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
-            cookie: scene.cookie,
-          });
-          yield* client.say({ type: "command", line: "say early" });
-          yield* expectNext(client, { type: "ready", latestSeq: 0 });
-          yield* Effect.yieldNow.pipe(Effect.repeat({ times: 100 }));
-          yield* broker.attach(scene.unit.id, active.containerId, active.generation);
-          const answered = yield* take(client, 2);
-          assert.sameDeepMembers(Arr.map(answered, timeless), [
-            { type: "line", seq: 1, stream: "stdin", text: "say early" },
-            { type: "sent", seq: 1 },
-          ]);
-          yield* expectStdin(scene, "say early\n");
+    it.effect(
+      "holds a command sent before ready until the run's attach takes stdin",
+      withConsole(function* (scene) {
+        const broker = yield* ConsoleBroker;
+        const active = yield* TestLifecycle.consoleAttached(scene.unit.id);
+        // The run is up but its attach not yet: what a client sees right after a start.
+        yield* broker.detach(scene.unit.id);
+        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+          cookie: scene.cookie,
+        });
+        yield* client.say({ type: "command", line: "say early" });
+        yield* expectNext(client, { type: "ready", latestSeq: 0 });
+        yield* Effect.yieldNow.pipe(Effect.repeat({ times: 100 }));
+        yield* broker.attach(scene.unit.id, active.containerId, active.generation);
+        const answered = yield* take(client, 2);
+        assert.sameDeepMembers(Arr.map(answered, timeless), [
+          { type: "line", seq: 1, stream: "stdin", text: "say early" },
+          { type: "sent", seq: 1 },
+        ]);
+        yield* expectStdin(scene, "say early\n");
 
-          // Nothing attaches: refused once the wait is over, never before.
-          yield* broker.detach(scene.unit.id);
-          yield* client.say({ type: "command", line: "say late" });
-          yield* Effect.yieldNow.pipe(Effect.repeat({ times: 100 }));
-          yield* TestClock.adjust("2 seconds");
-          yield* expectNext(client, { type: "error", code: "not_attached" });
-          yield* expectStdin(scene, "say early\n");
-        }),
-      ),
+        // Nothing attaches: refused once the wait is over, never before.
+        yield* broker.detach(scene.unit.id);
+        yield* client.say({ type: "command", line: "say late" });
+        yield* Effect.yieldNow.pipe(Effect.repeat({ times: 100 }));
+        yield* TestClock.adjust("2 seconds");
+        yield* expectNext(client, { type: "error", code: "not_attached" });
+        yield* expectStdin(scene, "say early\n");
+      }),
     );
     it.effect("sends a command and reads output after a cursor; 409 when nothing is attached", () =>
       TestLifecycle.world((world) =>
         Effect.gen(function* () {
           const scene = yield* attached(world, ["booted"]);
           const base = `/v1/units/${scene.unit.id}/console`;
-          const sent = yield* scene.send(`${base}/commands`, {
-            method: "POST",
-            cookie: scene.cookie,
-            json: { command: "list" },
+          const sent = yield* scene.send.post(`${base}/commands`, scene.cookie, {
+            command: "list",
           });
           assert.strictEqual(sent.status, 200);
           assert.deepStrictEqual(sent.json, { seq: 2 });
           yield* expectStdin(scene, "list\n");
 
-          const output = yield* scene.send(`${base}/output?after=1`, { cookie: scene.cookie });
+          const output = yield* scene.send.get(`${base}/output?after=1`, scene.cookie);
           assert.strictEqual(output.status, 200);
           assert.deepInclude(output.json, { oldestSeq: 2, latestSeq: 2, truncated: false });
-          const tail = yield* scene.send(`${base}/output?limit=1`, { cookie: scene.cookie });
+          const tail = yield* scene.send.get(`${base}/output?limit=1`, scene.cookie);
           assert.deepInclude(tail.json, { oldestSeq: 2, latestSeq: 2 });
 
           yield* answers(
-            scene.send(`/v1/units/${scene.unit.id}/actions/stop`, {
-              method: "POST",
-              cookie: scene.cookie,
-            }),
+            scene.send.post(`/v1/units/${scene.unit.id}/actions/stop`, scene.cookie),
             200,
           );
           yield* TestLifecycle.consoleDetached(scene.unit.id);
           const detached = yield* answersProblem(
-            scene.send(`${base}/commands`, {
-              method: "POST",
-              cookie: scene.cookie,
-              json: { command: "list" },
-            }),
+            scene.send.post(`${base}/commands`, scene.cookie, { command: "list" }),
             409,
           );
           assert.strictEqual(detached.type, "https://alloco.dev/problems/conflict");
@@ -603,29 +579,22 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
       ),
     );
 
-    it.effect("needs console write to send and read to read, and hides other organisations", () =>
-      TestLifecycle.world((world) =>
-        Effect.gen(function* () {
-          const scene = yield* attached(world);
-          const base = `/v1/units/${scene.unit.id}/console`;
-          yield* inviteBob(scene.send, scene.cookie, Access.orgScope(world.org));
-          const bob = yield* signIn(scene.send, "bob");
-          yield* answersProblem(
-            scene.send(`${base}/commands`, { method: "POST", cookie: bob, json: { command: "x" } }),
-            403,
-          );
-          const read = yield* scene.send(`${base}/output`, { cookie: bob });
-          assert.strictEqual(read.status, 200);
-          yield* expectStdin(scene, "");
+    it.effect(
+      "needs console write to send and read to read, and hides other organisations",
+      withConsole(function* (scene, world) {
+        const base = `/v1/units/${scene.unit.id}/console`;
+        yield* inviteBob(scene.send, scene.cookie, Access.orgScope(world.org));
+        const bob = yield* signIn(scene.send, "bob");
+        yield* answersProblem(scene.send.post(`${base}/commands`, bob, { command: "x" }), 403);
+        const read = yield* scene.send.get(`${base}/output`, bob);
+        assert.strictEqual(read.status, 200);
+        yield* expectStdin(scene, "");
 
-          const { unit: theirs } = yield* elsewhere(scene.send, scene.cookie);
-          const hidden = yield* scene.send(`/v1/units/${theirs.id}/console/output`, {
-            cookie: bob,
-          });
-          yield* answersProblem(Effect.succeed(hidden), 404);
-          assert.deepInclude(hidden.json, { id: theirs.id });
-        }),
-      ),
+        const { unit: theirs } = yield* elsewhere(scene.send, scene.cookie);
+        const hidden = yield* scene.send.get(`/v1/units/${theirs.id}/console/output`, bob);
+        yield* answersProblem(Effect.succeed(hidden), 404);
+        assert.deepInclude(hidden.json, { id: theirs.id });
+      }),
     );
   });
 });
